@@ -6,24 +6,25 @@ import { InfoHint } from "../ui-info-hint";
 import { computerUseApi, formFillApi, settingsApi } from "../../lib/ipc";
 import { reduceComputerUseRefreshState } from "../../lib/computer-use-readiness";
 import { useRequestComputerUsePermissions } from "../computer-use-access-approval";
-import {
-  queryKeys,
-  useComputerUseStatus,
-  useFormFillStatus,
-  useSettings,
-} from "../../lib/queries";
-import type {
-  AppSettings,
-  ComputerUseStatus,
-  FormFillSettingsView,
-} from "../../lib/types";
+import { queryKeys, useComputerUseStatus, useFormFillStatus, useSettings } from "../../lib/queries";
+import type { AppSettings, ComputerUseStatus, FormFillSettingsView } from "../../lib/types";
 
 function statusPresentation(status: ComputerUseStatus | undefined, failed: boolean) {
   if (failed) {
-    return { label: "Check failed", color: "red", icon: TriangleAlert, iconClass: "text-status-red" };
+    return {
+      label: "Check failed",
+      color: "red",
+      icon: TriangleAlert,
+      iconClass: "text-status-red",
+    };
   }
   if (!status) {
-    return { label: "Checking…", color: undefined, icon: Loader2, iconClass: "motion-safe:animate-spin" };
+    return {
+      label: "Checking…",
+      color: undefined,
+      icon: Loader2,
+      iconClass: "motion-safe:animate-spin",
+    };
   }
   if (status.state === "ready") {
     return { label: "Ready", color: "green", icon: CheckCircle2, iconClass: "text-status-green" };
@@ -90,7 +91,9 @@ function ResetChatGrantsField() {
         queryClient.invalidateQueries({ queryKey: ["chat"] }),
         queryClient.invalidateQueries({ queryKey: ["bot-chats"] }),
       ]);
-      toast.success(`Reset Computer Use permissions for ${cleared} ${cleared === 1 ? "chat" : "chats"}.`);
+      toast.success(
+        `Reset Computer Use permissions for ${cleared} ${cleared === 1 ? "chat" : "chats"}.`,
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn’t reset chat permissions.");
     } finally {
@@ -118,7 +121,10 @@ function FormFillSpecialistField() {
     setRemoving(true);
     try {
       const status = await formFillApi.remove();
-      queryClient.setQueryData<FormFillSettingsView>(queryKeys.formFillStatus, { enabled: false, status });
+      queryClient.setQueryData<FormFillSettingsView>(queryKeys.formFillStatus, {
+        enabled: false,
+        status,
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn't remove the model.");
     } finally {
@@ -295,7 +301,9 @@ export function ComputerUseSettings() {
                   title="Check again"
                 >
                   <RefreshCw
-                    className={refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined}
+                    className={
+                      refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined
+                    }
                   />
                 </Button>
               ) : null}
@@ -346,8 +354,8 @@ export function ComputerUseSettings() {
       <div className="flex items-start gap-1.5 px-4">
         <Text as="p" variant="small" color="secondary" className="max-w-[46rem] text-pretty">
           In an allowed chat, your selected model may receive screenshots, window details and
-          accessibility text, and Aiden can click and type without asking again. Aiden doesn’t
-          save that content; your provider’s data policy applies.
+          accessibility text, and Aiden can click and type without asking again. Aiden doesn’t save
+          that content; your provider’s data policy applies.
         </Text>
         <InfoHint topic="how Computer Use behaves">
           Aiden asks once in each chat unless you turn on Always allow.

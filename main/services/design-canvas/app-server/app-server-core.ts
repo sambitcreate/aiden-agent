@@ -85,9 +85,30 @@ interface FrameworkSpec {
  * `vite`), so order matters.
  */
 export const FRAMEWORKS: readonly FrameworkSpec[] = [
-  { id: "next", label: "Next.js", defaultPort: 3000, packages: ["next"], devCommands: [["next", "dev"]] },
-  { id: "react-router", label: "React Router", defaultPort: 5173, packages: ["@react-router/dev"], devCommands: [["react-router", "dev"]] },
-  { id: "remix", label: "Remix", defaultPort: 5173, packages: ["@remix-run/dev"], devCommands: [["remix", "vite:dev"], ["remix", "dev"]] },
+  {
+    id: "next",
+    label: "Next.js",
+    defaultPort: 3000,
+    packages: ["next"],
+    devCommands: [["next", "dev"]],
+  },
+  {
+    id: "react-router",
+    label: "React Router",
+    defaultPort: 5173,
+    packages: ["@react-router/dev"],
+    devCommands: [["react-router", "dev"]],
+  },
+  {
+    id: "remix",
+    label: "Remix",
+    defaultPort: 5173,
+    packages: ["@remix-run/dev"],
+    devCommands: [
+      ["remix", "vite:dev"],
+      ["remix", "dev"],
+    ],
+  },
   // Remix 3's starter runs `node --watch --import remix/node-tsx server.ts` on PORT or 44100.
   {
     id: "remix-3",
@@ -97,14 +118,65 @@ export const FRAMEWORKS: readonly FrameworkSpec[] = [
     devCommands: [["node", "--watch"]],
     accepts: (range) => (rangeMajor(range) ?? 0) >= 3,
   },
-  { id: "tanstack-start", label: "TanStack Start", defaultPort: 3000, packages: ["@tanstack/react-start"], devCommands: [["vite"], ["vinxi", "dev"]] },
-  { id: "tanstack-start", label: "TanStack Start", defaultPort: 3000, packages: ["@tanstack/start"], devCommands: [["vinxi", "dev"], ["vite"]] },
-  { id: "nuxt", label: "Nuxt", defaultPort: 3000, packages: ["nuxt"], devCommands: [["nuxt", "dev"], ["nuxi", "dev"]] },
-  { id: "angular", label: "Angular", defaultPort: 4200, packages: ["@angular/build", "@angular-devkit/build-angular"], devCommands: [["ng", "serve"]] },
-  { id: "astro", label: "Astro", defaultPort: 4321, packages: ["astro"], devCommands: [["astro", "dev"]] },
-  { id: "gatsby", label: "Gatsby", defaultPort: 8000, packages: ["gatsby"], devCommands: [["gatsby", "develop"]] },
-  { id: "create-react-app", label: "Create React App", defaultPort: 3000, packages: ["react-scripts"], devCommands: [["react-scripts", "start"]] },
-  { id: "tanstack-router", label: "Vite", defaultPort: 5173, packages: ["@tanstack/router-plugin"], devCommands: [["vite"]] },
+  {
+    id: "tanstack-start",
+    label: "TanStack Start",
+    defaultPort: 3000,
+    packages: ["@tanstack/react-start"],
+    devCommands: [["vite"], ["vinxi", "dev"]],
+  },
+  {
+    id: "tanstack-start",
+    label: "TanStack Start",
+    defaultPort: 3000,
+    packages: ["@tanstack/start"],
+    devCommands: [["vinxi", "dev"], ["vite"]],
+  },
+  {
+    id: "nuxt",
+    label: "Nuxt",
+    defaultPort: 3000,
+    packages: ["nuxt"],
+    devCommands: [
+      ["nuxt", "dev"],
+      ["nuxi", "dev"],
+    ],
+  },
+  {
+    id: "angular",
+    label: "Angular",
+    defaultPort: 4200,
+    packages: ["@angular/build", "@angular-devkit/build-angular"],
+    devCommands: [["ng", "serve"]],
+  },
+  {
+    id: "astro",
+    label: "Astro",
+    defaultPort: 4321,
+    packages: ["astro"],
+    devCommands: [["astro", "dev"]],
+  },
+  {
+    id: "gatsby",
+    label: "Gatsby",
+    defaultPort: 8000,
+    packages: ["gatsby"],
+    devCommands: [["gatsby", "develop"]],
+  },
+  {
+    id: "create-react-app",
+    label: "Create React App",
+    defaultPort: 3000,
+    packages: ["react-scripts"],
+    devCommands: [["react-scripts", "start"]],
+  },
+  {
+    id: "tanstack-router",
+    label: "Vite",
+    defaultPort: 5173,
+    packages: ["@tanstack/router-plugin"],
+    devCommands: [["vite"]],
+  },
   { id: "vite", label: "Vite", defaultPort: 5173, packages: ["vite"], devCommands: [["vite"]] },
 ];
 
@@ -160,19 +232,27 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/u;
 
 /** A name that can never be read as a manager option or break a terminal line. */
 export function isSafeScriptName(name: string): boolean {
-  return name.length > 0 && name.length <= MAX_SCRIPT_NAME && !CONTROL_CHARS.test(name) && !name.startsWith("-");
+  return (
+    name.length > 0 &&
+    name.length <= MAX_SCRIPT_NAME &&
+    !CONTROL_CHARS.test(name) &&
+    !name.startsWith("-")
+  );
 }
 
 function stringScripts(pkg: PackageJson): Array<[string, string]> {
   const scripts = pkg.scripts;
   if (!isRecord(scripts)) return [];
   return Object.entries(scripts).filter(
-    (entry): entry is [string, string] => typeof entry[1] === "string" && isSafeScriptName(entry[0]),
+    (entry): entry is [string, string] =>
+      typeof entry[1] === "string" && isSafeScriptName(entry[0]),
   );
 }
 
 export function safeScriptNames(pkg: PackageJson): string[] {
-  return stringScripts(pkg).slice(0, MAX_LISTED_SCRIPTS).map(([name]) => name);
+  return stringScripts(pkg)
+    .slice(0, MAX_LISTED_SCRIPTS)
+    .map(([name]) => name);
 }
 
 /** Script text as shell words: quotes and operators become separators. */
@@ -189,12 +269,19 @@ function hasSequence(words: readonly string[], sequence: readonly string[]): boo
 
 /** `vite`, `vite dev` or `vite serve`, never `vite build`, `vite preview` or `vite optimize`. */
 function runsViteDev(words: readonly string[]): boolean {
-  return words.some((word, i) => word === "vite" && !["build", "preview", "optimize"].includes(words[i + 1] ?? ""));
+  return words.some(
+    (word, i) => word === "vite" && !["build", "preview", "optimize"].includes(words[i + 1] ?? ""),
+  );
 }
 
-function matchingDevCommand(words: readonly string[], spec: FrameworkSpec): readonly string[] | undefined {
+function matchingDevCommand(
+  words: readonly string[],
+  spec: FrameworkSpec,
+): readonly string[] | undefined {
   return spec.devCommands.find((command) =>
-    command.length === 1 && command[0] === "vite" ? runsViteDev(words) : hasSequence(words, command),
+    command.length === 1 && command[0] === "vite"
+      ? runsViteDev(words)
+      : hasSequence(words, command),
   );
 }
 
@@ -207,7 +294,10 @@ function runsDevCommand(words: readonly string[], spec: FrameworkSpec): boolean 
  * same matcher R3 uses to pick the script; undefined for a script that runs
  * something else (`node server.mjs`).
  */
-export function scriptDevCommand(text: string, framework: FrameworkId): readonly string[] | undefined {
+export function scriptDevCommand(
+  text: string,
+  framework: FrameworkId,
+): readonly string[] | undefined {
   const words = scriptWords(text);
   for (const spec of FRAMEWORKS) {
     if (spec.id !== framework) continue;
@@ -291,11 +381,17 @@ interface DevScriptScan extends DevScriptChoice {
   onlyProductionRuns: boolean;
 }
 
-function scanDevScripts(pkg: PackageJson, framework: FrameworkId | undefined, workspaceRoot: boolean): DevScriptScan {
+function scanDevScripts(
+  pkg: PackageJson,
+  framework: FrameworkId | undefined,
+  workspaceRoot: boolean,
+): DevScriptScan {
   const scripts = new Map(stringScripts(pkg));
   const present = DEV_SCRIPT_NAMES.flatMap((name) => {
     const text = scripts.get(name);
-    return text === undefined ? [] : [{ name, skip: skipKind(scriptWords(text)), words: scriptWords(text) }];
+    return text === undefined
+      ? []
+      : [{ name, skip: skipKind(scriptWords(text)), words: scriptWords(text) }];
   });
   const specs = framework ? FRAMEWORKS.filter((spec) => spec.id === framework) : [];
   const preferred = present.find(({ words }) => specs.some((spec) => runsDevCommand(words, spec)));
@@ -315,7 +411,10 @@ function scanDevScripts(pkg: PackageJson, framework: FrameworkId | undefined, wo
  * command wins; otherwise the first that isn't a build, a production run,
  * Storybook or a workspace runner.
  */
-export function pickDevScript(pkg: PackageJson, framework: FrameworkId | undefined): DevScriptChoice {
+export function pickDevScript(
+  pkg: PackageJson,
+  framework: FrameworkId | undefined,
+): DevScriptChoice {
   const { script, hadDevScript, skippedRunner } = scanDevScripts(pkg, framework, false);
   return { script, hadDevScript, skippedRunner };
 }
@@ -355,7 +454,11 @@ export function classifyPackage(
   const usesReact = deps.has("react") || deps.has("react-dom");
   const framework = frameworkSpec(deps)?.id;
   const choice = scanDevScripts(pkg, framework, markers.workspaceRoot === true);
-  const result = (kind: AppKind, reason: AppReason, desktopShell?: DesktopShell): PackageClassification => ({
+  const result = (
+    kind: AppKind,
+    reason: AppReason,
+    desktopShell?: DesktopShell,
+  ): PackageClassification => ({
     kind,
     reason,
     ...(desktopShell ? { desktopShell } : {}),
@@ -367,9 +470,15 @@ export function classifyPackage(
   const shell = desktopShellOf(deps);
   if (shell) return result(usesReact ? "react-nonweb" : "none", "desktop", shell);
   if (framework && choice.script) return result("web", "ok");
-  if (choice.skippedRunner || markers.workspaceRunnerFile) return result("none", "workspace-runner");
+  if (choice.skippedRunner || markers.workspaceRunnerFile)
+    return result("none", "workspace-runner");
   if (deps.has("react-native") || deps.has("expo")) return result("react-nonweb", "react-native");
-  if (framework && !choice.script && (!choice.hadDevScript || choice.onlyProductionRuns) && !usesStorybook(deps)) {
+  if (
+    framework &&
+    !choice.script &&
+    (!choice.hadDevScript || choice.onlyProductionRuns) &&
+    !usesStorybook(deps)
+  ) {
     return result("none", "no-dev-script");
   }
   if (choice.script && !framework) return result("none", "unknown-framework");
@@ -424,7 +533,9 @@ const PACKAGE_MANAGER_FIELD = new RegExp(
  * build metadata. Anything else, and any
  * manager but npm, pnpm, yarn or bun, is ignored.
  */
-export function parsePackageManagerField(value: unknown): { name: PackageManagerName; major?: number } | null {
+export function parsePackageManagerField(
+  value: unknown,
+): { name: PackageManagerName; major?: number } | null {
   if (typeof value !== "string") return null;
   const match = PACKAGE_MANAGER_FIELD.exec(value.trim());
   if (!match || !isPackageManagerName(match[1])) return null;
@@ -442,7 +553,9 @@ export function lockfileManagers(fileNames: readonly string[]): Map<PackageManag
 
 export function installedMarkerManagers(fileNames: readonly string[]): Set<PackageManagerName> {
   const present = new Set(fileNames);
-  return new Set(INSTALL_MARKERS.filter(([file]) => present.has(file)).map(([, manager]) => manager));
+  return new Set(
+    INSTALL_MARKERS.filter(([file]) => present.has(file)).map(([, manager]) => manager),
+  );
 }
 
 export interface PackageManagerSignals {
@@ -461,15 +574,22 @@ export interface PackageManagerSignals {
 
 function yarnFlavour(signals: PackageManagerSignals): "classic" | "berry" {
   const { field, yarnFlavourHints: hints } = signals;
-  if (field?.name === "yarn" && field.major !== undefined) return field.major >= 2 ? "berry" : "classic";
-  return hints.yarnrc || hints.pnp || (hints.lockHead ?? "").includes("__metadata:") ? "berry" : "classic";
+  if (field?.name === "yarn" && field.major !== undefined)
+    return field.major >= 2 ? "berry" : "classic";
+  return hints.yarnrc || hints.pnp || (hints.lockHead ?? "").includes("__metadata:")
+    ? "berry"
+    : "classic";
 }
 
 /** R5. Disk-free: the caller gathers the signals of one folder. */
 export function decidePackageManager(signals: PackageManagerSignals): PackageManagerInfo {
   const enclosing = signals.levelsUp > 0;
   const levelsUp = signals.levelsUp;
-  const pick = (name: PackageManagerName, source: PackageManagerInfo["source"], conflict?: PackageManagerName[]): PackageManagerInfo => {
+  const pick = (
+    name: PackageManagerName,
+    source: PackageManagerInfo["source"],
+    conflict?: PackageManagerName[],
+  ): PackageManagerInfo => {
     const lockfile = signals.lockfiles.get(name);
     return {
       name,
@@ -480,10 +600,20 @@ export function decidePackageManager(signals: PackageManagerSignals): PackageMan
       ...(name === "yarn" ? { yarn: yarnFlavour(signals) } : {}),
     };
   };
-  const settle = (conflict: PackageManagerName[], source: PackageManagerInfo["source"], field?: PackageManagerName): PackageManagerInfo => {
+  const settle = (
+    conflict: PackageManagerName[],
+    source: PackageManagerInfo["source"],
+    field?: PackageManagerName,
+  ): PackageManagerInfo => {
     const installed = conflict.filter((name) => signals.installedMarkers.has(name));
     if (installed.length === 1) return pick(installed[0], "installed", conflict);
-    return { name: null, source, lockfileLevelsUp: levelsUp, conflict, ...(field ? { field } : {}) };
+    return {
+      name: null,
+      source,
+      lockfileLevelsUp: levelsUp,
+      conflict,
+      ...(field ? { field } : {}),
+    };
   };
   const locked = [...signals.lockfiles.keys()].sort();
   const lockSource = enclosing ? "enclosing" : "lockfile";
@@ -496,7 +626,8 @@ export function decidePackageManager(signals: PackageManagerSignals): PackageMan
   if (locked.length === 1) return pick(locked[0], lockSource);
   if (locked.length > 1) return settle(locked, lockSource);
   if (signals.pnpmWorkspaceFile) return pick("pnpm", enclosing ? "enclosing" : "workspace-file");
-  if (signals.denoMarker) return { name: null, source: "none", lockfileLevelsUp: 0, unsupported: "deno" };
+  if (signals.denoMarker)
+    return { name: null, source: "none", lockfileLevelsUp: 0, unsupported: "deno" };
   return { name: "npm", source: "none", lockfileLevelsUp: 0 };
 }
 
@@ -517,7 +648,8 @@ export function installCommand(info: PackageManagerInfo): ManagerCommand {
   const name = requireManager(info);
   if (!info.lockfile) return { command: name, args: ["install"] };
   if (name === "npm") return { command: name, args: ["ci"] };
-  if (name === "yarn" && info.yarn === "berry") return { command: name, args: ["install", "--immutable"] };
+  if (name === "yarn" && info.yarn === "berry")
+    return { command: name, args: ["install", "--immutable"] };
   return { command: name, args: ["install", "--frozen-lockfile"] };
 }
 
@@ -525,10 +657,15 @@ export function installCommand(info: PackageManagerInfo): ManagerCommand {
  * `<manager> run <script> <extra…>`. Only npm needs `--` to hand options to
  * the script; pnpm and Yarn 2+ would pass a bare `--` through to it.
  */
-export function runScriptCommand(info: PackageManagerInfo, script: string, extraArgs: readonly string[] = []): ManagerCommand {
+export function runScriptCommand(
+  info: PackageManagerInfo,
+  script: string,
+  extraArgs: readonly string[] = [],
+): ManagerCommand {
   const name = requireManager(info);
   if (!isSafeScriptName(script)) throw new Error("That script name can't be run.");
-  if (extraArgs.some((arg) => CONTROL_CHARS.test(arg))) throw new Error("A script argument has a control character.");
+  if (extraArgs.some((arg) => CONTROL_CHARS.test(arg)))
+    throw new Error("A script argument has a control character.");
   const extra = name === "npm" && extraArgs.length > 0 ? ["--", ...extraArgs] : [...extraArgs];
   return { command: name, args: ["run", script, ...extra] };
 }
@@ -545,13 +682,18 @@ function normalisePattern(raw: string): string | null {
   let pattern = raw.trim();
   while (pattern.startsWith("./")) pattern = pattern.slice(2);
   pattern = pattern.replace(/\/+$/u, "");
-  if (!pattern || pattern.startsWith("/") || /^[a-zA-Z]:/u.test(pattern) || pattern.includes("\\")) return null;
-  if (pattern.split("/").some((segment) => segment === ".." || segment === "." || segment === "")) return null;
+  if (!pattern || pattern.startsWith("/") || /^[a-zA-Z]:/u.test(pattern) || pattern.includes("\\"))
+    return null;
+  if (pattern.split("/").some((segment) => segment === ".." || segment === "." || segment === ""))
+    return null;
   return pattern;
 }
 
 /** The root's declared workspace patterns: package.json `workspaces` and pnpm-workspace.yaml `packages`. */
-export function workspacePatterns(rootPkg: PackageJson | null, pnpmWorkspaceYaml: unknown): { include: string[]; exclude: string[] } {
+export function workspacePatterns(
+  rootPkg: PackageJson | null,
+  pnpmWorkspaceYaml: unknown,
+): { include: string[]; exclude: string[] } {
   const include = new Set<string>();
   const exclude = new Set<string>();
   const raw = [

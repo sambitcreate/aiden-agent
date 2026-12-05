@@ -92,7 +92,9 @@ test("invalid PTY identities never signal a process group or bypass the removal 
     const service = new TerminalService({
       prepareSpawnHelper: async () => undefined,
       spawnPty: (() => child.pty) as typeof spawn,
-      signalProcess: (target) => { signaled.push(target); },
+      signalProcess: (target) => {
+        signaled.push(target);
+      },
     });
     await assert.rejects(
       service.create("managed-workspace", "/tmp", owner.owner),
@@ -670,7 +672,9 @@ test("terminal cancellation during history restore prevents shell startup", asyn
         "/tmp",
         owner.owner,
         admission.signal,
-        async () => { revalidations += 1; },
+        async () => {
+          revalidations += 1;
+        },
       );
       await new Promise<void>((resolve) => setImmediate(resolve));
       if (cancellation === "document") owner.destroy();
@@ -717,18 +721,22 @@ test("concurrent terminal opens enforce the session cap before spawning", async 
           spawnCount += 1;
           return fakePty().pty;
         }) as typeof spawn,
-        historyStore: withHistory ? {
-          read: async () => {
-            await historyReady.promise;
-            return "prior output";
-          },
-          append: () => undefined,
-          flush: async () => undefined,
-        } : undefined,
+        historyStore: withHistory
+          ? {
+              read: async () => {
+                await historyReady.promise;
+                return "prior output";
+              },
+              append: () => undefined,
+              flush: async () => undefined,
+            }
+          : undefined,
       });
-      const opening = Promise.allSettled(Array.from({ length: 10 }, (_, index) =>
-        service.create(`workspace-${index}`, "/tmp", owner.owner),
-      ));
+      const opening = Promise.allSettled(
+        Array.from({ length: 10 }, (_, index) =>
+          service.create(`workspace-${index}`, "/tmp", owner.owner),
+        ),
+      );
       historyReady.resolve();
       const results = await opening;
       assert.equal(results.filter((result) => result.status === "fulfilled").length, 8);
@@ -822,7 +830,11 @@ test("terminal teardown is scoped by workspace and renderer web contents", async
   assert.equal(service.hasOpenSession("workspace-c"), false);
 
   service.closeForWorkspace("workspace-a");
-  assert.equal(service.hasOpenSession("workspace-a"), false, "a closed shell no longer holds the worktree");
+  assert.equal(
+    service.hasOpenSession("workspace-a"),
+    false,
+    "a closed shell no longer holds the worktree",
+  );
   assert.equal(service.hasOpenSession("workspace-b"), true);
   assert.equal(children[0]!.killed(), true);
   assert.equal(children[1]!.killed(), false);
@@ -868,8 +880,9 @@ test("managed worktree removal waits for owned terminal exit and reports a stuck
   await service.create("managed-workspace", "/tmp", owner.owner);
 
   let settled = false;
-  const closing = service.closeForWorkspaceAndWait("managed-workspace", 100)
-    .then(() => { settled = true; });
+  const closing = service.closeForWorkspaceAndWait("managed-workspace", 100).then(() => {
+    settled = true;
+  });
   assert.equal(child.killed(), true);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(settled, false, "signalling the PTY is not proof that it exited");
@@ -927,64 +940,79 @@ test("managed worktree removal refuses a surviving job in the PTY session after 
   await service.closeForWorkspaceAndWait("managed-workspace", 10);
 });
 
-test("a shell that ignores hangup is killed so worktree removal can finish", { skip: process.platform === "win32" }, async () => {
-  const owner = ownerState();
-  const child = fakePty();
-  const signals: Array<[number, NodeJS.Signals]> = [];
-  const service = new TerminalService({
-    prepareSpawnHelper: async () => undefined,
-    spawnPty: (() => child.pty) as typeof spawn,
-    killGraceMs: 20,
-    sessionHasMembers: async () => false,
-    // The shell traps SIGHUP and dies only to SIGKILL.
-    signalProcess: (target, signal) => {
-      signals.push([target, signal]);
-      if (signal === "SIGKILL") child.emitExit(0, 9);
-    },
-  });
-  await service.create("managed-workspace", "/tmp", owner.owner);
+test(
+  "a shell that ignores hangup is killed so worktree removal can finish",
+  { skip: process.platform === "win32" },
+  async () => {
+    const owner = ownerState();
+    const child = fakePty();
+    const signals: Array<[number, NodeJS.Signals]> = [];
+    const service = new TerminalService({
+      prepareSpawnHelper: async () => undefined,
+      spawnPty: (() => child.pty) as typeof spawn,
+      killGraceMs: 20,
+      sessionHasMembers: async () => false,
+      // The shell traps SIGHUP and dies only to SIGKILL.
+      signalProcess: (target, signal) => {
+        signals.push([target, signal]);
+        if (signal === "SIGKILL") child.emitExit(0, 9);
+      },
+    });
+    await service.create("managed-workspace", "/tmp", owner.owner);
 
-  await service.closeForWorkspaceAndWait("managed-workspace", 1_000);
-  assert.deepEqual(signals, [[-child.pty.pid, "SIGHUP"], [-child.pty.pid, "SIGKILL"]]);
-});
+    await service.closeForWorkspaceAndWait("managed-workspace", 1_000);
+    assert.deepEqual(signals, [
+      [-child.pty.pid, "SIGHUP"],
+      [-child.pty.pid, "SIGKILL"],
+    ]);
+  },
+);
 
-test("a shell that exits on hangup is never sent SIGKILL", { skip: process.platform === "win32" }, async () => {
-  const owner = ownerState();
-  const child = fakePty();
-  const signals: NodeJS.Signals[] = [];
-  const service = new TerminalService({
-    prepareSpawnHelper: async () => undefined,
-    spawnPty: (() => child.pty) as typeof spawn,
-    killGraceMs: 10,
-    sessionHasMembers: async () => false,
-    signalProcess: (_target, signal) => {
-      signals.push(signal);
-      if (signal === "SIGHUP") queueMicrotask(() => child.emitExit(0, 1));
-    },
-  });
-  await service.create("managed-workspace", "/tmp", owner.owner);
-  await service.closeForWorkspaceAndWait("managed-workspace", 1_000);
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.deepEqual(signals, ["SIGHUP"]);
-});
+test(
+  "a shell that exits on hangup is never sent SIGKILL",
+  { skip: process.platform === "win32" },
+  async () => {
+    const owner = ownerState();
+    const child = fakePty();
+    const signals: NodeJS.Signals[] = [];
+    const service = new TerminalService({
+      prepareSpawnHelper: async () => undefined,
+      spawnPty: (() => child.pty) as typeof spawn,
+      killGraceMs: 10,
+      sessionHasMembers: async () => false,
+      signalProcess: (_target, signal) => {
+        signals.push(signal);
+        if (signal === "SIGHUP") queueMicrotask(() => child.emitExit(0, 1));
+      },
+    });
+    await service.create("managed-workspace", "/tmp", owner.owner);
+    await service.closeForWorkspaceAndWait("managed-workspace", 1_000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(signals, ["SIGHUP"]);
+  },
+);
 
-test("an exited shell whose session is empty no longer blocks removal if its PID is reused", { skip: process.platform === "win32" }, async () => {
-  const owner = ownerState();
-  const child = fakePty();
-  let pidReused = false;
-  const service = new TerminalService({
-    prepareSpawnHelper: async () => undefined,
-    spawnPty: (() => child.pty) as typeof spawn,
-    // Before reuse the session is empty; afterwards an unrelated process leads a session with that PID.
-    sessionHasMembers: async () => pidReused,
-  });
-  await service.create("managed-workspace", "/tmp", owner.owner);
-  child.emitExit(0);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  pidReused = true;
+test(
+  "an exited shell whose session is empty no longer blocks removal if its PID is reused",
+  { skip: process.platform === "win32" },
+  async () => {
+    const owner = ownerState();
+    const child = fakePty();
+    let pidReused = false;
+    const service = new TerminalService({
+      prepareSpawnHelper: async () => undefined,
+      spawnPty: (() => child.pty) as typeof spawn,
+      // Before reuse the session is empty; afterwards an unrelated process leads a session with that PID.
+      sessionHasMembers: async () => pidReused,
+    });
+    await service.create("managed-workspace", "/tmp", owner.owner);
+    child.emitExit(0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    pidReused = true;
 
-  await service.closeForWorkspaceAndWait("managed-workspace", 10);
-});
+    await service.closeForWorkspaceAndWait("managed-workspace", 10);
+  },
+);
 
 test("terminal enforces the per-document session cap and history initialization order", async () => {
   const owner = ownerState();
@@ -1100,7 +1128,11 @@ async function foregroundHarness(t: TestContext) {
   const child = fakePty();
   const pty = child.pty as unknown as { process: string };
   pty.process = "zsh";
-  const foreground: { state: ForegroundState | null; reads: number; queue: Array<ForegroundState | null> } = {
+  const foreground: {
+    state: ForegroundState | null;
+    reads: number;
+    queue: Array<ForegroundState | null>;
+  } = {
     state: null,
     reads: 0,
     queue: [],
@@ -1120,7 +1152,9 @@ async function foregroundHarness(t: TestContext) {
   });
   const session = await service.create("workspace-1", "/tmp", owner.owner);
   const activity = () =>
-    owner.sent.filter((entry) => entry.channel === "terminal:activity").map((entry) => entry.payload);
+    owner.sent
+      .filter((entry) => entry.channel === "terminal:activity")
+      .map((entry) => entry.payload);
   const poll = () => t.mock.timers.tick(5);
   const settle = () => {
     poll();
@@ -1201,7 +1235,10 @@ test("closing reads the foreground program fresh and only for its owner", async 
   const { owner, pty, service, session } = await foregroundHarness(t);
   pty.process = "vim";
   assert.equal(await service.foregroundCommand(session.id, owner.owner), "vim");
-  await assert.rejects(service.foregroundCommand(session.id, ownerState("document-2").owner), /unavailable/u);
+  await assert.rejects(
+    service.foregroundCommand(session.id, ownerState("document-2").owner),
+    /unavailable/u,
+  );
   service.close(session.id, owner.owner);
   await assert.rejects(service.foregroundCommand(session.id, owner.owner), /unavailable/u);
 });
@@ -1217,7 +1254,8 @@ test("closing notices a script that runs under the shell's own name", async (t) 
 });
 
 test("a close check waits for keystrokes sent before it, so Enter then Close asks", async (t) => {
-  const { service, session, owner, startCheck, foreground, shellState } = await foregroundHarness(t);
+  const { service, session, owner, startCheck, foreground, shellState } =
+    await foregroundHarness(t);
   // Once the Enter lands, the shell starts `x=$(sleep 30)` in its own group.
   foreground.queue.push(shellState(), shellState({ children: 1 }));
   // terminal:write took its place, and its access check is still running.
@@ -1232,7 +1270,8 @@ test("a close check waits for keystrokes sent before it, so Enter then Close ask
 });
 
 test("a write refused before it reached the shell does not count as typing for a close check", async (t) => {
-  const { service, session, owner, startCheck, foreground, shellState } = await foregroundHarness(t);
+  const { service, session, owner, startCheck, foreground, shellState } =
+    await foregroundHarness(t);
   foreground.state = shellState({ running: true });
   const refused = service.input.enter(session.id);
   const { result } = await startCheck();
@@ -1250,19 +1289,32 @@ test("a write refused before it reached the shell does not count as typing for a
 });
 
 test("a terminal nobody has typed in closes without asking while its shell starts", async (t) => {
-  const { child, service, session, owner, check, foreground, shellState, typed } = await foregroundHarness(t);
+  const { child, service, session, owner, check, foreground, shellState, typed } =
+    await foregroundHarness(t);
   // Startup files keep the shell busy in its own group: on a CPU, with a
   // `$(...)` child, its CPU time climbing.
-  foreground.queue.push(shellState({ running: true, children: 1, cpuMs: 10 }), shellState({ running: true, children: 1, cpuMs: 60 }));
+  foreground.queue.push(
+    shellState({ running: true, children: 1, cpuMs: 10 }),
+    shellState({ running: true, children: 1, cpuMs: 60 }),
+  );
   assert.equal(await check(), null);
   assert.equal(foreground.reads, 1);
 
   // Answers the terminal sends to the shell's own queries are not typing.
-  for (const report of ["\x1b[?62;22c", "\x1b[24;1R", "\x1b]11;rgb:0000/0000/0000\x1b\\", "\x1b[?2004;1$y", "\x1b[I"]) {
+  for (const report of [
+    "\x1b[?62;22c",
+    "\x1b[24;1R",
+    "\x1b]11;rgb:0000/0000/0000\x1b\\",
+    "\x1b[?2004;1$y",
+    "\x1b[I",
+  ]) {
     service.write(session.id, report, owner.owner);
   }
   foreground.reads = 0;
-  foreground.queue.push(shellState({ running: true, children: 1, cpuMs: 10 }), shellState({ running: true, children: 1, cpuMs: 60 }));
+  foreground.queue.push(
+    shellState({ running: true, children: 1, cpuMs: 10 }),
+    shellState({ running: true, children: 1, cpuMs: 60 }),
+  );
   assert.equal(await check(), null);
   assert.equal(foreground.reads, 1);
 
@@ -1274,7 +1326,10 @@ test("a terminal nobody has typed in closes without asking while its shell start
   // Once someone types, the same busy shell is their work.
   typed();
   foreground.state = null;
-  foreground.queue.push(shellState({ running: true, children: 1, cpuMs: 10 }), shellState({ running: true, children: 1, cpuMs: 60 }));
+  foreground.queue.push(
+    shellState({ running: true, children: 1, cpuMs: 10 }),
+    shellState({ running: true, children: 1, cpuMs: 60 }),
+  );
   assert.equal(await check(), "zsh");
 });
 
@@ -1302,9 +1357,24 @@ test("closing asks when the interval shows the shell doing work in its own group
   typed();
   const cases: Array<[string, ForegroundState | null, ForegroundState | null, string | null]> = [
     ["a `$(...)` subshell still running", shellState(), shellState({ children: 1 }), "zsh"],
-    ["CPU time spent between readings", shellState({ cpuMs: 10 }), shellState({ cpuMs: 12 }), "zsh"],
-    ["on a CPU or in a disk wait at the second reading", shellState(), shellState({ running: true }), "zsh"],
-    ["a program that took the terminal meanwhile", shellState(), shellState({ group: child.pty.pid + 1 }), "zsh"],
+    [
+      "CPU time spent between readings",
+      shellState({ cpuMs: 10 }),
+      shellState({ cpuMs: 12 }),
+      "zsh",
+    ],
+    [
+      "on a CPU or in a disk wait at the second reading",
+      shellState(),
+      shellState({ running: true }),
+      "zsh",
+    ],
+    [
+      "a program that took the terminal meanwhile",
+      shellState(),
+      shellState({ group: child.pty.pid + 1 }),
+      "zsh",
+    ],
     ["on a CPU for the first reading only", shellState({ running: true }), shellState(), null],
     ["a child at the first reading only", shellState({ children: 1 }), shellState(), null],
     ["no second reading", shellState({ running: true }), null, null],
@@ -1329,7 +1399,8 @@ test("closing reports the program that holds the terminal after the wait", async
 test("a terminal that ends during the close check reads as idle", async (t) => {
   // Closed while waiting: the second reading never runs.
   {
-    const { owner, service, session, startCheck, foreground, shellState, typed } = await foregroundHarness(t);
+    const { owner, service, session, startCheck, foreground, shellState, typed } =
+      await foregroundHarness(t);
     typed();
     foreground.state = shellState({ running: true });
     const { result } = await startCheck();
@@ -1368,7 +1439,8 @@ test("a terminal that ends during the close check reads as idle", async (t) => {
   }
   // Closed during the second reading, as a shell that ignores SIGHUP lingers.
   {
-    const { owner, service, session, check, foreground, shellState, typed, setOnRead } = await foregroundHarness(t);
+    const { owner, service, session, check, foreground, shellState, typed, setOnRead } =
+      await foregroundHarness(t);
     typed();
     foreground.state = shellState({ running: true });
     setOnRead(() => {
@@ -1395,7 +1467,12 @@ test("ps output reads as the terminal's group, the shell's state, its live child
     // `sleep 30 &` at the prompt: a background job, in a group of its own.
     " 4302  4302  4242 S      0:00.00",
   ].join("\n");
-  assert.deepEqual(parseForegroundState(table, 4242), { group: 4242, running: false, children: 3, cpuMs: 1250 });
+  assert.deepEqual(parseForegroundState(table, 4242), {
+    group: 4242,
+    running: false,
+    children: 3,
+    cpuMs: 1250,
+  });
   // A disk wait is work too: U on macOS, D on Linux.
   assert.equal(parseForegroundState(" 4242 4242 4242 Us+ 0:00.10", 4242)?.running, true);
   assert.equal(parseForegroundState(" 4242 4242 4242 D+ 00:00:01", 4242)?.running, true);
@@ -1423,7 +1500,8 @@ test("Linux /proc stat reads as the process's CPU time", () => {
 
 test("the foreground state comes from ps, with Linux CPU time from /proc", async () => {
   const row = " 4242  4242  4242 Ss+  00:00:01";
-  const procStat = "4242 (bash) S 1 4242 4242 34816 4242 4194304 1000 0 0 0 125 25 0 0 20 0 1 0 100 0 0";
+  const procStat =
+    "4242 (bash) S 1 4242 4242 34816 4242 4194304 1000 0 0 0 125 25 0 0 20 0 1 0 100 0 0";
   const errno = (code: string) => Object.assign(new Error(code), { code });
   const io = (platform: NodeJS.Platform, ps: string | null, stat: () => Promise<string>) => ({
     platform,
@@ -1436,24 +1514,57 @@ test("the foreground state comes from ps, with Linux CPU time from /proc", async
   const linuxState = { group: 4242, running: false, children: 0 };
 
   // macOS ps counts hundredths, so it answers alone.
-  const mac = await readForegroundState(4242, io("darwin", " 4242 4242 4242 S+ 0:00.50", () => {
-    throw new Error("/proc read on macOS");
-  }));
+  const mac = await readForegroundState(
+    4242,
+    io("darwin", " 4242 4242 4242 S+ 0:00.50", () => {
+      throw new Error("/proc read on macOS");
+    }),
+  );
   assert.deepEqual(mac, { group: 4242, running: false, children: 0, cpuMs: 500 });
-  assert.deepEqual(await readForegroundState(4242, io("linux", row, async () => procStat)), { ...linuxState, cpuMs: 1500 });
+  assert.deepEqual(
+    await readForegroundState(
+      4242,
+      io("linux", row, async () => procStat),
+    ),
+    { ...linuxState, cpuMs: 1500 },
+  );
   // An unreadable /proc leaves CPU time unknown; the rest of the reading stands.
-  assert.deepEqual(await readForegroundState(4242, io("linux", row, async () => Promise.reject(errno("EACCES")))), {
-    ...linuxState,
-    cpuMs: null,
-  });
+  assert.deepEqual(
+    await readForegroundState(
+      4242,
+      io("linux", row, async () => Promise.reject(errno("EACCES"))),
+    ),
+    {
+      ...linuxState,
+      cpuMs: null,
+    },
+  );
   // A shell that exited after ps ran is gone: its stale reading must not say busy.
   for (const code of ["ENOENT", "ESRCH"]) {
     const busyRow = " 4242  4242  4242 R+  00:00:01";
-    assert.equal(await readForegroundState(4242, io("linux", busyRow, async () => Promise.reject(errno(code)))), null);
+    assert.equal(
+      await readForegroundState(
+        4242,
+        io("linux", busyRow, async () => Promise.reject(errno(code))),
+      ),
+      null,
+    );
   }
   // ps failed, or the shell is not in its table.
-  assert.equal(await readForegroundState(4242, io("linux", null, async () => procStat)), null);
-  assert.equal(await readForegroundState(4242, io("linux", " 1 1 0 Ss 0:00.00", async () => procStat)), null);
+  assert.equal(
+    await readForegroundState(
+      4242,
+      io("linux", null, async () => procStat),
+    ),
+    null,
+  );
+  assert.equal(
+    await readForegroundState(
+      4242,
+      io("linux", " 1 1 0 Ss 0:00.00", async () => procStat),
+    ),
+    null,
+  );
 });
 
 test("the system ps answers for a process that is gone as unknown", async () => {

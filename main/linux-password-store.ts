@@ -206,11 +206,10 @@ export function resolveLinuxSessionBusAddress(
   return `unix:path=${encodeDbusAddressPath(socketPath)}`;
 }
 
-export function selectBackendFromDbusNamesOutput(
-  output: string,
-): LinuxPasswordStoreBackend | null {
+export function selectBackendFromDbusNamesOutput(output: string): LinuxPasswordStoreBackend | null {
   const tokens = new Set<string>();
-  const pattern = /(?:^|[\s"'[\](,])(org\.freedesktop\.secrets|org\.kde\.kwalletd6|org\.kde\.kwalletd5)(?=$|[\s"'[\]),])/gu;
+  const pattern =
+    /(?:^|[\s"'[\](,])(org\.freedesktop\.secrets|org\.kde\.kwalletd6|org\.kde\.kwalletd5)(?=$|[\s"'[\]),])/gu;
   for (const match of output.matchAll(pattern)) {
     if (match[1]) tokens.add(match[1]);
   }

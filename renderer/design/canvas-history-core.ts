@@ -1,7 +1,11 @@
 // Undo and redo for the design canvas: whole documents, newest last. Pure, so
 // the hook can keep the history in React state and tests need no DOM.
 
-import { DESIGN_CANVAS_LIMITS, type DesignCanvas, type DesignPage } from "../shared/design-canvas/schema";
+import {
+  DESIGN_CANVAS_LIMITS,
+  type DesignCanvas,
+  type DesignPage,
+} from "../shared/design-canvas/schema";
 
 export interface CanvasHistory {
   past: DesignCanvas[];
@@ -32,7 +36,10 @@ export function undo(
 ): { history: CanvasHistory; doc: DesignCanvas } | null {
   const doc = history.past[history.past.length - 1];
   if (!doc) return null;
-  return { doc, history: { past: history.past.slice(0, -1), future: [current, ...history.future] } };
+  return {
+    doc,
+    history: { past: history.past.slice(0, -1), future: [current, ...history.future] },
+  };
 }
 
 export function redo(
@@ -60,7 +67,10 @@ export function takeIn(
 ): CanvasHistory {
   if (change.aidenTurn === undefined) {
     const carry = changesBetween(change.from, change.to);
-    const kept: CanvasHistory = { past: history.past.map(carry), future: history.future.map(carry) };
+    const kept: CanvasHistory = {
+      past: history.past.map(carry),
+      future: history.future.map(carry),
+    };
     return history.aidenTurn === undefined ? kept : { ...kept, aidenTurn: history.aidenTurn };
   }
   // Undoing the reply's step takes its changes away, so older steps never hold them.
@@ -79,9 +89,16 @@ export function takeIn(
  * instead, and the reply's later changes still join the reply's step. After
  * the person's own step it joins that step, the way the rest of a drag does.
  */
-export function carryUnrecorded(history: CanvasHistory, edit: (doc: DesignCanvas) => DesignCanvas): CanvasHistory {
+export function carryUnrecorded(
+  history: CanvasHistory,
+  edit: (doc: DesignCanvas) => DesignCanvas,
+): CanvasHistory {
   if (history.aidenTurn === undefined) return history;
-  return { past: history.past.map(edit), future: history.future.map(edit), aidenTurn: history.aidenTurn };
+  return {
+    past: history.past.map(edit),
+    future: history.future.map(edit),
+    aidenTurn: history.aidenTurn,
+  };
 }
 
 /**
@@ -97,7 +114,11 @@ export function keepUnchanged(from: DesignCanvas, to: DesignCanvas): DesignCanva
       return same && JSON.stringify(same) === JSON.stringify(item) ? same : item;
     });
   };
-  return { ...to, frames: reuse(from.frames, to.frames), comments: reuse(from.comments, to.comments) };
+  return {
+    ...to,
+    frames: reuse(from.frames, to.frames),
+    comments: reuse(from.comments, to.comments),
+  };
 }
 
 /**
@@ -125,7 +146,9 @@ export function changesBetween(
     const pageIds = new Set(pages.map((page) => page.id));
     // A frame left on a page that is gone goes with it, as comments do.
     const edited = frameEdit(doc.frames);
-    const frames = edited.every((frame) => pageIds.has(frame.pageId)) ? edited : edited.filter((frame) => pageIds.has(frame.pageId));
+    const frames = edited.every((frame) => pageIds.has(frame.pageId))
+      ? edited
+      : edited.filter((frame) => pageIds.has(frame.pageId));
     const chatPages = claimEdit(doc.chatPages, pageIds, pages[0]!.id);
     const framePages = new Map(frames.map((frame) => [frame.id, frame.pageId]));
     const comments = commentEdit(doc.comments).flatMap((comment) => {
@@ -147,7 +170,10 @@ export function changesBetween(
  * edit reordered pages, the pages both lists share take `to`'s order among
  * the places they hold. Past the page limit, pages `to` lacks are dropped.
  */
-function pageChanges(from: readonly DesignPage[], to: readonly DesignPage[]): (pages: readonly DesignPage[]) => DesignPage[] {
+function pageChanges(
+  from: readonly DesignPage[],
+  to: readonly DesignPage[],
+): (pages: readonly DesignPage[]) => DesignPage[] {
   const before = new Map(from.map((page) => [page.id, page]));
   const after = new Map(to.map((page) => [page.id, page]));
   const sharedOrder = (list: readonly DesignPage[]) =>
@@ -173,7 +199,9 @@ function pageChanges(from: readonly DesignPage[], to: readonly DesignPage[]): (p
       const ordered = next.filter((page) => before.has(page.id) && order.has(page.id));
       ordered.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
       let at = 0;
-      next = next.map((page) => (before.has(page.id) && order.has(page.id) ? ordered[at++]! : page));
+      next = next.map((page) =>
+        before.has(page.id) && order.has(page.id) ? ordered[at++]! : page,
+      );
     }
     for (const [index, page] of to.entries()) {
       if (before.has(page.id) || next.some((entry) => entry.id === page.id)) continue;
@@ -204,10 +232,16 @@ function pageChanges(from: readonly DesignPage[], to: readonly DesignPage[]): (p
 function claimChanges(
   from: Record<string, string>,
   to: Record<string, string>,
-): (chatPages: Record<string, string>, pageIds: ReadonlySet<string>, first: string) => Record<string, string> {
+): (
+  chatPages: Record<string, string>,
+  pageIds: ReadonlySet<string>,
+  first: string,
+) => Record<string, string> {
   const own = (map: Record<string, string>, key: string) =>
     Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
-  const changed = [...new Set([...Object.keys(from), ...Object.keys(to)])].filter((chatId) => own(from, chatId) !== own(to, chatId));
+  const changed = [...new Set([...Object.keys(from), ...Object.keys(to)])].filter(
+    (chatId) => own(from, chatId) !== own(to, chatId),
+  );
   return (chatPages, pageIds, first) => {
     const stale = Object.values(chatPages).some((pageId) => !pageIds.has(pageId));
     if (changed.length === 0 && !stale) return chatPages;
@@ -217,13 +251,17 @@ function claimChanges(
       if (pageId === undefined) delete next[chatId];
       else next[chatId] = pageId;
     }
-    for (const [chatId, pageId] of Object.entries(next)) if (!pageIds.has(pageId)) next[chatId] = first;
+    for (const [chatId, pageId] of Object.entries(next))
+      if (!pageIds.has(pageId)) next[chatId] = first;
     return next;
   };
 }
 
 /** Adds, removes and replaces only the items (by id) that differ between `from` and `to`. */
-function itemChanges<T extends { id: string }>(from: readonly T[], to: readonly T[]): (items: readonly T[]) => T[] {
+function itemChanges<T extends { id: string }>(
+  from: readonly T[],
+  to: readonly T[],
+): (items: readonly T[]) => T[] {
   const before = new Map(from.map((item) => [item.id, item]));
   const after = new Map(to.map((item) => [item.id, item]));
   return (items) => {

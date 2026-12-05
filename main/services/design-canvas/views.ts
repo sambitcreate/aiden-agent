@@ -26,8 +26,17 @@ import path from "node:path";
 import { isRecord } from "../../shared/guards.js";
 import { writeJsonAtomic } from "../durable-fs.js";
 import type { DesignViewState } from "../../../renderer/shared/design-canvas/canvas-summary.js";
-import { DESIGN_CANVAS_LIMITS, isDesignChatId, type DesignCanvas, type DesignViewport } from "../../../renderer/shared/design-canvas/schema.js";
-import { DESIGN_FRESH_VIEWPORT, parseDesignViewport, type DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  isDesignChatId,
+  type DesignCanvas,
+  type DesignViewport,
+} from "../../../renderer/shared/design-canvas/schema.js";
+import {
+  DESIGN_FRESH_VIEWPORT,
+  parseDesignViewport,
+  type DesignChatView,
+} from "../../../renderer/shared/design-canvas/view.js";
 import { waitWithinMs } from "./lazy-main.js";
 import { assertDesignCanvasWorkspaceId } from "./store.js";
 
@@ -79,7 +88,9 @@ export class DesignCanvasViews {
   private readonly workspaces = new Map<string, Workspace>();
   /** Workspaces removed in this run: their views are never written again. */
   private readonly removed = new Set<string>();
-  private readonly presenceListeners = new Set<(workspaceId: string, visibleCount: number) => void>();
+  private readonly presenceListeners = new Set<
+    (workspaceId: string, visibleCount: number) => void
+  >();
   /** The visible count each workspace last announced. */
   private readonly announced = new Map<string, number>();
   /** In-flight mutations per workspace so one hung load never blocks another workspace's flush. */
@@ -100,7 +111,8 @@ export class DesignCanvasViews {
     this.root = options.root;
     this.readText = options.readFile ?? ((file) => readFile(file, "utf8"));
     this.writeJson =
-      options.writeJson ?? ((file, value) => writeJsonAtomic(file, value, { mode: 0o600, mkdirMode: 0o700 }));
+      options.writeJson ??
+      ((file, value) => writeJsonAtomic(file, value, { mode: 0o600, mkdirMode: 0o700 }));
     this.writeDelayMs = options.writeDelayMs ?? WRITE_DELAY_MS;
     this.onError = options.onError ?? (() => undefined);
   }
@@ -141,7 +153,13 @@ export class DesignCanvasViews {
       this.announce(workspaceId);
       return;
     }
-    const next: Entry = entry ?? { pageId: view.pageId, viewports: new Map(), focusId: 0, mounted: true, visible };
+    const next: Entry = entry ?? {
+      pageId: view.pageId,
+      viewports: new Map(),
+      focusId: 0,
+      mounted: true,
+      visible,
+    };
     next.pageId = view.pageId;
     remember(next, view.pageId, view.viewport);
     next.focusId = Math.max(next.focusId, focusId);
@@ -210,15 +228,39 @@ export class DesignCanvasViews {
    * false keeps nothing and answers undefined (the chat left the workspace).
    */
   showPage(chatId: string, workspaceId: string, pageId: string): Promise<number>;
-  showPage(chatId: string, workspaceId: string, pageId: string, stillOwned: () => Promise<boolean>): Promise<number | undefined>;
-  showPage(chatId: string, workspaceId: string, pageId: string, stillOwned?: () => Promise<boolean>): Promise<number | undefined> {
-    return this.trackMutation(workspaceId, this.showPageWork(chatId, workspaceId, pageId, stillOwned));
+  showPage(
+    chatId: string,
+    workspaceId: string,
+    pageId: string,
+    stillOwned: () => Promise<boolean>,
+  ): Promise<number | undefined>;
+  showPage(
+    chatId: string,
+    workspaceId: string,
+    pageId: string,
+    stillOwned?: () => Promise<boolean>,
+  ): Promise<number | undefined> {
+    return this.trackMutation(
+      workspaceId,
+      this.showPageWork(chatId, workspaceId, pageId, stillOwned),
+    );
   }
 
-  private async showPageWork(chatId: string, workspaceId: string, pageId: string, stillOwned?: () => Promise<boolean>): Promise<number | undefined> {
+  private async showPageWork(
+    chatId: string,
+    workspaceId: string,
+    pageId: string,
+    stillOwned?: () => Promise<boolean>,
+  ): Promise<number | undefined> {
     const workspace = await this.workspace(workspaceId);
     if (stillOwned && !(await stillOwned())) return undefined;
-    const entry: Entry = workspace.entries.get(chatId) ?? { pageId, viewports: new Map(), focusId: 0, mounted: false, visible: false };
+    const entry: Entry = workspace.entries.get(chatId) ?? {
+      pageId,
+      viewports: new Map(),
+      focusId: 0,
+      mounted: false,
+      visible: false,
+    };
     entry.pageId = pageId;
     entry.focusId += 1;
     workspace.entries.set(chatId, entry);
@@ -240,7 +282,9 @@ export class DesignCanvasViews {
   /** Where the chat last looked at each page it has looked at. */
   async viewports(chatId: string, workspaceId: string): Promise<Map<string, DesignViewport>> {
     const entry = (await this.workspace(workspaceId)).entries.get(chatId);
-    return new Map([...(entry?.viewports ?? [])].map(([pageId, viewport]) => [pageId, { ...viewport }]));
+    return new Map(
+      [...(entry?.viewports ?? [])].map(([pageId, viewport]) => [pageId, { ...viewport }]),
+    );
   }
 
   /** The kept view and the latest `focusId`, for a canvas that is mounting. */
@@ -251,7 +295,9 @@ export class DesignCanvasViews {
       pageId: entry.pageId,
       viewport: { ...(entry.viewports.get(entry.pageId) ?? DESIGN_FRESH_VIEWPORT) },
       focusId: entry.focusId,
-      viewports: Object.fromEntries([...entry.viewports].map(([pageId, viewport]) => [pageId, { ...viewport }])),
+      viewports: Object.fromEntries(
+        [...entry.viewports].map(([pageId, viewport]) => [pageId, { ...viewport }]),
+      ),
     };
   }
 
@@ -267,7 +313,8 @@ export class DesignCanvasViews {
   /** How many chats have this workspace's canvas open. */
   mounted(workspaceId: string): number {
     let count = 0;
-    for (const entry of this.workspaces.get(workspaceId)?.entries.values() ?? []) if (entry.mounted) count += 1;
+    for (const entry of this.workspaces.get(workspaceId)?.entries.values() ?? [])
+      if (entry.mounted) count += 1;
     return count;
   }
 
@@ -323,18 +370,19 @@ export class DesignCanvasViews {
    */
   async flush(options?: { drainBudgetMs?: number }): Promise<void> {
     const drainDeadlineMs =
-      options?.drainBudgetMs === undefined ? undefined : Date.now() + Math.max(0, options.drainBudgetMs);
+      options?.drainBudgetMs === undefined
+        ? undefined
+        : Date.now() + Math.max(0, options.drainBudgetMs);
     const flushed = new Set<string>();
     for (;;) {
       const nextIds = [
-        ...new Set([
-          ...this.workspaces.keys(),
-          ...this.pendingMutationsByWorkspace.keys(),
-        ]),
+        ...new Set([...this.workspaces.keys(), ...this.pendingMutationsByWorkspace.keys()]),
       ].filter((id) => !flushed.has(id));
       if (nextIds.length === 0) return;
       for (const id of nextIds) flushed.add(id);
-      await Promise.all(nextIds.map((workspaceId) => this.flushWorkspace(workspaceId, drainDeadlineMs)));
+      await Promise.all(
+        nextIds.map((workspaceId) => this.flushWorkspace(workspaceId, drainDeadlineMs)),
+      );
       if (drainDeadlineMs !== undefined && Date.now() >= drainDeadlineMs) return;
     }
   }
@@ -407,7 +455,12 @@ export class DesignCanvasViews {
     let workspace = this.workspaces.get(workspaceId);
     if (!workspace) {
       const entries = new Map<string, Entry>();
-      workspace = { entries, loaded: this.load(workspaceId, entries), dirty: false, writing: Promise.resolve() };
+      workspace = {
+        entries,
+        loaded: this.load(workspaceId, entries),
+        dirty: false,
+        writing: Promise.resolve(),
+      };
       this.workspaces.set(workspaceId, workspace);
     }
     await workspace.loaded;
@@ -447,9 +500,16 @@ export class DesignCanvasViews {
     workspace.writing = workspace.writing.then(async () => {
       if (!this.root || !workspace.dirty || this.removed.has(workspaceId)) return;
       workspace.dirty = false;
-      const stored: Record<string, { pageId: string; viewports: Record<string, DesignViewport>; focusId: number }> = {};
+      const stored: Record<
+        string,
+        { pageId: string; viewports: Record<string, DesignViewport>; focusId: number }
+      > = {};
       for (const [chatId, entry] of workspace.entries) {
-        stored[chatId] = { pageId: entry.pageId, viewports: Object.fromEntries(entry.viewports), focusId: entry.focusId };
+        stored[chatId] = {
+          pageId: entry.pageId,
+          viewports: Object.fromEntries(entry.viewports),
+          focusId: entry.focusId,
+        };
       }
       try {
         await this.writeJson(this.file(workspaceId), stored);
@@ -481,15 +541,24 @@ export type DesignTurnPages = {
    * turn's view for any version of the document without waiting, so a store
    * update's mutate can use it on the latest document.
    */
-  resolver(workspaceId: string): Promise<(doc: Pick<DesignCanvas, "pages" | "chatPages">) => DesignChatView>;
+  resolver(
+    workspaceId: string,
+  ): Promise<(doc: Pick<DesignCanvas, "pages" | "chatPages">) => DesignChatView>;
   /** The chat's view for this turn, on a page that exists in `doc`. */
-  view(doc: Pick<DesignCanvas, "pages" | "chatPages">, workspaceId: string): Promise<DesignChatView>;
+  view(
+    doc: Pick<DesignCanvas, "pages" | "chatPages">,
+    workspaceId: string,
+  ): Promise<DesignChatView>;
   /**
    * Aiden shows `pageId`: later calls in the turn work on it. The change's
    * `focusId`, when main keeps views. With `stillOwned`, nothing is kept when
    * it answers false just before the change.
    */
-  show(workspaceId: string, pageId: string, stillOwned?: () => Promise<boolean>): Promise<number | undefined>;
+  show(
+    workspaceId: string,
+    pageId: string,
+    stillOwned?: () => Promise<boolean>,
+  ): Promise<number | undefined>;
 };
 
 export function designTurnPages(options: {
@@ -506,7 +575,9 @@ export function designTurnPages(options: {
   let shown: string | undefined;
   const resolver: DesignTurnPages["resolver"] = async (workspaceId) => {
     const kept = await options.views?.get(options.chatId, workspaceId);
-    const viewports = (await options.views?.viewports(options.chatId, workspaceId)) ?? new Map<string, DesignViewport>();
+    const viewports =
+      (await options.views?.viewports(options.chatId, workspaceId)) ??
+      new Map<string, DesignViewport>();
     return (doc) => {
       const exists = (pageId: string | undefined): pageId is string =>
         pageId !== undefined && doc.pages.some((page) => page.id === pageId);
@@ -550,20 +621,22 @@ function remember(entry: Entry, pageId: string, viewport: DesignViewport): void 
 function parseStoredEntry(value: unknown): Entry | null {
   if (!isRecord(value)) return null;
   const { pageId, focusId } = value;
-  if (typeof pageId !== "string" || pageId.length === 0 || pageId.length > MAX_PAGE_ID_CHARS) return null;
+  if (typeof pageId !== "string" || pageId.length === 0 || pageId.length > MAX_PAGE_ID_CHARS)
+    return null;
   const entry: Entry = {
     pageId,
     viewports: new Map(),
-    focusId: typeof focusId === "number" && Number.isSafeInteger(focusId) && focusId >= 0 ? focusId : 0,
+    focusId:
+      typeof focusId === "number" && Number.isSafeInteger(focusId) && focusId >= 0 ? focusId : 0,
     mounted: false,
     visible: false,
   };
   if (isRecord(value.viewports)) {
     for (const [page, raw] of Object.entries(value.viewports)) {
       const viewport = parseDesignViewport(raw);
-      if (viewport && page.length > 0 && page.length <= MAX_PAGE_ID_CHARS) remember(entry, page, viewport);
+      if (viewport && page.length > 0 && page.length <= MAX_PAGE_ID_CHARS)
+        remember(entry, page, viewport);
     }
   }
   return entry;
 }
-

@@ -6194,8 +6194,17 @@ final class AidenRemoteClientTests: XCTestCase {
 
             XCTAssertEqual(coordinator.connectionState, .connected, "refused: \(refused)")
             XCTAssertEqual(accepts.first, ["tasks:read"])
-            XCTAssertTrue(accepts.dropFirst().allSatisfy { $0.count == 1 }, "Feature tokens are never combined")
-            XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(mergedTokens + (status == 0 ? [] : ["bot:allowed"])))
+            if status == 200 {
+                // Modern hosts negotiate all advertised opt-ins in one batch.
+                XCTAssertEqual(accepts.count, 2, "Expected progress batch + one combined advertised batch")
+                XCTAssertEqual(Set(accepts[1]), Set(mergedTokens + ["bot:allowed"]))
+            } else if status == 0 {
+                XCTAssertEqual(accepts.count, 2)
+                XCTAssertEqual(Set(accepts[1]), Set(mergedTokens))
+            } else {
+                // On 400/404 batch refusal, falls back per-group so every valid token still lands.
+                XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(mergedTokens + ["bot:allowed"]))
+            }
             for token in mergedTokens {
                 XCTAssertTrue(granted.contains(token), "A later refusal must retain \(token)")
                 XCTAssertTrue(coordinator.server?.capabilities.contains(AidenRemoteCapability(rawValue: token)) == true)
@@ -6272,8 +6281,12 @@ final class AidenRemoteClientTests: XCTestCase {
 
             XCTAssertEqual(coordinator.connectionState, .connected, "status \(status)")
             XCTAssertEqual(accepts.first, ["tasks:read"])
-            XCTAssertTrue(accepts.dropFirst().allSatisfy { $0.count == 1 }, "Each opt-in is asked for in a call of its own")
-            XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(offered))
+            if status == 200 {
+                XCTAssertEqual(accepts.count, 2, "All offered opt-ins batch into a single request")
+                XCTAssertEqual(Set(accepts[1]), Set(offered))
+            } else {
+                XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(offered))
+            }
             XCTAssertFalse(accepts.joined().contains("bot:templates"), "A name the Mac doesn't list is never asked for")
 
             let installation = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)
@@ -6617,13 +6630,17 @@ final class AidenRemoteClientTests: XCTestCase {
             await coordinator.start()
 
             XCTAssertEqual(coordinator.connectionState, .connected, outcome)
-            XCTAssertEqual(
-                accepts,
-                outcome == "not offered"
-                    ? [["tasks:read"], ["bot:handoffs"]]
-                    : [["tasks:read"], ["bot:handoffs"], ["schedule:cards"]],
-                outcome
-            )
+            let expectedAccepts: [[String]] = switch outcome {
+            case "not offered":
+                [["tasks:read"], ["bot:handoffs"]]
+            case "granted":
+                [["tasks:read"], ["bot:handoffs", "schedule:cards"]]
+            default:
+                // Batched opt-in call fails on `schedule:cards`, then falls back
+                // per-group so `bot:handoffs` is still granted without losing it.
+                [["tasks:read"], ["bot:handoffs", "schedule:cards"], ["bot:handoffs"], ["schedule:cards"]]
+            }
+            XCTAssertEqual(accepts, expectedAccepts, outcome)
             let installation = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)
             XCTAssertTrue(installation.hasNegotiatedAccess(to: .tasksRead), outcome)
             XCTAssertTrue(installation.hasNegotiatedAccess(to: .botHandoffs), outcome)
@@ -9184,5 +9201,109 @@ extension AidenRemoteClientTests {
                 XCTAssertEqual(row.unread, readRefused, "A refused read marker brings the saved dot back.")
             }
         }
+    }
+
+    // MARK: Contract revision 74 (seamless sync)
+
+    func testSeamlessSyncCapabilitiesNegotiationAndClientEndpoints() async throws {
+        let client = makeClient()
+        XCTAssertTrue(AidenHostConnection.capabilitiesAskedForAlone.contains([.inboxEvents]))
+        XCTAssertTrue(AidenHostConnection.capabilitiesAskedForAlone.contains([.runsPromptSnapshot]))
+
+        let waitingJSON = #"{"protocolVersion":1,"chatId":"chat-1","runId":"run-1","state":"needs_approval","approvals":[{"approvalId":"app-1","toolCallId":"tc-1","toolName":"bash","summary":"Run npm test","canAllow":true,"scopes":["once"]}],"questions":[]}"#
+        let idleJSON = #"{"protocolVersion":1,"chatId":"chat-1","runId":null,"state":null,"approvals":[],"questions":[]}"#
+        let mismatchedJSON = #"{"protocolVersion":1,"chatId":"chat-other","runId":null,"state":null,"approvals":[],"questions":[]}"#
+        var promptCalls = 0
+        var seenBotHeaders: [String?] = []
+        var seenBotQueries: [String?] = []
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.query
+            switch (request.httpMethod, path) {
+            case ("POST", "/api/aiden/v1/device/capabilities"):
+                let body = try Self.jsonBody(request)
+                XCTAssertEqual(
+                    body["accepts"] as? [String],
+                    ["inbox:events", "runs:prompt-snapshot"]
+                )
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: #"{"capabilities":["server:read","inbox:events","runs:prompt-snapshot"]}"#
+                )
+            case ("GET", "/api/aiden/v1/chats/chat-1/runs/current/prompt"):
+                XCTAssertNil(query)
+                promptCalls += 1
+                let payload = switch promptCalls {
+                case 1: waitingJSON
+                case 2: idleJSON
+                default: mismatchedJSON
+                }
+                return Self.response(for: request, status: 200, json: payload)
+            case ("GET", "/api/aiden/v1/inbox/events"):
+                XCTAssertNil(query)
+                XCTAssertNil(request.value(forHTTPHeaderField: "Last-Event-ID"))
+                let body =
+                    "event: ready\ndata: {\"protocolVersion\":1,\"type\":\"ready\"}\n\n" +
+                    ": heartbeat\n\n" +
+                    "event: hint\ndata: {\"protocolVersion\":1,\"type\":\"hint\",\"domains\":[\"chats\",\"runs\"]}\n\n"
+                let response = HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "text/event-stream"]
+                )!
+                return (response, Data(body.utf8))
+            case ("GET", "/api/aiden/v1/bots/bot_fixture_01/session/events"):
+                seenBotHeaders.append(request.value(forHTTPHeaderField: "Last-Event-ID"))
+                seenBotQueries.append(query)
+                let frame =
+                    "id: ep1:4\nevent: state\ndata: {\"protocolVersion\":1,\"botId\":\"bot_fixture_01\",\"epoch\":\"ep1\",\"seq\":4,\"type\":\"state\",\"payload\":{\"state\":\"idle\",\"interrupted\":false}}\n\n"
+                let response = HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "text/event-stream"]
+                )!
+                return (response, Data(frame.utf8))
+            default:
+                XCTFail("Unexpected Rev 73 request: \(request.httpMethod ?? "?") \(path)")
+                return Self.response(for: request, status: 500, json: "{}")
+            }
+        }
+
+        let granted = try await client.updateDeviceCapabilities(accepts: [.inboxEvents, .runsPromptSnapshot])
+        XCTAssertEqual(granted, [.serverRead, .inboxEvents, .runsPromptSnapshot])
+
+        let waiting = try await client.currentRunPendingPrompt(chatId: "chat-1")
+        XCTAssertEqual(waiting.runId, "run-1")
+        XCTAssertEqual(waiting.state, "needs_approval")
+        XCTAssertEqual(waiting.approvals.first?.approvalId, "app-1")
+
+        let idle = try await client.currentRunPendingPrompt(chatId: "chat-1")
+        XCTAssertNil(idle.runId)
+        XCTAssertNil(idle.state)
+        XCTAssertTrue(idle.approvals.isEmpty)
+
+        await assertInvalidResponse {
+            try await client.currentRunPendingPrompt(chatId: "chat-1")
+        }
+
+        var hints: [AidenInboxHintEvent] = []
+        for try await event in client.inboxEvents() { hints.append(event) }
+        XCTAssertEqual(hints, [.ready, .hint(domains: [.chats, .runs])])
+
+        var freshEvents: [AidenBotSessionEvent] = []
+        for try await event in client.botSessionEvents(botId: "bot_fixture_01") { freshEvents.append(event) }
+        XCTAssertEqual(freshEvents.count, 1)
+
+        var resumedEvents: [AidenBotSessionEvent] = []
+        for try await event in client.botSessionEvents(botId: "bot_fixture_01", lastEventId: "ep1:4") {
+            resumedEvents.append(event)
+        }
+        XCTAssertEqual(resumedEvents.count, 1)
+        XCTAssertEqual(seenBotHeaders, [nil, "ep1:4"])
+        XCTAssertEqual(seenBotQueries, [nil, nil], "Bot session resume must NEVER append ?after= query parameters.")
     }
 }

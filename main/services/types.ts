@@ -322,8 +322,9 @@ export interface UsageSummary extends Omit<RendererUsageSummary, "range"> {
 }
 
 /** Params for a streaming generation request. */
-export interface ChatStartParams
-  extends ChatStartParamsBase<"assistant" | "assistant-unattended" | "assistant-automation"> {
+export interface ChatStartParams extends ChatStartParamsBase<
+  "assistant" | "assistant-unattended" | "assistant-automation"
+> {
   messages: Array<{
     role: ChatRole;
     content: string;

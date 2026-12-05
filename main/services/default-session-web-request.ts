@@ -16,7 +16,9 @@
 // the default session's setters; `guardSetters` (non-packaged builds) also
 // replaces them with throwing stubs, for a session reached dynamically.
 
-export type BeforeRequestHandler = (details: Electron.OnBeforeRequestListenerDetails) => "cancel" | undefined;
+export type BeforeRequestHandler = (
+  details: Electron.OnBeforeRequestListenerDetails,
+) => "cancel" | undefined;
 export type HeadersHandler = (
   details: Electron.OnHeadersReceivedListenerDetails,
   headers: Record<string, string[]>,
@@ -69,7 +71,9 @@ export function claimDefaultSessionWebRequest(
   } = {},
 ): DefaultSessionWebRequest {
   if (claimed.has(webRequest)) {
-    throw new Error("The default session's webRequest is already owned by default-session-web-request.ts.");
+    throw new Error(
+      "The default session's webRequest is already owned by default-session-web-request.ts.",
+    );
   }
   claimed.add(webRequest);
   const setBefore = webRequest.onBeforeRequest.bind(webRequest);
@@ -81,7 +85,9 @@ export function claimDefaultSessionWebRequest(
         configurable: true,
         writable: true,
         value: () => {
-          throw new Error("Use default-session-web-request.ts to subscribe to the default session's webRequest.");
+          throw new Error(
+            "Use default-session-web-request.ts to subscribe to the default session's webRequest.",
+          );
         },
       });
     }
@@ -93,7 +99,10 @@ export function claimDefaultSessionWebRequest(
     const last = lastLogged.get(name);
     if (last !== undefined && at - last < LOG_EVERY_MS) return;
     lastLogged.set(name, at);
-    options.log?.("default-session-subscriber-failed", { subscriber: name, error: error instanceof Error ? error.name : "unknown" });
+    options.log?.("default-session-subscriber-failed", {
+      subscriber: name,
+      error: error instanceof Error ? error.name : "unknown",
+    });
   };
 
   const before: Array<{ name: string; handler: BeforeRequestHandler }> = [];
@@ -132,7 +141,12 @@ export function claimDefaultSessionWebRequest(
     callback(changed ? { responseHeaders: result } : {});
   };
 
-  function subscribe<T>(list: Array<{ name: string; handler: T }>, name: string, handler: T, apply: (on: boolean) => void) {
+  function subscribe<T>(
+    list: Array<{ name: string; handler: T }>,
+    name: string,
+    handler: T,
+    apply: (on: boolean) => void,
+  ) {
     if (list.some((entry) => entry.name === name)) {
       throw new Error(`A default-session webRequest subscriber named "${name}" already exists.`);
     }

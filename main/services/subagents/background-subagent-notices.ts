@@ -16,10 +16,7 @@ import {
   type SubagentRunStateV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import { sanitizeSubagentSnapshotText } from "../../../renderer/shared/subagent-safe-text.js";
-import type {
-  AgentNoticeOutcome,
-  AgentNoticePost,
-} from "../follow-through/notice-delivery.js";
+import type { AgentNoticeOutcome, AgentNoticePost } from "../follow-through/notice-delivery.js";
 import type { BackgroundSubagentRunV2 } from "./background-lifecycle-v2.js";
 
 /** Terminal background runs in the same `(chatId, groupId)` within 10 s coalesce into one notice. */
@@ -219,7 +216,9 @@ export function buildSubagentNoticeText(
 
   if (stillRunning.length > 0) {
     const names = stillRunning
-      .map((run) => `“${safeLabel(run)}” (runId: ${run.snapshot.runId}, state: ${run.snapshot.state})`)
+      .map(
+        (run) => `“${safeLabel(run)}” (runId: ${run.snapshot.runId}, state: ${run.snapshot.state})`,
+      )
       .join(", ");
     parts.push(
       `Still running in group ${groupId}: ${names}. Their reports will arrive in later notices; do not poll in a loop.`,
@@ -299,7 +298,11 @@ export class BackgroundSubagentNotices {
   }
 
   private async suppressRun(scope: SubagentNoticeScope, runId: string): Promise<void> {
-    rememberBounded(this.suppressedRuns, suppressedKey(scope.chatId, runId), MAX_SUPPRESSED_RUN_IDS);
+    rememberBounded(
+      this.suppressedRuns,
+      suppressedKey(scope.chatId, runId),
+      MAX_SUPPRESSED_RUN_IDS,
+    );
     for (const [key, group] of this.pending.entries()) {
       if (group.chatId !== scope.chatId) continue;
       if (group.runIds.delete(runId) && group.runIds.size === 0) {
@@ -426,11 +429,7 @@ export class BackgroundSubagentNotices {
       return undefined;
     } finally {
       this.flushing.delete(key);
-      if (
-        !this.disposed &&
-        !this.deletedChats.has(chatId) &&
-        this.reflushNeeded.delete(key)
-      ) {
+      if (!this.disposed && !this.deletedChats.has(chatId) && this.reflushNeeded.delete(key)) {
         void this.flushGroup(chatId, groupId);
       }
     }

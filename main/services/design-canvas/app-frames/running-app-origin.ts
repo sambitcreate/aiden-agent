@@ -4,7 +4,10 @@
 // the app servers tie back to that same workspace and app root. A port whose
 // holder died during a re-bind isn't running.
 
-import type { DesignAppsSnapshot, DesignBoardSnapshot } from "../../../../renderer/shared/design-app.js";
+import type {
+  DesignAppsSnapshot,
+  DesignBoardSnapshot,
+} from "../../../../renderer/shared/design-app.js";
 
 export const LOOPBACK_APP_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):\d{1,5}$/u;
 
@@ -17,15 +20,25 @@ export type RunningAppServers = {
   /** 6a (S408, M5): kind-strict board server lookup, distinct from app servers. */
   boards?: {
     snapshot(workspaceId: string): Promise<DesignBoardSnapshot>;
-    boardForOrigin(origin: string): { workspaceId: string; appRoot: string; server: "board" } | undefined;
+    boardForOrigin(
+      origin: string,
+    ): { workspaceId: string; appRoot: string; server: "board" } | undefined;
   };
 };
 
 /** The app's origin when that app root is running in the workspace and main can tie the origin back to it; null otherwise. */
-export async function runningAppOrigin(live: RunningAppServers, workspaceId: string, appRoot: string): Promise<string | null> {
+export async function runningAppOrigin(
+  live: RunningAppServers,
+  workspaceId: string,
+  appRoot: string,
+): Promise<string | null> {
   const snapshot = await live.apps.snapshot(workspaceId);
   const running = snapshot.apps.find(
-    (app) => app.workspaceId === workspaceId && app.appRoot === appRoot && app.phase === "running" && typeof app.origin === "string",
+    (app) =>
+      app.workspaceId === workspaceId &&
+      app.appRoot === appRoot &&
+      app.phase === "running" &&
+      typeof app.origin === "string",
   );
   const origin = running?.origin;
   if (!origin || !LOOPBACK_APP_ORIGIN.test(origin)) return null;
@@ -42,10 +55,19 @@ export async function runningBoardOrigin(
   if (!live.boards) return null;
   const snapshot = await live.boards.snapshot(workspaceId);
   const running = snapshot.boards.find(
-    (board) => board.workspaceId === workspaceId && board.appRoot === appRoot && board.phase === "running" && typeof board.origin === "string",
+    (board) =>
+      board.workspaceId === workspaceId &&
+      board.appRoot === appRoot &&
+      board.phase === "running" &&
+      typeof board.origin === "string",
   );
   const origin = running?.origin;
   if (!origin || !LOOPBACK_APP_ORIGIN.test(origin)) return null;
   const owner = live.boards.boardForOrigin(origin);
-  return owner && owner.server === "board" && owner.workspaceId === workspaceId && owner.appRoot === appRoot ? origin : null;
+  return owner &&
+    owner.server === "board" &&
+    owner.workspaceId === workspaceId &&
+    owner.appRoot === appRoot
+    ? origin
+    : null;
 }

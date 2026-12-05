@@ -11,9 +11,15 @@ import {
   type DictationHistoryRecord,
 } from "./dictation-history-core.js";
 import { resolveDictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
-import { applyDictationDictionary, parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
+import {
+  applyDictationDictionary,
+  parseDictationDictionary,
+} from "../../renderer/shared/dictation-dictionary.js";
 import { voiceSetupMessage } from "../../renderer/shared/voice-provider.js";
-import { GEMINI_TRANSCRIPTION_MODEL, resolveCloudVoiceModel } from "../../renderer/shared/voice-models.js";
+import {
+  GEMINI_TRANSCRIPTION_MODEL,
+  resolveCloudVoiceModel,
+} from "../../renderer/shared/voice-models.js";
 
 export const DICTATION_HISTORY_CHANGED_CHANNEL = "dictation:history-changed";
 
@@ -47,7 +53,9 @@ export function recordDictationHistory(record: DictationHistoryRecord): Promise<
 export function applyDictationHistorySettings(): void {
   void dictationHistory()
     .prune()
-    .catch((error: unknown) => logger.warn("dictation-history", "Could not apply dictation history settings.", error));
+    .catch((error: unknown) =>
+      logger.warn("dictation-history", "Could not apply dictation history settings.", error),
+    );
 }
 
 export const retryDictationHistoryEntry = createDictationHistoryRetry({
@@ -67,11 +75,9 @@ export const retryDictationHistoryEntry = createDictationHistoryRetry({
       : { kind: "needs-setup", message: voiceSetupMessage(resolution.reason) };
   },
   transcribeLocal: async (pcm, modelId) => {
-    const [{ transcribeLocalPcm16 }, { usageStore }, { unreportedUsageRecord }] = await Promise.all([
-      import("./local-speech.js"),
-      import("./usage-store.js"),
-      import("./usage-accounting.js"),
-    ]);
+    const [{ transcribeLocalPcm16 }, { usageStore }, { unreportedUsageRecord }] = await Promise.all(
+      [import("./local-speech.js"), import("./usage-store.js"), import("./usage-accounting.js")],
+    );
     // Counted like every other on-device transcription, without holding the result back.
     const recordUsage = (status: "completed" | "failed") => {
       void usageStore
@@ -85,7 +91,9 @@ export const retryDictationHistoryEntry = createDictationHistoryRetry({
             status,
           }),
         )
-        .catch((error: unknown) => logger.warn("dictation-history", "Could not record voice usage.", error));
+        .catch((error: unknown) =>
+          logger.warn("dictation-history", "Could not record voice usage.", error),
+        );
     };
     try {
       const text = await transcribeLocalPcm16(pcm, modelId, AbortSignal.timeout(10 * 60_000));
@@ -103,7 +111,10 @@ export const retryDictationHistoryEntry = createDictationHistoryRetry({
     return transcribeCloud({ ...input, ...(signal ? { signal } : {}) }, provider);
   },
   applyDictionary: async (text) =>
-    applyDictationDictionary(text, parseDictationDictionary((await configStore.getSettings()).dictationDictionary)),
+    applyDictationDictionary(
+      text,
+      parseDictationDictionary((await configStore.getSettings()).dictationDictionary),
+    ),
   writeClipboard: (text) => clipboard.writeText(text),
   cloudModelId: async (provider) =>
     provider === "gemini"

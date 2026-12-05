@@ -75,7 +75,7 @@ struct AidenMachineDetailView: View {
     @State private var showsForget = false
     @State private var failure: String?
     @State private var hapticScope = UUID()
-    @State private var keepAwake = AidenKeepAwakeModel()
+    @State private var keepAwake: AidenKeepAwakeModel
 
     init(
         instanceId: String,
@@ -86,6 +86,7 @@ struct AidenMachineDetailView: View {
         self.coordinator = coordinator
         self.preferences = preferences
         _model = State(initialValue: AidenMachinesModel(coordinator: coordinator, preferences: preferences))
+        _keepAwake = State(initialValue: AidenKeepAwakeModel(snapshotCache: coordinator.readSnapshotCache))
     }
 
     var body: some View {
@@ -112,7 +113,8 @@ struct AidenMachineDetailView: View {
         .task(id: keepAwakeKey(model.row(instanceId))) {
             // Offline keeps what was read; only a reachable computer is asked again.
             guard model.row(instanceId)?.status == .online || keepAwake.status == nil else { return }
-            await keepAwake.load(computerId: instanceId, transport: keepAwakeTransport())
+            let deviceId = coordinator.hosts.connection(for: instanceId)?.installation.deviceId
+            await keepAwake.load(computerId: instanceId, deviceId: deviceId, transport: keepAwakeTransport())
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: keepAwake.showsRow)
         .onAppear { model.activateHaptics(scope: hapticScope) }

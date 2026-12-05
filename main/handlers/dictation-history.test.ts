@@ -63,7 +63,10 @@ test("every History channel refuses a sender that is not the main window", async
 
 test("History calls validate ids and arguments before reaching the store", async () => {
   const { invoke, calls } = registered();
-  await assert.rejects(invoke("dictation:historyDelete", MAIN, "../index"), /Invalid dictation history id/u);
+  await assert.rejects(
+    invoke("dictation:historyDelete", MAIN, "../index"),
+    /Invalid dictation history id/u,
+  );
   await assert.rejects(invoke("dictation:historyAudio", MAIN, 42), /Invalid dictation history id/u);
   await assert.rejects(invoke("dictation:historyStar", MAIN, "abc", "yes"), /Invalid star/u);
   assert.deepEqual(calls, []);

@@ -24,7 +24,13 @@ import {
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
 import { pagePlace, type FrameScroll } from "./comment-geometry";
 import { useFramesShowingErrorCard } from "./app-frame-feedback";
-import { frameScroll, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
+import {
+  frameScroll,
+  onAnyFrameEvent,
+  onFrameEvent,
+  onFrameProbeGone,
+  requestFromFrame,
+} from "./frame-probe";
 import { clipSegment, measureSegments, type Box, type MeasureSegment } from "./measure-geometry";
 import { DESIGN_FRAME_HEADER_PX } from "./nodes/design-node-context";
 
@@ -48,7 +54,12 @@ function canvasBox(frame: DesignFrame, end: DesignMeasureEnd, scroll: FrameScrol
 
 /** The frame's page area on the canvas, below its header. */
 function bodyBox(frame: DesignFrame): Box {
-  return { left: frame.x, top: frame.y + DESIGN_FRAME_HEADER_PX, right: frame.x + frame.w, bottom: frame.y + frame.h };
+  return {
+    left: frame.x,
+    top: frame.y + DESIGN_FRAME_HEADER_PX,
+    right: frame.x + frame.w,
+    bottom: frame.y + frame.h,
+  };
 }
 
 const signedPx = (value: number) => (value < 0 ? `−${-value} px` : `${value} px`);
@@ -57,7 +68,8 @@ export type KeptLabel = { x: number; y: number; text: string };
 /** What the board draws for one measurement: its lines and their labels, the first being the button. */
 export type KeptMarks = { lines: MeasureSegment[]; labels: KeptLabel[] };
 
-const within = (box: Box, x: number, y: number) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+const within = (box: Box, x: number, y: number) =>
+  x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
 /**
  * The measurement's lines on the canvas, cut to its frame's page, each with its
@@ -65,7 +77,11 @@ const within = (box: Box, x: number, y: number) => x >= box.left && x <= box.rig
  * fills its parent, siblings that touch or overlap) keeps one label where the
  * ends meet, the middle of their overlap, while that place is on the page (S303).
  */
-export function keptMarks(frame: DesignFrame, measure: DesignMeasure, scroll: FrameScroll = TOP): KeptMarks {
+export function keptMarks(
+  frame: DesignFrame,
+  measure: DesignMeasure,
+  scroll: FrameScroll = TOP,
+): KeptMarks {
   const body = bodyBox(frame);
   const from = canvasBox(frame, measure.from, scroll);
   const to = canvasBox(frame, measure.to, scroll);
@@ -89,7 +105,10 @@ export function keptMarks(frame: DesignFrame, measure: DesignMeasure, scroll: Fr
   const x = meet ? (left + right) / 2 : (from.left + from.right) / 2;
   const y = meet ? (top + bottom) / 2 : (from.top + from.bottom) / 2;
   if (!within(body, x, y)) return { lines: [], labels: [] };
-  return { lines: [], labels: [{ x, y, text: segments[0] ? signedPx(segments[0].value) : "overlap" }] };
+  return {
+    lines: [],
+    labels: [{ x, y, text: segments[0] ? signedPx(segments[0].value) : "overlap" }],
+  };
 }
 
 /** How people read an end in the popover: `h1 "Pricing"`. */
@@ -152,7 +171,11 @@ export function KeptMeasures({
   const frames = React.useMemo(
     () =>
       doc.frames.filter(
-        (frame) => frame.pageId === pageId && canKeepMeasures(frame.kind) && !frame.hidden && (frame.measures?.length ?? 0) > 0,
+        (frame) =>
+          frame.pageId === pageId &&
+          canKeepMeasures(frame.kind) &&
+          !frame.hidden &&
+          (frame.measures?.length ?? 0) > 0,
       ),
     [doc, pageId],
   );
@@ -173,7 +196,8 @@ export function KeptMeasures({
       });
   // An open popover closes for good when its measurement stops being drawn, for
   // any reason (S204), so it can't pop open again by itself when it comes back.
-  const openShown = openKey !== null && drawn.some(({ frame, measure }) => `${frame.id}:${measure.id}` === openKey);
+  const openShown =
+    openKey !== null && drawn.some(({ frame, measure }) => `${frame.id}:${measure.id}` === openKey);
   React.useEffect(() => {
     if (openKey !== null && !openShown) setOpenKey(null);
   }, [openKey, openShown]);
@@ -191,7 +215,12 @@ export function KeptMeasures({
     <ViewportPortal>
       {/* Not chrome: Copy as image keeps them, as marks on the board (S194). */}
       <div data-design-kept-measures="" className="contents">
-        <svg aria-hidden className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1">
+        <svg
+          aria-hidden
+          className="pointer-events-none absolute left-0 top-0 overflow-visible"
+          width="1"
+          height="1"
+        >
           {drawn.flatMap(({ frame, measure, lines }) =>
             lines.map((segment, index) => (
               <line
@@ -214,7 +243,9 @@ export function KeptMeasures({
             // A stale label sits on an opaque neutral surface: the page under it can be any colour.
             const chip = cn(
               "design-kept-measure-label absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap px-1",
-              stale ? "bg-popover text-secondary shadow-control" : "bg-fill-accent text-fill-accent-foreground",
+              stale
+                ? "bg-popover text-secondary shadow-control"
+                : "bg-fill-accent text-fill-accent-foreground",
             );
             if (index > 0) {
               return (
@@ -317,7 +348,12 @@ function MeasurePopover({
  * ends not found. The update is written without an undo step, and only when
  * something changed. A reply from an older page is dropped by `requestFromFrame`.
  */
-export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: ReadonlySet<string>; enabled: boolean; change: Change }): void {
+export function useKeptMeasureLocator(input: {
+  doc: DesignCanvas;
+  live: ReadonlySet<string>;
+  enabled: boolean;
+  change: Change;
+}): void {
   const { doc, live, enabled, change } = input;
   const docRef = React.useRef(doc);
   docRef.current = doc;
@@ -339,19 +375,31 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
       }, ms);
       timers.add(timer);
     };
-    const locate = async (frameId: string, options: { keepUnfound?: boolean } = {}): Promise<number> => {
+    const locate = async (
+      frameId: string,
+      options: { keepUnfound?: boolean } = {},
+    ): Promise<number> => {
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
       if (!frame || !canKeepMeasures(frame.kind) || !liveRef.current.has(frameId)) return 0;
       const items = measureLocateItems(frame);
       if (items.length === 0) return 0;
-      const reply = await requestFromFrame<Anchors>(frameId, { type: "locate", requestId: crypto.randomUUID(), items }, LOCATE_TIMEOUT_MS);
+      const reply = await requestFromFrame<Anchors>(
+        frameId,
+        { type: "locate", requestId: crypto.randomUUID(), items },
+        LOCATE_TIMEOUT_MS,
+      );
       if (!alive || reply?.type !== "anchors") return 0;
       changeRef.current(
         (current) => {
           const latest = current.frames.find((entry) => entry.id === frameId);
           const measures = latest ? applyMeasureLocate(latest, reply.results, options) : null;
           if (!measures) return current;
-          return { ...current, frames: current.frames.map((entry) => (entry === latest ? { ...entry, measures } : entry)) };
+          return {
+            ...current,
+            frames: current.frames.map((entry) =>
+              entry === latest ? { ...entry, measures } : entry,
+            ),
+          };
         },
         { record: false },
       );

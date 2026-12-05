@@ -7,17 +7,7 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Badge,
-  Button,
-  Callout,
-  Dialog,
-  EmptyState,
-  Field,
-  FieldSet,
-  Text,
-  toast,
-} from "../ui";
+import { Badge, Button, Callout, Dialog, EmptyState, Field, FieldSet, Text, toast } from "../ui";
 import { ApprovalCodeWell } from "../approval-code-well";
 import { MemoryCardIcon } from "../memory-card-icon";
 import { SubagentAgentDetailSheet } from "./subagent-agent-detail-sheet";
@@ -33,9 +23,10 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-function statusBadge(
-  item: SubagentAgentListingItem,
-): { color: "gray" | "green" | "red" | "blue" | "warning"; label: string } {
+function statusBadge(item: SubagentAgentListingItem): {
+  color: "gray" | "green" | "red" | "blue" | "warning";
+  label: string;
+} {
   if (item.source === "builtin") {
     return { color: "gray", label: "Built-in" };
   }
@@ -95,8 +86,7 @@ function AgentRow({
     item.source !== "builtin" &&
     item.status === "approved" &&
     (item.source === "project" || item.shadowsBuiltin);
-  const canInspectMemory =
-    item.source === "builtin" || item.status === "approved";
+  const canInspectMemory = item.source === "builtin" || item.status === "approved";
 
   const metaParts = [
     `Base role: ${item.baseRole}`,
@@ -134,22 +124,12 @@ function AgentRow({
           </Button>
         ) : null}
         {needsApproval ? (
-          <Button
-            size="small"
-            variant="accent"
-            disabled={busy}
-            onClick={() => onReview(item)}
-          >
+          <Button size="small" variant="accent" disabled={busy} onClick={() => onReview(item)}>
             {item.status === "changed" ? "Re-approve" : "Review & approve"}
           </Button>
         ) : null}
         {canRevoke ? (
-          <Button
-            size="small"
-            variant="transparent"
-            disabled={busy}
-            onClick={() => onRevoke(item)}
-          >
+          <Button size="small" variant="transparent" disabled={busy} onClick={() => onRevoke(item)}>
             Revoke
           </Button>
         ) : null}
@@ -234,7 +214,8 @@ export function SubagentAgentsSettings(): React.ReactElement {
     <div className="flex flex-col gap-6">
       {data && !data.enabled ? (
         <Callout color="warning">
-          Custom Markdown subagents are disabled for this launch (`AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED=0`).
+          Custom Markdown subagents are disabled for this launch
+          (`AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED=0`).
         </Callout>
       ) : null}
 
@@ -292,10 +273,7 @@ export function SubagentAgentsSettings(): React.ReactElement {
         </FieldSet>
       ) : (
         projectGroups.map((group) => (
-          <FieldSet
-            key={group.label}
-            title={`Project agents · ${group.label}`}
-          >
+          <FieldSet key={group.label} title={`Project agents · ${group.label}`}>
             {group.items.map((item) => (
               <AgentRow
                 key={item.id}
@@ -310,10 +288,7 @@ export function SubagentAgentsSettings(): React.ReactElement {
         ))
       )}
 
-      <SubagentAgentDetailSheet
-        agent={inspecting}
-        onClose={() => setInspecting(null)}
-      />
+      <SubagentAgentDetailSheet agent={inspecting} onClose={() => setInspecting(null)} />
 
       <Dialog
         open={reviewing !== null}
@@ -337,8 +312,8 @@ export function SubagentAgentsSettings(): React.ReactElement {
         {reviewing ? (
           <div className="flex flex-col gap-4">
             <Text as="p" variant="small" color="secondary">
-              Custom agent instructions are wrapped inside Aiden&apos;s immutable security envelope and can only narrow base role{" "}
-              <strong>{reviewing.baseRole}</strong>.
+              Custom agent instructions are wrapped inside Aiden&apos;s immutable security envelope
+              and can only narrow base role <strong>{reviewing.baseRole}</strong>.
             </Text>
             <ApprovalCodeWell label="Parsed frontmatter & SHA-256 digest">
               {formatFrontmatterSummary(reviewing)}

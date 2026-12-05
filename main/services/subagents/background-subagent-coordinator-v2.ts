@@ -108,9 +108,7 @@ function immutablePrepared(
   return Object.freeze(cloned);
 }
 
-function statusProof(
-  run: BackgroundSubagentRunV2,
-): BackgroundSubagentManagementRequestV2 {
+function statusProof(run: BackgroundSubagentRunV2): BackgroundSubagentManagementRequestV2 {
   const authority = run.manifest.authority;
   return {
     version: 2,
@@ -281,9 +279,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
         // Report why the child is missing; the recording failure is the cause
         // the run is still queued until startup reconciliation settles it.
         const failure: Error & { cause?: unknown } = new Error(
-          error instanceof Error
-            ? error.message
-            : "Background child could not be created.",
+          error instanceof Error ? error.message : "Background child could not be created.",
         );
         failure.cause = recordError;
         throw failure;
@@ -411,26 +407,22 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     const entry = this.active.get(runId);
     if (!entry) throw new Error("Background run is not active.");
     return this.enqueue(entry, async () => {
-      entry.run = await this.lifecycle.transition(
-        statusProof(entry.run),
-        "running",
-        activity,
-      );
+      entry.run = await this.lifecycle.transition(statusProof(entry.run), "running", activity);
       this.emitSnapshot(entry.run.snapshot);
       return structuredClone(entry.run);
     });
   }
 
   /** Record a bounded, non-blocking `progress_update` activity note while running. */
-  async updateActivity(runId: string, activity: string): Promise<BackgroundSubagentRunV2 | undefined> {
+  async updateActivity(
+    runId: string,
+    activity: string,
+  ): Promise<BackgroundSubagentRunV2 | undefined> {
     const entry = this.active.get(runId);
     if (!entry) return undefined;
     return this.enqueue(entry, async () => {
       if (entry.run.snapshot.state !== "running") return undefined;
-      entry.run = await this.lifecycle.updateActivity(
-        statusProof(entry.run),
-        activity,
-      );
+      entry.run = await this.lifecycle.updateActivity(statusProof(entry.run), activity);
       this.emitSnapshot(entry.run.snapshot);
       return structuredClone(entry.run);
     });
@@ -450,10 +442,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     if (!entry) return undefined;
     return this.enqueue(entry, async () => {
       if (terminal(entry.run)) return undefined;
-      entry.run = await this.lifecycle.recordVerificationProgress(
-        statusProof(entry.run),
-        update,
-      );
+      entry.run = await this.lifecycle.recordVerificationProgress(statusProof(entry.run), update);
       this.emitSnapshot(entry.run.snapshot);
       return structuredClone(entry.run);
     });
@@ -469,11 +458,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
       const current = await this.lifecycle.manage(asStatus(request));
       // A launch that began during that read owns the answer now.
       if (this.installing.has(request.runId) || this.active.has(request.runId)) continue;
-      if (
-        request.action === "status" ||
-        request.action === "wait" ||
-        request.action === "stop"
-      ) {
+      if (request.action === "status" || request.action === "wait" || request.action === "stop") {
         return current;
       }
       throw new Error("Background run is not active for steering.");
@@ -493,8 +478,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
       if (request.action === "steer") {
         // Always queue the sanitized instruction persisted by the lifecycle,
         // never the raw unsanitized request string.
-        const sanitizedInstruction =
-          updated.steering[updated.steering.length - 1]?.instruction;
+        const sanitizedInstruction = updated.steering[updated.steering.length - 1]?.instruction;
         if (sanitizedInstruction !== undefined) {
           entry.pendingSteering.push(sanitizedInstruction);
         }
@@ -502,19 +486,14 @@ export class BackgroundSubagentCoordinatorV2<Child> {
         return updated;
       }
       if (request.action === "stop") {
-        this.abortEntry(
-          entry,
-          new Error("Background subagent stopped by its owner."),
-        );
+        this.abortEntry(entry, new Error("Background subagent stopped by its owner."));
         this.emitTerminal(entry, updated);
         this.notifyTerminal(entry);
         return updated;
       }
       return updated;
     });
-    return request.action === "wait"
-      ? this.waitForTerminal(entry, request.timeoutMs!)
-      : updated;
+    return request.action === "wait" ? this.waitForTerminal(entry, request.timeoutMs!) : updated;
   }
 
   async chatDeleted(chatId: string): Promise<number> {
@@ -569,7 +548,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
       this.abortMatching(matches, reason, state);
       // The scan reads one snapshot, and aborting only ends a run in memory. A run
       // that went live after that read is durably terminal only after a second pass.
-      return count + await scan();
+      return count + (await scan());
     } finally {
       this.invalidations.delete(invalidation);
     }
@@ -607,20 +586,16 @@ export class BackgroundSubagentCoordinatorV2<Child> {
         await this.enqueue(entry, async () => {
           if (!terminal(entry.run)) {
             const outcome = childOutcome?.outcome ?? "completed";
-            entry.run = await this.lifecycle.complete(
-              statusProof(entry.run),
-              outcome,
-              {
-                activity: childOutcome?.activity,
-                report: childOutcome?.report,
-                reportTruncated: childOutcome?.reportTruncated,
-                worktreeSummary: childOutcome?.worktreeSummary,
-                structuredOutputStatus: childOutcome?.structuredOutputStatus,
-                acceptanceStatus: childOutcome?.acceptanceStatus,
-                watchdogStatus: childOutcome?.watchdogStatus,
-                usage: childOutcome?.usage,
-              },
-            );
+            entry.run = await this.lifecycle.complete(statusProof(entry.run), outcome, {
+              activity: childOutcome?.activity,
+              report: childOutcome?.report,
+              reportTruncated: childOutcome?.reportTruncated,
+              worktreeSummary: childOutcome?.worktreeSummary,
+              structuredOutputStatus: childOutcome?.structuredOutputStatus,
+              acceptanceStatus: childOutcome?.acceptanceStatus,
+              watchdogStatus: childOutcome?.watchdogStatus,
+              usage: childOutcome?.usage,
+            });
             this.emitTerminal(entry, entry.run);
             this.notifyTerminal(entry);
           }
@@ -631,11 +606,9 @@ export class BackgroundSubagentCoordinatorV2<Child> {
         try {
           await this.enqueue(entry, async () => {
             if (!terminal(entry.run)) {
-              entry.run = await this.lifecycle.complete(
-                statusProof(entry.run),
-                "failed",
-                { activity: "Background work failed." },
-              );
+              entry.run = await this.lifecycle.complete(statusProof(entry.run), "failed", {
+                activity: "Background work failed.",
+              });
               this.emitTerminal(entry, entry.run);
               this.notifyTerminal(entry);
             }
@@ -655,9 +628,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     }
   }
 
-  private async deliverAtSafeBoundary(
-    entry: ActiveBackgroundRunV2<Child>,
-  ): Promise<void> {
+  private async deliverAtSafeBoundary(entry: ActiveBackgroundRunV2<Child>): Promise<void> {
     await this.enqueue(entry, async () => {
       const pending = entry.pendingSteering.splice(0);
       for (const instruction of pending) {
@@ -666,10 +637,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     });
   }
 
-  private enqueue<T>(
-    entry: ActiveBackgroundRunV2<Child>,
-    operation: () => Promise<T>,
-  ): Promise<T> {
+  private enqueue<T>(entry: ActiveBackgroundRunV2<Child>, operation: () => Promise<T>): Promise<T> {
     const result = entry.tail.then(operation, operation);
     entry.tail = result.then(
       () => undefined,
@@ -699,8 +667,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
   }
 
   private notifyTerminal(entry: ActiveBackgroundRunV2<Child>): void {
-    if (!terminal(entry.run) && this.active.has(entry.prepared.snapshot.runId))
-      return;
+    if (!terminal(entry.run) && this.active.has(entry.prepared.snapshot.runId)) return;
     for (const notify of [...entry.terminalWaiters]) notify();
   }
 

@@ -12,7 +12,10 @@ if (command === "install" || command === "ci") {
   mkdirSync("node_modules", { recursive: true });
   writeFileSync(path.join("node_modules", ".fake-installed"), `${command}\n`);
   if (command === "install" && !existsSync("package-lock.json")) {
-    writeFileSync("package-lock.json", `${JSON.stringify({ name: "fixture", lockfileVersion: 3, packages: {} }, null, 2)}\n`);
+    writeFileSync(
+      "package-lock.json",
+      `${JSON.stringify({ name: "fixture", lockfileVersion: 3, packages: {} }, null, 2)}\n`,
+    );
   }
   console.log(`fake-pm ${command}: added 0 packages`);
   process.exit(Number(process.env.FAKE_INSTALL_EXIT ?? 0));
@@ -27,7 +30,10 @@ if (command === "install" || command === "ci") {
   }
   const child = spawn("sh", ["-c", `${text} "$@"`, "sh", ...scriptArgs], {
     stdio: "inherit",
-    env: { ...process.env, PATH: `${path.resolve("node_modules", ".bin")}${path.delimiter}${process.env.PATH ?? ""}` },
+    env: {
+      ...process.env,
+      PATH: `${path.resolve("node_modules", ".bin")}${path.delimiter}${process.env.PATH ?? ""}`,
+    },
   });
   child.on("exit", (code) => process.exit(code ?? 1));
 } else {

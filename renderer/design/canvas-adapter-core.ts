@@ -38,7 +38,10 @@ import {
 } from "../shared/design-canvas/schema";
 
 export type DesignNode = Node<
-  { frame: DesignFrame; /** A connector's two ends, in canvas units. */ ends?: [DesignPoint, DesignPoint] },
+  {
+    frame: DesignFrame;
+    /** A connector's two ends, in canvas units. */ ends?: [DesignPoint, DesignPoint];
+  },
   DesignFrame["kind"]
 >;
 
@@ -53,7 +56,11 @@ export {
 } from "../shared/design-canvas/placement";
 
 /** One page as React Flow nodes; frames on other pages are not drawn. */
-export function nodesFromCanvas(doc: DesignCanvas, pageId: string, selection: ReadonlySet<string>): DesignNode[] {
+export function nodesFromCanvas(
+  doc: DesignCanvas,
+  pageId: string,
+  selection: ReadonlySet<string>,
+): DesignNode[] {
   const onPage = doc.frames.filter((frame) => frame.pageId === pageId);
   const containers = onPage.filter((frame) => isDesignContainer(frame.kind));
   const others = onPage.filter((frame) => !isDesignContainer(frame.kind));
@@ -62,7 +69,9 @@ export function nodesFromCanvas(doc: DesignCanvas, pageId: string, selection: Re
     const geometry = frame.kind === "connector" ? connectorGeometry(byId, frame) : undefined;
     const box = geometry?.box ?? frame;
     // An item in a hidden group or artboard is hidden with it.
-    const hidden = frame.hidden === true || (frame.groupId !== undefined && byId.get(frame.groupId)?.hidden === true);
+    const hidden =
+      frame.hidden === true ||
+      (frame.groupId !== undefined && byId.get(frame.groupId)?.hidden === true);
     return {
       id: frame.id,
       type: frame.kind,
@@ -129,11 +138,16 @@ export function applyNodeChanges(
   /** A live app frame's new viewport after an edge drag (S89). */
   const viewports = new Map<string, { width: number; height: number }>();
   /** What an edge drag of a live app frame asked for in this batch: xyflow's position and size. */
-  const edgeDrags = new Map<string, { side: AppResizeSide; x?: number; y?: number; w?: number; h?: number }>();
+  const edgeDrags = new Map<
+    string,
+    { side: AppResizeSide; x?: number; y?: number; w?: number; h?: number }
+  >();
   const edgeOf = (id: string): AppResizeSide | undefined => {
     const mode = resizeModes?.get(id);
     const kind = original.get(id)?.kind;
-    return mode !== undefined && mode !== "corner" && (kind === "app" || kind === "component") ? mode : undefined;
+    return mode !== undefined && mode !== "corner" && (kind === "app" || kind === "component")
+      ? mode
+      : undefined;
   };
   const moved = new Set<string>();
   const removed = new Set<string>();
@@ -156,7 +170,12 @@ export function applyNodeChanges(
       if (!change.position) continue;
       const side = edgeOf(change.id);
       if (side) {
-        edgeDrags.set(change.id, { ...edgeDrags.get(change.id), side, x: change.position.x, y: change.position.y });
+        edgeDrags.set(change.id, {
+          ...edgeDrags.get(change.id),
+          side,
+          x: change.position.x,
+          y: change.position.y,
+        });
         continue;
       }
       const box = boxOf(change.id);
@@ -173,14 +192,27 @@ export function applyNodeChanges(
       const kind = frame.kind;
       const side = edgeOf(change.id);
       if (side) {
-        edgeDrags.set(change.id, { ...edgeDrags.get(change.id), side, w: change.dimensions.width, h: change.dimensions.height });
+        edgeDrags.set(change.id, {
+          ...edgeDrags.get(change.id),
+          side,
+          w: change.dimensions.width,
+          h: change.dimensions.height,
+        });
         continue;
       }
       if (kind === "app" || kind === "component") {
         // The width decides the scale unless only the height moved; the box follows the viewport.
         const defaultVp = kind === "component" ? COMPONENT_DEFAULT_VIEWPORT : APP_DEFAULT_VIEWPORT;
-        const width = change.dimensions.width !== box.w || change.dimensions.height === box.h ? change.dimensions.width : undefined;
-        const scale = appResizeScale(frame.viewport ?? defaultVp, width, change.dimensions.height, DESIGN_CANVAS_LIMITS.maxSize);
+        const width =
+          change.dimensions.width !== box.w || change.dimensions.height === box.h
+            ? change.dimensions.width
+            : undefined;
+        const scale = appResizeScale(
+          frame.viewport ?? defaultVp,
+          width,
+          change.dimensions.height,
+          DESIGN_CANVAS_LIMITS.maxSize,
+        );
         const shown =
           kind === "component"
             ? componentFrameBox(frame.viewport ?? defaultVp, scale)
@@ -236,8 +268,15 @@ export function applyNodeChanges(
       const viewport = viewports.get(frame.id);
       const own = frame.viewport ?? APP_DEFAULT_VIEWPORT;
       // At small scales a one-pixel viewport change can round to the same box, and still counts.
-      const reflowed = viewport !== undefined && (viewport.width !== own.width || viewport.height !== own.height);
-      if (reflowed || box.x !== frame.x || box.y !== frame.y || box.w !== frame.w || box.h !== frame.h) {
+      const reflowed =
+        viewport !== undefined && (viewport.width !== own.width || viewport.height !== own.height);
+      if (
+        reflowed ||
+        box.x !== frame.x ||
+        box.y !== frame.y ||
+        box.w !== frame.w ||
+        box.h !== frame.h
+      ) {
         next = { ...frame, ...box };
         const scale = scales.get(frame.id);
         if (scale !== undefined) next.scale = scale;
@@ -269,7 +308,11 @@ export function gestureEdit(
   mutate: (doc: DesignCanvas) => DesignCanvas,
 ): { record: boolean; mutate: (doc: DesignCanvas) => DesignCanvas } {
   const flags = edits.map((entry) =>
-    entry.type === "position" ? entry.dragging : entry.type === "dimensions" ? entry.resizing : undefined,
+    entry.type === "position"
+      ? entry.dragging
+      : entry.type === "dimensions"
+        ? entry.resizing
+        : undefined,
   );
   if (flags.includes(true)) {
     if (gesture.current) return { record: false, mutate };
@@ -344,7 +387,8 @@ export function resolveCanvasFocus(input: {
   const present = requestedVisible.filter((id) => visibleNodeIds.includes(id));
   const measuredIds = present.length > 0 ? present : visibleNodeIds;
   const measured = measuredIds.length > 0 && measuredIds.every((id) => input.isMeasured(id));
-  const arriving = present.length < requestedVisible.length || (visibleNodeIds.length > 0 && !measured);
+  const arriving =
+    present.length < requestedVisible.length || (visibleNodeIds.length > 0 && !measured);
   if (arriving && input.waitedMs < input.maxWaitMs) return { action: "wait" };
   if (input.requestedIds.length > 0 && present.length === 0) return { action: "drop" };
   return { action: "fit", ids: present };

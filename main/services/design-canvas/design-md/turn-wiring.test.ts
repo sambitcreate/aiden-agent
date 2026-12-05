@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { designModePromptSection } from "../canvas-tools.js";
-import { createDesignNoteOffers, designMdLive, designMdTurnDeps, designOfferable, designStylesPlaceable } from "./turn-wiring.js";
+import {
+  createDesignNoteOffers,
+  designMdLive,
+  designMdTurnDeps,
+  designOfferable,
+  designStylesPlaceable,
+} from "./turn-wiring.js";
 
-const chat = { bot: false, assistantMode: false, windowless: false, permission: "workspace-write", writeFileExcluded: false };
+const chat = {
+  bot: false,
+  assistantMode: false,
+  windowless: false,
+  permission: "workspace-write",
+  writeFileExcluded: false,
+};
 
 test("only a chat that could write the files gets an offer", () => {
   assert.equal(designOfferable(chat), true);
@@ -28,7 +40,13 @@ const services = {
 } as unknown as Parameters<typeof designMdTurnDeps>[0]["services"];
 
 test("the DESIGN.md turn exists only with the live flag, and carries the turn's offer conditions", async () => {
-  const base = { workspaceRoot: "/ws", offerable: true, askOffered: false, stillAvailable: async () => true, services };
+  const base = {
+    workspaceRoot: "/ws",
+    offerable: true,
+    askOffered: false,
+    stillAvailable: async () => true,
+    services,
+  };
   assert.equal(designMdTurnDeps({ ...base, live: false }), undefined);
   const deps = designMdTurnDeps({ ...base, live: true })!;
   assert.equal(deps.workspaceRoot, "/ws");
@@ -46,7 +64,10 @@ test("a turn that excludes design_system gets no DESIGN.md glue and no prompt bu
   assert.equal(designMdLive(false, undefined), false);
   assert.equal(designMdLive(true, excluded), false);
   // With the tool excluded, the section has no DESIGN.md bullet, so it never names it.
-  assert.doesNotMatch(designModePromptSection(designMdLive(true, excluded), "limited"), /design_system/u);
+  assert.doesNotMatch(
+    designModePromptSection(designMdLive(true, excluded), "limited"),
+    /design_system/u,
+  );
   assert.match(designModePromptSection(designMdLive(true, undefined), "limited"), /design_system/u);
 });
 
@@ -55,7 +76,7 @@ function fakeTurn() {
   const mdTurn = {
     statusSentence: async () => {
       calls.push("md.sentence");
-      return "DESIGN.md: \"DESIGN.md\" (0 errors, 0 warnings).";
+      return 'DESIGN.md: "DESIGN.md" (0 errors, 0 warnings).';
     },
     settle: async (delivered: boolean) => {
       calls.push(`md.settle ${delivered}`);
@@ -66,8 +87,16 @@ function fakeTurn() {
 
 test("flag on it carries the DESIGN.md sentence, and settle settles the DESIGN.md turn", async () => {
   const { calls, mdTurn } = fakeTurn();
-  const notes = createDesignNoteOffers({ live: true, mdTurn, signal: new AbortController().signal, log: () => undefined });
-  assert.equal(await notes.statusLine("Canvas: 1 page."), 'Canvas: 1 page. DESIGN.md: "DESIGN.md" (0 errors, 0 warnings).');
+  const notes = createDesignNoteOffers({
+    live: true,
+    mdTurn,
+    signal: new AbortController().signal,
+    log: () => undefined,
+  });
+  assert.equal(
+    await notes.statusLine("Canvas: 1 page."),
+    'Canvas: 1 page. DESIGN.md: "DESIGN.md" (0 errors, 0 warnings).',
+  );
   notes.settle(true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, ["md.sentence", "md.settle true"]);
@@ -75,11 +104,21 @@ test("flag on it carries the DESIGN.md sentence, and settle settles the DESIGN.m
 
 test("flag off the status line is the plain line, and nothing is read or settled", async () => {
   const { calls, mdTurn } = fakeTurn();
-  const notes = createDesignNoteOffers({ live: false, mdTurn: undefined, signal: new AbortController().signal, log: () => undefined });
+  const notes = createDesignNoteOffers({
+    live: false,
+    mdTurn: undefined,
+    signal: new AbortController().signal,
+    log: () => undefined,
+  });
   assert.equal(await notes.statusLine("Canvas: 1 page."), "Canvas: 1 page.");
   notes.settle(true);
   // A flag-on turn without the DESIGN.md glue (design_system excluded) is plain too.
-  const bare = createDesignNoteOffers({ live: true, mdTurn: undefined, signal: new AbortController().signal, log: () => undefined });
+  const bare = createDesignNoteOffers({
+    live: true,
+    mdTurn: undefined,
+    signal: new AbortController().signal,
+    log: () => undefined,
+  });
   assert.equal(await bare.statusLine("Canvas: 1 page."), "Canvas: 1 page.");
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, []);
@@ -87,7 +126,13 @@ test("flag off the status line is the plain line, and nothing is read or settled
 });
 
 test("designMdTurnDeps forwards liveTokens and placeStyles when given, and leaves them out otherwise", async () => {
-  const base = { workspaceRoot: "/ws", offerable: true, askOffered: true, stillAvailable: async () => true, live: true };
+  const base = {
+    workspaceRoot: "/ws",
+    offerable: true,
+    askOffered: true,
+    stillAvailable: async () => true,
+    live: true,
+  };
   const heard: string[] = [];
   const deps = designMdTurnDeps({
     ...base,
@@ -102,7 +147,10 @@ test("designMdTurnDeps forwards liveTokens and placeStyles when given, and leave
       },
     },
   })!;
-  assert.deepEqual(await deps.liveTokens!("web", new AbortController().signal), { rootFontSize: 16, vars: [] });
+  assert.deepEqual(await deps.liveTokens!("web", new AbortController().signal), {
+    rootFontSize: 16,
+    vars: [],
+  });
   await deps.placeStyles!("web");
   assert.deepEqual(heard, ["live web", "place web"]);
 
@@ -110,7 +158,14 @@ test("designMdTurnDeps forwards liveTokens and placeStyles when given, and leave
   assert.ok(!("liveTokens" in bare), "no live source unless one is given");
   assert.ok(!("placeStyles" in bare), "no placement unless one is given");
   // Flag off, neither exists, whatever was given.
-  assert.equal(designMdTurnDeps({ ...base, live: false, services: { ...services, liveTokens: async () => null } }), undefined);
+  assert.equal(
+    designMdTurnDeps({
+      ...base,
+      live: false,
+      services: { ...services, liveTokens: async () => null },
+    }),
+    undefined,
+  );
 });
 
 test("designStylesPlaceable is false for a Bot, the assistant, a windowless chat, a chat with canvas_place_frame excluded, a non-workspace chat or the flag off, and true for an attended desktop workspace chat", () => {

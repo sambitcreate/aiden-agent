@@ -8,11 +8,27 @@ import {
   emptyDesignCanvas,
   type DesignCanvas,
 } from "../../../renderer/shared/design-canvas/schema.js";
-import { addChatPage, applyStoredClaims, claimPage } from "../../../renderer/shared/design-canvas/chat-pages.js";
-import { changesBetween, keepUnchanged, redo, takeIn, undo, type CanvasHistory } from "../../../renderer/design/canvas-history-core.js";
+import {
+  addChatPage,
+  applyStoredClaims,
+  claimPage,
+} from "../../../renderer/shared/design-canvas/chat-pages.js";
+import {
+  changesBetween,
+  keepUnchanged,
+  redo,
+  takeIn,
+  undo,
+  type CanvasHistory,
+} from "../../../renderer/design/canvas-history-core.js";
 import { addPage, deletePage } from "../../../renderer/shared/design-canvas/pages.js";
 import { writeJsonAtomic } from "../durable-fs.js";
-import { DESIGN_CANVAS_BACKUP_PENDING, DESIGN_CANVAS_LAYOUT_MARKER, DesignCanvasStore, DesignChatCanvases } from "./store.js";
+import {
+  DESIGN_CANVAS_BACKUP_PENDING,
+  DESIGN_CANVAS_LAYOUT_MARKER,
+  DesignCanvasStore,
+  DesignChatCanvases,
+} from "./store.js";
 
 async function tempRoot(t: TestContext): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-canvas-store-"));
@@ -33,7 +49,18 @@ function withNote(doc: DesignCanvas, id: string): DesignCanvas {
     ...doc,
     frames: [
       ...doc.frames,
-      { id, kind: "note", title: id, x: 0, y: 0, w: 200, h: 120, text: id, pageId: "page-1", createdBy: "person" },
+      {
+        id,
+        kind: "note",
+        title: id,
+        x: 0,
+        y: 0,
+        w: 200,
+        h: 120,
+        text: id,
+        pageId: "page-1",
+        createdBy: "person",
+      },
     ],
   };
 }
@@ -138,7 +165,10 @@ test("delete also removes that workspace's set-aside corrupt copies and nobody e
   const store = new DesignCanvasStore({ root: () => root });
   await store.get("ws-1");
   await store.delete("ws-1");
-  assert.deepEqual((await fs.readdir(root)).sort(), [DESIGN_CANVAS_LAYOUT_MARKER, "ws-10.json.corrupt-1"]);
+  assert.deepEqual((await fs.readdir(root)).sort(), [
+    DESIGN_CANVAS_LAYOUT_MARKER,
+    "ws-10.json.corrupt-1",
+  ]);
 });
 
 test("refuses workspace ids that fail isWorkspaceArtifactWorkspaceId", async () => {
@@ -152,10 +182,31 @@ test("refuses workspace ids that fail isWorkspaceArtifactWorkspaceId", async () 
       touched = true;
     },
   });
-  for (const workspaceId of ["", "../escape", "a/b", "..", ".", "x".repeat(129), "ws\u0000", "ws.1", "ws:1", 42]) {
-    await assert.rejects(store.get(workspaceId as string), /Invalid workspace id/u, JSON.stringify(workspaceId));
-    await assert.rejects(store.save(workspaceId as string, emptyDesignCanvas(), 0), /Invalid workspace id/u);
-    await assert.rejects(store.update(workspaceId as string, (doc) => doc), /Invalid workspace id/u);
+  for (const workspaceId of [
+    "",
+    "../escape",
+    "a/b",
+    "..",
+    ".",
+    "x".repeat(129),
+    "ws\u0000",
+    "ws.1",
+    "ws:1",
+    42,
+  ]) {
+    await assert.rejects(
+      store.get(workspaceId as string),
+      /Invalid workspace id/u,
+      JSON.stringify(workspaceId),
+    );
+    await assert.rejects(
+      store.save(workspaceId as string, emptyDesignCanvas(), 0),
+      /Invalid workspace id/u,
+    );
+    await assert.rejects(
+      store.update(workspaceId as string, (doc) => doc),
+      /Invalid workspace id/u,
+    );
     await assert.rejects(store.delete(workspaceId as string), /Invalid workspace id/u);
   }
   assert.equal(touched, false);
@@ -238,7 +289,10 @@ test("a save that fits only without the app routes remembered as taken off is re
   const removedAppRoutes = Array.from({ length: 30 }, (_, index) =>
     appRouteKey("apps/web", `/${"p".repeat(80)}-${index}`),
   );
-  await fs.writeFile(path.join(root, "ws-1.json"), JSON.stringify({ ...emptyDesignCanvas(), revision: 1, removedAppRoutes }));
+  await fs.writeFile(
+    path.join(root, "ws-1.json"),
+    JSON.stringify({ ...emptyDesignCanvas(), revision: 1, removedAppRoutes }),
+  );
   const store = new DesignCanvasStore({ root: () => root, maxDocumentBytes: 4096 });
   let doc = await store.get("ws-1");
   assert.equal(doc.removedAppRoutes?.length, 30);
@@ -268,7 +322,13 @@ test("a canvas file over the read cap is set aside instead of being overwritten"
 
 function chatCanvases(root: string, workspaces: Record<string, string | null>) {
   const store = new DesignCanvasStore({ root: () => root });
-  return { store, chats: new DesignChatCanvases({ store, workspaceIdOf: async (chatId) => workspaces[chatId] ?? null }) };
+  return {
+    store,
+    chats: new DesignChatCanvases({
+      store,
+      workspaceIdOf: async (chatId) => workspaces[chatId] ?? null,
+    }),
+  };
 }
 
 const v2Document = {
@@ -295,9 +355,16 @@ test("once a workspace's record is gone, its canvas is refused and no file is wr
   await store.delete("ws-1");
   const gone = /This workspace is no longer available/u;
   await assert.rejects(chats.save("chat-a", withNote(emptyDesignCanvas(), "late"), 1), gone);
-  await assert.rejects(chats.update("chat-a", (doc) => withNote(doc, "late"), { workspaceId: "ws-1" }), gone);
+  await assert.rejects(
+    chats.update("chat-a", (doc) => withNote(doc, "late"), { workspaceId: "ws-1" }),
+    gone,
+  );
   await assert.rejects(chats.get("chat-a"), gone);
-  assert.deepEqual(await fs.readdir(root), [DESIGN_CANVAS_LAYOUT_MARKER], "nothing brings ws-1.json back");
+  assert.deepEqual(
+    await fs.readdir(root),
+    [DESIGN_CANVAS_LAYOUT_MARKER],
+    "nothing brings ws-1.json back",
+  );
 });
 
 test("a write that saw the workspace live before its removal does not bring the deleted canvas back", async (t) => {
@@ -333,7 +400,11 @@ test("a write that saw the workspace live before its removal does not bring the 
   await store.delete("ws-1");
   releaseFirstCheck();
   await assert.rejects(pending, /This workspace is no longer available/u);
-  assert.deepEqual(await fs.readdir(root), [DESIGN_CANVAS_LAYOUT_MARKER], "ws-1.json stays deleted");
+  assert.deepEqual(
+    await fs.readdir(root),
+    [DESIGN_CANVAS_LAYOUT_MARKER],
+    "ws-1.json stays deleted",
+  );
 });
 
 test("two chats of one workspace read and write the same document", async (t) => {
@@ -343,7 +414,10 @@ test("two chats of one workspace read and write the same document", async (t) =>
   assert.deepEqual(saved, { result: { ok: true, revision: 1 }, workspaceId: "ws-1" });
   const read = await chats.get("chat-b");
   assert.equal(read.workspaceId, "ws-1");
-  assert.deepEqual(read.doc.frames.map((frame) => frame.id), ["from-a"]);
+  assert.deepEqual(
+    read.doc.frames.map((frame) => frame.id),
+    ["from-a"],
+  );
   const updated = await chats.update("chat-b", (doc) => withNote(doc, "from-b"));
   assert.equal(updated.workspaceId, "ws-1");
   assert.equal(updated.doc.revision, 2);
@@ -366,10 +440,15 @@ test("a chat that is gone has no canvas, and a workspace the caller resolved is 
   const root = await tempRoot(t);
   const { chats } = chatCanvases(root, { "chat-a": "ws-1" });
   await assert.rejects(chats.get("gone"), /no longer available/u);
-  await assert.rejects(chats.update("gone", (doc) => doc), /no longer available/u);
+  await assert.rejects(
+    chats.update("gone", (doc) => doc),
+    /no longer available/u,
+  );
   await assert.rejects(chats.get("../x"), /Invalid chat id/u);
   // The handler resolved ws-2 from the chat it checked; the store does not look again.
-  const read = await chats.update("chat-a", (doc) => withNote(doc, "there"), { workspaceId: "ws-2" });
+  const read = await chats.update("chat-a", (doc) => withNote(doc, "there"), {
+    workspaceId: "ws-2",
+  });
   assert.equal(read.workspaceId, "ws-2");
   assert.equal((await chats.get("chat-a")).doc.revision, 0, "ws-1 is untouched");
   await assert.rejects(chats.get("chat-a", { workspaceId: "../ws" }), /Invalid workspace id/u);
@@ -385,8 +464,14 @@ test("first access backs up v2 per-chat files to a sibling folder and writes the
   assert.deepEqual(await fs.readdir(root), [DESIGN_CANVAS_LAYOUT_MARKER]);
   const backupDir = `${root}-v2-backup`;
   assert.deepEqual((await fs.readdir(backupDir)).sort(), ["chat-1.json", "chat-1.json.corrupt-1"]);
-  assert.equal(await fs.readFile(path.join(backupDir, "chat-1.json"), "utf8"), JSON.stringify(v2Document));
-  assert.equal(await fs.readFile(path.join(backupDir, "chat-1.json.corrupt-1"), "utf8"), "{ not json");
+  assert.equal(
+    await fs.readFile(path.join(backupDir, "chat-1.json"), "utf8"),
+    JSON.stringify(v2Document),
+  );
+  assert.equal(
+    await fs.readFile(path.join(backupDir, "chat-1.json.corrupt-1"), "utf8"),
+    "{ not json",
+  );
   // The backup notice is returned once and cleared across subsequent calls and fresh store instances.
   assert.equal(await chats.consumeV2BackupNotice(), backupDir);
   assert.equal(await store.consumeV2BackupNotice(), null);
@@ -417,9 +502,15 @@ test("when a sibling -v2-backup folder already exists, migration allocates a tim
   const store = new DesignCanvasStore({ root: () => root });
   await store.get("ws-1");
   const notice = await store.consumeV2BackupNotice();
-  assert.ok(notice && notice !== existingBackup && notice.startsWith(`${existingBackup}-`), `unexpected backup dir: ${notice}`);
+  assert.ok(
+    notice && notice !== existingBackup && notice.startsWith(`${existingBackup}-`),
+    `unexpected backup dir: ${notice}`,
+  );
   assert.equal(await fs.readFile(path.join(existingBackup, "keep.txt"), "utf8"), "existing");
-  assert.equal(await fs.readFile(path.join(notice, "chat-1.json"), "utf8"), JSON.stringify(v2Document));
+  assert.equal(
+    await fs.readFile(path.join(notice, "chat-1.json"), "utf8"),
+    JSON.stringify(v2Document),
+  );
 });
 
 test("cleanup paths (updateIfV3, workspaceIds, delete) never migrate or touch pre-v3 files", async (t) => {
@@ -440,7 +531,11 @@ test("concurrent consumeV2BackupNotice calls return the backup path to exactly o
   await fs.mkdir(root, { recursive: true });
   await fs.writeFile(path.join(root, "chat-1.json"), JSON.stringify(v2Document));
   const store = new DesignCanvasStore({ root: () => root });
-  const results = await Promise.all([store.consumeV2BackupNotice(), store.consumeV2BackupNotice(), store.consumeV2BackupNotice()]);
+  const results = await Promise.all([
+    store.consumeV2BackupNotice(),
+    store.consumeV2BackupNotice(),
+    store.consumeV2BackupNotice(),
+  ]);
   const nonNull = results.filter((entry): entry is string => entry !== null);
   assert.deepEqual(nonNull, [`${root}-v2-backup`]);
 });
@@ -467,7 +562,10 @@ test("migration interrupted between final move and marker write resumes from pen
   await fs.mkdir(root2, { recursive: true });
   await fs.mkdir(backupDir2, { recursive: true });
   await fs.writeFile(path.join(backupDir2, "only-chat.json"), JSON.stringify(v2Document));
-  await fs.writeFile(path.join(root2, DESIGN_CANVAS_BACKUP_PENDING), JSON.stringify({ backupDir: backupDir2 }));
+  await fs.writeFile(
+    path.join(root2, DESIGN_CANVAS_BACKUP_PENDING),
+    JSON.stringify({ backupDir: backupDir2 }),
+  );
 
   const store2 = new DesignCanvasStore({ root: () => root2 });
   assert.deepEqual(await store2.get("ws-1"), emptyDesignCanvas());
@@ -486,8 +584,15 @@ test("concurrent first calls on different workspaces clear the old files once an
     store.save("ws-2", withNote(emptyDesignCanvas(), "two"), 0),
     store.get("ws-3"),
   ]);
-  assert.deepEqual(results.slice(0, 2), [{ ok: true, revision: 1 }, { ok: true, revision: 1 }]);
-  assert.deepEqual((await fs.readdir(root)).sort(), [DESIGN_CANVAS_LAYOUT_MARKER, "ws-1.json", "ws-2.json"]);
+  assert.deepEqual(results.slice(0, 2), [
+    { ok: true, revision: 1 },
+    { ok: true, revision: 1 },
+  ]);
+  assert.deepEqual((await fs.readdir(root)).sort(), [
+    DESIGN_CANVAS_LAYOUT_MARKER,
+    "ws-1.json",
+    "ws-2.json",
+  ]);
 });
 
 test("a v2 document at a workspace path is set aside as corrupt", async (t) => {
@@ -516,7 +621,11 @@ async function claimedStore(t: TestContext, ids: string[], chatPages: Record<str
   return { store: real, doc, root };
 }
 
-async function saveOk(store: DesignCanvasStore, doc: DesignCanvas, options: Parameters<DesignCanvasStore["save"]>[3] = {}) {
+async function saveOk(
+  store: DesignCanvasStore,
+  doc: DesignCanvas,
+  options: Parameters<DesignCanvasStore["save"]>[3] = {},
+) {
   const current = await store.get("ws-1");
   const result = await store.save("ws-1", doc, current.revision, options);
   assert.equal(result.ok, true, JSON.stringify(result));
@@ -538,11 +647,18 @@ test("a stale claim in a save after the chat's own turn does not move it back", 
   // A's turn makes Q its page.
   const turned = await store.update("ws-1", (current) => ({ ...current, chatPages: { A: "Q" } }));
   // A's canvas, still holding {A: P}, saves an unrelated edit at the new revision.
-  const result = await store.save("ws-1", withNote({ ...held, revision: turned.revision }, "n"), turned.revision);
+  const result = await store.save(
+    "ws-1",
+    withNote({ ...held, revision: turned.revision }, "n"),
+    turned.revision,
+  );
   assert.equal(result.ok, true);
   const stored = await store.get("ws-1");
   assert.equal(stored.chatPages.A, "Q");
-  assert.deepEqual(stored.frames.map((frame) => frame.id), ["n"]);
+  assert.deepEqual(
+    stored.frames.map((frame) => frame.id),
+    ["n"],
+  );
 });
 
 test("an undo that brings a deleted page back brings its claims back", async (t) => {
@@ -596,12 +712,19 @@ test("undoing a turn that added and used a page puts the chat back on its own pa
   const { store, doc: start } = await claimedStore(t, ["p2"], { A: "page-1", B: "p2" });
   const canvas = canvasWindow(store, start);
   // B's turn: canvas_page add Q, then use Q.
-  canvas.takeInTurn(await store.update("ws-1", (current) => claimPage(addPage(current, "q", "Q", "p2"), "B", "q")), "turn-1");
+  canvas.takeInTurn(
+    await store.update("ws-1", (current) => claimPage(addPage(current, "q", "Q", "p2"), "B", "q")),
+    "turn-1",
+  );
 
   await canvas.undo();
   let stored = await store.get("ws-1");
   assert.deepEqual(pageIdsOf(stored), ["page-1", "p2"]);
-  assert.deepEqual(stored.chatPages, { A: "page-1", B: "p2" }, "B is back on its own page, not A's");
+  assert.deepEqual(
+    stored.chatPages,
+    { A: "page-1", B: "p2" },
+    "B is back on its own page, not A's",
+  );
   assert.deepEqual(canvas.shown().chatPages, stored.chatPages);
 
   await canvas.redo();
@@ -647,9 +770,15 @@ test("a save that deletes a page moves its chats to the first page, even when th
 
 test("a save cannot mark a page as following a chat", async (t) => {
   const { store, doc } = await claimedStore(t, ["P2"], {});
-  const marked = { ...doc, pages: doc.pages.map((page) => (page.id === "P2" ? { ...page, namedFor: "A" } : page)) };
+  const marked = {
+    ...doc,
+    pages: doc.pages.map((page) => (page.id === "P2" ? { ...page, namedFor: "A" } : page)),
+  };
   const result = await saveOk(store, marked);
-  assert.equal((await store.get("ws-1")).pages.find((page) => page.id === "P2")?.namedFor, undefined);
+  assert.equal(
+    (await store.get("ws-1")).pages.find((page) => page.id === "P2")?.namedFor,
+    undefined,
+  );
   assert.deepEqual(result.namedFor, {});
 });
 
@@ -665,14 +794,22 @@ test("a chat deleted or moved after its page was deleted is not brought back by 
 test("undoing the delete of a page made for a chat that now uses another page brings back its namedFor", async (t) => {
   const root = await tempRoot(t);
   const store = new DesignCanvasStore({ root: () => root });
-  const before = await store.update("ws-1", (current) => addChatPage(current, "A", "Landing", "pa"));
+  const before = await store.update("ws-1", (current) =>
+    addChatPage(current, "A", "Landing", "pa"),
+  );
   await saveOk(store, deletePage(before, "pa"));
   // A uses another page since.
-  await store.update("ws-1", (current) => ({ ...addPage(current, "P3", "Other"), chatPages: { A: "P3" } }));
+  await store.update("ws-1", (current) => ({
+    ...addPage(current, "P3", "Other"),
+    chatPages: { A: "P3" },
+  }));
   // The person's undo: the old document, with the claim carried into it.
   const result = await saveOk(store, { ...addPage(before, "P3", "Other"), chatPages: { A: "P3" } });
   const stored = await store.get("ws-1");
-  assert.deepEqual(stored.pages.find((page) => page.id === "pa"), { id: "pa", name: "Landing", namedFor: "A" });
+  assert.deepEqual(
+    stored.pages.find((page) => page.id === "pa"),
+    { id: "pa", name: "Landing", namedFor: "A" },
+  );
   assert.deepEqual(stored.chatPages, { A: "P3" });
   assert.equal("namedFor" in result, false, "nothing was merged, so the answer is plain");
 });
@@ -699,14 +836,23 @@ test("deleting the same page id twice and undoing restores the claims of the new
   const { store, doc: original } = await claimedStore(t, ["P2", "P3"], { B: "P2", D: "P2" });
   await saveOk(store, deletePage(original, "P2"));
   // D uses P3, so the undo brings back only B; D's part of that delete stays recorded.
-  await store.update("ws-1", (current) => ({ ...current, chatPages: { ...current.chatPages, D: "P3" } }));
+  await store.update("ws-1", (current) => ({
+    ...current,
+    chatPages: { ...current.chatPages, D: "P3" },
+  }));
   await saveOk(store, { ...original, chatPages: { B: "P2", D: "P2" } });
   assert.deepEqual((await store.get("ws-1")).chatPages, { B: "P2", D: "P3" });
   // D goes back to Page 1, where the first delete moved it, and C joins P2.
-  const shared = await store.update("ws-1", (current) => ({ ...current, chatPages: { B: "P2", C: "P2", D: "page-1" } }));
+  const shared = await store.update("ws-1", (current) => ({
+    ...current,
+    chatPages: { B: "P2", C: "P2", D: "page-1" },
+  }));
   // The redo deletes P2 again: B and C are on it, D is not.
   await saveOk(store, deletePage(shared, "P2"));
-  await store.update("ws-1", (current) => ({ ...current, chatPages: { ...current.chatPages, B: "P3" } }));
+  await store.update("ws-1", (current) => ({
+    ...current,
+    chatPages: { ...current.chatPages, B: "P3" },
+  }));
   // An undo that claims all three on P2 restores C only: B moved since, and D was not on P2 at this delete.
   await saveOk(store, { ...original, chatPages: { B: "P2", C: "P2", D: "P2" } });
   assert.deepEqual((await store.get("ws-1")).chatPages, { B: "P3", C: "P2", D: "page-1" });
@@ -755,16 +901,25 @@ test("undoing the delete of a page made for a chat that has since moved does not
       return chatId !== "A";
     },
   });
-  const before = await store.update("ws-1", (current) => addChatPage(addChatPage(current, "A", "Landing", "pa"), "C", "Other", "pc"));
+  const before = await store.update("ws-1", (current) =>
+    addChatPage(addChatPage(current, "A", "Landing", "pa"), "C", "Other", "pc"),
+  );
   const afterDelete = deletePage(deletePage(before, "pa"), "pc");
   await chats.save("chat-x", afterDelete, before.revision);
   // A moved away and C stayed; the person undoes both deletes.
   await store.update("ws-1", (current) => ({ ...current, chatPages: { C: "page-1" } }));
   const current = await store.get("ws-1");
-  const { result } = await chats.save("chat-x", { ...before, chatPages: { C: "page-1" } }, current.revision);
+  const { result } = await chats.save(
+    "chat-x",
+    { ...before, chatPages: { C: "page-1" } },
+    current.revision,
+  );
   assert.equal(result.ok, true);
   const stored = await store.get("ws-1");
-  assert.deepEqual(stored.pages.find((page) => page.id === "pa"), { id: "pa", name: "Landing" });
+  assert.deepEqual(
+    stored.pages.find((page) => page.id === "pa"),
+    { id: "pa", name: "Landing" },
+  );
   assert.equal(stored.pages.find((page) => page.id === "pc")?.namedFor, "C");
   assert.ok(asked.some(([chatId, workspaceId]) => chatId === "A" && workspaceId === "ws-1"));
 });
@@ -781,7 +936,9 @@ test("a save that brings back no page made for a chat asks about no chat's liven
       return true;
     },
   });
-  const named = await store.update("ws-1", (current) => addChatPage(addChatPage(current, "A", "Landing", "pa"), "B", "Pricing", "pb"));
+  const named = await store.update("ws-1", (current) =>
+    addChatPage(addChatPage(current, "A", "Landing", "pa"), "B", "Pricing", "pb"),
+  );
   // An unrelated edit of a canvas whose pages follow two chats.
   const { result } = await chats.save("chat-x", withNote(named, "n"), named.revision);
   assert.equal(result.ok, true);
@@ -797,7 +954,9 @@ test("a chat that moves away while an undo waits its turn does not get its page'
     workspaceIdOf: async () => "ws-1",
     chatIsLive: async (chatId) => live.has(chatId),
   });
-  const before = await store.update("ws-1", (current) => addChatPage(current, "A", "Landing", "pa"));
+  const before = await store.update("ws-1", (current) =>
+    addChatPage(current, "A", "Landing", "pa"),
+  );
   const deleted = await chats.save("chat-x", deletePage(before, "pa"), before.revision);
   assert.equal(deleted.result.ok, true);
   const revision = (await store.get("ws-1")).revision;
@@ -819,7 +978,10 @@ test("a chat that moves away while an undo waits its turn does not get its page'
   release();
   await holding;
   assert.equal((await undo).result.ok, true);
-  assert.deepEqual((await store.get("ws-1")).pages.find((page) => page.id === "pa"), { id: "pa", name: "Landing" });
+  assert.deepEqual(
+    (await store.get("ws-1")).pages.find((page) => page.id === "pa"),
+    { id: "pa", name: "Landing" },
+  );
 });
 
 // 3b (S83): removed app routes, kept like removed pages.
@@ -828,7 +990,21 @@ function withApp(doc: DesignCanvas, id: string, route: string, appRoot = "."): D
     ...doc,
     frames: [
       ...doc.frames,
-      { id, kind: "app", title: route, x: 0, y: 0, w: 640, h: 436, appRoot, route, viewport: { width: 1280, height: 800 }, scale: 0.5, pageId: "page-1", createdBy: "aiden" },
+      {
+        id,
+        kind: "app",
+        title: route,
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 436,
+        appRoot,
+        route,
+        viewport: { width: 1280, height: 800 },
+        scale: 0.5,
+        pageId: "page-1",
+        createdBy: "aiden",
+      },
     ],
   };
 }
@@ -836,10 +1012,20 @@ function withApp(doc: DesignCanvas, id: string, route: string, appRoot = "."): D
 test("3b: a person's save that removes a route's last frame notes it, unless their undo did", async (t) => {
   const root = await tempRoot(t);
   const store = new DesignCanvasStore({ root: () => root });
-  const shown = await store.update("ws-1", (doc) => withApp(withApp(doc, "a", "/pricing"), "b", "/pricing"));
-  const oneLeft = await store.save("ws-1", { ...shown, frames: shown.frames.filter((frame) => frame.id !== "a") }, shown.revision);
+  const shown = await store.update("ws-1", (doc) =>
+    withApp(withApp(doc, "a", "/pricing"), "b", "/pricing"),
+  );
+  const oneLeft = await store.save(
+    "ws-1",
+    { ...shown, frames: shown.frames.filter((frame) => frame.id !== "a") },
+    shown.revision,
+  );
   assert.equal(oneLeft.ok, true);
-  assert.equal((await store.get("ws-1")).removedAppRoutes, undefined, "another frame still shows /pricing");
+  assert.equal(
+    (await store.get("ws-1")).removedAppRoutes,
+    undefined,
+    "another frame still shows /pricing",
+  );
   const current = await store.get("ws-1");
   await store.save("ws-1", { ...current, frames: [] }, current.revision);
   assert.deepEqual((await store.get("ws-1")).removedAppRoutes, [appRouteKey(".", "/pricing")]);
@@ -847,7 +1033,9 @@ test("3b: a person's save that removes a route's last frame notes it, unless the
   const other = await tempRoot(t);
   const undoStore = new DesignCanvasStore({ root: () => other });
   const placed = await undoStore.update("ws-1", (doc) => withApp(doc, "a", "/pricing"));
-  await undoStore.save("ws-1", { ...placed, frames: [] }, placed.revision, { undoneRoutes: [appRouteKey(".", "/pricing")] });
+  await undoStore.save("ws-1", { ...placed, frames: [] }, placed.revision, {
+    undoneRoutes: [appRouteKey(".", "/pricing")],
+  });
   assert.equal((await undoStore.get("ws-1")).removedAppRoutes, undefined);
 });
 
@@ -858,9 +1046,17 @@ test("3b: an update that shows a route again forgets it, and one that removes a 
   await store.save("ws-1", { ...placed, frames: [] }, placed.revision);
   assert.deepEqual((await store.get("ws-1")).removedAppRoutes, [appRouteKey(".", "/pricing")]);
   await store.update("ws-1", (doc) => withApp(doc, "b", "/pricing"));
-  assert.equal((await store.get("ws-1")).removedAppRoutes, undefined, "shown again by anyone, it is forgotten");
+  assert.equal(
+    (await store.get("ws-1")).removedAppRoutes,
+    undefined,
+    "shown again by anyone, it is forgotten",
+  );
   await store.update("ws-1", (doc) => ({ ...doc, frames: [] }));
-  assert.equal((await store.get("ws-1")).removedAppRoutes, undefined, "Aiden's removal is no person's");
+  assert.equal(
+    (await store.get("ws-1")).removedAppRoutes,
+    undefined,
+    "Aiden's removal is no person's",
+  );
 });
 
 // 3c (S96, S97): a person's update notes its removal, and a save tells who asks what it wrote.
@@ -893,19 +1089,32 @@ test("3c: save's onCommitted gets the written document, through both stores", as
   const chats = new DesignChatCanvases({ store, workspaceIdOf: async () => "ws-1" });
   const placed = await store.update("ws-1", (doc) => withApp(withNote(doc, "n"), "a", "/pricing"));
   const committed: DesignCanvas[] = [];
-  await store.save("ws-1", { ...placed, frames: placed.frames.filter((frame) => frame.id !== "a") }, placed.revision, {
-    onCommitted: (doc) => committed.push(doc),
-  });
+  await store.save(
+    "ws-1",
+    { ...placed, frames: placed.frames.filter((frame) => frame.id !== "a") },
+    placed.revision,
+    {
+      onCommitted: (doc) => committed.push(doc),
+    },
+  );
   assert.deepEqual(committed, [await store.get("ws-1")]);
-  assert.deepEqual(committed[0]?.removedAppRoutes, [appRouteKey(".", "/pricing")], "the document as written, removal noted");
+  assert.deepEqual(
+    committed[0]?.removedAppRoutes,
+    [appRouteKey(".", "/pricing")],
+    "the document as written, removal noted",
+  );
 
   const current = await store.get("ws-1");
-  await chats.save("chat-1", withApp(current, "b", "/about"), current.revision, { onCommitted: (doc) => committed.push(doc) });
+  await chats.save("chat-1", withApp(current, "b", "/about"), current.revision, {
+    onCommitted: (doc) => committed.push(doc),
+  });
   assert.equal(committed.length, 2);
   assert.deepEqual(committed[1], await store.get("ws-1"));
 
   // A conflict writes nothing and commits nothing.
-  await chats.save("chat-1", current, current.revision, { onCommitted: (doc) => committed.push(doc) });
+  await chats.save("chat-1", current, current.revision, {
+    onCommitted: (doc) => committed.push(doc),
+  });
   assert.equal(committed.length, 2);
 });
 
@@ -924,7 +1133,8 @@ test("3c: a throwing onCommitted doesn't fail the save", async (t) => {
 
 // 6a (S410, M7, n-B): removed component cards mirror removedAppRoutes.
 test("6a: a person's save that removes a component card's last frame notes it, unless undoneCards names it; showing again clears it", async (t) => {
-  const { componentCardKey } = await import("../../../renderer/shared/design-canvas/component-frame.js");
+  const { componentCardKey } =
+    await import("../../../renderer/shared/design-canvas/component-frame.js");
   const root = await tempRoot(t);
   const store = new DesignCanvasStore({ root: () => root });
   const chats = new DesignChatCanvases({ store, workspaceIdOf: async () => "ws-1" });
@@ -953,7 +1163,9 @@ test("6a: a person's save that removes a component card's last frame notes it, u
   const key = componentCardKey(".", "src/Button.canvas.tsx", "Primary");
   const placed = await store.update("ws-1", (doc) => withCard(doc, "c1"));
   // Undo removes it without recording in removedComponentCards
-  const undone = await chats.save("chat-1", { ...placed, frames: [] }, placed.revision, { undoneCards: [key] });
+  const undone = await chats.save("chat-1", { ...placed, frames: [] }, placed.revision, {
+    undoneCards: [key],
+  });
   assert.equal(undone.result.ok, true);
   assert.equal((await store.get("ws-1")).removedComponentCards, undefined);
 

@@ -33,7 +33,8 @@ const search = () => screen.getByRole("searchbox", { name: "Find in chat" });
 
 test("matches ignore case and skip text a reader can't see", () => {
   const root = document.createElement("div");
-  root.innerHTML = "<p>Release notes</p><p hidden>release</p><p aria-hidden='true'>release</p><p>pre-RELEASE build, release day</p>";
+  root.innerHTML =
+    "<p>Release notes</p><p hidden>release</p><p aria-hidden='true'>release</p><p>pre-RELEASE build, release day</p>";
   const matches = findChatMatches(root, "release");
   assert.deepEqual(
     matches.map((range) => range.toString()),
@@ -168,7 +169,11 @@ test("Esc closes the bar and gives focus back to what had it", async () => {
 });
 
 test("⌘F's bar closes on leaving the chat and stays closed on coming back", async () => {
-  installBotTestIpc({ "settings:get": () => null, "app:renderer-ready": () => null, "shortcut:get": () => null });
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
   const queryClient = createTestQueryClient();
   let run: (commandId: CommandId) => boolean = () => false;
   function Pane({ chatId }: { chatId: string }) {

@@ -39,7 +39,13 @@ export const FRAMEWORK_IDS: readonly FrameworkId[] = Object.freeze([
 
 export const DESIGN_NODE_MIN_MAJOR = 22;
 
-export type DesignAppPhase = "stopped" | "consent" | "installing" | "starting" | "running" | "crashed";
+export type DesignAppPhase =
+  | "stopped"
+  | "consent"
+  | "installing"
+  | "starting"
+  | "running"
+  | "crashed";
 
 export type ToolchainProblem =
   | { problem: "node-missing" }
@@ -190,7 +196,13 @@ export const MOCK_REFUSALS: readonly MockRefusal[] = Object.freeze([
 
 /** What design mode can do for a workspace with no web app (S103). */
 export type DesignMockOffer =
-  | { offer: "react-nonweb"; folder: string; source: string; shell?: "electron" | "tauri"; reactNative?: true }
+  | {
+      offer: "react-nonweb";
+      folder: string;
+      source: string;
+      shell?: "electron" | "tauri";
+      reactNative?: true;
+    }
   | { offer: "starter"; folder: string }
   | { offer: "existing"; folder: string }
   | { offer: "refused"; why: MockRefusal; folder?: string };
@@ -426,12 +438,15 @@ export type DesignAppScaffoldResult =
  * that starts an app for a chat (the designApp:* channels, the Design toggle
  * and Enter on Aiden's design-mode card) asks this one guard.
  */
-export function chatRunsDesignApps<T extends { botId?: string; owner?: unknown }>(chat: T | null | undefined): chat is T {
+export function chatRunsDesignApps<T extends { botId?: string; owner?: unknown }>(
+  chat: T | null | undefined,
+): chat is T {
   return chat !== null && chat !== undefined && !chat.botId && chat.owner === undefined;
 }
 
 /** The scaffold card's network sentence (S106). */
-export const DESIGN_APP_SCAFFOLD_NETWORK = "Downloads these from the npm registry with your npm settings.";
+export const DESIGN_APP_SCAFFOLD_NETWORK =
+  "Downloads these from the npm registry with your npm settings.";
 /** In place of 2b's install note on the scaffold card: the template's .npmrc turns install scripts off (S106). */
 export const DESIGN_APP_SCAFFOLD_NO_SCRIPTS = "The packages' install scripts don't run.";
 
@@ -464,13 +479,15 @@ export function mockRefusalMessage(why: MockRefusal, folder = "design-app"): str
 /** Which fixed hint a design app's failed install gets, read from npm's untrusted output (S112). Never shown itself. */
 export function installFailureHint(tail: string): "network" | "auth" | "other" {
   if (/\b(?:E401|E403|ENEEDAUTH)\b/u.test(tail)) return "auth";
-  if (/\b(?:ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH)\b/u.test(tail)) return "network";
+  if (/\b(?:ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH)\b/u.test(tail))
+    return "network";
   if (/\bnetwork request to \S+ failed\b/u.test(tail)) return "network";
   return "other";
 }
 
 const INSTALL_HINTS: Record<"network" | "auth" | "other", string> = {
-  network: "The design app's install needs the npm registry. Check your network or proxy, then Retry.",
+  network:
+    "The design app's install needs the npm registry. Check your network or proxy, then Retry.",
   auth: "The npm registry refused the download. Check your npm sign-in or registry settings, then Retry.",
   other: "Show logs has npm's output.",
 };
@@ -509,7 +526,9 @@ export function toolchainProblemMessage(problem: ToolchainProblem): string {
       return `This app uses ${problem.manager}, which wasn't found. Install ${problem.manager}, then try again.`;
     case "manager-conflict": {
       if (problem.field) {
-        const locked = problem.conflict.filter((name) => name !== problem.field).map((name) => `${name}'s`);
+        const locked = problem.conflict
+          .filter((name) => name !== problem.field)
+          .map((name) => `${name}'s`);
         const several = locked.length > 1;
         return `packageManager says ${problem.field}, but the ${several ? "lockfiles are" : "lockfile is"} ${listNames(locked)}. Delete the other ${several ? "lockfiles" : "lockfile"} or change packageManager.`;
       }
@@ -525,10 +544,14 @@ export function toolchainProblemMessage(problem: ToolchainProblem): string {
  * A fixed sentence per problem. Never includes log text: tails travel separately, fenced or escaped.
  * For a design app (`mock`), a failed or timed-out install adds one fixed hint (S112).
  */
-export function designAppProblemMessage(problem: DesignAppProblem, options: { mock?: boolean } = {}): string {
+export function designAppProblemMessage(
+  problem: DesignAppProblem,
+  options: { mock?: boolean } = {},
+): string {
   const base = problemSentence(problem);
   if (!options.mock) return base;
-  if (problem.problem === "install-failed") return `${base} ${INSTALL_HINTS[installFailureHint(problem.tail)]}`;
+  if (problem.problem === "install-failed")
+    return `${base} ${INSTALL_HINTS[installFailureHint(problem.tail)]}`;
   if (problem.problem === "install-timeout") return `${base} ${INSTALL_HINTS.network}`;
   return base;
 }
@@ -660,7 +683,8 @@ export function designAppRootText(root: string): string {
 }
 
 /** Paths show in monospace; the workspace folder's name is words. */
-export const designAppRootClass = (root: string): string | undefined => (root === "." ? undefined : "font-mono");
+export const designAppRootClass = (root: string): string | undefined =>
+  root === "." ? undefined : "font-mono";
 
 // ---- 2c: the logs drawer's text (D4) ----
 
@@ -682,7 +706,9 @@ const ESC = "\u001B";
 /** Log text keeps tabs and newlines; every other hidden character shows as `\u{…}`. */
 function logEscapeHidden(text: string): string {
   return text.replace(HIDDEN_CHARACTERS, (character) =>
-    character === "\n" || character === "\t" ? character : `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`,
+    character === "\n" || character === "\t"
+      ? character
+      : `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`,
   );
 }
 
@@ -709,12 +735,19 @@ function escapeEnd(text: string, at: number): number | "incomplete" | "lone" {
     // A malformed CSI ends where it breaks; the breaking character is shown.
     return final >= 0x40 && final <= 0x7e ? index + 1 : index;
   }
-  if (introducer === "]" || introducer === "P" || introducer === "X" || introducer === "^" || introducer === "_") {
+  if (
+    introducer === "]" ||
+    introducer === "P" ||
+    introducer === "X" ||
+    introducer === "^" ||
+    introducer === "_"
+  ) {
     // OSC ends at BEL or ST; DCS, SOS, PM and APC at ST (BEL accepted too). CAN and SUB cancel it.
     // A line break ends it unfinished (the newline policy), so one never hides the lines after it.
     for (let index = at + 2; index < end; index++) {
       const character = text[index];
-      if (character === "\u0007" || character === "\u0018" || character === "\u001A") return index + 1;
+      if (character === "\u0007" || character === "\u0018" || character === "\u001A")
+        return index + 1;
       if (character === "\n" || character === "\r") return "lone";
       if (character === ESC) {
         if (index + 1 >= text.length) return unfinished();
@@ -828,7 +861,8 @@ export function clipUtf8Bytes(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
-const KEY_BLOCK_KINDS = "(?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY|SSH2 ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)";
+const KEY_BLOCK_KINDS =
+  "(?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY|SSH2 ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)";
 const KEY_BLOCK_BEGIN = new RegExp(`-----BEGIN ${KEY_BLOCK_KINDS}-----`, "u");
 const KEY_BLOCK_END = new RegExp(`-----END ${KEY_BLOCK_KINDS}-----`, "u");
 /** A line of a key's body: unbroken base64, as PEM and PGP armour wrap it. */
@@ -845,9 +879,11 @@ function redactKeyRemnants(text: string): string {
   let out = text;
   const end = KEY_BLOCK_END.exec(out);
   // The marker gets its own line: a read from the middle drops its first, partial one.
-  if (end && !KEY_BLOCK_BEGIN.test(out.slice(0, end.index))) out = `\n[REDACTED PRIVATE KEY]${out.slice(end.index + end[0].length)}`;
+  if (end && !KEY_BLOCK_BEGIN.test(out.slice(0, end.index)))
+    out = `\n[REDACTED PRIVATE KEY]${out.slice(end.index + end[0].length)}`;
   const mac = /^Private-MAC:.*$/mu.exec(out);
-  if (mac && !/PuTTY-User-Key-File-[123]:/u.test(out.slice(0, mac.index))) out = `\n[REDACTED PRIVATE KEY]${out.slice(mac.index + mac[0].length)}`;
+  if (mac && !/PuTTY-User-Key-File-[123]:/u.test(out.slice(0, mac.index)))
+    out = `\n[REDACTED PRIVATE KEY]${out.slice(mac.index + mac[0].length)}`;
   const lines = out.split("\n");
   const kept: string[] = [];
   for (let index = 0; index < lines.length; index++) {
@@ -878,10 +914,16 @@ export function lastLogLines(text: string, options: { fromMiddle: boolean }): st
   if (options.fromMiddle && split.length > 1) split.shift();
   const kept = split.filter((line) => line.trim().length > 0).slice(-DESIGN_APP_LOG_LINES.lines);
   const lines = kept
-    .map((line) => clipUtf8Bytes(sanitizeCredentialText(pageText(line, 8192) ?? ""), DESIGN_APP_LOG_LINES.lineBytes))
+    .map((line) =>
+      clipUtf8Bytes(
+        sanitizeCredentialText(pageText(line, 8192) ?? ""),
+        DESIGN_APP_LOG_LINES.lineBytes,
+      ),
+    )
     .filter((line) => line.length > 0);
   let total = lines.reduce((sum, line) => sum + UTF8.encode(line).length, 0);
-  while (total > DESIGN_APP_LOG_LINES.totalBytes && lines.length > 0) total -= UTF8.encode(lines.shift()!).length;
+  while (total > DESIGN_APP_LOG_LINES.totalBytes && lines.length > 0)
+    total -= UTF8.encode(lines.shift()!).length;
   return lines;
 }
 
@@ -901,7 +943,9 @@ export interface DesignAppChip {
 export function designAppLabel(status: DesignAppStatus): string {
   switch (status.phase) {
     case "running":
-      return status.port === undefined ? status.frameworkLabel : `${status.frameworkLabel} · :${status.port}`;
+      return status.port === undefined
+        ? status.frameworkLabel
+        : `${status.frameworkLabel} · :${status.port}`;
     case "installing":
       return "Installing…";
     case "starting":
@@ -912,7 +956,8 @@ export function designAppLabel(status: DesignAppStatus): string {
       return "Crashed";
     case "stopped":
       if (status.problem) return "Not running";
-      if (status.source === "attached") return status.url !== undefined ? "Connect" : "Connect again";
+      if (status.source === "attached")
+        return status.url !== undefined ? "Connect" : "Connect again";
       return "Start";
   }
 }
@@ -933,7 +978,12 @@ export function designAppTone(status: DesignAppStatus): DesignAppChip["tone"] {
   }
 }
 
-const TONE_RANK: Record<DesignAppChip["tone"], number> = { neutral: 0, running: 1, busy: 2, problem: 3 };
+const TONE_RANK: Record<DesignAppChip["tone"], number> = {
+  neutral: 0,
+  running: 1,
+  busy: 2,
+  problem: 3,
+};
 
 /** The chip for a workspace's snapshot, or null when it's hidden (D2). */
 export function designAppChip(snapshot: DesignAppsSnapshot): DesignAppChip | null {
@@ -941,11 +991,21 @@ export function designAppChip(snapshot: DesignAppsSnapshot): DesignAppChip | nul
   const apps = snapshot.apps;
   const choose = snapshot.candidates.length > 1;
   if (apps.length === 0) {
-    if (snapshot.target === "choose") return { label: "Choose apps…", tone: "neutral", apps, choose: true, connectOnly: false };
+    if (snapshot.target === "choose")
+      return { label: "Choose apps…", tone: "neutral", apps, choose: true, connectOnly: false };
     return { label: "Connect", tone: "neutral", apps, choose: false, connectOnly: true };
   }
-  if (apps.length === 1) return { label: designAppLabel(apps[0]!), tone: designAppTone(apps[0]!), apps, choose, connectOnly: false };
-  const tone = apps.map(designAppTone).reduce((worst, next) => (TONE_RANK[next] > TONE_RANK[worst] ? next : worst));
+  if (apps.length === 1)
+    return {
+      label: designAppLabel(apps[0]!),
+      tone: designAppTone(apps[0]!),
+      apps,
+      choose,
+      connectOnly: false,
+    };
+  const tone = apps
+    .map(designAppTone)
+    .reduce((worst, next) => (TONE_RANK[next] > TONE_RANK[worst] ? next : worst));
   return { label: `${apps.length} apps`, tone, apps, choose, connectOnly: false };
 }
 
@@ -966,29 +1026,50 @@ const RETRYABLE: ReadonlySet<DesignAppProblem["problem"]> = new Set([
 export function designAppRetryable(status: DesignAppStatus): boolean {
   if (status.source !== "started") return false;
   if (status.phase === "crashed") return true;
-  return status.phase === "stopped" && status.problem !== undefined && RETRYABLE.has(status.problem.problem);
+  return (
+    status.phase === "stopped" &&
+    status.problem !== undefined &&
+    RETRYABLE.has(status.problem.problem)
+  );
 }
 
 /** The two transitions the chip announces (D2): a crash and a disconnect. */
-export function designAppAnnouncement(previous: DesignAppStatus | undefined, next: DesignAppStatus): string | null {
+export function designAppAnnouncement(
+  previous: DesignAppStatus | undefined,
+  next: DesignAppStatus,
+): string | null {
   if (!previous || previous.phase !== "running") return null;
   if (next.phase === "crashed") return `${next.frameworkLabel} crashed.`;
   // The person's own Disconnect leaves no problem and isn't announced (B6).
-  if (previous.source === "attached" && next.source === "attached" && next.phase === "stopped" && next.problem && previous.origin) {
+  if (
+    previous.source === "attached" &&
+    next.source === "attached" &&
+    next.phase === "stopped" &&
+    next.problem &&
+    previous.origin
+  ) {
     return `Disconnected from your server at ${previous.origin.replace(/^http:\/\//u, "")}.`;
   }
   return null;
 }
 
 /** Running design apps for the browser panel's Local servers (D12). */
-export function designBrowserServers(snapshot: DesignAppsSnapshot): Array<{ url: string; label: string }> {
+export function designBrowserServers(
+  snapshot: DesignAppsSnapshot,
+): Array<{ url: string; label: string }> {
   return snapshot.apps
     .filter((status) => status.phase === "running" && status.origin !== undefined)
-    .map((status) => ({ url: `${status.origin}/`, label: `${status.frameworkLabel} · ${consentDisplayText(status.appRoot)} · design mode` }));
+    .map((status) => ({
+      url: `${status.origin}/`,
+      label: `${status.frameworkLabel} · ${consentDisplayText(status.appRoot)} · design mode`,
+    }));
 }
 
 /** A piece of script text as the card shows it: text, a marked line break, or a collapsed run shown as its count. */
-export type ConsentScriptPart = { kind: "text"; text: string } | { kind: "break" } | { kind: "gap"; text: string };
+export type ConsentScriptPart =
+  | { kind: "text"; text: string }
+  | { kind: "break" }
+  | { kind: "gap"; text: string };
 
 /** Blank lines in a row that collapse into one "[N blank lines]" line. */
 const BLANK_LINE_RUN = 3;
@@ -1016,7 +1097,8 @@ export function consentScriptParts(text: string): ConsentScriptPart[] {
   const lines: ConsentScriptPart[][] = [];
   let blank: string[] = [];
   const flush = () => {
-    if (blank.length >= BLANK_LINE_RUN) lines.push([{ kind: "gap", text: `[${blank.length} blank lines]` }]);
+    if (blank.length >= BLANK_LINE_RUN)
+      lines.push([{ kind: "gap", text: `[${blank.length} blank lines]` }]);
     else for (const line of blank) lines.push(spaced(line));
     blank = [];
   };
@@ -1028,5 +1110,7 @@ export function consentScriptParts(text: string): ConsentScriptPart[] {
     }
   }
   flush();
-  return lines.flatMap((line, index) => (index === 0 ? line : [{ kind: "break" as const }, ...line]));
+  return lines.flatMap((line, index) =>
+    index === 0 ? line : [{ kind: "break" as const }, ...line],
+  );
 }

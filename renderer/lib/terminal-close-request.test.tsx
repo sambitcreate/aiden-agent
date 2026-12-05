@@ -7,7 +7,11 @@ import { useTerminalCloseRequest } from "./terminal-close-request";
 afterEach(cleanup);
 
 function harness(initialIds: readonly string[] = ["t1", "t2"]) {
-  const checks: Array<{ id: string; resolve: (command: string | null) => void; reject: (error: Error) => void }> = [];
+  const checks: Array<{
+    id: string;
+    resolve: (command: string | null) => void;
+    reject: (error: Error) => void;
+  }> = [];
   const closed: string[] = [];
   const foregroundCommand = (id: string) =>
     new Promise<string | null>((resolve, reject) => {
@@ -17,7 +21,8 @@ function harness(initialIds: readonly string[] = ["t1", "t2"]) {
     closed.push(id);
   };
   const hook = renderHook(
-    ({ sessionIds }: { sessionIds: readonly string[] }) => useTerminalCloseRequest({ sessionIds, foregroundCommand, close }),
+    ({ sessionIds }: { sessionIds: readonly string[] }) =>
+      useTerminalCloseRequest({ sessionIds, foregroundCommand, close }),
     { initialProps: { sessionIds: initialIds } },
   );
   const answer = async (index: number, command: string | null) => {
@@ -41,7 +46,11 @@ test("closing an idle terminal closes it, and a busy one asks first", async () =
 
   await request("t2");
   await answer(1, "sleep");
-  assert.deepEqual(hook.result.current.pending, { id: "t2", label: "Terminal 2", command: "sleep" });
+  assert.deepEqual(hook.result.current.pending, {
+    id: "t2",
+    label: "Terminal 2",
+    command: "sleep",
+  });
   assert.deepEqual(closed, ["t1"]);
   act(() => hook.result.current.confirm());
   assert.deepEqual(closed, ["t1", "t2"]);
@@ -141,5 +150,9 @@ test("clicking a tab again after a newer click superseded its check starts a fre
   await answer(0, null);
   assert.deepEqual(closed, ["t2"]);
   await answer(2, "sleep");
-  assert.deepEqual(hook.result.current.pending, { id: "t1", label: "Terminal 1", command: "sleep" });
+  assert.deepEqual(hook.result.current.pending, {
+    id: "t1",
+    label: "Terminal 1",
+    command: "sleep",
+  });
 });

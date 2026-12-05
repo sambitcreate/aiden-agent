@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { chmod, link, symlink, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  symlink,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -79,7 +89,10 @@ test("installs pass exact pinned npm arguments and publish a sentinel", async ()
     assert.equal(entryPath, paths.entryPath);
     assert.equal(
       entryPath,
-      path.join(baseDir, "tools/expo-device-hub/0.12.0/node_modules/expo-device-hub/dist/server/cli.mjs"),
+      path.join(
+        baseDir,
+        "tools/expo-device-hub/0.12.0/node_modules/expo-device-hub/dist/server/cli.mjs",
+      ),
     );
     assert.equal(await readFile(paths.sentinel, "utf8"), "0.12.0\n");
     assert.equal(await isToolInstalled(baseDir, DEVICE_HUB), true);
@@ -235,26 +248,37 @@ test("npm resolves from PATH, then the login shell, then Homebrew locations", as
     }),
     "/usr/local/bin/npm",
   );
-  assert.equal(
-    await resolveNpm({ env: {}, isExecutable: executable([]), loginShellLookup }),
-    null,
-  );
+  assert.equal(await resolveNpm({ env: {}, isExecutable: executable([]), loginShellLookup }), null);
 });
-
 
 test("Node discovery handles Finder PATH, version managers, fallback, and a missing runtime", async () => {
   const env = { PATH: "relative:/usr/bin", SHELL: "/bin/zsh" };
-  assert.equal(await resolveDeviceNode({
-    env, isExecutable: async (p) => p === "/Users/me/.nvm/versions/node/v22/bin/node",
-    loginShellLookup: async () => "Welcome\n/Users/me/.nvm/versions/node/v22/bin/node\n",
-  }), "/Users/me/.nvm/versions/node/v22/bin/node");
-  assert.equal(await resolveDeviceNode({
-    env, isExecutable: async (p) => p === "/opt/homebrew/bin/node",
-    loginShellLookup: async () => { throw new Error("unavailable shell"); },
-  }), "/opt/homebrew/bin/node");
-  assert.equal(await resolveDeviceNode({
-    env, isExecutable: async () => false, loginShellLookup: async () => "node is a shell function",
-  }), null);
+  assert.equal(
+    await resolveDeviceNode({
+      env,
+      isExecutable: async (p) => p === "/Users/me/.nvm/versions/node/v22/bin/node",
+      loginShellLookup: async () => "Welcome\n/Users/me/.nvm/versions/node/v22/bin/node\n",
+    }),
+    "/Users/me/.nvm/versions/node/v22/bin/node",
+  );
+  assert.equal(
+    await resolveDeviceNode({
+      env,
+      isExecutable: async (p) => p === "/opt/homebrew/bin/node",
+      loginShellLookup: async () => {
+        throw new Error("unavailable shell");
+      },
+    }),
+    "/opt/homebrew/bin/node",
+  );
+  assert.equal(
+    await resolveDeviceNode({
+      env,
+      isExecutable: async () => false,
+      loginShellLookup: async () => "node is a shell function",
+    }),
+    null,
+  );
 });
 
 test("Node validation rejects the application and its aliases without launching it", async () => {
@@ -307,7 +331,10 @@ test("the device environment never puts an empty entry on PATH", () => {
   // An empty entry means the working folder, so a file named node there would run.
   assert.equal(deviceNodeEnvironment({}, "/opt/node/bin/node").PATH, "/opt/node/bin");
   assert.equal(deviceNodeEnvironment({ PATH: "" }, "/opt/node/bin/node").PATH, "/opt/node/bin");
-  assert.equal(deviceNodeEnvironment({ PATH: "/usr/bin::/bin" }, "/opt/node/bin/node").PATH, "/opt/node/bin:/usr/bin:/bin");
+  assert.equal(
+    deviceNodeEnvironment({ PATH: "/usr/bin::/bin" }, "/opt/node/bin/node").PATH,
+    "/opt/node/bin:/usr/bin:/bin",
+  );
 });
 
 test("the npm runner's PATH has no empty entry", async () => {
@@ -316,14 +343,19 @@ test("the npm runner's PATH has no empty entry", async () => {
     const out = path.join(root, "path.txt");
     await writeFile(npm, `#!/bin/sh\nprintf '%s' "$PATH" > '${out}'\n`);
     await chmod(npm, 0o755);
-    const result = await createNpmRunner(npm, { PATH: "/usr/bin::/bin" })(["--version"], { timeoutMs: 5_000 });
+    const result = await createNpmRunner(npm, { PATH: "/usr/bin::/bin" })(["--version"], {
+      timeoutMs: 5_000,
+    });
     assert.equal(result.code, 0);
     assert.equal(await readFile(out, "utf8"), `${root}:/usr/bin:/bin`);
   });
 });
 
 /** A login shell that records its argv, one argument per line, then runs `body`. */
-async function recordingShell(root: string, body: string): Promise<{ shell: string; argv: () => Promise<string[]> }> {
+async function recordingShell(
+  root: string,
+  body: string,
+): Promise<{ shell: string; argv: () => Promise<string[]> }> {
   const shell = path.join(root, "shell");
   const out = path.join(root, "argv.txt");
   await writeFile(shell, `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}'\n${body}\n`);

@@ -44,7 +44,7 @@ prints the platform decision without network access.
 You can also download the package for your architecture manually from
 [GitHub Releases](https://github.com/sambitcreate/aiden-agent/releases):
 
-Debian, Ubuntu, Linux Mint, Pop!_OS, and related distributions:
+Debian, Ubuntu, Linux Mint, Pop!\_OS, and related distributions:
 
 ```sh
 sudo apt install ./Aiden-Agent-*-linux.deb
@@ -201,10 +201,10 @@ runs.
 
 Computer Use and Apple Foundation Models are not included in the Linux
 build. Their settings, navigation, onboarding promises, helper bundles, and
-chat controls are omitted. Bot computers (a macOS VM per Bot) need a Mac with
+chat controls are omitted. Bot computers (a Debian Linux VM per Bot) need a Mac with
 Apple silicon, so on Linux the Settings → Computers & VMs → Bot computers page, the Bot
-settings Computer section, the Bot panel's Computer card and view and the onboarding
-tour's Bot computers tile do not appear, and no Lume code runs. Connectors
+settings Computer section, the Bot panel's Computer card and view and the
+Capabilities gallery's Bot computers tile do not appear, and no Lume code runs. Connectors
 served by a Mac app (iMCP) are not offered: Settings → Connectors leaves out
 their cards, and a saved one carried over from a Mac never runs. Global dictation remains available when the desktop can register its
 shortcut. It pastes into the focused app with a keystroke tool instead of the
@@ -236,11 +236,11 @@ After a dictation, Aiden puts the transcript on the clipboard and sends the
 paste keys with the first keystroke tool that works. It looks for the tools in
 the directories on `PATH` (never through a shell) and tries them in this order:
 
-| Session | Tools, in order | Install |
-| --- | --- | --- |
-| X11 | `xdotool`, then `ydotool` | `sudo apt install xdotool` |
-| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype` |
-| GNOME or KDE on Wayland | `dotool`, then `ydotool` | `dotool` or `ydotool` (below) |
+| Session                                 | Tools, in order                        | Install                       |
+| --------------------------------------- | -------------------------------------- | ----------------------------- |
+| X11                                     | `xdotool`, then `ydotool`              | `sudo apt install xdotool`    |
+| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype`      |
+| GNOME or KDE on Wayland                 | `dotool`, then `ydotool`               | `dotool` or `ydotool` (below) |
 
 GNOME (Mutter) and KDE (KWin) on Wayland do not offer the virtual-keyboard
 protocol `wtype` needs, so only the tools that type through the kernel's

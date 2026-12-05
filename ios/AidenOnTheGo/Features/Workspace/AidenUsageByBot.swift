@@ -2,7 +2,7 @@ import Foundation
 
 /// One Bot's spend this spending month on one computer, named from that
 /// computer's Bot list.
-struct AidenUsageBotSpend: Equatable, Sendable {
+struct AidenUsageBotSpend: Codable, Equatable, Sendable {
     let botId: String
     let name: String
     let avatar: AidenBotSemanticAvatar
@@ -166,8 +166,24 @@ final class AidenUsageBotSpendModel {
 
     func load(_ instanceIds: [String], refresh: Bool) async {
         var due: [String] = []
+        let snapshotCache = coordinator.readSnapshotCache
+        var hydratedAny = false
+        let now = Date()
         for instanceId in instanceIds {
             let connection = coordinator.hosts.connection(for: instanceId)
+            if memory.botSpend(for: instanceId) == nil,
+               let connection,
+               connection.installation.hasNegotiatedAccess(to: .botRead),
+               let cached = await snapshotCache.load(
+                   [AidenUsageBotSpend].self,
+                   key: AidenReadSnapshotKey.usageBotSpend,
+                   instanceId: instanceId,
+                   deviceId: connection.installation.deviceId
+               ),
+               Calendar.current.isDate(cached.savedAt, equalTo: now, toGranularity: .month) {
+                memory.remember(botSpend: cached.payload, for: instanceId)
+                hydratedAny = true
+            }
             guard connection?.connectionState == .connected else {
                 requests[instanceId] = nil
                 continue
@@ -191,6 +207,7 @@ final class AidenUsageBotSpendModel {
             }
             if refresh || requests[instanceId] == nil || requests[instanceId] == .failed { due.append(instanceId) }
         }
+        if hydratedAny { revision += 1 }
         await withTaskGroup(of: Void.self) { group in
             for instanceId in due {
                 group.addTask { await self.fetch(instanceId) }
@@ -209,13 +226,49 @@ final class AidenUsageBotSpendModel {
         if requests[instanceId] != .answered { requests[instanceId] = .loading }
         func isCurrent() -> Bool { sequence[instanceId] == number && coordinator.isLive(owner) }
         do {
-            async let spending = client.botSpending()
-            async let list = client.bots()
-            let named = try await AidenUsageBotSpend.named(spending, bots: list.bots)
+            async let spendingRequest = client.botSpending()
+            async let botsOutcome: Result<[AidenBotSummary], Error> = {
+                do {
+                    return .success(try await client.bots().bots)
+                } catch {
+                    return .failure(error)
+                }
+            }()
+            let spending = try await spendingRequest
+            let botsResult = await botsOutcome
+            guard isCurrent() else { return }
+            let bots: [AidenBotSummary]
+            switch botsResult {
+            case .success(let liveBots):
+                bots = liveBots
+            case .failure(let botsError):
+                if aidenIsCancellation(botsError) { throw botsError }
+                if await coordinator.handleCredentialRevocation(botsError, context: owner) {
+                    memory.remember(botSpend: nil, for: instanceId)
+                    requests[instanceId] = nil
+                    revision += 1
+                    return
+                }
+                if let cachedBots = await AidenBotCache.shared.load(
+                    instanceId: instanceId,
+                    deviceId: owner.deviceId
+                )?.list?.bots, (!cachedBots.isEmpty || spending.bots.isEmpty) {
+                    bots = cachedBots
+                } else {
+                    throw botsError
+                }
+            }
+            let named = AidenUsageBotSpend.named(spending, bots: bots)
             guard isCurrent() else { return }
             memory.remember(botSpend: named, for: instanceId)
             requests[instanceId] = .answered
             revision += 1
+            coordinator.readSnapshotCache.enqueueSave(
+                named,
+                key: AidenReadSnapshotKey.usageBotSpend,
+                instanceId: instanceId,
+                deviceId: owner.deviceId
+            )
         } catch let error where aidenIsCancellation(error) {
             if isCurrent(), requests[instanceId] == .loading { requests[instanceId] = nil }
         } catch {

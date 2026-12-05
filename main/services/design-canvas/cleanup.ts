@@ -10,7 +10,10 @@
 // canvas file, the copies set aside as corrupt, and every chat's view of it.
 
 import { persistedChatWorkspaceId } from "../../../renderer/shared/chat-workspace.js";
-import { forgetChatMove, forgetChatOnCanvas } from "../../../renderer/shared/design-canvas/chat-pages.js";
+import {
+  forgetChatMove,
+  forgetChatOnCanvas,
+} from "../../../renderer/shared/design-canvas/chat-pages.js";
 import type { DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignCanvasStore, DesignCanvasUpdated } from "./store.js";
 import type { DesignCanvasViews } from "./views.js";
@@ -127,7 +130,10 @@ export function createDesignWorkspaceCleanup(deps: {
     async removeWorkspace(workspaceId, folderPath) {
       // The servers stop while the canvas goes; a failure to stop one never keeps the canvas.
       const forgotten = deps.apps
-        ? deps.apps.forgetWorkspace(workspaceId, folderPath).then(() => undefined, (error: unknown) => error)
+        ? deps.apps.forgetWorkspace(workspaceId, folderPath).then(
+            () => undefined,
+            (error: unknown) => error,
+          )
         : undefined;
       await deps.views.removeWorkspace(workspaceId);
       await deps.store.delete(workspaceId);

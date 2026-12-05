@@ -41,10 +41,18 @@ export function designKindName(frame: Pick<DesignFrame, "kind" | "shape" | "arro
  */
 export function designItemName(frame: DesignFrame): string {
   const title = frame.title.trim();
-  if ((frame.kind === "note" || frame.kind === "text") && (title === "" || title === designKindName(frame))) {
+  if (
+    (frame.kind === "note" || frame.kind === "text") &&
+    (title === "" || title === designKindName(frame))
+  ) {
     const words = (frame.text ?? "")
       .split("\n")
-      .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/u, "").replace(/<\/?u>|\*\*?|\[|\]\([^)]*\)/gu, "").trim())
+      .map((line) =>
+        line
+          .replace(/^\s*(?:[-*]|\d+\.)\s+/u, "")
+          .replace(/<\/?u>|\*\*?|\[|\]\([^)]*\)/gu, "")
+          .trim(),
+      )
       .find((line) => line.length > 0);
     if (words) return words.length > 40 ? `${words.slice(0, 39)}…` : words;
   }

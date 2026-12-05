@@ -55,7 +55,9 @@ export function BotRoutines({
     void qc.cancelQueries({ queryKey: key });
     qc.setQueryData<BotRoutine[]>(key, (current) => {
       const rows = current ?? [];
-      return rows.some((row) => row.id === saved.id) ? rows.map((row) => (row.id === saved.id ? saved : row)) : [...rows, saved];
+      return rows.some((row) => row.id === saved.id)
+        ? rows.map((row) => (row.id === saved.id ? saved : row))
+        : [...rows, saved];
     });
     void qc.invalidateQueries({ queryKey: key });
   };
@@ -104,8 +106,12 @@ export function BotRoutines({
     cancellingRef.current.add(routine.id);
     setCancellingIds(new Set(cancellingRef.current));
     await qc.cancelQueries({ queryKey: key });
-    qc.setQueryData<BotRoutine[]>(key, (current) => current?.filter((row) => row.id !== routine.id));
-    requestAnimationFrame(() => returnFocus([() => addButtonRef.current, () => sectionRef.current], { region: null }));
+    qc.setQueryData<BotRoutine[]>(key, (current) =>
+      current?.filter((row) => row.id !== routine.id),
+    );
+    requestAnimationFrame(() =>
+      returnFocus([() => addButtonRef.current, () => sectionRef.current], { region: null }),
+    );
     try {
       await botsApi.routines.delete({ botId: bot.id, id: routine.id });
     } catch (error) {
@@ -122,7 +128,8 @@ export function BotRoutines({
   };
 
   const titleId = `routines-${bot.id}`;
-  const rowSeparator = "relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator";
+  const rowSeparator =
+    "relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator";
 
   return (
     <section
@@ -132,17 +139,27 @@ export function BotRoutines({
       className={compact ? "settings-group mb-5 outline-none" : "settings-group mb-7 outline-none"}
     >
       {compact ? (
-        <h3 id={titleId} className="settings-group-title mb-2 px-4 text-strong font-medium text-primary">
+        <h3
+          id={titleId}
+          className="settings-group-title mb-2 px-4 text-strong font-medium text-primary"
+        >
           Scheduled
         </h3>
       ) : (
-        <h2 id={titleId} className="settings-group-title mb-3 px-4 text-large-strong font-medium text-primary">
+        <h2
+          id={titleId}
+          className="settings-group-title mb-3 px-4 text-large-strong font-medium text-primary"
+        >
           Routines
         </h2>
       )}
       <div className="settings-group-card overflow-hidden rounded-card bg-well">
         {routines.isLoading ? (
-          <div role="status" aria-label="Loading routines" className="relative px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
+          <div
+            role="status"
+            aria-label="Loading routines"
+            className="relative px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator"
+          >
             <span className="grid gap-2">
               <span className="h-3 w-36 rounded-pill bg-control motion-safe:animate-pulse" />
               <span className="h-2.5 w-48 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
@@ -150,7 +167,11 @@ export function BotRoutines({
           </div>
         ) : routines.isError ? (
           <div className="relative p-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
-            <Callout color="red" role="alert" className="flex flex-wrap items-center justify-between gap-3">
+            <Callout
+              color="red"
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
               <Text as="p" variant="small" color="status-red">
                 Aiden couldn’t load {bot.name}’s routines.
               </Text>
@@ -159,7 +180,9 @@ export function BotRoutines({
                 variant="filled"
                 onClick={() => {
                   void routines.refetch();
-                  returnFocus([() => addButtonRef.current, () => sectionRef.current], { region: null });
+                  returnFocus([() => addButtonRef.current, () => sectionRef.current], {
+                    region: null,
+                  });
                 }}
               >
                 <RotateCcw /> Try again
@@ -188,10 +211,7 @@ export function BotRoutines({
         ) : (
           <ul aria-label="Routines">
             {list.map((routine, index) => (
-              <li
-                key={routine.id}
-                className={`${rowSeparator} flex min-w-0 items-center`}
-              >
+              <li key={routine.id} className={`${rowSeparator} flex min-w-0 items-center`}>
                 {routine.wakeUp ? (
                   <div className="flex w-full min-w-0 items-center gap-3 px-4 py-3">
                     <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
@@ -199,10 +219,15 @@ export function BotRoutines({
                       <span className="block truncate text-strong font-medium text-primary">
                         {routine.name}
                         {routine.nextRunAt !== undefined ? (
-                          <span className="font-normal text-secondary"> {botWakeUpWhen(routine.nextRunAt, Date.now())}</span>
+                          <span className="font-normal text-secondary">
+                            {" "}
+                            {botWakeUpWhen(routine.nextRunAt, Date.now())}
+                          </span>
                         ) : null}
                       </span>
-                      <span className="mt-0.5 block truncate text-small text-secondary">{routine.prompt}</span>
+                      <span className="mt-0.5 block truncate text-small text-secondary">
+                        {routine.prompt}
+                      </span>
                     </span>
                     {/* A wake-up turned off before it fired can still be cancelled; one mid-fire can't. */}
                     {routine.enabled || routine.pendingFireCount === 0 ? (
@@ -228,19 +253,31 @@ export function BotRoutines({
                   >
                     <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-strong font-medium text-primary">{routine.name}</span>
-                      <span className="mt-0.5 block truncate text-small text-secondary">{routine.label}</span>
+                      <span className="block truncate text-strong font-medium text-primary">
+                        {routine.name}
+                      </span>
+                      <span className="mt-0.5 block truncate text-small text-secondary">
+                        {routine.label}
+                      </span>
                       {routine.pendingFireCount > 0 ? (
-                        <span className="mt-0.5 block text-small text-status-warning">Finishing an earlier run</span>
+                        <span className="mt-0.5 block text-small text-status-warning">
+                          Finishing an earlier run
+                        </span>
                       ) : routine.overdueSince !== undefined ? (
-                        <span className="mt-0.5 block text-small text-status-warning">Overdue since {new Date(routine.overdueSince).toLocaleString()}</span>
+                        <span className="mt-0.5 block text-small text-status-warning">
+                          Overdue since {new Date(routine.overdueSince).toLocaleString()}
+                        </span>
                       ) : null}
                     </span>
                   </FieldRowButton>
                 )}
                 {!routine.wakeUp ? (
                   <div className="flex shrink-0 items-center gap-1 pr-3">
-                    <BotRoutineModelButton botId={bot.id} routineId={routine.id} routineName={routine.name} />
+                    <BotRoutineModelButton
+                      botId={bot.id}
+                      routineId={routine.id}
+                      routineName={routine.name}
+                    />
                     <Switch
                       checked={routine.enabled}
                       disabled={togglingIds.has(routine.id)}

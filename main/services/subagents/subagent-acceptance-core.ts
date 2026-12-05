@@ -70,8 +70,7 @@ export const SUBAGENT_ACCEPTANCE_REJECTION_CODES = [
   "watchdog_unavailable",
   "cancelled",
 ] as const;
-export type SubagentAcceptanceRejectionCode =
-  (typeof SUBAGENT_ACCEPTANCE_REJECTION_CODES)[number];
+export type SubagentAcceptanceRejectionCode = (typeof SUBAGENT_ACCEPTANCE_REJECTION_CODES)[number];
 const REJECTION_CODES = new Set<string>(SUBAGENT_ACCEPTANCE_REJECTION_CODES);
 
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
@@ -157,10 +156,7 @@ export function isSubagentAcceptanceDigest(value: unknown): value is string {
   return typeof value === "string" && SHA256_HEX.test(value);
 }
 
-export function validateSubagentAcceptanceCommand(
-  raw: unknown,
-  fieldLabel: string,
-): string {
+export function validateSubagentAcceptanceCommand(raw: unknown, fieldLabel: string): string {
   if (typeof raw !== "string") {
     throw new Error(`${fieldLabel} must be a non-empty string command.`);
   }
@@ -193,10 +189,7 @@ export function validateSubagentAcceptanceCommand(
   return raw;
 }
 
-function parseVerifySpec(
-  raw: unknown,
-  fieldLabel: string,
-): SubagentAcceptanceVerifySpec {
+function parseVerifySpec(raw: unknown, fieldLabel: string): SubagentAcceptanceVerifySpec {
   if (typeof raw === "string") {
     const command = validateSubagentAcceptanceCommand(raw, fieldLabel);
     return Object.freeze({
@@ -205,11 +198,7 @@ function parseVerifySpec(
       commandDigest: sha256Hex("aiden-subagent-acceptance-command-v1", command),
     });
   }
-  const record = snapshotExactPlainRecord(
-    raw,
-    ["command"],
-    ["output", "schema", "timeoutMs"],
-  );
+  const record = snapshotExactPlainRecord(raw, ["command"], ["output", "schema", "timeoutMs"]);
   if (!record) {
     throw new Error(
       `${fieldLabel} must be a command string or plain object with keys command and optional output, schema, timeoutMs.`,
@@ -276,9 +265,7 @@ export function parseSubagentAcceptanceInput(
     );
   }
   if (rawAcceptance !== undefined && rawGate !== undefined) {
-    throw new Error(
-      "Specify either `acceptance` or `gate` on a subagent task, never both.",
-    );
+    throw new Error("Specify either `acceptance` or `gate` on a subagent task, never both.");
   }
   if (rawGate !== undefined) {
     const verify = parseVerifySpec(rawGate, "gate");
@@ -299,11 +286,7 @@ export function parseSubagentAcceptanceInput(
       explicit: true,
     });
   }
-  const record = snapshotExactPlainRecord(
-    rawAcceptance,
-    [],
-    ["mode", "verify", "reviewRequired"],
-  );
+  const record = snapshotExactPlainRecord(rawAcceptance, [], ["mode", "verify", "reviewRequired"]);
   if (!record || Object.keys(record).length === 0) {
     throw new Error(
       "acceptance must be a string mode or a non-empty plain object with optional mode, verify, reviewRequired.",
@@ -317,16 +300,11 @@ export function parseSubagentAcceptanceInput(
       'acceptance.mode must be one of "auto", "none", "attested", "checked", or "verified".',
     );
   }
-  if (
-    record.reviewRequired !== undefined &&
-    typeof record.reviewRequired !== "boolean"
-  ) {
+  if (record.reviewRequired !== undefined && typeof record.reviewRequired !== "boolean") {
     throw new Error("acceptance.reviewRequired must be a boolean.");
   }
   const verify =
-    record.verify === undefined
-      ? undefined
-      : parseVerifySpec(record.verify, "acceptance.verify");
+    record.verify === undefined ? undefined : parseVerifySpec(record.verify, "acceptance.verify");
   const reviewRequired = record.reviewRequired as boolean | undefined;
   let mode = (record.mode as SubagentAcceptanceMode | undefined) ?? (verify ? "verified" : "auto");
   if (mode === "auto" && verify) {
@@ -460,9 +438,7 @@ export function resolveSubagentAcceptancePolicy(input: {
  * - `ACCEPTANCE: failed — missing migration` / `ACCEPTANCE: blocked — ...`
  * - `## Acceptance` followed by `status: passed|failed|blocked`
  */
-export function parseSubagentAcceptanceAttestation(
-  summary: string,
-): SubagentAcceptanceAttestation {
+export function parseSubagentAcceptanceAttestation(summary: string): SubagentAcceptanceAttestation {
   if (!summary || summary.trim().length === 0) {
     return { present: false };
   }
@@ -507,7 +483,10 @@ export function parseSubagentAcceptanceAttestation(
       inAcceptanceHeading = false;
       continue;
     }
-    if (/^#{1,4}\s+ACCEPTANCE\b/iu.test(line) || /^(?:\*\*|__)?ACCEPTANCE(?:\*\*|__)?\s*:?\s*$/iu.test(line)) {
+    if (
+      /^#{1,4}\s+ACCEPTANCE\b/iu.test(line) ||
+      /^(?:\*\*|__)?ACCEPTANCE(?:\*\*|__)?\s*:?\s*$/iu.test(line)
+    ) {
       inAcceptanceHeading = true;
       continue;
     }
@@ -649,8 +628,7 @@ export function parseSubagentAcceptanceRecordV2(
     (value.verifyExitCode !== undefined &&
       (!nonNegativeInteger(value.verifyExitCode) || value.verifyExitCode > 65_535)) ||
     (value.reviewerRunId !== undefined &&
-      (!isSafeSubagentIdentifier(value.reviewerRunId) ||
-        value.reviewerRunId === value.runId)) ||
+      (!isSafeSubagentIdentifier(value.reviewerRunId) || value.reviewerRunId === value.runId)) ||
     (value.reviewerVerdict !== undefined &&
       value.reviewerVerdict !== "approve" &&
       value.reviewerVerdict !== "reject") ||
@@ -682,9 +660,7 @@ export function parseSubagentAcceptanceRecordV2(
     ...(value.verifyEffectId === undefined ? {} : { verifyEffectId: value.verifyEffectId }),
     ...(value.verifyExitCode === undefined ? {} : { verifyExitCode: value.verifyExitCode }),
     ...(value.reviewerRunId === undefined ? {} : { reviewerRunId: value.reviewerRunId }),
-    ...(value.reviewerVerdict === undefined
-      ? {}
-      : { reviewerVerdict: value.reviewerVerdict }),
+    ...(value.reviewerVerdict === undefined ? {} : { reviewerVerdict: value.reviewerVerdict }),
     ...(value.blockerCount === undefined ? {} : { blockerCount: value.blockerCount }),
     ...(value.rejectionCode === undefined
       ? {}

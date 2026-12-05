@@ -19,7 +19,13 @@ import { APP_SAVE_WINDOW_MS } from "./use-app-save-feedback";
 /** Every page action's answer when the pending save didn't land (S246): main reads the saved canvas. */
 export const UNSAVED = "The canvas couldn't be saved, so nothing was changed.";
 
-export type PageActionError = DesignAppPageRefusal | "unavailable" | "not-found" | "locked" | "full" | "io";
+export type PageActionError =
+  | DesignAppPageRefusal
+  | "unavailable"
+  | "not-found"
+  | "locked"
+  | "full"
+  | "io";
 
 /**
  * Why a copy, a Trash or an Adopt (5c, S249) was refused, in one plain line.
@@ -27,7 +33,11 @@ export type PageActionError = DesignAppPageRefusal | "unavailable" | "not-found"
  * the route or file main found the refusal at when it says (round 1, m5), and
  * otherwise speak of "these" page files rather than "this page's".
  */
-export function pageActionMessage(error: PageActionError, action: "copy" | "trash" | "adopt", at: { route?: string; file?: string } = {}): string {
+export function pageActionMessage(
+  error: PageActionError,
+  action: "copy" | "trash" | "adopt",
+  at: { route?: string; file?: string } = {},
+): string {
   const verb = action === "copy" ? "copied" : action === "trash" ? "moved to the Trash" : "adopted";
   const adopt = action === "adopt";
   switch (error) {
@@ -36,7 +46,8 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
         ? "This app sets its routes in code, so this direction can't be adopted from here."
         : `This app sets its routes in code, so its page files can't be ${verb} from here.`;
     case "dynamic":
-      if (adopt) return `${at.route ?? "One of these pages"} comes from a dynamic route, so its file serves other pages too.`;
+      if (adopt)
+        return `${at.route ?? "One of these pages"} comes from a dynamic route, so its file serves other pages too.`;
       return action === "copy"
         ? "This page comes from a dynamic route, so copying its file would copy every page it serves."
         : "This page comes from a dynamic route, so its file serves other pages too.";
@@ -48,7 +59,9 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
       }
       return "This page's file is also the layout of the pages under it.";
     case "no-file":
-      return adopt ? `No single file in the app makes ${at.route ?? "one of these pages"}.` : "No single file in the app makes this page.";
+      return adopt
+        ? `No single file in the app makes ${at.route ?? "one of these pages"}.`
+        : "No single file in the app makes this page.";
     case "several-files":
       return adopt
         ? `More than one file makes ${at.route ?? "one of these pages"}, so it isn't clear which one to use.`
@@ -66,12 +79,18 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
         ? "This direction's route path couldn't be changed safely to the page's."
         : "This page's route path couldn't be updated safely in a copy.";
     case "too-many":
-      return adopt ? "This page has more directions than Adopt can take at once." : "This page already has copies up to -v9.";
+      return adopt
+        ? "This page has more directions than Adopt can take at once."
+        : "This page already has copies up to -v9.";
     case "too-large":
-      if (adopt) return at.file ? `${at.file} is too large to be adopted here.` : "These page files are too large to be adopted here.";
+      if (adopt)
+        return at.file
+          ? `${at.file} is too large to be adopted here.`
+          : "These page files are too large to be adopted here.";
       return `This page's file is too large to be ${verb} here.`;
     case "not-regular":
-      if (adopt) return `${at.file ?? "One of these page files"} is a link or not a regular file, so Adopt can't change it.`;
+      if (adopt)
+        return `${at.file ?? "One of these page files"} is a link or not a regular file, so Adopt can't change it.`;
       return "This page's file is a link or not a regular file, so it was left alone.";
     case "truncated":
       return adopt
@@ -80,7 +99,9 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
     case "read-only":
       return "This workspace can't change files, so nothing was changed.";
     case "locked":
-      return adopt ? "A frame or group this would change is locked. Unlock the frames first." : "This frame, or a frame of its page, is locked.";
+      return adopt
+        ? "A frame or group this would change is locked. Unlock the frames first."
+        : "This frame, or a frame of its page, is locked.";
     case "full":
       return "There isn't room on this page for another frame.";
     case "not-found":
@@ -112,7 +133,9 @@ export function adoptUnrestoredMessage(unrestored: readonly string[], original?:
   if (original === undefined) {
     return `Adopt couldn't finish. ${listed(unrestored)} couldn't be put back as ${unrestored.length === 1 ? "it was" : "they were"}.`;
   }
-  const sentences = unrestored.map((file) => (file === original ? `${file} couldn't be put back as it was.` : `${file} is in the Trash.`));
+  const sentences = unrestored.map((file) =>
+    file === original ? `${file} couldn't be put back as it was.` : `${file} is in the Trash.`,
+  );
   return `Adopt couldn't finish. ${sentences.join(" ")}`;
 }
 
@@ -190,7 +213,9 @@ export function pageFileMessage(outcome: DesignPageFileOutcome): string {
         ? `${listed(inTrash)} ${inTrash.length === 1 ? "is" : "are"} still in the Trash.`
         : "",
     // Round 1 (m6): an undo that put nothing back left every direction's file in the Trash, while the canvas shows their frames again.
-    outcome.failed === "adopt-undo" && left.length === 0 && !stoppedAt && inTrash.length === 0 ? `${version}'s file and any other direction files are still in the Trash.` : "",
+    outcome.failed === "adopt-undo" && left.length === 0 && !stoppedAt && inTrash.length === 0
+      ? `${version}'s file and any other direction files are still in the Trash.`
+      : "",
     adoptUnrestoredMessage(outcome.unrestored ?? []),
   ].filter((part) => part.length > 0);
   return [failed, ...extra].join(" ");
@@ -206,10 +231,21 @@ const PAGE_ACTION_REPLY_ALLOWANCE_MS = 60_000;
  * invoke is sent, any reply may follow writes (or a rollback's), so `replied`
  * ends the window a save window after it; `unsent` forgets it at once.
  */
-export function quietPageActionWrites(workspaceId: string, appRoot: string): { replied(): void; unsent(): void } {
+export function quietPageActionWrites(
+  workspaceId: string,
+  appRoot: string,
+): { replied(): void; unsent(): void } {
   const from = performance.now();
-  const note = notePageActionWrite(workspaceId, appRoot, from, from + PAGE_ACTION_REPLY_ALLOWANCE_MS + APP_SAVE_WINDOW_MS);
-  return { replied: () => note.setUntil(performance.now() + APP_SAVE_WINDOW_MS), unsent: () => note.clear() };
+  const note = notePageActionWrite(
+    workspaceId,
+    appRoot,
+    from,
+    from + PAGE_ACTION_REPLY_ALLOWANCE_MS + APP_SAVE_WINDOW_MS,
+  );
+  return {
+    replied: () => note.setUntil(performance.now() + APP_SAVE_WINDOW_MS),
+    unsent: () => note.clear(),
+  };
 }
 
 /** How long the Trash's Undo toast waits for the canvas to show the Trash before it says ⌘Z instead. */
@@ -242,8 +278,14 @@ export function useAppPageActions({
 } {
   const [trashing, setTrashing] = React.useState<ReadonlySet<string>>(() => new Set());
   /** Each Trash reply still waiting for the canvas to show its revision, by that revision (Pullfrog r4724521924): one Trash never drops another's toast. */
-  const pendingTrash = React.useRef(new Map<number, { file: string; timer: ReturnType<typeof setTimeout> }>());
-  const frameOf = React.useCallback((id: string): DesignFrame | undefined => latestDoc.current?.frames.find((frame) => frame.id === id), [latestDoc]);
+  const pendingTrash = React.useRef(
+    new Map<number, { file: string; timer: ReturnType<typeof setTimeout> }>(),
+  );
+  const frameOf = React.useCallback(
+    (id: string): DesignFrame | undefined =>
+      latestDoc.current?.frames.find((frame) => frame.id === id),
+    [latestDoc],
+  );
 
   const refuse = React.useCallback(
     (frameId: string, error: PageActionError, action: "copy" | "trash", extra = "") => {
@@ -258,8 +300,11 @@ export function useAppPageActions({
           onClick: () => {
             const frame = frameOf(frameId);
             const note =
-              action === "copy" ? `Duplicate this page as a variant named ${firstVariantPath(frame?.route ?? "/")}.` : "Move this page's file to the Trash.";
-            if (queueOnFrame(frameId, note)) toast("Added a note for Aiden on this frame. It goes with your next message.");
+              action === "copy"
+                ? `Duplicate this page as a variant named ${firstVariantPath(frame?.route ?? "/")}.`
+                : "Move this page's file to the Trash.";
+            if (queueOnFrame(frameId, note))
+              toast("Added a note for Aiden on this frame. It goes with your next message.");
           },
         },
       });
@@ -274,7 +319,9 @@ export function useAppPageActions({
           toast.error(UNSAVED);
           return;
         }
-        const result = await designCanvasApi.addDesignAppView(chatId, { frameId: id, ...size }).catch(() => ({ error: "unavailable" as const }));
+        const result = await designCanvasApi
+          .addDesignAppView(chatId, { frameId: id, ...size })
+          .catch(() => ({ error: "unavailable" as const }));
         if (!("error" in result)) return;
         toast.error(
           result.error === "bad-size"
@@ -302,14 +349,21 @@ export function useAppPageActions({
           return;
         }
         sent = true;
-        const result = await designCanvasApi.duplicateDesignAppPage(chatId, { frameId: id }).catch(() => ({ error: "io" as const }));
+        const result = await designCanvasApi
+          .duplicateDesignAppPage(chatId, { frameId: id })
+          .catch(() => ({ error: "io" as const }));
         if ("error" in result) {
           // Aiden removes nothing it wrote (Pullfrog r4724929189), so a refusal says where the file it left is.
           if ("kept" in result && typeof result.kept === "string") {
-            toast.error(`The canvas couldn't be saved, so the copy wasn't added. It's still at ${result.kept}.`);
+            toast.error(
+              `The canvas couldn't be saved, so the copy wasn't added. It's still at ${result.kept}.`,
+            );
             return;
           }
-          const empty = "empty" in result && typeof result.empty === "string" ? ` An empty file was left at ${result.empty}.` : "";
+          const empty =
+            "empty" in result && typeof result.empty === "string"
+              ? ` An empty file was left at ${result.empty}.`
+              : "";
           refuse(id, result.error, "copy", empty);
           return;
         }
@@ -354,7 +408,12 @@ export function useAppPageActions({
       const appRoot = frame.appRoot ?? ".";
       const page = pageOf(frame.route);
       const ids = (latestDoc.current?.frames ?? [])
-        .filter((entry) => entry.kind === "app" && (entry.appRoot ?? ".") === appRoot && pageOf(entry.route) === page)
+        .filter(
+          (entry) =>
+            entry.kind === "app" &&
+            (entry.appRoot ?? ".") === appRoot &&
+            pageOf(entry.route) === page,
+        )
         .map((entry) => entry.id);
       setTrashing((current) => new Set([...current, ...ids]));
       // Focus stays with the canvas, so ⌘Z works as soon as the Trash lands.
@@ -375,11 +434,15 @@ export function useAppPageActions({
           return;
         }
         sent = true;
-        const result = await designCanvasApi.trashDesignAppPage(chatId, { frameId: id }).catch(() => ({ error: "io" as const }));
+        const result = await designCanvasApi
+          .trashDesignAppPage(chatId, { frameId: id })
+          .catch(() => ({ error: "io" as const }));
         if ("error" in result) {
           undim();
           if ("restore" in result && result.restore === "failed") {
-            toast.error("The page's file is in the Trash, but the canvas couldn't change. Put the file back from the Trash.");
+            toast.error(
+              "The page's file is in the Trash, but the canvas couldn't change. Put the file back from the Trash.",
+            );
             return;
           }
           refuse(id, result.error, "trash");

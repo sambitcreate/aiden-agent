@@ -16,14 +16,26 @@
 
 import * as React from "react";
 import { toast } from "../components/ui";
-import { type DesignAdoptPlan, type DesignAdoptRefusal, type DesignAdoptRefusalAt, type DesignAdoptResult } from "../lib/ipc";
+import {
+  type DesignAdoptPlan,
+  type DesignAdoptRefusal,
+  type DesignAdoptRefusalAt,
+  type DesignAdoptResult,
+} from "../lib/ipc";
 import { designCanvasApi } from "../lib/ipc-design";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { focusRegionEntry } from "../lib/focus-regions";
 import { directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import type { DesignCanvas } from "../shared/design-canvas/schema";
 import { addAdoptChip } from "./direction-chips";
-import { adoptUnrestoredMessage, pageActionMessage, quietPageActionWrites, TRASH_UNDO_WAIT_MS, UNSAVED, type PageActionError } from "./app-page-actions";
+import {
+  adoptUnrestoredMessage,
+  pageActionMessage,
+  quietPageActionWrites,
+  TRASH_UNDO_WAIT_MS,
+  UNSAVED,
+  type PageActionError,
+} from "./app-page-actions";
 import { appSavedToastId } from "./use-app-save-feedback";
 
 /** One Adopt gesture's ticket (S350). */
@@ -41,13 +53,21 @@ export type AdoptTicket = {
 
 export type AdoptOpener = "menu" | "header";
 
-type Opened = { frameId: string; opener: AdoptOpener; /** Bumped to ask the open dialog to take focus (S336's busy rule). */ focus?: number };
+type Opened = {
+  frameId: string;
+  opener: AdoptOpener;
+  /** Bumped to ask the open dialog to take focus (S336's busy rule). */ focus?: number;
+};
 
 export type AdoptState =
   | (Opened & { status: "checking" })
   | (Opened & { status: "ready"; plan: DesignAdoptPlan; changed?: boolean })
   | (Opened & { status: "adopting"; plan: DesignAdoptPlan })
-  | (Opened & { status: "refused"; error: DesignAdoptRefusal; /** Where main says the refusal is (round 1, m5). */ at?: DesignAdoptRefusalAt })
+  | (Opened & {
+      status: "refused";
+      error: DesignAdoptRefusal;
+      /** Where main says the refusal is (round 1, m5). */ at?: DesignAdoptRefusalAt;
+    })
   | null;
 
 export type AppAdopt = {
@@ -85,7 +105,10 @@ export function toastAdoptLocked(frameId: string): void {
  * Why Adopt can't run, or why it stopped, in one plain line (S249). `at` names
  * the route or file main found the refusal at, when it knows (round 1, m5).
  */
-export function adoptMessage(error: DesignAdoptRefusal | "moved", at: DesignAdoptRefusalAt = {}): string {
+export function adoptMessage(
+  error: DesignAdoptRefusal | "moved",
+  at: DesignAdoptRefusalAt = {},
+): string {
   switch (error) {
     case "not-direction":
       return "This frame isn't a direction of a page on this canvas.";
@@ -125,7 +148,10 @@ const NONE: ReadonlySet<string> = new Set();
 /** Only what main says about where a refusal is, so a state or toast never carries the rest of a reply. */
 function refusalAt(reply: object): DesignAdoptRefusalAt | undefined {
   const { route, file } = reply as DesignAdoptRefusalAt;
-  const at: DesignAdoptRefusalAt = { ...(typeof route === "string" ? { route } : {}), ...(typeof file === "string" ? { file } : {}) };
+  const at: DesignAdoptRefusalAt = {
+    ...(typeof route === "string" ? { route } : {}),
+    ...(typeof file === "string" ? { file } : {}),
+  };
   return at.route === undefined && at.file === undefined ? undefined : at;
 }
 
@@ -180,18 +206,30 @@ export function useAppAdopt(input: {
 
   const scopeCurrent = React.useCallback(
     (ticket: AdoptTicket) =>
-      ticket.scopeSeq === scopeSeq.current && ticket.chatId === scope.current.chatId && ticket.workspaceId === scope.current.workspaceId,
+      ticket.scopeSeq === scopeSeq.current &&
+      ticket.chatId === scope.current.chatId &&
+      ticket.workspaceId === scope.current.workspaceId,
     [],
   );
   const dialogCurrent = React.useCallback(
-    (ticket: AdoptTicket) => scopeCurrent(ticket) && ticket.openSeq === openSeq.current && dialog.current?.setId === ticket.setId,
+    (ticket: AdoptTicket) =>
+      scopeCurrent(ticket) &&
+      ticket.openSeq === openSeq.current &&
+      dialog.current?.setId === ticket.setId,
     [scopeCurrent],
   );
   /** Whether the frame is still the same direction (same app root and route) on the latest canvas. */
-  const stillDirection = React.useCallback((target: { frameId: string; appRoot: string; route: string }) => {
-    const found = directionOf(latest.current.latestDoc.current, target.frameId);
-    return found !== null && (found.direction.appRoot ?? ".") === target.appRoot && found.direction.route === target.route;
-  }, []);
+  const stillDirection = React.useCallback(
+    (target: { frameId: string; appRoot: string; route: string }) => {
+      const found = directionOf(latest.current.latestDoc.current, target.frameId);
+      return (
+        found !== null &&
+        (found.direction.appRoot ?? ".") === target.appRoot &&
+        found.direction.route === target.route
+      );
+    },
+    [],
+  );
 
   const close = React.useCallback(() => {
     openSeq.current += 1;
@@ -200,22 +238,26 @@ export function useAppAdopt(input: {
   }, [setAdoptState]);
 
   /** The toast for work main did; Undo only through `entry`, this session's own history entry for the step (S353). */
-  const showToast = React.useCallback((text: string, entry: object | null, originatingWorkspaceId: string) => {
-    // Clear any lingering app-saved toast for the originating workspace so it never stacks with Adopt's toast.
-    toast.dismiss(appSavedToastId(originatingWorkspaceId));
-    if (!entry) {
-      toast(text);
-      return;
-    }
-    toast(text, {
-      action: {
-        label: "Undo",
-        onClick: () => {
-          if (!latest.current.undoIfTop(entry)) toast(`Undo isn't available here. Press ${undoKey()} to undo the Adopt step.`);
+  const showToast = React.useCallback(
+    (text: string, entry: object | null, originatingWorkspaceId: string) => {
+      // Clear any lingering app-saved toast for the originating workspace so it never stacks with Adopt's toast.
+      toast.dismiss(appSavedToastId(originatingWorkspaceId));
+      if (!entry) {
+        toast(text);
+        return;
+      }
+      toast(text, {
+        action: {
+          label: "Undo",
+          onClick: () => {
+            if (!latest.current.undoIfTop(entry))
+              toast(`Undo isn't available here. Press ${undoKey()} to undo the Adopt step.`);
+          },
         },
-      },
-    });
-  }, []);
+      });
+    },
+    [],
+  );
 
   const drain = React.useCallback(() => {
     for (const entry of pending.current.values()) {
@@ -290,7 +332,8 @@ export function useAppAdopt(input: {
       if (!found || found.direction.route === undefined) return false;
       const setId = found.original.id;
       const current = stateRef.current;
-      const askFocus = (shown: NonNullable<AdoptState>) => setAdoptState({ ...shown, focus: (shown.focus ?? 0) + 1 });
+      const askFocus = (shown: NonNullable<AdoptState>) =>
+        setAdoptState({ ...shown, focus: (shown.focus ?? 0) + 1 });
       // Round 1 (n6): this frame's dialog is open already: it only takes focus, with no new flush or plan.
       if (current && dialog.current?.frameId === frameId) {
         askFocus(current);
@@ -322,7 +365,9 @@ export function useAppAdopt(input: {
           return;
         }
         if (!dialogCurrent(ticket)) return;
-        const reply = await designCanvasApi.planDesignAppAdopt(ticket.chatId, { frameId }).catch(() => ({ error: "io" as const }));
+        const reply = await designCanvasApi
+          .planDesignAppAdopt(ticket.chatId, { frameId })
+          .catch(() => ({ error: "io" as const }));
         // A reply that fills the dialog needs its dialog and its frame (S346).
         if (!dialogCurrent(ticket) || !stillDirection(ticket)) return;
         if ("plan" in reply) {
@@ -330,7 +375,13 @@ export function useAppAdopt(input: {
           return;
         }
         const at = refusalAt(reply);
-        setAdoptState({ frameId, opener, status: "refused", error: reply.error, ...(at ? { at } : {}) });
+        setAdoptState({
+          frameId,
+          opener,
+          status: "refused",
+          error: reply.error,
+          ...(at ? { at } : {}),
+        });
       })();
       return true;
     },
@@ -378,7 +429,10 @@ export function useAppAdopt(input: {
             .adoptDesignAppDirection(ticket.chatId, {
               frameId: ticket.frameId,
               workspaceId: ticket.workspaceId,
-              expect: { original: plan.original.file, trashed: plan.trashed.map((entry) => entry.file) },
+              expect: {
+                original: plan.original.file,
+                trashed: plan.trashed.map((entry) => entry.file),
+              },
             })
             .catch(() => ({ error: "io" as const }));
           if ("adopted" in reply) {
@@ -402,8 +456,19 @@ export function useAppAdopt(input: {
             setWaits((count) => count + 1);
             return;
           }
-          if (reply.error === "changed" && reply.plan && dialogCurrent(ticket) && stillDirection(ticket)) {
-            setAdoptState({ frameId: current.frameId, opener: current.opener, status: "ready", plan: reply.plan, changed: true });
+          if (
+            reply.error === "changed" &&
+            reply.plan &&
+            dialogCurrent(ticket) &&
+            stillDirection(ticket)
+          ) {
+            setAdoptState({
+              frameId: current.frameId,
+              opener: current.opener,
+              status: "ready",
+              plan: reply.plan,
+              changed: true,
+            });
             return;
           }
           if (dialogCurrent(ticket)) close();

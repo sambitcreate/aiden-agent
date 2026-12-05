@@ -19,7 +19,8 @@ const MAX_STAMP = 256;
  * outside every root, a path with `..`, or a stamp longer than 256 characters.
  */
 export function aidenSourceStamp(source: Source, roots: readonly string[]): string | null {
-  if (!source || typeof source.fileName !== "string" || typeof source.lineNumber !== "number") return null;
+  if (!source || typeof source.fileName !== "string" || typeof source.lineNumber !== "number")
+    return null;
   if (!Number.isInteger(source.lineNumber) || source.lineNumber < 1) return null;
   const fileName = source.fileName.replace(/\\/gu, "/").split("?")[0]!;
   for (const raw of roots) {
@@ -37,10 +38,29 @@ export function aidenSourceStamp(source: Source, roots: readonly string[]): stri
 const roots = typeof __AIDEN_WORKSPACE_ROOTS__ === "undefined" ? [] : __AIDEN_WORKSPACE_ROOTS__;
 
 /** React's jsxDEV, stamping host elements first. */
-export function jsxDEV(type: unknown, props: Record<string, unknown>, key: unknown, isStaticChildren: unknown, source: Source, self: unknown) {
-  if (typeof type === "string" && props && typeof props === "object" && !("data-aiden-src" in props)) {
+export function jsxDEV(
+  type: unknown,
+  props: Record<string, unknown>,
+  key: unknown,
+  isStaticChildren: unknown,
+  source: Source,
+  self: unknown,
+) {
+  if (
+    typeof type === "string" &&
+    props &&
+    typeof props === "object" &&
+    !("data-aiden-src" in props)
+  ) {
     const stamp = aidenSourceStamp(source, roots);
     if (stamp) props = { ...props, "data-aiden-src": stamp };
   }
-  return (reactJsxDEV as (...args: unknown[]) => unknown)(type, props, key, isStaticChildren, source, self);
+  return (reactJsxDEV as (...args: unknown[]) => unknown)(
+    type,
+    props,
+    key,
+    isStaticChildren,
+    source,
+    self,
+  );
 }

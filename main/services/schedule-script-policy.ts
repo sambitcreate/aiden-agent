@@ -23,7 +23,9 @@ export const SCRIPT_REVIEW_REQUIRED =
   "Review and save this script task again to approve its current file, location and environment. Atomic file replacement also requires review.";
 
 function containsControls(value: string): boolean {
-  return [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+  return [...value].some(
+    (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+  );
 }
 
 function identity(value: unknown): value is ScheduledScriptIdentity {
@@ -41,7 +43,9 @@ function identity(value: unknown): value is ScheduledScriptIdentity {
   );
 }
 
-export function normalizeScheduledScriptBinding(value: unknown): ScheduledScriptBinding | undefined {
+export function normalizeScheduledScriptBinding(
+  value: unknown,
+): ScheduledScriptBinding | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   if (
@@ -60,7 +64,12 @@ export function normalizeScheduledScriptBinding(value: unknown): ScheduledScript
     return undefined;
   }
   const relative = path.relative(item.root.path, item.file.path);
-  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  if (
+    !relative ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
     return undefined;
   }
   return {

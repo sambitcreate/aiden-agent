@@ -7,7 +7,10 @@
 
 import { BrowserWindow } from "../../../platform.js";
 import { markAuxiliaryWindow } from "../../../windows/auxiliary-windows.js";
-import { DESIGN_EXPORT_MAX_HEIGHT, designPdfLayout } from "../../../../renderer/shared/design-canvas/frame-export.js";
+import {
+  DESIGN_EXPORT_MAX_HEIGHT,
+  designPdfLayout,
+} from "../../../../renderer/shared/design-canvas/frame-export.js";
 import type { DesignAppRenderRequest } from "../../../handlers/design-canvas.js";
 import { designFrameZoomGate } from "../frame-render.js";
 import type { AppFrameRegistry } from "./app-frame-registry.js";
@@ -49,7 +52,8 @@ export async function renderAppFrame(
         const startedAt = Date.now();
         await window.loadURL(request.url);
         guard.markLoaded();
-        if (request.colorScheme === "dark") await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
+        if (request.colorScheme === "dark")
+          await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
         await waitForQuietNetwork({
           lastRequestAt: () => live?.lastExportRequest(contents.id),
           now: Date.now,
@@ -64,10 +68,19 @@ export async function renderAppFrame(
             pageSize: layout.pageSize,
             printBackground: true,
             scale: layout.scale,
-            margins: { top: layout.marginInches, bottom: layout.marginInches, left: layout.marginInches, right: layout.marginInches },
+            margins: {
+              top: layout.marginInches,
+              bottom: layout.marginInches,
+              left: layout.marginInches,
+              right: layout.marginInches,
+            },
           });
         }
-        const pixels = appExportPixels(viewport, Number(await contents.executeJavaScript(HEIGHT_SCRIPT)), DESIGN_EXPORT_MAX_HEIGHT);
+        const pixels = appExportPixels(
+          viewport,
+          Number(await contents.executeJavaScript(HEIGHT_SCRIPT)),
+          DESIGN_EXPORT_MAX_HEIGHT,
+        );
         window.setContentSize(pixels.width, pixels.height);
         await contents.executeJavaScript(SETTLE_SCRIPT);
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -75,7 +88,8 @@ export async function renderAppFrame(
           if (!image.isEmpty()) {
             // A high-density display captures more pixels than asked for; the file is 1× (S73).
             const size = image.getSize();
-            if (size.width !== pixels.width || size.height !== pixels.height) image = image.resize({ ...pixels, quality: "best" });
+            if (size.width !== pixels.width || size.height !== pixels.height)
+              image = image.resize({ ...pixels, quality: "best" });
             return image.toPNG();
           }
           await new Promise((resolve) => setTimeout(resolve, 150));
@@ -188,7 +202,9 @@ export async function renderComponentSnapshot(
               });
               await contents.executeJavaScript(SETTLE_SCRIPT);
               // m3: refuse blank cold-compile frames or CardErrorBoundary renders.
-              const ready = Boolean(await contents.executeJavaScript(COMPONENT_SNAPSHOT_READY_SCRIPT));
+              const ready = Boolean(
+                await contents.executeJavaScript(COMPONENT_SNAPSHOT_READY_SCRIPT),
+              );
               if (!ready) return { ok: false, reason: "empty" };
               let image: Electron.NativeImage | null = null;
               for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -211,7 +227,11 @@ export async function renderComponentSnapshot(
               // Downscale high-DPI (>1×) captures back to 1× viewport; never upscale OS-clamped bitmaps.
               const got = image.getSize();
               if (got.width > viewport.width || got.height > viewport.height) {
-                image = image.resize({ width: viewport.width, height: viewport.height, quality: "good" });
+                image = image.resize({
+                  width: viewport.width,
+                  height: viewport.height,
+                  quality: "good",
+                });
               }
               const encoded = encodeBoundedSnapshotPng(image, COMPONENT_SNAPSHOT_MAX_BYTES);
               if (!encoded.ok) return { ok: false, reason: encoded.reason };

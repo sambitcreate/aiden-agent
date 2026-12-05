@@ -27,7 +27,8 @@ const CHOOSE_FAILED = "Aiden couldn't start that app.";
 const WHY: Record<NonNullable<DesignAppRunningServer["why"]>, string> = {
   "beyond-loopback":
     "It listens beyond this computer. Restart it bound to 127.0.0.1 (for example with --host 127.0.0.1 or --hostname 127.0.0.1), then refresh.",
-  "other-address": "It listens on another loopback address, not 127.0.0.1 or ::1, so there's no address to show it at.",
+  "other-address":
+    "It listens on another loopback address, not 127.0.0.1 or ::1, so there's no address to show it at.",
   "other-user": "Part of this server runs as another user, so Aiden can't check where it listens.",
   "already-running": "Aiden already runs this app. Stop it first, then connect.",
 };
@@ -42,7 +43,9 @@ function rowAddress(server: DesignAppRunningServer): string {
 }
 
 /** How a Run from Choose apps… ended, when it didn't go ahead: a refusal main gave, or a call that failed. */
-export type DesignAppChooseOutcome = { appRoot: string; problem: DesignAppProblem } | { appRoot: string; message: string };
+export type DesignAppChooseOutcome =
+  | { appRoot: string; problem: DesignAppProblem }
+  | { appRoot: string; message: string };
 
 export function DesignAppChooseSheet({
   open,
@@ -68,9 +71,13 @@ export function DesignAppChooseSheet({
     onOpenChange(false);
     try {
       const status = await designAppApi.choose(chatId, appRoot);
-      if (status.problem && status.phase === "stopped") onOutcome({ appRoot, problem: status.problem });
+      if (status.problem && status.phase === "stopped")
+        onOutcome({ appRoot, problem: status.problem });
     } catch (cause) {
-      onOutcome({ appRoot, message: cause instanceof Error && cause.message ? cause.message : CHOOSE_FAILED });
+      onOutcome({
+        appRoot,
+        message: cause instanceof Error && cause.message ? cause.message : CHOOSE_FAILED,
+      });
     }
   };
 
@@ -98,7 +105,10 @@ export function DesignAppChooseSheet({
                     {candidate.frameworkLabel} · <span className="font-mono">{root}</span>
                   </Text>
                   <Text variant="small" color="tertiary" className="mt-0.5 block break-words">
-                    {[candidate.name ? consentDisplayText(candidate.name) : null, candidate.script ? `runs ${consentDisplayText(candidate.script)}` : null]
+                    {[
+                      candidate.name ? consentDisplayText(candidate.name) : null,
+                      candidate.script ? `runs ${consentDisplayText(candidate.script)}` : null,
+                    ]
                       .filter(Boolean)
                       .join(" · ") || "No dev script found"}
                   </Text>
@@ -121,7 +131,10 @@ export function DesignAppChooseSheet({
   );
 }
 
-type ScanState = { kind: "reading" } | { kind: "read"; scan: DesignAppRunningScan } | { kind: "failed" };
+type ScanState =
+  | { kind: "reading" }
+  | { kind: "read"; scan: DesignAppRunningScan }
+  | { kind: "failed" };
 
 function SkeletonRow() {
   return (
@@ -163,7 +176,8 @@ export function DesignAppConnectSheet({
     setErrors(new Map());
     try {
       const result = await designAppApi.running(chatId);
-      if (read === reads.current) setState(result.ok ? { kind: "read", scan: result } : { kind: "failed" });
+      if (read === reads.current)
+        setState(result.ok ? { kind: "read", scan: result } : { kind: "failed" });
     } catch {
       if (read === reads.current) setState({ kind: "failed" });
     }
@@ -192,7 +206,8 @@ export function DesignAppConnectSheet({
     let message: string | null = null;
     try {
       const status = await designAppApi.connect(chatId, { port: server.port, pid: server.pid });
-      if (status.problem || status.phase !== "running") message = status.problem ? designAppProblemMessage(status.problem) : CONNECT_FAILED;
+      if (status.problem || status.phase !== "running")
+        message = status.problem ? designAppProblemMessage(status.problem) : CONNECT_FAILED;
     } catch (cause) {
       message = cause instanceof Error && cause.message ? cause.message : CONNECT_FAILED;
     }
@@ -235,7 +250,9 @@ export function DesignAppConnectSheet({
             </Text>
           ) : shown.length === 0 ? (
             <Text variant="small" color="secondary" className="block px-3">
-              {filtered ? `No server of yours is running for ${consentDisplayText(filterRoot!)}.` : "No server of yours is running in this workspace's folder."}
+              {filtered
+                ? `No server of yours is running for ${consentDisplayText(filterRoot!)}.`
+                : "No server of yours is running in this workspace's folder."}
             </Text>
           ) : (
             <ul className="flex flex-col" aria-label="Running servers">
@@ -252,19 +269,39 @@ export function DesignAppConnectSheet({
                         <Text variant="strong" className="block font-mono">
                           {address}
                         </Text>
-                        <Text variant="small" color="secondary" className="mt-0.5 block break-words">
-                          {consentDisplayText(server.processName)} · <span className={designAppRootClass(server.folder)}>{designAppRootText(server.folder)}</span>
+                        <Text
+                          variant="small"
+                          color="secondary"
+                          className="mt-0.5 block break-words"
+                        >
+                          {consentDisplayText(server.processName)} ·{" "}
+                          <span className={designAppRootClass(server.folder)}>
+                            {designAppRootText(server.folder)}
+                          </span>
                         </Text>
                         <Text variant="small" color="tertiary" className="mt-0.5 block break-words">
-                          App <span className={designAppRootClass(server.appRoot)}>{designAppRootText(server.appRoot)}</span>
+                          App{" "}
+                          <span className={designAppRootClass(server.appRoot)}>
+                            {designAppRootText(server.appRoot)}
+                          </span>
                         </Text>
                         {!server.connectable && server.why ? (
-                          <Text id={reasonId} variant="small" color="secondary" className="mt-1 block">
+                          <Text
+                            id={reasonId}
+                            variant="small"
+                            color="secondary"
+                            className="mt-1 block"
+                          >
                             {WHY[server.why]}
                           </Text>
                         ) : null}
                         {error ? (
-                          <Text role="alert" variant="small" color="status-red" className="mt-1 block">
+                          <Text
+                            role="alert"
+                            variant="small"
+                            color="status-red"
+                            className="mt-1 block"
+                          >
                             {error}
                           </Text>
                         ) : null}
@@ -274,7 +311,9 @@ export function DesignAppConnectSheet({
                         size="small"
                         disabled={!server.connectable || connecting !== null}
                         aria-label={`Connect to ${address}`}
-                        {...(!server.connectable && server.why ? { "aria-describedby": reasonId } : {})}
+                        {...(!server.connectable && server.why
+                          ? { "aria-describedby": reasonId }
+                          : {})}
                         onClick={() => void connect(server)}
                       >
                         {connecting === key ? "Connecting…" : "Connect"}

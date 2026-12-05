@@ -29,7 +29,15 @@ export function shouldSuppressOzoneWaylandVulkan(
 }
 
 export function mergeChromiumFeature(existing: string, feature: string): string {
-  return [...new Set([...existing.split(",").map((value) => value.trim()).filter(Boolean), feature])].join(",");
+  return [
+    ...new Set([
+      ...existing
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      feature,
+    ]),
+  ].join(",");
 }
 
 export function disableVulkanFeature(existing: string): string {

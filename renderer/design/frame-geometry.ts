@@ -14,11 +14,24 @@ export type PageGeometry = {
 
 export function rectOf(x: number, y: number, width: number, height: number): DOMRect {
   if (typeof DOMRect === "function") return new DOMRect(x, y, width, height);
-  return { x, y, width, height, left: x, top: y, right: x + width, bottom: y + height, toJSON: () => ({}) } as DOMRect;
+  return {
+    x,
+    y,
+    width,
+    height,
+    left: x,
+    top: y,
+    right: x + width,
+    bottom: y + height,
+    toJSON: () => ({}),
+  } as DOMRect;
 }
 
 /** The iframe's geometry now, or null when it isn't on screen. */
-export function pageGeometry(iframe: HTMLIFrameElement | null, pageWidth: number): PageGeometry | null {
+export function pageGeometry(
+  iframe: HTMLIFrameElement | null,
+  pageWidth: number,
+): PageGeometry | null {
   const box = iframe?.getBoundingClientRect();
   if (!box || box.width <= 0 || box.height <= 0 || pageWidth <= 0) return null;
   const factor = pageWidth / box.width;
@@ -31,7 +44,12 @@ export function pageGeometry(iframe: HTMLIFrameElement | null, pageWidth: number
     },
     screenRect(page, frameId) {
       const scroll = frameScroll(frameId);
-      return rectOf(box.left + (page.x - scroll.x) / factor, box.top + (page.y - scroll.y) / factor, page.w / factor, page.h / factor);
+      return rectOf(
+        box.left + (page.x - scroll.x) / factor,
+        box.top + (page.y - scroll.y) / factor,
+        page.w / factor,
+        page.h / factor,
+      );
     },
   };
 }

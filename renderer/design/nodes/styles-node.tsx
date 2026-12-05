@@ -18,7 +18,14 @@ import { useStore, type NodeProps } from "@xyflow/react";
 import { Ellipsis } from "lucide-react";
 import * as React from "react";
 import { CanvasNodeChrome } from "../../canvas";
-import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, toast } from "../../components/ui";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  toast,
+} from "../../components/ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { focusRegionEntry } from "../../lib/focus-regions";
 import { cn } from "../../lib/ui-utils";
@@ -69,7 +76,14 @@ export function firstLiveAppFrame(
 ): { frameId: string; title: string } | null {
   let best: DesignFrame | null = null;
   for (const frame of frames) {
-    if (frame.kind !== "app" || frame.pageId !== pageId || frame.appRoot !== appRoot || frame.hidden || !live.has(frame.id)) continue;
+    if (
+      frame.kind !== "app" ||
+      frame.pageId !== pageId ||
+      frame.appRoot !== appRoot ||
+      frame.hidden ||
+      !live.has(frame.id)
+    )
+      continue;
     if (!best || frame.y < best.y || (frame.y === best.y && frame.x < best.x)) best = frame;
   }
   return best ? { frameId: best.id, title: best.title } : null;
@@ -131,7 +145,9 @@ function addChip(target: ChipTarget, chip: DesignChip): "added" | "already" | "f
   return "added";
 }
 
-function countWords(summary: { errors: number; warnings: number; infos: number } | undefined): string | null {
+function countWords(
+  summary: { errors: number; warnings: number; infos: number } | undefined,
+): string | null {
   if (!summary) return null;
   const parts: string[] = [];
   const add = (count: number, one: string, many: string) => {
@@ -152,8 +168,14 @@ function countWords(summary: { errors: number; warnings: number; infos: number }
 /** S316: after a page load, a read that finds no variables is tried again at these delays. */
 const LIVE_VARS_FOLLOW_UP_MS = [1000, 3000] as const;
 
-function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<LiveVars | null>): CssVarSnapshot | "loading" | null {
-  const [state, setState] = React.useState<{ frameId: string | null; snapshot: CssVarSnapshot | "loading" | null }>({ frameId, snapshot: "loading" });
+function useLiveVars(
+  frameId: string | null,
+  read: (frameId: string) => Promise<LiveVars | null>,
+): CssVarSnapshot | "loading" | null {
+  const [state, setState] = React.useState<{
+    frameId: string | null;
+    snapshot: CssVarSnapshot | "loading" | null;
+  }>({ frameId, snapshot: "loading" });
   const readRef = React.useRef(read);
   React.useLayoutEffect(() => {
     readRef.current = read;
@@ -161,7 +183,9 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
   // The page's events are bound to this mount, so they are subscribed in a layout effect.
   React.useLayoutEffect(() => {
     if (frameId === null) {
-      setState((current) => (current.frameId === null ? current : { frameId: null, snapshot: null }));
+      setState((current) =>
+        current.frameId === null ? current : { frameId: null, snapshot: null },
+      );
       return;
     }
     let active = true;
@@ -179,7 +203,10 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
         .then((vars) => {
           // A late answer for another frame, an older read or an unmounted frame is dropped.
           if (!active || mine !== generation) return;
-          setState({ frameId, snapshot: vars ? cssVarSnapshot(vars.vars, vars.rootFontSize) : null });
+          setState({
+            frameId,
+            snapshot: vars ? cssVarSnapshot(vars.vars, vars.rootFontSize) : null,
+          });
           // S316: no event says a lazily loaded stylesheet has landed, so a read that finds nothing is
           // tried again a bounded number of times after the load.
           const delay = LIVE_VARS_FOLLOW_UP_MS[followUps];
@@ -189,7 +216,9 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
           }
         });
     };
-    setState((current) => (current.frameId === frameId ? current : { frameId, snapshot: "loading" }));
+    setState((current) =>
+      current.frameId === frameId ? current : { frameId, snapshot: "loading" },
+    );
     const stop = onFrameEvent(frameId, (event) => {
       if (event.type === "ready" || event.type === "hmr" || event.type === "scheme") once(true);
     });
@@ -207,23 +236,45 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
 // ── Sections and their roving tab stop ──
 
 type SectionStops = { entered: boolean; stop: string | null; setStop(key: string): void };
-const SectionContext = React.createContext<SectionStops>({ entered: false, stop: null, setStop: () => undefined });
+const SectionContext = React.createContext<SectionStops>({
+  entered: false,
+  stop: null,
+  setStop: () => undefined,
+});
 
 const ROVING_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
 
 /** A heading and its body. Within it the arrow keys move between items, with one Tab stop (S242). */
-function Section({ title, keys, entered, children }: { title: string; keys: readonly string[]; entered: boolean; children: React.ReactNode }) {
+function Section({
+  title,
+  keys,
+  entered,
+  children,
+}: {
+  title: string;
+  keys: readonly string[];
+  entered: boolean;
+  children: React.ReactNode;
+}) {
   const id = React.useId();
   const [stop, setStop] = React.useState<string | null>(null);
   const current = stop !== null && keys.includes(stop) ? stop : (keys[0] ?? null);
   const value = React.useMemo(() => ({ entered, stop: current, setStop }), [entered, current]);
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (!entered || !ROVING_KEYS.has(event.key) || event.altKey || event.metaKey || event.ctrlKey) return;
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-styles-item]"));
+    if (!entered || !ROVING_KEYS.has(event.key) || event.altKey || event.metaKey || event.ctrlKey)
+      return;
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>("[data-styles-item]"),
+    );
     const from = items.indexOf(event.target as HTMLElement);
     if (from < 0) return;
     const back = event.key === "ArrowLeft" || event.key === "ArrowUp";
-    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : Math.min(items.length - 1, Math.max(0, from + (back ? -1 : 1)));
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : Math.min(items.length - 1, Math.max(0, from + (back ? -1 : 1)));
     // Neither the canvas nor xyflow's node (which nudges a selected node) sees a key the frame used.
     event.preventDefault();
     event.stopPropagation();
@@ -259,7 +310,10 @@ function Item({
   children: React.ReactNode;
 }) {
   const section = React.useContext(SectionContext);
-  const base = cn("flex min-w-0 items-center gap-2 rounded-button px-2 py-1.5 text-left", className);
+  const base = cn(
+    "flex min-w-0 items-center gap-2 rounded-button px-2 py-1.5 text-left",
+    className,
+  );
   if (!section.entered) return <div className={base}>{children}</div>;
   return (
     <button
@@ -269,7 +323,10 @@ function Item({
       tabIndex={section.stop === itemKey ? 0 : -1}
       onFocus={() => section.setStop(itemKey)}
       onClick={onActivate}
-      className={cn(base, "transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover")}
+      className={cn(
+        base,
+        "transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover",
+      )}
     >
       {children}
     </button>
@@ -305,7 +362,8 @@ function ColorText({ color }: { color: StylesColor }) {
   );
 }
 
-const colorLabel = (color: StylesColor) => `Change ${color.token}, ${color.hex}${color.alpha ? ", with alpha" : ""}`;
+const colorLabel = (color: StylesColor) =>
+  `Change ${color.token}, ${color.hex}${color.alpha ? ", with alpha" : ""}`;
 
 function colorKeys(model: StylesModel): string[] {
   const keys = model.colors.base.map((color) => color.token);
@@ -320,10 +378,23 @@ function colorCount(model: StylesModel): number {
   return colorKeys(model).length;
 }
 
-function ColorsSection({ model, entered, add }: { model: StylesModel; entered: boolean; add(token: string, value: string): void }) {
+function ColorsSection({
+  model,
+  entered,
+  add,
+}: {
+  model: StylesModel;
+  entered: boolean;
+  add(token: string, value: string): void;
+}) {
   const keys = colorKeys(model);
   const item = (color: StylesColor) => (
-    <Item key={color.token} itemKey={color.token} label={colorLabel(color)} onActivate={() => add(color.token, color.hex)}>
+    <Item
+      key={color.token}
+      itemKey={color.token}
+      label={colorLabel(color)}
+      onActivate={() => add(color.token, color.hex)}
+    >
       <Swatch hex={color.hex} alpha={color.alpha} />
       <ColorText color={color} />
     </Item>
@@ -332,7 +403,9 @@ function ColorsSection({ model, entered, add }: { model: StylesModel; entered: b
     <Section title="Colors" keys={keys} entered={entered}>
       {keys.length === 0 ? <Empty>No color tokens in DESIGN.md.</Empty> : null}
       {model.colors.base.length > 0 ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1 rounded-lg bg-well p-2">{model.colors.base.map(item)}</div>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1 rounded-lg bg-well p-2">
+          {model.colors.base.map(item)}
+        </div>
       ) : null}
       {model.colors.schemes.length > 0 ? (
         <div className="flex flex-col gap-1 rounded-lg bg-well p-2">
@@ -341,7 +414,11 @@ function ColorsSection({ model, entered, add }: { model: StylesModel; entered: b
             <span>Dark</span>
           </div>
           {model.colors.schemes.map((row) => (
-            <div key={row.name} data-scheme-row="" className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-1">
+            <div
+              key={row.name}
+              data-scheme-row=""
+              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-1"
+            >
               {row.light ? item(row.light) : <span />}
               {row.dark ? item(row.dark) : <span />}
             </div>
@@ -352,7 +429,17 @@ function ColorsSection({ model, entered, add }: { model: StylesModel; entered: b
   );
 }
 
-function TypeSection({ model, entered, measure, add }: { model: StylesModel; entered: boolean; measure?: FontMeasurer; add(token: string, value: string): void }) {
+function TypeSection({
+  model,
+  entered,
+  measure,
+  add,
+}: {
+  model: StylesModel;
+  entered: boolean;
+  measure?: FontMeasurer;
+  add(token: string, value: string): void;
+}) {
   return (
     <Section title="Typography" keys={model.type.map((level) => level.token)} entered={entered}>
       {model.type.length === 0 ? (
@@ -370,7 +457,8 @@ function TypeSection({ model, entered, measure, add }: { model: StylesModel; ent
             if (level.family.status === "ok") style.fontFamily = level.family.css;
             if (level.px.size !== undefined) style.fontSize = `${level.px.size}px`;
             if (level.px.lineHeight !== undefined) style.lineHeight = `${level.px.lineHeight}px`;
-            if (level.px.letterSpacing !== undefined) style.letterSpacing = `${level.px.letterSpacing}px`;
+            if (level.px.letterSpacing !== undefined)
+              style.letterSpacing = `${level.px.letterSpacing}px`;
             if (level.weight !== undefined) style.fontWeight = level.weight;
             return (
               <div key={level.token} data-type-level="">
@@ -388,7 +476,12 @@ function TypeSection({ model, entered, measure, add }: { model: StylesModel; ent
                   </span>
                 </Item>
                 {/* The sample is a picture of the level, outside the item, whose name is its words alone (WCAG 2.5.3). */}
-                <span aria-hidden data-type-sample="" className="block max-w-full truncate px-2 pb-1.5 text-primary" style={style}>
+                <span
+                  aria-hidden
+                  data-type-sample=""
+                  className="block max-w-full truncate px-2 pb-1.5 text-primary"
+                  style={style}
+                >
                   {SAMPLE}
                 </span>
               </div>
@@ -423,22 +516,40 @@ function LengthSection({
         <div
           className={cn(
             "gap-1 rounded-lg bg-well p-2",
-            kind === "radius" ? "grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))]" : "flex flex-col",
+            kind === "radius"
+              ? "grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))]"
+              : "flex flex-col",
           )}
         >
           {rows.map((row) => (
-            <Item key={row.token} itemKey={row.token} label={`Change ${row.token}, ${row.text}`} onActivate={() => add(row.token, row.text)}>
+            <Item
+              key={row.token}
+              itemKey={row.token}
+              label={`Change ${row.token}, ${row.text}`}
+              onActivate={() => add(row.token, row.text)}
+            >
               {kind === "radius" ? (
-                <span aria-hidden className="size-12 shrink-0 bg-control" style={row.px === null ? undefined : { borderRadius: `${row.px}px` }} />
+                <span
+                  aria-hidden
+                  className="size-12 shrink-0 bg-control"
+                  style={row.px === null ? undefined : { borderRadius: `${row.px}px` }}
+                />
               ) : null}
               {/* Spacing: the label in a fixed column, then the bar, so every bar starts at one edge right of its label. */}
               <span className={cn("flex min-w-0 flex-col", kind === "spacing" && "w-44 shrink-0")}>
-                <span className="min-w-0 truncate font-mono text-small text-primary">{row.token}</span>{" "}
-                <span className="min-w-0 truncate font-mono text-small text-secondary">{row.text}</span>
+                <span className="min-w-0 truncate font-mono text-small text-primary">
+                  {row.token}
+                </span>{" "}
+                <span className="min-w-0 truncate font-mono text-small text-secondary">
+                  {row.text}
+                </span>
               </span>
               {kind === "spacing" ? (
                 <span aria-hidden className="flex h-8 min-w-0 flex-1 items-center overflow-hidden">
-                  <span className="h-2 shrink-0 rounded-pill bg-accent" style={{ width: `${row.px ?? 0}px` }} />
+                  <span
+                    className="h-2 shrink-0 rounded-pill bg-accent"
+                    style={{ width: `${row.px ?? 0}px` }}
+                  />
                 </span>
               ) : null}
             </Item>
@@ -449,7 +560,8 @@ function LengthSection({
   );
 }
 
-const componentRefKey = (ref: StylesComponentRef) => `componentRef:${ref.file}#${ref.exportName ?? ""}`;
+const componentRefKey = (ref: StylesComponentRef) =>
+  `componentRef:${ref.file}#${ref.exportName ?? ""}`;
 
 function ComponentRefRow({
   refItem,
@@ -467,7 +579,10 @@ function ComponentRefRow({
   const section = React.useContext(SectionContext);
   const itemKey = componentRefKey(refItem);
   const displayPath = refItem.exportName ? `${refItem.file}#${refItem.exportName}` : refItem.file;
-  const displayName = showComponentName && refItem.componentName ? `${refItem.componentName} (${displayPath})` : displayPath;
+  const displayName =
+    showComponentName && refItem.componentName
+      ? `${refItem.componentName} (${displayPath})`
+      : displayPath;
 
   let trailing: React.ReactNode;
   if (refItem.status === "missing") {
@@ -504,10 +619,15 @@ function ComponentRefRow({
   }
 
   return (
-    <div data-component-ref="" className="flex min-w-0 items-center justify-between gap-2 px-2 py-1">
+    <div
+      data-component-ref=""
+      className="flex min-w-0 items-center justify-between gap-2 px-2 py-1"
+    >
       <span className="flex min-w-0 flex-col">
         {showComponentName && refItem.componentName ? (
-          <span className="min-w-0 truncate text-small font-medium text-primary">{refItem.componentName}</span>
+          <span className="min-w-0 truncate text-small font-medium text-primary">
+            {refItem.componentName}
+          </span>
         ) : null}
         <span className="min-w-0 truncate font-mono text-small text-secondary">{displayPath}</span>
       </span>
@@ -539,7 +659,9 @@ function ComponentsSection({
   }
   const unmatchedRefs: StylesComponentRef[] = [];
   for (const refItem of model.componentRefs) {
-    const matched = refItem.componentName ? componentLookup.get(refItem.componentName.toLowerCase()) : undefined;
+    const matched = refItem.componentName
+      ? componentLookup.get(refItem.componentName.toLowerCase())
+      : undefined;
     if (matched) {
       const list = refsByComponent.get(matched) ?? [];
       list.push(refItem);
@@ -589,7 +711,9 @@ function ComponentsSection({
                   </div>
                 ) : null}
                 {component.properties.length === 0 ? (
-                  matchedRefs.length === 0 ? <Empty>No properties.</Empty> : null
+                  matchedRefs.length === 0 ? (
+                    <Empty>No properties.</Empty>
+                  ) : null
                 ) : (
                   <div className="flex flex-col gap-1 rounded-lg bg-well p-2">
                     {component.properties.map((property) => {
@@ -602,11 +726,19 @@ function ComponentsSection({
                           label={`Change ${token}, ${property.value}${unresolved ? ", not found" : ""}`}
                           onActivate={() => add(token, property.value)}
                         >
-                          {property.hex ? <Swatch hex={property.hex} alpha={property.hex.length === 9} small /> : null}
-                          <span className="min-w-0 flex-1 truncate font-mono text-small text-primary">{property.name}</span>{" "}
-                          <span className="min-w-0 truncate font-mono text-small text-secondary">{property.value}</span>
+                          {property.hex ? (
+                            <Swatch hex={property.hex} alpha={property.hex.length === 9} small />
+                          ) : null}
+                          <span className="min-w-0 flex-1 truncate font-mono text-small text-primary">
+                            {property.name}
+                          </span>{" "}
+                          <span className="min-w-0 truncate font-mono text-small text-secondary">
+                            {property.value}
+                          </span>
                           {unresolved ? " " : null}
-                          {unresolved ? <span className="shrink-0 text-small text-tertiary">not found</span> : null}
+                          {unresolved ? (
+                            <span className="shrink-0 text-small text-tertiary">not found</span>
+                          ) : null}
                         </Item>
                       );
                     })}
@@ -670,7 +802,9 @@ function GuidanceSection({ model }: { model: StylesModel }) {
   const { overview, dosAndDonts } = model.prose;
   return (
     <Section title="Guidance" keys={[]} entered={false}>
-      {overview.length === 0 && dosAndDonts.length === 0 ? <Empty>No Overview or Do&apos;s and Don&apos;ts in DESIGN.md.</Empty> : null}
+      {overview.length === 0 && dosAndDonts.length === 0 ? (
+        <Empty>No Overview or Do&apos;s and Don&apos;ts in DESIGN.md.</Empty>
+      ) : null}
       {overview.length > 0 ? (
         <div className="flex flex-col gap-1 rounded-lg bg-well p-3">
           <h4 className="text-small-strong text-secondary">Overview</h4>
@@ -687,7 +821,10 @@ function GuidanceSection({ model }: { model: StylesModel }) {
   );
 }
 
-const SEVERITY: Record<StylesModel["findings"][number]["severity"], { word: string; className: string }> = {
+const SEVERITY: Record<
+  StylesModel["findings"][number]["severity"],
+  { word: string; className: string }
+> = {
   error: { word: "Error", className: "bg-status-red-surface text-status-red" },
   warning: { word: "Warning", className: "bg-status-warning-surface text-status-warning" },
   info: { word: "Info", className: "bg-status-accent-surface text-status-accent" },
@@ -704,7 +841,14 @@ function FindingsSection({ findings }: { findings: StylesModel["findings"] }) {
             <li key={index} className="group px-3">
               <div className="flex min-w-0 items-start gap-2 border-t border-separator py-2 group-first:border-t-0">
                 {/* Severity in a soft fill and in words, never colour alone. */}
-                <span className={cn("shrink-0 rounded-[4px] px-1 text-mini", SEVERITY[finding.severity].className)}>{SEVERITY[finding.severity].word}</span>
+                <span
+                  className={cn(
+                    "shrink-0 rounded-[4px] px-1 text-mini",
+                    SEVERITY[finding.severity].className,
+                  )}
+                >
+                  {SEVERITY[finding.severity].word}
+                </span>
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className="text-small text-primary">{finding.message}</span>
                   {finding.rule || finding.path ? (
@@ -741,7 +885,10 @@ function SectionCounts({ model }: { model: StylesModel }) {
   return (
     <ul className="flex flex-col gap-2">
       {rows.map(([name, count]) => (
-        <li key={name} className="flex items-baseline justify-between gap-4 text-heading1 text-primary">
+        <li
+          key={name}
+          className="flex items-baseline justify-between gap-4 text-heading1 text-primary"
+        >
           <span>{name}</span>
           <span className="tabular-nums text-secondary">{count}</span>
         </li>
@@ -752,7 +899,12 @@ function SectionCounts({ model }: { model: StylesModel }) {
 
 /** S239: the running app's root variables, as text and swatches; never applied, so nothing here sets a font. */
 function LiveVariables({ snapshot }: { snapshot: CssVarSnapshot }) {
-  if (snapshot.colors.length === 0 && snapshot.lengths.length === 0 && snapshot.fonts.length === 0 && snapshot.other === 0) {
+  if (
+    snapshot.colors.length === 0 &&
+    snapshot.lengths.length === 0 &&
+    snapshot.fonts.length === 0 &&
+    snapshot.other === 0
+  ) {
     return <Empty>No CSS variables on this page.</Empty>;
   }
   return (
@@ -770,7 +922,10 @@ function LiveVariables({ snapshot }: { snapshot: CssVarSnapshot }) {
       {snapshot.lengths.length > 0 ? (
         <ul className="flex flex-col rounded-lg bg-well px-3 py-1">
           {snapshot.lengths.map((length) => (
-            <li key={`${length.class}\u0000${length.name}`} className="flex min-w-0 items-center justify-between gap-2 py-1 font-mono text-small">
+            <li
+              key={`${length.class}\u0000${length.name}`}
+              className="flex min-w-0 items-center justify-between gap-2 py-1 font-mono text-small"
+            >
               <span className="min-w-0 truncate text-primary">{length.name}</span>
               <span className="shrink-0 text-secondary">{`${length.px}px`}</span>
             </li>
@@ -780,7 +935,10 @@ function LiveVariables({ snapshot }: { snapshot: CssVarSnapshot }) {
       {snapshot.fonts.length > 0 ? (
         <ul className="flex flex-col rounded-lg bg-well px-3 py-1">
           {snapshot.fonts.map((font) => (
-            <li key={font.name} className="py-1 font-mono text-small text-primary">{`${font.name}: ${font.text}`}</li>
+            <li
+              key={font.name}
+              className="py-1 font-mono text-small text-primary"
+            >{`${font.name}: ${font.text}`}</li>
           ))}
         </ul>
       ) : null}
@@ -842,7 +1000,13 @@ function StylesMoreMenu({ frame, onRemove }: { frame: DesignFrame; onRemove(): v
     <div className="flex items-center" onDoubleClick={stop} onPointerDown={stop}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button iconOnly size="small" variant="transparent" aria-label={`More actions for ${name}`} title="More">
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            aria-label={`More actions for ${name}`}
+            title="More"
+          >
             <Ellipsis aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -887,7 +1051,10 @@ export function StylesFrame({
 
   const [said, setSaid] = React.useState("");
   // The same words twice still change the live region, so a second refusal is heard.
-  const announce = React.useCallback((text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)), []);
+  const announce = React.useCallback(
+    (text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)),
+    [],
+  );
 
   const activateRef = React.useCallback(
     (refItem: StylesComponentRef) => {
@@ -901,11 +1068,13 @@ export function StylesFrame({
       // Move focus to the frame node before leaving so unmounting the entered button never drops focus to <body>.
       bodyRef.current?.closest<HTMLElement>(".react-flow__node")?.focus({ preventScroll: true });
       onLeave();
-      void Promise.resolve(componentCards?.activate(refItem.file, refItem.exportName)).finally(() => {
-        busyRefsRef.current.delete(key);
-        setBusyRefs(new Set(busyRefsRef.current));
-        onRefreshRead?.();
-      });
+      void Promise.resolve(componentCards?.activate(refItem.file, refItem.exportName)).finally(
+        () => {
+          busyRefsRef.current.delete(key);
+          setBusyRefs(new Set(busyRefsRef.current));
+          onRefreshRead?.();
+        },
+      );
     },
     [announce, componentCards, onLeave, onRefreshRead],
   );
@@ -914,10 +1083,22 @@ export function StylesFrame({
   const target: ChipTarget = { chatId, workspaceId, announce };
   const addToken = (token: string, value: string) => {
     if (reply?.status !== "ok" || typeof reply.path !== "string") return;
-    addChip(target, { kind: "token", id: crypto.randomUUID(), appRoot, token, value, designMdPath: reply.path });
+    addChip(target, {
+      kind: "token",
+      id: crypto.randomUUID(),
+      appRoot,
+      token,
+      value,
+      designMdPath: reply.path,
+    });
   };
   const draft = (draftTarget: string) => {
-    const added = addChip(target, { kind: "draft", id: crypto.randomUUID(), appRoot, target: draftTarget });
+    const added = addChip(target, {
+      kind: "draft",
+      id: crypto.randomUUID(),
+      appRoot,
+      target: draftTarget,
+    });
     if (added !== "added" && added !== "already") return;
     // It doesn't send: the person finishes the message in the composer (S239).
     onLeave();
@@ -933,7 +1114,9 @@ export function StylesFrame({
     onRefreshRead?.();
     const body = bodyRef.current;
     if (!body) return;
-    const first = body.querySelector<HTMLElement>('[data-styles-item][tabindex="0"], [data-styles-entry]');
+    const first = body.querySelector<HTMLElement>(
+      '[data-styles-item][tabindex="0"], [data-styles-entry]',
+    );
     (first ?? body).focus({ preventScroll: true });
   }, [entered, onRefreshRead]);
 
@@ -955,10 +1138,14 @@ export function StylesFrame({
 
   let status: React.ReactNode = null;
   if (reply?.status === "missing") {
-    status = liveFrame ? <span className="truncate">{`From the running app's CSS variables (${liveFrame.title})`}</span> : null;
+    status = liveFrame ? (
+      <span className="truncate">{`From the running app's CSS variables (${liveFrame.title})`}</span>
+    ) : null;
   } else if (reply) {
     const counts = reply.status === "ok" ? countWords(reply.summary) : null;
-    const text = [typeof reply.path === "string" ? reply.path : null, counts].filter(Boolean).join(" · ");
+    const text = [typeof reply.path === "string" ? reply.path : null, counts]
+      .filter(Boolean)
+      .join(" · ");
     status = text ? <span className="truncate">{text}</span> : null;
   }
 
@@ -972,8 +1159,22 @@ export function StylesFrame({
       <>
         <ColorsSection model={model} entered={entered} add={addToken} />
         <TypeSection model={model} entered={entered} measure={measure} add={addToken} />
-        <LengthSection title="Rounded" empty="No rounded tokens in DESIGN.md." rows={model.rounded} kind="radius" entered={entered} add={addToken} />
-        <LengthSection title="Spacing" empty="No spacing tokens in DESIGN.md." rows={model.spacing} kind="spacing" entered={entered} add={addToken} />
+        <LengthSection
+          title="Rounded"
+          empty="No rounded tokens in DESIGN.md."
+          rows={model.rounded}
+          kind="radius"
+          entered={entered}
+          add={addToken}
+        />
+        <LengthSection
+          title="Spacing"
+          empty="No spacing tokens in DESIGN.md."
+          rows={model.spacing}
+          kind="spacing"
+          entered={entered}
+          add={addToken}
+        />
         <ComponentsSection
           model={model}
           entered={entered}
@@ -987,11 +1188,21 @@ export function StylesFrame({
       </>
     );
   } else if (reply.status === "missing") {
-    body = <MissingBody reply={reply} liveFrame={liveFrame} vars={vars} entered={entered} onDraft={draft} />;
+    body = (
+      <MissingBody
+        reply={reply}
+        liveFrame={liveFrame}
+        vars={vars}
+        entered={entered}
+        onDraft={draft}
+      />
+    );
   } else {
     body = (
       <>
-        <p className="px-1 text-regular text-primary">{designMdStatusWords(reply.status) ?? CANT_SHOW}</p>
+        <p className="px-1 text-regular text-primary">
+          {designMdStatusWords(reply.status) ?? CANT_SHOW}
+        </p>
         {model.componentRefs.length > 0 && !zoomedOut ? (
           <ComponentsSection
             model={model}
@@ -1002,14 +1213,23 @@ export function StylesFrame({
             onActivateRef={activateRef}
           />
         ) : null}
-        {model.findings.length > 0 && !zoomedOut ? <FindingsSection findings={model.findings} /> : null}
+        {model.findings.length > 0 && !zoomedOut ? (
+          <FindingsSection findings={model.findings} />
+        ) : null}
       </>
     );
   }
 
   return (
     <div className="h-full w-full" onDoubleClick={entered ? undefined : onEnter}>
-      <CanvasNodeChrome title={label} titleSlot={titleSlot} selected={selected} flush status={status} toolbar={<StylesMoreMenu frame={frame} onRemove={onRemove} />}>
+      <CanvasNodeChrome
+        title={label}
+        titleSlot={titleSlot}
+        selected={selected}
+        flush
+        status={status}
+        toolbar={<StylesMoreMenu frame={frame} onRemove={onRemove} />}
+      >
         {/* The body keeps the card's own surface, so a selection's tint stays on the header (as app and file frames do). */}
         <div className="relative h-full w-full overflow-hidden rounded-b-button bg-popover">
           <div
@@ -1020,8 +1240,14 @@ export function StylesFrame({
             onKeyDown={onKeyDown}
             // Not entered, the frame takes the click (select) and the drag (move); entered, the body takes the
             // pointer and the wheel (`nodrag`, `nowheel` are xyflow's opt-outs).
-            className={cn("flex h-full w-full flex-col gap-4 p-4 outline-none", entered && "nodrag nowheel")}
-            style={{ overflowY: entered ? "auto" : "hidden", pointerEvents: entered ? undefined : "none" }}
+            className={cn(
+              "flex h-full w-full flex-col gap-4 p-4 outline-none",
+              entered && "nodrag nowheel",
+            )}
+            style={{
+              overflowY: entered ? "auto" : "hidden",
+              pointerEvents: entered ? undefined : "none",
+            }}
           >
             {watchFailed ? <p className="px-1 text-small text-tertiary">{REOPEN}</p> : null}
             {body}
@@ -1044,26 +1270,39 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
   const appRoot = frame.appRoot ?? ".";
   const [refreshTrigger, setRefreshTrigger] = React.useState(0);
   const onRefreshRead = React.useCallback(() => setRefreshTrigger((n) => n + 1), []);
-  const read = useDesignSystemRead(canvas.chatId, canvas.workspaceId, appRoot, designLive, refreshTrigger);
+  const read = useDesignSystemRead(
+    canvas.chatId,
+    canvas.workspaceId,
+    appRoot,
+    designLive,
+    refreshTrigger,
+  );
   const zoomedOut = useStore((state) => (state.transform[2] || 1) < DESIGN_LIVE_MIN_ZOOM);
   const missing = read.status === "ready" && read.reply.status === "missing";
   // A frame stays live (drawn) while its app is stopped, so the variables come only from an app main says is running.
   const apps = useDesignAppsSnapshot(canvas.chatId, designLive);
-  const running = apps?.apps.some((app) => app.appRoot === appRoot && app.phase === "running") === true;
+  const running =
+    apps?.apps.some((app) => app.appRoot === appRoot && app.phase === "running") === true;
   const { componentCardFrameIds, activateComponentCards } = canvas;
   const componentCards = React.useMemo(
     () =>
       componentCardFrameIds && activateComponentCards
         ? {
-            frameIds: (file: string, exportName?: string) => componentCardFrameIds(appRoot, file, exportName),
-            activate: (file: string, exportName?: string) => activateComponentCards(appRoot, file, exportName),
+            frameIds: (file: string, exportName?: string) =>
+              componentCardFrameIds(appRoot, file, exportName),
+            activate: (file: string, exportName?: string) =>
+              activateComponentCards(appRoot, file, exportName),
           }
         : undefined,
     [appRoot, componentCardFrameIds, activateComponentCards],
   );
   return (
     <>
-      <DesignNodeResizer selected={selected} minWidth={STYLES_MIN_BOX.w} minHeight={STYLES_MIN_BOX.h} />
+      <DesignNodeResizer
+        selected={selected}
+        minWidth={STYLES_MIN_BOX.w}
+        minHeight={STYLES_MIN_BOX.h}
+      />
       <StylesFrame
         frame={frame}
         chatId={canvas.chatId}

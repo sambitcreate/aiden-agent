@@ -13,15 +13,25 @@ function section(startHeading: string, endHeading: string): string {
   const start = doc.indexOf(startHeading);
   assert.ok(start >= 0, `docs/analytics.md is missing ${startHeading}`);
   const end = endHeading ? doc.indexOf(endHeading, start) : -1;
-  assert.ok(!endHeading || end > start, `docs/analytics.md is missing ${endHeading} after ${startHeading}`);
+  assert.ok(
+    !endHeading || end > start,
+    `docs/analytics.md is missing ${endHeading} after ${startHeading}`,
+  );
   return doc.slice(start, end > start ? end : undefined);
 }
 
 function rows(text: string): string[][] {
   return text
     .split("\n")
-    .filter((line) => line.startsWith("| ") && !line.startsWith("| ---") && !line.startsWith("| Event"))
-    .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+    .filter(
+      (line) => line.startsWith("| ") && !line.startsWith("| ---") && !line.startsWith("| Event"),
+    )
+    .map((line) =>
+      line
+        .split("|")
+        .slice(1, -1)
+        .map((cell) => cell.trim()),
+    );
 }
 
 function backticked(cell: string): string[] {

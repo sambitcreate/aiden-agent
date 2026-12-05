@@ -14,7 +14,13 @@ import path from "node:path";
 
 export type ToolCommand = "node" | "npm" | "pnpm" | "yarn" | "bun";
 
-const TOOL_COMMANDS: ReadonlySet<string> = new Set<ToolCommand>(["node", "npm", "pnpm", "yarn", "bun"]);
+const TOOL_COMMANDS: ReadonlySet<string> = new Set<ToolCommand>([
+  "node",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+]);
 
 export function isToolCommand(value: unknown): value is ToolCommand {
   return typeof value === "string" && TOOL_COMMANDS.has(value);
@@ -47,7 +53,10 @@ export interface ExecutableResolutionDeps {
 }
 
 /** PATH (absolute entries only), then the login shell, then the usual Homebrew locations. */
-export async function resolveExecutable(command: ToolCommand, deps: ExecutableResolutionDeps): Promise<string | null> {
+export async function resolveExecutable(
+  command: ToolCommand,
+  deps: ExecutableResolutionDeps,
+): Promise<string | null> {
   for (const dir of (deps.env.PATH ?? "").split(path.delimiter)) {
     if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, command);
@@ -72,7 +81,10 @@ export async function resolveExecutable(command: ToolCommand, deps: ExecutableRe
       return candidate;
     }
   }
-  for (const candidate of [path.join("/opt/homebrew/bin", command), path.join("/usr/local/bin", command)]) {
+  for (const candidate of [
+    path.join("/opt/homebrew/bin", command),
+    path.join("/usr/local/bin", command),
+  ]) {
     if (await deps.isExecutable(candidate)) return candidate;
   }
   return null;
@@ -136,11 +148,16 @@ export async function isExecutableFile(filePath: string): Promise<boolean> {
  * empty entry means the working folder, so a file named `node` there would run.
  */
 export function prependPathEntries(dirs: readonly string[], pathValue: string | undefined): string {
-  return [...dirs, ...(pathValue ?? "").split(path.delimiter)].filter((entry) => entry !== "").join(path.delimiter);
+  return [...dirs, ...(pathValue ?? "").split(path.delimiter)]
+    .filter((entry) => entry !== "")
+    .join(path.delimiter);
 }
 
 /** A copy of `env` with `binDirs` first on PATH and Electron's Node mode cleared. */
-export function nodeCommandEnvironment(env: NodeJS.ProcessEnv, binDirs: readonly string[]): NodeJS.ProcessEnv {
+export function nodeCommandEnvironment(
+  env: NodeJS.ProcessEnv,
+  binDirs: readonly string[],
+): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = { ...env, PATH: prependPathEntries(binDirs, env.PATH) };
   delete clean.ELECTRON_RUN_AS_NODE;
   return clean;
@@ -161,18 +178,37 @@ export async function isStandaloneNodeExecutable(
     await access(candidate, fsConstants.X_OK);
     if (isElectron) {
       const [target, appTarget, targetStat, appStat] = await Promise.all([
-        realpath(candidate), realpath(appExecutable), stat(candidate), stat(appExecutable),
+        realpath(candidate),
+        realpath(appExecutable),
+        stat(candidate),
+        stat(appExecutable),
       ]);
-      if (target === appTarget || (targetStat.dev === appStat.dev && targetStat.ino === appStat.ino)) return false;
+      if (
+        target === appTarget ||
+        (targetStat.dev === appStat.dev && targetStat.ino === appStat.ino)
+      )
+        return false;
     }
     const output = await new Promise<string>((resolve, reject) => {
-      execFile(candidate, ["-p", 'JSON.stringify({node:process.versions.node,electron:!!process.versions.electron})'], {
-        env: nodeCommandEnvironment(env, [path.dirname(candidate)]), timeout: 5_000, maxBuffer: 4096, encoding: "utf8",
-      }, (error, stdout) => error ? reject(error) : resolve(stdout));
+      execFile(
+        candidate,
+        ["-p", "JSON.stringify({node:process.versions.node,electron:!!process.versions.electron})"],
+        {
+          env: nodeCommandEnvironment(env, [path.dirname(candidate)]),
+          timeout: 5_000,
+          maxBuffer: 4096,
+          encoding: "utf8",
+        },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      );
     });
     const runtime = JSON.parse(output.trim()) as { node?: unknown; electron?: unknown };
-    return runtime.electron === false && typeof runtime.node === "string" && /^\d+\.\d+\.\d+$/u.test(runtime.node)
-      && Number(runtime.node.split(".")[0]) >= options.minMajor;
+    return (
+      runtime.electron === false &&
+      typeof runtime.node === "string" &&
+      /^\d+\.\d+\.\d+$/u.test(runtime.node) &&
+      Number(runtime.node.split(".")[0]) >= options.minMajor
+    );
   } catch {
     return false;
   }

@@ -12,9 +12,15 @@
 // events carry its errors and text-edit messages, so canvas-level hooks hear
 // them without a second message listener (S173).
 
-import type { AppBridgeCommand, AppBridgeMessage } from "../shared/design-canvas/app-bridge-messages";
+import type {
+  AppBridgeCommand,
+  AppBridgeMessage,
+} from "../shared/design-canvas/app-bridge-messages";
 import type { DesignAppFrameError } from "../shared/design-canvas/app-frame-errors";
-import type { DesignBridgeCommand, DesignBridgeMessage } from "../shared/design-canvas/bridge-messages";
+import type {
+  DesignBridgeCommand,
+  DesignBridgeMessage,
+} from "../shared/design-canvas/bridge-messages";
 import type { DesignRect } from "../shared/design-canvas/schema";
 import type { InspectCommand, InspectReply } from "../shared/design-canvas/inspect-values";
 
@@ -37,7 +43,11 @@ export type FrameEvent =
   /** Phase 4b (S156): an error the frame now shows. */
   | { type: "error"; error: DesignAppFrameError }
   /** Phase 4b (S173): a text edit's messages, with the page load they came from. */
-  | { type: "edit-start"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-start" }> }
+  | {
+      type: "edit-start";
+      pageKey: string;
+      message: Extract<AppBridgeMessage, { type: "edit-start" }>;
+    }
   | { type: "edit-end"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-end" }> }
   /** Phase 5a (S264): the frame was just told its colour scheme; a later read sees it. */
   | { type: "scheme"; dark: boolean };
@@ -111,7 +121,9 @@ export function deliverFrameEvent(frameId: string, event: FrameEvent): void {
 }
 
 /** Every frame's events, for what follows all pages at once (comment pins). */
-export function onAnyFrameEvent(listener: (frameId: string, event: FrameEvent) => void): () => void {
+export function onAnyFrameEvent(
+  listener: (frameId: string, event: FrameEvent) => void,
+): () => void {
   everyFrame.add(listener);
   return () => {
     everyFrame.delete(listener);
@@ -134,7 +146,8 @@ export function onFrameEvent(frameId: string, listener: (event: FrameEvent) => v
 
 /** A reply the frame's own listener checked and parsed; only the request it answers, from the page it was sent to, takes it. */
 export function deliverFrameReply(frameId: string, pageKey: string, reply: Reply): void {
-  const requestId = "requestId" in reply && typeof reply.requestId === "string" ? reply.requestId : null;
+  const requestId =
+    "requestId" in reply && typeof reply.requestId === "string" ? reply.requestId : null;
   if (requestId === null) return;
   const request = pending.get(requestId);
   if (!request || request.frameId !== frameId) return;

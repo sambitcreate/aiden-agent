@@ -1,7 +1,7 @@
 /* global process */
 
 // A stand-in for the guest side of the driver bridge (`ssh … -- cua-driver mcp
-// --embedded --socket …`): MCP JSON-RPC on stdio over the shared fake 0.36.0
+// --embedded --socket …`): MCP JSON-RPC on stdio over the shared fake 0.38.0
 // driver. Unlike Aiden's native bridge on the Mac, the guest's MCP proxy
 // forwards every upstream tool, so this lists them all, including the ones
 // Aiden's allowlist must drop.
@@ -11,7 +11,7 @@
 //   --permissions-file <file>     JSON {accessibility, screen_recording}, read on every check
 //   --grant-on-prompt             a prompting check_permissions grants both (the person allowed them)
 //   --schema-version <v>          tools/list schema_version (default "1")
-//   --driver-version <v>          health_report driver_version (default "0.36.0")
+//   --driver-version <v>          health_report driver_version (default "0.38.0")
 //   --exit <code>                 exit at once with this code (the daemon never came up)
 //   --elements <file>             JSON array of AX rows every window shows (default: the shared fake's)
 //   --exit-on <tool>              log a call to this tool, then exit without answering (the bridge
@@ -21,7 +21,11 @@
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import readline from "node:readline";
-import { FakeCuaDriver, TOOL_DEFINITIONS, toolListResult } from "../../computer-use/fixtures/cua-driver-catalog.mjs";
+import {
+  FakeCuaDriver,
+  TOOL_DEFINITIONS,
+  toolListResult,
+} from "../../computer-use/fixtures/cua-driver-catalog.mjs";
 
 const argv = process.argv.slice(2);
 const option = (name) => {
@@ -31,7 +35,7 @@ const option = (name) => {
 const logPath = option("--log");
 const permissionsFile = option("--permissions-file");
 const schemaVersion = option("--schema-version") ?? "1";
-const driverVersion = option("--driver-version") ?? "0.36.0";
+const driverVersion = option("--driver-version") ?? "0.38.0";
 const grantOnPrompt = argv.includes("--grant-on-prompt");
 const exitCode = option("--exit");
 const elementsFile = option("--elements");
@@ -48,12 +52,16 @@ if (exitCode !== undefined) {
 }
 
 const readPermissions = () => {
-  if (!permissionsFile || !existsSync(permissionsFile)) return { accessibility: true, screen_recording: true };
+  if (!permissionsFile || !existsSync(permissionsFile))
+    return { accessibility: true, screen_recording: true };
   return JSON.parse(readFileSync(permissionsFile, "utf8"));
 };
 
 const rows = elementsFile ? JSON.parse(readFileSync(elementsFile, "utf8")) : undefined;
-const driver = new FakeCuaDriver({ permissions: readPermissions(), ...(rows ? { elements: () => rows } : {}) });
+const driver = new FakeCuaDriver({
+  permissions: readPermissions(),
+  ...(rows ? { elements: () => rows } : {}),
+});
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const listing = { ...toolListResult(Object.keys(TOOL_DEFINITIONS)), schema_version: schemaVersion };
 
@@ -79,10 +87,21 @@ lines.on("line", (line) => {
     if (name === exitOn) process.exit(1);
     if (name === hangOn) return;
     if (name === "check_permissions" && args.prompt === true && grantOnPrompt && permissionsFile) {
-      writeFileSync(permissionsFile, JSON.stringify({ accessibility: true, screen_recording: true }));
+      writeFileSync(
+        permissionsFile,
+        JSON.stringify({ accessibility: true, screen_recording: true }),
+      );
     }
-    driver.permissions = readPermissions();
-    let result = driver.call(name, args);
+    const currentPermissions = readPermissions();
+    driver.permissions = currentPermissions;
+    let result =
+      name === "check_permissions" &&
+      (typeof currentPermissions.x11 === "boolean" || typeof currentPermissions.atspi === "boolean")
+        ? {
+            content: [{ type: "text", text: JSON.stringify(currentPermissions) }],
+            structuredContent: currentPermissions,
+          }
+        : driver.call(name, args);
     if (name === "health_report") {
       result = {
         ...result,

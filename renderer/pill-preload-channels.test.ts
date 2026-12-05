@@ -30,7 +30,15 @@ test("pill preload exposes only capture, transcription, settings read, and dicta
     [...PILL_NOTIFICATION_CHANNELS],
     ["dictation:state", "localVoice:state", "settings:appearance-changed", "voice:stream-text"],
   );
-  for (const forbidden of ["providers:save", "mcp:setPresetKey", "settings:set", "git:push", "dictation:historyList", "dictation:historyAudio", "dictation:historyClear"]) {
+  for (const forbidden of [
+    "providers:save",
+    "mcp:setPresetKey",
+    "settings:set",
+    "git:push",
+    "dictation:historyList",
+    "dictation:historyAudio",
+    "dictation:historyClear",
+  ]) {
     assert.equal(PILL_INVOKE_CHANNELS.has(forbidden), false);
   }
 });

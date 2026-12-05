@@ -120,7 +120,9 @@ function appRule(parsed: URL | null, ownPorts: ReadonlySet<number>): "allow" | "
       return parsed.href === "about:blank" || parsed.href === "about:srcdoc" ? "allow" : "cancel";
     case "blob:": {
       const inner = parse(parsed.pathname);
-      return inner !== null && inner.protocol === "http:" && loopbackParsed(inner, ownPorts) ? "allow" : "cancel";
+      return inner !== null && inner.protocol === "http:" && loopbackParsed(inner, ownPorts)
+        ? "allow"
+        : "cancel";
     }
     default:
       return loopbackParsed(parsed, ownPorts) ? "allow" : "cancel";
@@ -149,9 +151,13 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
   const target = targetOf(parsed, request.url);
   try {
     // Export windows: everything in them is app context (D18).
-    if (typeof request.webContentsId === "number" && context.isExportContents(request.webContentsId)) {
+    if (
+      typeof request.webContentsId === "number" &&
+      context.isExportContents(request.webContentsId)
+    ) {
       const key = cacheKey(`c${request.webContentsId}`, parsed);
-      if (key && context.cache?.has(key)) return { verdict: "cancel", context: "export", target, cached: true };
+      if (key && context.cache?.has(key))
+        return { verdict: "cancel", context: "export", target, cached: true };
       const verdict = appRule(parsed, context.ownPorts);
       if (verdict === "cancel" && key) context.cache?.add(key);
       return { verdict, context: "export", target };
@@ -160,7 +166,8 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
     if (request.frame) {
       const id = frameIdOf(request.frame);
       const key = id === null ? null : cacheKey(`f${id}`, parsed);
-      if (key && context.cache?.has(key)) return { verdict: "cancel", context: "registered", target, cached: true };
+      if (key && context.cache?.has(key))
+        return { verdict: "cancel", context: "registered", target, cached: true };
       const kind = context.appContext(request.frame, request.inMainWindow);
       if (!kind) return { verdict: "untouched", context: null, target };
       const verdict = appRule(parsed, context.ownPorts);
@@ -172,8 +179,12 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
     // its initiator decides first, for every scheme: it may not reach Aiden's
     // own schemes, files or another site's blobs any more than its page may.
     const initiator = request.initiatorOrigin;
-    const fromAiden = initiator === undefined || initiator === "" || initiator === context.rendererOrigin;
-    if (!fromAiden && (initiator === "null" || context.isAppOrigin(initiator) || isLoopbackHttpOrigin(initiator))) {
+    const fromAiden =
+      initiator === undefined || initiator === "" || initiator === context.rendererOrigin;
+    if (
+      !fromAiden &&
+      (initiator === "null" || context.isAppOrigin(initiator) || isLoopbackHttpOrigin(initiator))
+    ) {
       return { verdict: appRule(parsed, context.ownPorts), context: "frameless-app", target };
     }
     if (!parsed || !NETWORK_SCHEMES.has(parsed.protocol)) {
@@ -182,7 +193,8 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
       return { verdict: "untouched", context: null, target };
     }
     // Aiden's renderer, or another site's page in some other window (N10).
-    if (initiator !== undefined && initiator !== "") return { verdict: "untouched", context: null, target };
+    if (initiator !== undefined && initiator !== "")
+      return { verdict: "untouched", context: null, target };
     if (LOOPBACK_HOSTS.has(parsed.hostname)) return { verdict: "untouched", context: null, target };
     if (context.frameless.some((rule) => matchesFramelessRule(parsed, rule))) {
       return { verdict: "untouched", context: null, target };
@@ -194,7 +206,11 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
       request.inMainWindow ||
       request.frame !== null ||
       (request.initiatorOrigin !== undefined && request.initiatorOrigin !== context.rendererOrigin);
-    return { verdict: couldBeApp ? "cancel" : "untouched", context: couldBeApp ? "backstop" : null, target };
+    return {
+      verdict: couldBeApp ? "cancel" : "untouched",
+      context: couldBeApp ? "backstop" : null,
+      target,
+    };
   }
 }
 
@@ -271,7 +287,9 @@ const DOCUMENT_TYPES = new Set(["mainFrame", "subFrame", "script", "other"]);
 export function appSetCookie(value: string): string {
   const parts = value.split(";").map((part) => part.trim());
   const [pair = "", ...attributes] = parts;
-  const kept = attributes.filter((attribute) => attribute !== "" && !/^samesite(?:\s*=|$)/iu.test(attribute));
+  const kept = attributes.filter(
+    (attribute) => attribute !== "" && !/^samesite(?:\s*=|$)/iu.test(attribute),
+  );
   const secure = kept.some((attribute) => /^secure$/iu.test(attribute));
   return [pair, ...kept, "SameSite=None", ...(secure ? [] : ["Secure"])].join("; ");
 }
@@ -283,7 +301,10 @@ function withoutFrameAncestors(value: string): string {
       policy
         .split(";")
         .map((directive) => directive.trim())
-        .filter((directive) => directive !== "" && directive.split(/\s+/u)[0]!.toLowerCase() !== "frame-ancestors")
+        .filter(
+          (directive) =>
+            directive !== "" && directive.split(/\s+/u)[0]!.toLowerCase() !== "frame-ancestors",
+        )
         .join("; "),
     )
     .filter((policy) => policy !== "")
@@ -308,7 +329,9 @@ export function appResponseHeaders(
     if (kind.appOrigin && lower === "x-frame-options") continue;
     if (lower === "content-security-policy") {
       cspKey = name;
-      const kept = kind.appOrigin ? values.map(withoutFrameAncestors).filter((value) => value !== "") : [...values];
+      const kept = kind.appOrigin
+        ? values.map(withoutFrameAncestors).filter((value) => value !== "")
+        : [...values];
       if (kept.length > 0) out[name] = kept;
       continue;
     }

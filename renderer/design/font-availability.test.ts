@@ -18,7 +18,10 @@ function fakeMeasurer(installed: Record<string, number> = {}) {
     fonts.push(font);
     assert.ok(text.length > 0, "a probe string is measured");
     // `<size> "<family>", <generic>` or `<size> <generic>`.
-    const families = font.replace(/^\S+\s+/u, "").split(",").map((family) => family.trim());
+    const families = font
+      .replace(/^\S+\s+/u, "")
+      .split(",")
+      .map((family) => family.trim());
     const first = families[0]!.replace(/^"(.*)"$/u, "$1");
     if (first in installed) return installed[first]!;
     const fallback = families[families.length - 1]!;
@@ -47,7 +50,19 @@ test("a family that changes either width is available", () => {
 
 test("generic families are available without measuring", () => {
   const { measure, fonts } = fakeMeasurer({});
-  for (const generic of ["serif", "sans-serif", "monospace", "system-ui", "ui-monospace", "ui-sans-serif", "cursive", "fantasy", "math", "emoji", "Sans-Serif"]) {
+  for (const generic of [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "system-ui",
+    "ui-monospace",
+    "ui-sans-serif",
+    "cursive",
+    "fantasy",
+    "math",
+    "emoji",
+    "Sans-Serif",
+  ]) {
     assert.equal(fontAvailable(generic, measure), true, generic);
   }
   assert.equal(fontAvailable("sans-serif, Aiden Missing Font Zz", measure), true);
@@ -58,7 +73,10 @@ test("only the first family of a list is probed, and results are cached per fami
   const { measure, fonts } = fakeMeasurer({ Inter: 540 });
   assert.equal(fontAvailable("Aiden Missing Font Zz, Inter, sans-serif", measure), false);
   assert.ok(fonts.length > 0);
-  assert.ok(fonts.every((font) => !font.includes("Inter")), "the second family is never probed");
+  assert.ok(
+    fonts.every((font) => !font.includes("Inter")),
+    "the second family is never probed",
+  );
 
   const afterFirst = fonts.length;
   assert.equal(fontAvailable("'Aiden Missing Font Zz'", measure), false);
@@ -71,7 +89,7 @@ test("only the first family of a list is probed, and results are cached per fami
 
 test("a family safeStylesFontFamily refuses isn't available and the measurer is never called", () => {
   const { measure, fonts } = fakeMeasurer({ x: 999 });
-  for (const hostile of ["x; color: red", "'x'; color: red; 'y'", "x\"), url(y", "a{}", ""]) {
+  for (const hostile of ["x; color: red", "'x'; color: red; 'y'", 'x"), url(y', "a{}", ""]) {
     assert.equal(fontAvailable(hostile, measure), false, JSON.stringify(hostile));
   }
   assert.deepEqual(fonts, []);
@@ -85,7 +103,10 @@ test("the font string handed to the measurer is built from safeStylesFontFamily'
   for (const font of withFamily) assert.match(font, /^\S+ "Helvetica Neue", (monospace|serif)$/u);
   assert.ok(withFamily.some((font) => font.endsWith(", monospace")));
   assert.ok(withFamily.some((font) => font.endsWith(", serif")));
-  assert.ok(fonts.every((font) => !font.includes("'")), "no single quotes reach the font string");
+  assert.ok(
+    fonts.every((font) => !font.includes("'")),
+    "no single quotes reach the font string",
+  );
 });
 
 test("a measurer that throws counts as available", () => {

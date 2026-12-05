@@ -11,10 +11,7 @@ test("names the local computer a Mac only on macOS", () => {
   assert.equal(thisComputerLabel("linux"), "This computer");
 });
 
-function withGlobals(
-  stubs: { process?: unknown; navigator?: unknown },
-  run: () => void,
-): void {
+function withGlobals(stubs: { process?: unknown; navigator?: unknown }, run: () => void): void {
   const previousProcess = Object.getOwnPropertyDescriptor(globalThis, "process");
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   if ("process" in stubs) {

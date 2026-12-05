@@ -27,9 +27,15 @@ test("session detection identifies Wayland from XDG_SESSION_TYPE or WAYLAND_DISP
 
 test("CLI switch parsing handles equals, split arguments, overrides, and -- terminator", () => {
   assert.equal(readCliSwitchValue(["aiden", "--ozone-platform=x11"], "ozone-platform"), "x11");
-  assert.equal(readCliSwitchValue(["aiden", "--ozone-platform", "wayland"], "ozone-platform"), "wayland");
   assert.equal(
-    readCliSwitchValue(["aiden", "--ozone-platform=wayland", "--ozone-platform=x11"], "ozone-platform"),
+    readCliSwitchValue(["aiden", "--ozone-platform", "wayland"], "ozone-platform"),
+    "wayland",
+  );
+  assert.equal(
+    readCliSwitchValue(
+      ["aiden", "--ozone-platform=wayland", "--ozone-platform=x11"],
+      "ozone-platform",
+    ),
     "x11",
   );
   assert.equal(

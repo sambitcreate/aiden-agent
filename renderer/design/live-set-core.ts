@@ -16,7 +16,10 @@ export const DESIGN_LIVE_MIN_ZOOM = 0.25;
 const KEEP_LIVE_BONUS = 1.5;
 
 const canBeLive = (frame: DesignFrame) =>
-  frame.kind === "file" || frame.kind === "artifact" || frame.kind === "app" || frame.kind === "component";
+  frame.kind === "file" ||
+  frame.kind === "artifact" ||
+  frame.kind === "app" ||
+  frame.kind === "component";
 
 export function selectLiveFrames(input: {
   frames: DesignFrame[];
@@ -38,7 +41,8 @@ export function selectLiveFrames(input: {
     if (live.size < DESIGN_LIVE_LIMIT) live.add(id);
   };
 
-  if (input.entered !== null && candidates.some((frame) => frame.id === input.entered)) add(input.entered);
+  if (input.entered !== null && candidates.some((frame) => frame.id === input.entered))
+    add(input.entered);
   for (const frame of candidates) if (input.selected.has(frame.id)) add(frame.id);
 
   const ranked: Array<{ id: string; score: number; order: number }> = [];

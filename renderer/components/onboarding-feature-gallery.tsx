@@ -34,7 +34,7 @@ import {
   Wand2,
   type LucideIcon,
 } from "lucide-react";
-import { Text } from "./ui";
+import { EmptyState, Text } from "./ui";
 import { onboardingModelDescription } from "../lib/onboarding-provider";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-noun";
@@ -46,7 +46,7 @@ import {
   type FeatureArtSize,
 } from "./onboarding-art/feature-art";
 
-type FeatureGroupId = "create" | "extend" | "control";
+export type FeatureGroupId = "create" | "extend" | "control";
 
 export interface OnboardingFeature {
   id: FeatureArtId;
@@ -59,15 +59,40 @@ export interface OnboardingFeature {
 }
 
 /** A tile's description as this platform reads it. */
-export function onboardingFeatureDescription(feature: Pick<OnboardingFeature, "description">, platform: string): string {
-  return typeof feature.description === "function" ? feature.description(localComputerNoun(platform)) : feature.description;
+export function onboardingFeatureDescription(
+  feature: Pick<OnboardingFeature, "description">,
+  platform: string,
+): string {
+  return typeof feature.description === "function"
+    ? feature.description(localComputerNoun(platform))
+    : feature.description;
 }
 
-const featureGroups: ReadonlyArray<{ id: FeatureGroupId; title: string }> = [
+export const ONBOARDING_FEATURE_GROUPS: ReadonlyArray<{ id: FeatureGroupId; title: string }> = [
   { id: "create", title: "Build in your workspace" },
   { id: "extend", title: "Choose and extend" },
   { id: "control", title: "Automate and stay in control" },
 ];
+
+export function filterOnboardingFeatures<
+  T extends Pick<OnboardingFeature, "group" | "title" | "description">,
+>(
+  features: readonly T[],
+  filter: { group?: FeatureGroupId | "all" | null; query?: string; platform?: string } = {},
+): T[] {
+  const activeGroup = filter.group && filter.group !== "all" ? filter.group : null;
+  const normalizedQuery = filter.query?.trim().toLowerCase() ?? "";
+  const platform = filter.platform ?? "darwin";
+  return features.filter((feature) => {
+    if (activeGroup && feature.group !== activeGroup) return false;
+    if (!normalizedQuery) return true;
+    const description = onboardingFeatureDescription(feature, platform);
+    return (
+      feature.title.toLowerCase().includes(normalizedQuery) ||
+      description.toLowerCase().includes(normalizedQuery)
+    );
+  });
+}
 
 export const onboardingFeatures: OnboardingFeature[] = [
   {
@@ -83,7 +108,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "computerUse",
     group: "create",
     title: "Computer Use",
-    description: "Inspect and operate Mac apps. Aiden asks once in each chat before it uses your computer.",
+    description:
+      "Inspect and operate Mac apps. Aiden asks once in each chat before it uses your computer.",
     icon: MousePointer2,
     size: "tall",
   },
@@ -136,7 +162,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "filesEditor",
     group: "create",
     title: "Files & Text Editor",
-    description: "Open Files from the workspace tools launcher to browse, search, edit, and safely save text files beside the chat. On your phone, expand folders on demand and preview source before editing. Activity confirms files written or edited. Large workspace tool outputs can be recovered in the same chat for up to seven days.",
+    description:
+      "Open Files from the workspace tools launcher to browse, search, edit, and safely save text files beside the chat. On your phone, expand folders on demand and preview source before editing. Activity confirms files written or edited. Large workspace tool outputs can be recovered in the same chat for up to seven days.",
     icon: Files,
     size: "standard",
   },
@@ -223,7 +250,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "skills",
     group: "extend",
     title: "Reusable Skills",
-    description: "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills.",
+    description:
+      "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills.",
     icon: Wand2,
     size: "wide",
   },
@@ -231,7 +259,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "mcp",
     group: "extend",
     title: "Connectors",
-    description: "Connect apps like Linear, Notion and GitHub, or any MCP server, to use their tools and read the resources they share. Connected services may also provide guidance for using those tools.",
+    description:
+      "Connect apps like Linear, Notion and GitHub, or any MCP server, to use their tools and read the resources they share. Connected services may also provide guidance for using those tools.",
     icon: Plug,
     size: "wide",
   },
@@ -267,7 +296,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "control",
     title: "Bot computers",
     description:
-      "Give a Bot its own macOS virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+      "Give Bots a shared or dedicated Linux virtual machine (Debian with XFCE), apart from your Mac. Watch them work in the Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
     icon: Monitor,
     size: "standard",
   },
@@ -275,7 +304,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "botWatches",
     group: "control",
     title: "Connected-app watches",
-    description: "Watch upcoming Calendar events on Mac or Linux, or a Mail mailbox on Mac. Choose the connected source in a Bot’s Profile, preview its matching metadata, and tell the Bot what to do. Checks continue while Aiden is running and the computer is awake. Manage them from Aiden Agent or a paired phone.",
+    description:
+      "Watch upcoming Calendar events on Mac or Linux, or a Mail mailbox on Mac. Choose the connected source in a Bot’s Profile, preview its matching metadata, and tell the Bot what to do. Checks continue while Aiden is running and the computer is awake. Manage them from Aiden Agent or a paired phone.",
     icon: CalendarClock,
     size: "standard",
   },
@@ -283,7 +313,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "botOpenWork",
     group: "control",
     title: "Open work",
-    description: "Bots keep track of tasks they accept. See what is open or waiting, edit a note, mark work done, dismiss it or undo a change from Aiden Agent or a paired phone.",
+    description:
+      "Bots keep track of tasks they accept. See what is open or waiting, edit a note, mark work done, dismiss it or undo a change from Aiden Agent or a paired phone.",
     icon: ListTodo,
     size: "standard",
   },
@@ -291,7 +322,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "botRoutineModels",
     group: "control",
     title: "Models for each routine",
-    description: "Choose a model, thinking level and optional fallback for each Bot routine. Each accepted run keeps its choice, including after a restart. Manage these choices from Aiden Agent or a paired phone.",
+    description:
+      "Choose a model, thinking level and optional fallback for each Bot routine. Each accepted run keeps its choice, including after a restart. Manage these choices from Aiden Agent or a paired phone.",
     icon: Blocks,
     size: "standard",
   },
@@ -299,7 +331,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "botPeers",
     group: "control",
     title: "Bot messaging",
-    description: "Approve named Bot pairs to exchange requests. Each Bot keeps its own rules and access. Inspect exchanges and ask its computer to stop linked work from Aiden Agent or a paired phone.",
+    description:
+      "Approve named Bot pairs to exchange requests. Each Bot keeps its own rules and access. Inspect exchanges and ask its computer to stop linked work from Aiden Agent or a paired phone.",
     icon: UsersRound,
     size: "standard",
   },
@@ -387,7 +420,8 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "peerProjects",
     group: "control",
     title: "Projects on paired computers",
-    description: "Clone a local repository onto a paired computer from the new-chat computer menu. Choose an approved destination and optionally copy selected environment files. Git credentials stay on each computer; environment files are never selected automatically.",
+    description:
+      "Clone a local repository onto a paired computer from the new-chat computer menu. Choose an approved destination and optionally copy selected environment files. Git credentials stay on each computer; environment files are never selected automatically.",
     icon: FolderGit2,
     size: "standard",
   },
@@ -418,21 +452,13 @@ export const onboardingFeatures: OnboardingFeature[] = [
 ];
 
 const FEATURE_LAYOUTS: Readonly<Record<FeatureArtSize, string>> = {
-  hero: "col-span-4 row-span-2 max-[560px]:col-span-2 max-[420px]:col-span-1",
-  tall: "col-span-2 row-span-2 max-[560px]:col-span-1 max-[420px]:col-span-1",
+  hero: "col-span-4 row-span-2 max-[560px]:col-span-2 max-[560px]:row-span-1 max-[420px]:col-span-1",
+  tall: "col-span-2 row-span-2 max-[560px]:col-span-1 max-[560px]:row-span-1 max-[420px]:col-span-1",
   standard: "col-span-2 max-[560px]:col-span-1 max-[420px]:col-span-1",
   wide: "col-span-3 max-[560px]:col-span-2 max-[420px]:col-span-1",
 };
 
-/** Keeps each title clear of the art it sits beside. */
-const TITLE_LAYOUTS: Readonly<Record<FeatureArtSize, string>> = {
-  hero: "max-w-[132px]",
-  tall: "right-3 text-center",
-  standard: "right-3",
-  wide: "max-w-[112px]",
-};
-
-/** The final onboarding step's feature tour: grouped bento tiles with code-drawn art. */
+/** Feature gallery: grouped bento tiles with code-drawn art and always-visible copy. */
 export function OnboardingFeatureGallery({
   features,
   platform,
@@ -447,70 +473,67 @@ export function OnboardingFeatureGallery({
       data-onboarding-feature-count={features.length}
       className="mt-5 space-y-7 pb-1"
     >
-      {featureGroups.map((group) => {
-        const groupFeatures = features.filter((feature) => feature.group === group.id);
-        const headingId = `onboarding-feature-group-${group.id}`;
-        return (
-          <section key={group.id} aria-labelledby={headingId}>
-            <div className="mb-2.5 flex items-center justify-between gap-3 px-0.5">
-              <Text id={headingId} as="h3" variant="small-strong" color="secondary">
-                {group.title}
-              </Text>
-              <Text variant="mini" color="tertiary">
-                {groupFeatures.length} features
-              </Text>
-            </div>
-            <div className="grid auto-rows-[minmax(118px,auto)] grid-cols-6 gap-2.5 max-[560px]:auto-rows-[minmax(112px,auto)] max-[560px]:grid-cols-2 max-[420px]:grid-cols-1">
-              {groupFeatures.map((feature) => {
-                const Icon = feature.icon;
-                return (
-                  <article
-                    key={feature.id}
-                    ref={pauseWhenUnseen}
-                    tabIndex={0}
-                    aria-label={`${feature.title}. ${onboardingFeatureDescription(feature, platform)}`}
-                    data-onboarding-feature={feature.id}
-                    style={featureArtTintStyle(feature.id)}
-                    className={`oa-tile group relative overflow-hidden rounded-card shadow-control outline-none transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:shadow-control-hover focus-visible:shadow-control-hover motion-reduce:transition-none ${FEATURE_LAYOUTS[feature.size]}`}
-                  >
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-0 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-0 group-focus:opacity-0 motion-reduce:transition-none"
+      {features.length === 0 ? (
+        <EmptyState placement="inline" role="status" title="No capabilities match your search." />
+      ) : (
+        ONBOARDING_FEATURE_GROUPS.map((group) => {
+          const groupFeatures = features.filter((feature) => feature.group === group.id);
+          if (groupFeatures.length === 0) return null;
+          const headingId = `onboarding-feature-group-${group.id}`;
+          return (
+            <section key={group.id} aria-labelledby={headingId}>
+              <div className="mb-2.5 flex items-center justify-between gap-3 px-0.5">
+                <Text id={headingId} as="h3" variant="small-strong" color="secondary">
+                  {group.title}
+                </Text>
+                <Text variant="mini" color="tertiary">
+                  {groupFeatures.length} {groupFeatures.length === 1 ? "feature" : "features"}
+                </Text>
+              </div>
+              <div className="grid auto-rows-[minmax(180px,auto)] grid-cols-6 gap-2.5 max-[560px]:grid-cols-2 max-[420px]:grid-cols-1">
+                {groupFeatures.map((feature) => {
+                  const Icon = feature.icon;
+                  const description = onboardingFeatureDescription(feature, platform);
+                  return (
+                    <article
+                      key={feature.id}
+                      ref={pauseWhenUnseen}
+                      tabIndex={0}
+                      aria-label={`${feature.title}. ${description}`}
+                      data-onboarding-feature={feature.id}
+                      style={featureArtTintStyle(feature.id)}
+                      className={`oa-tile group relative flex flex-col overflow-hidden rounded-card shadow-control outline-none transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:shadow-control-hover focus-visible:shadow-control-hover motion-reduce:transition-none ${FEATURE_LAYOUTS[feature.size]}`}
                     >
-                      <FeatureArt id={feature.id} size={feature.size} platform={platform} />
-                      <Text
-                        variant="small-strong"
-                        className={`absolute bottom-3 left-3 block leading-4 ${TITLE_LAYOUTS[feature.size]}`}
+                      <div
+                        aria-hidden="true"
+                        className="relative h-[116px] shrink-0 grow overflow-hidden [&_.oa-art]:bottom-0"
                       >
-                        {feature.title}
-                      </Text>
-                    </div>
-                    <div
-                      aria-hidden="true"
-                      className="relative flex min-h-full flex-col justify-end bg-popover p-3 opacity-0 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-100 group-focus:opacity-100 motion-reduce:transition-none"
-                    >
-                      <Icon aria-hidden="true" className="absolute right-3 top-3 size-4 text-accent-text" />
-                      <div className="mt-5">
-                        <Text variant="small-strong" className="block leading-4">
-                          {feature.title}
-                        </Text>
+                        <FeatureArt id={feature.id} size={feature.size} platform={platform} />
+                      </div>
+                      <div className="relative flex flex-col gap-1 bg-popover p-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Icon aria-hidden="true" className="size-4 shrink-0 text-accent-text" />
+                          <Text variant="small-strong" className="min-w-0 break-words leading-4">
+                            {feature.title}
+                          </Text>
+                        </div>
                         <Text
                           variant="small"
                           color="secondary"
-                          className="mt-1 block text-small leading-4"
+                          className="block break-words text-small leading-4"
                           data-onboarding-feature-description
                         >
-                          {onboardingFeatureDescription(feature, platform)}
+                          {description}
                         </Text>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })
+      )}
     </div>
   );
 }

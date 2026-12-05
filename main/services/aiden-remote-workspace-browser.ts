@@ -10,10 +10,7 @@ import {
   mapAidenOpaqueHandleError,
   type AidenOpaqueHandleClaims,
 } from "./aiden-remote-opaque-handles.js";
-import type {
-  AidenRemoteApprovedRoot,
-  AidenRemoteStateRegistry,
-} from "./aiden-remote-state.js";
+import type { AidenRemoteApprovedRoot, AidenRemoteStateRegistry } from "./aiden-remote-state.js";
 
 const LOCATION_TTL_MS = 10 * 60_000;
 const CURSOR_TTL_MS = 2 * 60_000;
@@ -143,7 +140,8 @@ export class AidenRemoteWorkspaceBrowserService {
       };
     } catch (error) {
       if (error instanceof AidenRemoteServiceError) throw error;
-      if (error instanceof AidenOpaqueHandleError) mapAidenOpaqueHandleError(error, "folder-browser");
+      if (error instanceof AidenOpaqueHandleError)
+        mapAidenOpaqueHandleError(error, "folder-browser");
       throw new AidenRemoteServiceError(
         "workspace_unavailable",
         "This approved folder is not currently available on your computer.",
@@ -267,7 +265,10 @@ export class AidenRemoteWorkspaceBrowserService {
         parentHandleDigest: undefined,
       });
       result.push({
-        label: index === 0 ? safeLabel(root.label, "Approved folder") : safeLabel(segments[index - 1]!, "Folder"),
+        label:
+          index === 0
+            ? safeLabel(root.label, "Approved folder")
+            : safeLabel(segments[index - 1]!, "Folder"),
         location: this.handles.issue("loc", claims),
       });
     }
@@ -292,7 +293,11 @@ export class AidenRemoteWorkspaceBrowserService {
     }
     const entries = await this.directoryEntries(root, claims.canonicalPath);
     const snapshotId = createHash("sha256")
-      .update(entries.map((entry) => `${entry.name}\0${entry.filesystemDevice}\0${entry.filesystemInode}`).join("\n"))
+      .update(
+        entries
+          .map((entry) => `${entry.name}\0${entry.filesystemDevice}\0${entry.filesystemInode}`)
+          .join("\n"),
+      )
       .digest("base64url");
     let offset = 0;
     if (cursor) {
@@ -332,15 +337,16 @@ export class AidenRemoteWorkspaceBrowserService {
       })),
     );
     const nextOffset = offset + pageEntries.length;
-    const nextCursor = nextOffset < entries.length
-      ? this.handles.issue("cur", {
-          ...claims,
-          expiresAt: this.now() + CURSOR_TTL_MS,
-          snapshotId,
-          cursorOffset: nextOffset,
-          parentHandleDigest: tokenDigest(location),
-        })
-      : undefined;
+    const nextCursor =
+      nextOffset < entries.length
+        ? this.handles.issue("cur", {
+            ...claims,
+            expiresAt: this.now() + CURSOR_TTL_MS,
+            snapshotId,
+            cursorOffset: nextOffset,
+            parentHandleDigest: tokenDigest(location),
+          })
+        : undefined;
     return {
       rootId: root.id,
       label: safeLabel(path.basename(claims.canonicalPath), root.label),
@@ -400,7 +406,10 @@ export class AidenRemoteWorkspaceBrowserService {
       mapAidenOpaqueHandleError(new AidenOpaqueHandleError("handle_expired"), "folder-browser");
     }
     if (claims.deviceId !== deviceId || claims.instanceId !== this.options.instanceId) {
-      mapAidenOpaqueHandleError(new AidenOpaqueHandleError("handle_wrong_device"), "folder-browser");
+      mapAidenOpaqueHandleError(
+        new AidenOpaqueHandleError("handle_wrong_device"),
+        "folder-browser",
+      );
     }
     const root = await this.approvedRoot(claims.rootId);
     const current = await this.claimsForPath(deviceId, root, claims.canonicalPath, {
@@ -417,7 +426,10 @@ export class AidenRemoteWorkspaceBrowserService {
       current.filesystemDevice !== claims.filesystemDevice ||
       current.filesystemInode !== claims.filesystemInode
     ) {
-      mapAidenOpaqueHandleError(new AidenOpaqueHandleError("filesystem_identity_changed"), "folder-browser");
+      mapAidenOpaqueHandleError(
+        new AidenOpaqueHandleError("filesystem_identity_changed"),
+        "folder-browser",
+      );
     }
     return current;
   }

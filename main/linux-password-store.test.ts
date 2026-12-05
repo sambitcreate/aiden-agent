@@ -73,7 +73,9 @@ test("session bus resolution honors DBUS_SESSION_BUS_ADDRESS and falls back to X
 
 test("D-Bus name parsing matches exact Secret Service and KWallet names across tool output formats", () => {
   assert.equal(
-    selectBackendFromDbusNamesOutput('string "org.freedesktop.DBus"\nstring "org.freedesktop.secrets"\n'),
+    selectBackendFromDbusNamesOutput(
+      'string "org.freedesktop.DBus"\nstring "org.freedesktop.secrets"\n',
+    ),
     "gnome-libsecret",
   );
   assert.equal(
@@ -91,7 +93,9 @@ test("D-Bus name parsing matches exact Secret Service and KWallet names across t
   );
   // Substring spoofs must not match.
   assert.equal(
-    selectBackendFromDbusNamesOutput('string "org.freedesktop.secrets.spoof"\nstring "com.evil.org.kde.kwalletd6"\n'),
+    selectBackendFromDbusNamesOutput(
+      'string "org.freedesktop.secrets.spoof"\nstring "com.evil.org.kde.kwalletd6"\n',
+    ),
     null,
   );
 });
@@ -161,7 +165,10 @@ test("skips probing when --password-store is explicit, off Linux, or on recogniz
   assert.equal(
     applyLinuxPasswordStore(explicitCommandLine.commandLine, {
       platform: "linux",
-      env: { XDG_CURRENT_DESKTOP: "Hyprland", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+      env: {
+        XDG_CURRENT_DESKTOP: "Hyprland",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      },
       argv: ["aiden-agent"],
       runProbe,
     }),
@@ -173,7 +180,10 @@ test("skips probing when --password-store is explicit, off Linux, or on recogniz
   assert.equal(
     applyLinuxPasswordStore(explicitArgv.commandLine, {
       platform: "linux",
-      env: { XDG_CURRENT_DESKTOP: "Hyprland", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+      env: {
+        XDG_CURRENT_DESKTOP: "Hyprland",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      },
       argv: ["aiden-agent", "--password-store=basic"],
       runProbe,
     }),
@@ -210,7 +220,10 @@ test("fails closed without appending basic_text when D-Bus is unavailable or has
   const { commandLine, appended } = createCommandLine();
   const selected = applyLinuxPasswordStore(commandLine, {
     platform: "linux",
-    env: { XDG_CURRENT_DESKTOP: "Hyprland", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+    env: {
+      XDG_CURRENT_DESKTOP: "Hyprland",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    },
     argv: ["aiden-agent"],
     runProbe: () => ({ status: 1, stdout: "" }),
   });

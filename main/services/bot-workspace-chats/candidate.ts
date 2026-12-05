@@ -5,7 +5,12 @@ import type { BotToolCandidate, BotLiveApproval } from "../bot-runtime/bot-tool-
 import type { BotToolCallCheck } from "../bot-runtime/bot-extension.js";
 import { botTurnAttended } from "../bot-runtime/bot-tool-policy.js";
 import type { BotChatPlaceApproval } from "../../../renderer/shared/bot-workspace-chats.js";
-import { botChatCardKey, createBotWorkspaceChatsTool, type BotChatStartCards, type BotWorkspaceChatsDeps } from "./tool.js";
+import {
+  botChatCardKey,
+  createBotWorkspaceChatsTool,
+  type BotChatStartCards,
+  type BotWorkspaceChatsDeps,
+} from "./tool.js";
 
 /**
  * One fixed declaration for every Bot while "Chats can start other chats" is
@@ -58,5 +63,10 @@ export async function botWorkspaceChatsApproval(
   if (!call.approvalProbe) deps.cards.record(botChatCardKey(call.taskId, call.callId), asked);
   if (asks.length === 0) return { approval: null };
   // The person chose Ask each time: the card shows in every approval mode, with no Always.
-  return { approval: { summary: `Start ${asks.length === 1 ? "a chat" : `${asks.length} chats`}: ${asks.join("; ")}` }, explicitOnly: true };
+  return {
+    approval: {
+      summary: `Start ${asks.length === 1 ? "a chat" : `${asks.length} chats`}: ${asks.join("; ")}`,
+    },
+    explicitOnly: true,
+  };
 }

@@ -9,14 +9,30 @@
 // `design_drift_checked` only.
 
 import { toast } from "../components/ui";
-import type { ConsistencyDrift, ConsistencyResults, OffScaleGroup } from "../shared/design-canvas/consistency";
-import { consistencyChipFrom, designChipLabel, designChipLabels, type DesignChip, type DesignDriftChip } from "../shared/design-canvas/element-chips";
-import { addDesignConsistencyGroup, addDesignElementChip, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
+import type {
+  ConsistencyDrift,
+  ConsistencyResults,
+  OffScaleGroup,
+} from "../shared/design-canvas/consistency";
+import {
+  consistencyChipFrom,
+  designChipLabel,
+  designChipLabels,
+  type DesignChip,
+  type DesignDriftChip,
+} from "../shared/design-canvas/element-chips";
+import {
+  addDesignConsistencyGroup,
+  addDesignElementChip,
+  designElementChipTicket,
+  peekDesignElementChips,
+} from "./element-chip-store";
 import { PROPERTY_WORDS } from "./design-consistency-panel";
 
 const ALREADY = "Already in your message";
 const FULL_MESSAGE = "Your message already has 8 elements. Remove one to add another.";
-const GROUPS_FULL = "Your message already has 40 values from this check. Send it, or use Fix all with Aiden.";
+const GROUPS_FULL =
+  "Your message already has 40 values from this check. Send it, or use Fix all with Aiden.";
 
 type Target = { chatId: string; workspaceId: string; announce(text: string): void };
 
@@ -31,7 +47,9 @@ function refuse(target: Target, answer: "already" | "full", message = FULL_MESSA
 }
 
 /** Update code or Update DESIGN.md on a drift row. The other direction for the same drift (S280: token, variable and values) replaces the first. */
-export function addDriftChip(target: Target & { drift: ConsistencyDrift; direction: DesignDriftChip["direction"] }): void {
+export function addDriftChip(
+  target: Target & { drift: ConsistencyDrift; direction: DesignDriftChip["direction"] },
+): void {
   const ticket = designElementChipTicket(target.chatId);
   const { drift } = target;
   const chip: DesignDriftChip = {
@@ -62,9 +80,20 @@ function labelInRow(chatId: string, chip: DesignChip): string {
 }
 
 /** Fix all with Aiden: every group and drift of the check, replacing the chat's earlier consistency chip. */
-export function addFixAllChip(target: Target & { pageId: string; results: ConsistencyResults; titleOf(frameId: string): string }): void {
+export function addFixAllChip(
+  target: Target & {
+    pageId: string;
+    results: ConsistencyResults;
+    titleOf(frameId: string): string;
+  },
+): void {
   const ticket = designElementChipTicket(target.chatId);
-  const chip = consistencyChipFrom({ id: crypto.randomUUID(), pageId: target.pageId, results: target.results, titleOf: target.titleOf });
+  const chip = consistencyChipFrom({
+    id: crypto.randomUUID(),
+    pageId: target.pageId,
+    results: target.results,
+    titleOf: target.titleOf,
+  });
   const added = addDesignElementChip(target.chatId, target.workspaceId, chip, undefined, ticket);
   if (added === "stale") return;
   if (added === "already" || added === "full") {
@@ -76,14 +105,25 @@ export function addFixAllChip(target: Target & { pageId: string; results: Consis
 
 /** A row's Add to chat (S263): that group, merged into the chat's consistency chip. */
 export function addConsistencyRow(
-  target: Target & { pageId: string; group: OffScaleGroup; sources: string; titleOf(frameId: string): string },
+  target: Target & {
+    pageId: string;
+    group: OffScaleGroup;
+    sources: string;
+    titleOf(frameId: string): string;
+  },
 ): void {
   const ticket = designElementChipTicket(target.chatId);
   const { group } = target;
   const answer = addDesignConsistencyGroup(
     target.chatId,
     target.workspaceId,
-    { id: crypto.randomUUID(), pageId: target.pageId, group, sources: target.sources, titleOf: target.titleOf },
+    {
+      id: crypto.randomUUID(),
+      pageId: target.pageId,
+      group,
+      sources: target.sources,
+      titleOf: target.titleOf,
+    },
     ticket,
   );
   if (answer === "stale") return;

@@ -14,7 +14,10 @@ export function canPositionFloatingWindow(
   const sessionOrOptions = rest[0];
   if (sessionOrOptions === undefined) return true;
   if (typeof sessionOrOptions === "string") {
-    return resolveLinuxDisplayBackend({ env: { XDG_SESSION_TYPE: sessionOrOptions }, argv: [] }) !== "wayland";
+    return (
+      resolveLinuxDisplayBackend({ env: { XDG_SESSION_TYPE: sessionOrOptions }, argv: [] }) !==
+      "wayland"
+    );
   }
   return resolveLinuxDisplayBackend(sessionOrOptions) !== "wayland";
 }

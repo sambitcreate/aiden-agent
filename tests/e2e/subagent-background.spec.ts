@@ -4,16 +4,22 @@ import { expect, finishLmStudioOnboarding, test } from "./fixtures";
 test.use({ workspaceSeed: true });
 
 async function scrollTranscriptToTop(page: Page, inside: string) {
-  await page.locator(inside).first().evaluate((element) => {
-    let node: HTMLElement | null = element.parentElement;
-    while (
-      node &&
-      !(node.scrollHeight > node.clientHeight && /auto|scroll/u.test(getComputedStyle(node).overflowY))
-    ) {
-      node = node.parentElement;
-    }
-    node?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
-  });
+  await page
+    .locator(inside)
+    .first()
+    .evaluate((element) => {
+      let node: HTMLElement | null = element.parentElement;
+      while (
+        node &&
+        !(
+          node.scrollHeight > node.clientHeight &&
+          /auto|scroll/u.test(getComputedStyle(node).overflowY)
+        )
+      ) {
+        node = node.parentElement;
+      }
+      node?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    });
 }
 
 test("background subagents stay live after parent turn settles with cross-turn pill, sidebar Working state, and Stop all", async ({

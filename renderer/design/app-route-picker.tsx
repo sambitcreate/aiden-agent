@@ -5,7 +5,15 @@
 // is data: it is shown as text only.
 
 import * as React from "react";
-import { Dialog, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui";
+import {
+  Dialog,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../components/ui";
 import { cn } from "../lib/ui-utils";
 import {
   fillRoute,
@@ -36,7 +44,10 @@ export type AppRouteSource = {
 /** The rows shown at most; past it, the person refines the filter. */
 export const APP_ROUTE_PICKER_ROWS = 200;
 
-const PLACE_ERRORS: Record<"unavailable" | "bad-route" | "unknown-root" | "full" | "unsaved", string> = {
+const PLACE_ERRORS: Record<
+  "unavailable" | "bad-route" | "unknown-root" | "full" | "unsaved",
+  string
+> = {
   "bad-route": "That address isn't a page of this app.",
   full: "This page is full. Remove a frame or use another page.",
   "unknown-root": "That app isn't in this workspace any more.",
@@ -50,7 +61,8 @@ const SOURCE_LINES: Record<AppRouteList["source"], string> = {
   fallback: "Only / found: list routes in .aiden/canvas.json",
 };
 
-const TRUNCATED_LINE = "Not every route is listed: type /path, or list routes in .aiden/canvas.json";
+const TRUNCATED_LINE =
+  "Not every route is listed: type /path, or list routes in .aiden/canvas.json";
 
 /**
  * The person's Add, in order (M6.3): the canvas's pending save lands first, so
@@ -60,7 +72,12 @@ const TRUNCATED_LINE = "Not every route is listed: type /path, or list routes in
  */
 export function appRoutePlacer(deps: {
   flush(): Promise<boolean>;
-  place(request: { appRoot: string; route: string; pageId: string; viewSize?: { w: number; h: number } }): Promise<AppRoutePlaceAnswer>;
+  place(request: {
+    appRoot: string;
+    route: string;
+    pageId: string;
+    viewSize?: { w: number; h: number };
+  }): Promise<AppRoutePlaceAnswer>;
   pageId(): string;
   viewSize(): { w: number; h: number } | undefined;
 }): AppRouteSource["place"] {
@@ -90,7 +107,12 @@ function prefilled(pattern: string, routes: readonly AppRouteEntry[]): Record<st
       return part;
     }
   };
-  const value = params[0]!.catchAll ? segments.slice(index, after > 0 ? -after : undefined).map(decode).join("/") : decode(segments[index] ?? "");
+  const value = params[0]!.catchAll
+    ? segments
+        .slice(index, after > 0 ? -after : undefined)
+        .map(decode)
+        .join("/")
+    : decode(segments[index] ?? "");
   return { [params[0]!.name]: value };
 }
 
@@ -98,15 +120,25 @@ type Row = { key: string; route: string; params: RouteParam[]; typed?: true };
 
 function rowsFor(list: AppRouteList, filter: string): { rows: Row[]; hidden: number } {
   const needle = filter.trim().toLowerCase();
-  const matching = list.routes.filter((entry) => needle === "" || entry.route.toLowerCase().includes(needle));
+  const matching = list.routes.filter(
+    (entry) => needle === "" || entry.route.toLowerCase().includes(needle),
+  );
   const rows: Row[] = matching.map((entry) => ({
     key: entry.route,
     route: entry.route,
-    params: isConcreteRoute(entry.route) ? [] : isRoutePattern(entry.route) ? patternParams(entry.route) : [],
+    params: isConcreteRoute(entry.route)
+      ? []
+      : isRoutePattern(entry.route)
+        ? patternParams(entry.route)
+        : [],
   }));
   const typed = filter.trim();
   const shown = rows.slice(0, APP_ROUTE_PICKER_ROWS);
-  if (typed.startsWith("/") && isConcreteRoute(typed) && !list.routes.some((entry) => entry.route === typed)) {
+  if (
+    typed.startsWith("/") &&
+    isConcreteRoute(typed) &&
+    !list.routes.some((entry) => entry.route === typed)
+  ) {
     shown.push({ key: `typed:${typed}`, route: typed, params: [], typed: true });
   }
   return { rows: shown, hidden: Math.max(0, rows.length - APP_ROUTE_PICKER_ROWS) };
@@ -161,7 +193,8 @@ export function AppRoutePicker({
           if (!("error" in next)) {
             const seeded: Record<string, Record<string, string>> = {};
             for (const entry of next.list.routes) {
-              if (!isConcreteRoute(entry.route) && isRoutePattern(entry.route)) seeded[entry.route] = prefilled(entry.route, next.list.routes);
+              if (!isConcreteRoute(entry.route) && isRoutePattern(entry.route))
+                seeded[entry.route] = prefilled(entry.route, next.list.routes);
             }
             setValues(seeded);
           }
@@ -278,7 +311,12 @@ export function AppRoutePicker({
           </p>
         ) : (
           <>
-            <div id={listId} role="listbox" aria-label="Routes" className="max-h-[min(20rem,48vh)] overflow-y-auto overscroll-contain">
+            <div
+              id={listId}
+              role="listbox"
+              aria-label="Routes"
+              className="max-h-[min(20rem,48vh)] overflow-y-auto overscroll-contain"
+            >
               {rows.map((row, at) => {
                 const selected = at === index;
                 const rowValues = values[row.route] ?? {};
@@ -292,7 +330,8 @@ export function AppRoutePicker({
                     onPointerMove={() => {
                       // A pointer passing over never takes the row the person is typing a value into.
                       const focused = document.activeElement;
-                      if (focused instanceof HTMLInputElement && focused.closest('[role="option"]')) return;
+                      if (focused instanceof HTMLInputElement && focused.closest('[role="option"]'))
+                        return;
                       setActive(at);
                     }}
                     onClick={() => setActive(at)}
@@ -302,7 +341,9 @@ export function AppRoutePicker({
                       selected ? "bg-control" : "hover:bg-list-hover",
                     )}
                   >
-                    <span className="min-w-0 truncate text-regular text-primary">{row.typed ? `Go to ${row.route}` : row.route}</span>
+                    <span className="min-w-0 truncate text-regular text-primary">
+                      {row.typed ? `Go to ${row.route}` : row.route}
+                    </span>
                     {row.params.map((param) => (
                       <Input
                         key={param.name}
@@ -314,7 +355,13 @@ export function AppRoutePicker({
                         // Double-clicking selects a word to edit; only the row itself adds on double-click.
                         onDoubleClick={(event) => event.stopPropagation()}
                         onChange={(event) =>
-                          setValues((all) => ({ ...all, [row.route]: { ...(all[row.route] ?? {}), [param.name]: event.target.value } }))
+                          setValues((all) => ({
+                            ...all,
+                            [row.route]: {
+                              ...(all[row.route] ?? {}),
+                              [param.name]: event.target.value,
+                            },
+                          }))
                         }
                         onKeyDown={(event) => {
                           if (event.key === "Enter") {
@@ -328,8 +375,12 @@ export function AppRoutePicker({
                 );
               })}
             </div>
-            {hidden > 0 ? <p className="text-small text-secondary">{`${hidden} more: refine the filter`}</p> : null}
-            {loaded!.list.truncated ? <p className="text-small text-secondary">{TRUNCATED_LINE}</p> : null}
+            {hidden > 0 ? (
+              <p className="text-small text-secondary">{`${hidden} more: refine the filter`}</p>
+            ) : null}
+            {loaded!.list.truncated ? (
+              <p className="text-small text-secondary">{TRUNCATED_LINE}</p>
+            ) : null}
             <p className="text-small text-tertiary">{SOURCE_LINES[loaded!.list.source]}</p>
           </>
         )}

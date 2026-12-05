@@ -10,13 +10,21 @@ import path from "node:path";
 import test from "node:test";
 
 import type { DesignAppFrameEvent } from "../../../../renderer/shared/design-canvas/app-frame-events.ts";
-import { claimDefaultSessionPermissions, type PermissionTarget } from "../../default-session-permissions.ts";
+import {
+  claimDefaultSessionPermissions,
+  type PermissionTarget,
+} from "../../default-session-permissions.ts";
 import { claimDefaultSessionWebRequest } from "../../default-session-web-request.ts";
 import {
   installGeminiLiveDisplayMediaGuards,
   type GeminiLiveDisplayMediaBinding,
 } from "../../gemini-live/display-media-contract.ts";
-import { framelessAllowlistForPlatform, installAppNetwork, type AppNetworkDeps, type MainContentsLike } from "./app-network-main.ts";
+import {
+  framelessAllowlistForPlatform,
+  installAppNetwork,
+  type AppNetworkDeps,
+  type MainContentsLike,
+} from "./app-network-main.ts";
 import { createAppServiceWorkerOrigins, type AppServiceWorkerOrigins } from "./app-sw-origins.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
@@ -26,7 +34,9 @@ type Callback<T> = (value: T) => void;
 // ---- Fake Electron targets ----------------------------------------------------
 
 type BeforeListener = ((details: unknown, callback: Callback<{ cancel?: boolean }>) => void) | null;
-type HeadersListener = ((details: unknown, callback: Callback<{ responseHeaders?: Record<string, string[]> }>) => void) | null;
+type HeadersListener =
+  | ((details: unknown, callback: Callback<{ responseHeaders?: Record<string, string[]> }>) => void)
+  | null;
 
 function fakeWebRequest() {
   const calls: string[] = [];
@@ -53,7 +63,13 @@ function fakeWebRequest() {
 type Handler = ((...args: never[]) => unknown) | null;
 function fakePermissions() {
   const emitter = new EventEmitter();
-  const state = { check: null as Handler, request: null as Handler, display: null as Handler, device: null as Handler, calls: [] as string[] };
+  const state = {
+    check: null as Handler,
+    request: null as Handler,
+    display: null as Handler,
+    device: null as Handler,
+    calls: [] as string[],
+  };
   const target = Object.assign(emitter, {
     setPermissionCheckHandler(handler: Handler) {
       state.calls.push("check");
@@ -75,7 +91,16 @@ function fakePermissions() {
   return { target: target as unknown as PermissionTarget, emitter, state };
 }
 
-type Frame = { frameTreeNodeId: number; parent: Frame | null; url: string; origin: string; name: string; framesInSubtree?: Frame[]; reloads: number; reload(): boolean };
+type Frame = {
+  frameTreeNodeId: number;
+  parent: Frame | null;
+  url: string;
+  origin: string;
+  name: string;
+  framesInSubtree?: Frame[];
+  reloads: number;
+  reload(): boolean;
+};
 
 function frame(id: number, parent: Frame | null, url: string, name = ""): Frame {
   let origin = "null";
@@ -168,30 +193,74 @@ function setup(overrides: Partial<AppNetworkDeps> & { rendererOrigin?: string } 
     const win = window!;
     const name = `aiden-app:${frameId}:${TOKEN}`;
     const created = win.child(childId, "about:blank", name);
-    assert.equal(network!.registry.expectPlacement({ frameId, mountToken: TOKEN, expectedOrigin: origin }), "ok");
     assert.equal(
-      network!.registry.admit({ frame: created, targetUrl: `${origin}/`, isDirectChild: true, initiator: "main-frame", designFrame: false }),
+      network!.registry.expectPlacement({ frameId, mountToken: TOKEN, expectedOrigin: origin }),
+      "ok",
+    );
+    assert.equal(
+      network!.registry.admit({
+        frame: created,
+        targetUrl: `${origin}/`,
+        isDirectChild: true,
+        initiator: "main-frame",
+        designFrame: false,
+      }),
       "app",
     );
     created.url = `${origin}/`;
     created.origin = origin;
     return created;
   };
-  const request = (details: { url: string; frame?: Frame | null; initiatorOrigin?: string; webContentsId?: number; resourceType?: string }) => {
+  const request = (details: {
+    url: string;
+    frame?: Frame | null;
+    initiatorOrigin?: string;
+    webContentsId?: number;
+    resourceType?: string;
+  }) => {
     let response: { cancel?: boolean } | undefined;
-    webRequest.target.before!({ resourceType: "xhr", ...details, frame: details.frame ?? null }, (value) => (response = value));
+    webRequest.target.before!(
+      { resourceType: "xhr", ...details, frame: details.frame ?? null },
+      (value) => (response = value),
+    );
     return response?.cancel === true ? "cancel" : "pass";
   };
-  const respond = (details: { url: string; frame?: Frame | null; webContentsId?: number; resourceType?: string; initiatorOrigin?: string }, responseHeaders: Record<string, string[]>) => {
+  const respond = (
+    details: {
+      url: string;
+      frame?: Frame | null;
+      webContentsId?: number;
+      resourceType?: string;
+      initiatorOrigin?: string;
+    },
+    responseHeaders: Record<string, string[]>,
+  ) => {
     let response: { responseHeaders?: Record<string, string[]> } | undefined;
-    webRequest.target.headers!({ resourceType: "subFrame", ...details, frame: details.frame ?? null, responseHeaders }, (value) => (response = value));
+    webRequest.target.headers!(
+      { resourceType: "subFrame", ...details, frame: details.frame ?? null, responseHeaders },
+      (value) => (response = value),
+    );
     return response?.responseHeaders ?? responseHeaders;
   };
-  const check = (contents: { id: number } | null, permission: string, details: Record<string, unknown>) =>
-    (permissions.state.check as unknown as (...args: unknown[]) => boolean)(contents, permission, details.requestingUrl ?? "", details);
+  const check = (
+    contents: { id: number } | null,
+    permission: string,
+    details: Record<string, unknown>,
+  ) =>
+    (permissions.state.check as unknown as (...args: unknown[]) => boolean)(
+      contents,
+      permission,
+      details.requestingUrl ?? "",
+      details,
+    );
   const ask = (contents: { id: number }, permission: string, details: Record<string, unknown>) => {
     let granted: boolean | undefined;
-    (permissions.state.request as unknown as (...args: unknown[]) => void)(contents, permission, (value: boolean) => (granted = value), details);
+    (permissions.state.request as unknown as (...args: unknown[]) => void)(
+      contents,
+      permission,
+      (value: boolean) => (granted = value),
+      details,
+    );
     return granted;
   };
   return {
@@ -238,38 +307,74 @@ test("with live apps off nothing is subscribed, no handler is set, and app servi
 test("an app frame's request to the internet is cancelled and counted for its canvas frame; the main frame is untouched", () => {
   const s = setup();
   const app = s.admit();
-  assert.equal(s.request({ url: "https://example.com/x.js", frame: app, webContentsId: 1 }), "cancel");
+  assert.equal(
+    s.request({ url: "https://example.com/x.js", frame: app, webContentsId: 1 }),
+    "cancel",
+  );
   assert.equal(s.request({ url: `${ORIGIN}/src/main.tsx`, frame: app, webContentsId: 1 }), "pass");
-  assert.equal(s.request({ url: "https://example.com/", frame: s.window().main, webContentsId: 1 }), "pass", "M1");
+  assert.equal(
+    s.request({ url: "https://example.com/", frame: s.window().main, webContentsId: 1 }),
+    "pass",
+    "M1",
+  );
   s.flush();
-  assert.deepEqual(s.window().sent, [{ kind: "blocked", frameId: "f1", mountToken: TOKEN, count: 1, hosts: ["example.com"] }]);
+  assert.deepEqual(s.window().sent, [
+    { kind: "blocked", frameId: "f1", mountToken: TOKEN, count: 1, hosts: ["example.com"] },
+  ]);
 });
 
 test("a nested frame inside an app frame is app context too", () => {
   const s = setup();
   const app = s.admit();
   const nested = s.window().child(8, "https://www.youtube.com/embed/x", "", app);
-  assert.equal(s.request({ url: "https://www.youtube.com/embed/x", frame: nested, webContentsId: 1, resourceType: "subFrame" }), "cancel");
+  assert.equal(
+    s.request({
+      url: "https://www.youtube.com/embed/x",
+      frame: nested,
+      webContentsId: 1,
+      resourceType: "subFrame",
+    }),
+    "cancel",
+  );
 });
 
 test("Aiden's own ports are refused to app frames, other loopback ports aren't", () => {
   const s = setup();
   const app = s.admit();
-  assert.equal(s.request({ url: "http://127.0.0.1:47000/api", frame: app, webContentsId: 1 }), "cancel");
-  assert.equal(s.request({ url: "http://127.0.0.1:9222/json", frame: app, webContentsId: 1 }), "cancel");
-  assert.equal(s.request({ url: "http://127.0.0.1:4321/api", frame: app, webContentsId: 1 }), "pass");
+  assert.equal(
+    s.request({ url: "http://127.0.0.1:47000/api", frame: app, webContentsId: 1 }),
+    "cancel",
+  );
+  assert.equal(
+    s.request({ url: "http://127.0.0.1:9222/json", frame: app, webContentsId: 1 }),
+    "cancel",
+  );
+  assert.equal(
+    s.request({ url: "http://127.0.0.1:4321/api", frame: app, webContentsId: 1 }),
+    "pass",
+  );
 });
 
 test("a frameless request with no initiator to an unlisted host is cancelled and logged by host, once a minute", () => {
   const s = setup();
   assert.equal(s.request({ url: "https://telemetry.example/v1?id=secret" }), "cancel");
   assert.equal(s.request({ url: "https://telemetry.example/v2" }), "cancel");
-  assert.deepEqual(s.logs, [{ event: "design-live frameless-cancel", fields: { host: "telemetry.example" } }]);
+  assert.deepEqual(s.logs, [
+    { event: "design-live frameless-cancel", fields: { host: "telemetry.example" } },
+  ]);
   s.tick(61_000);
   s.request({ url: "https://telemetry.example/v3" });
   assert.equal(s.logs.length, 2);
-  assert.equal(s.request({ url: "https://example.com/", initiatorOrigin: "file://" }), "pass", "the renderer's own frameless traffic");
-  assert.equal(s.request({ url: "https://example.com/beacon", initiatorOrigin: ORIGIN }), "cancel", "an app's pagehide beacon");
+  assert.equal(
+    s.request({ url: "https://example.com/", initiatorOrigin: "file://" }),
+    "pass",
+    "the renderer's own frameless traffic",
+  );
+  assert.equal(
+    s.request({ url: "https://example.com/beacon", initiatorOrigin: ORIGIN }),
+    "cancel",
+    "an app's pagehide beacon",
+  );
 });
 
 test("a frameless request on the audited allowlist passes", () => {
@@ -280,15 +385,48 @@ test("a frameless request on the audited allowlist passes", () => {
 
 test("framelessAllowlistForPlatform permits Linux Hunspell spellcheck dictionary downloads (including gvt1 redirect hops) only on Linux", () => {
   const linux = setup({ frameless: framelessAllowlistForPlatform("linux") });
-  assert.equal(linux.request({ url: "https://redirector.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
-  assert.equal(linux.request({ url: "https://edgedl.me.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
-  assert.equal(linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
-  assert.equal(linux.request({ url: "https://dl.google.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
-  assert.equal(linux.request({ url: "https://evilgvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "cancel");
-  assert.equal(linux.request({ url: "http://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "cancel");
-  assert.equal(linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com:8443/edgedl/chrome/dict/en-us-10-1.bdic" }), "cancel");
-  assert.equal(linux.request({ url: "https://redirector.gvt1.com/edgedl/chrome/dict/../../../other" }), "cancel");
-  assert.equal(linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic", initiatorOrigin: ORIGIN }), "cancel", "app frames still cannot reach dictionary hosts");
+  assert.equal(
+    linux.request({ url: "https://redirector.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }),
+    "pass",
+  );
+  assert.equal(
+    linux.request({ url: "https://edgedl.me.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }),
+    "pass",
+  );
+  assert.equal(
+    linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }),
+    "pass",
+  );
+  assert.equal(
+    linux.request({ url: "https://dl.google.com/edgedl/chrome/dict/en-us-10-1.bdic" }),
+    "pass",
+  );
+  assert.equal(
+    linux.request({ url: "https://evilgvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }),
+    "cancel",
+  );
+  assert.equal(
+    linux.request({ url: "http://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }),
+    "cancel",
+  );
+  assert.equal(
+    linux.request({
+      url: "https://r3---sn-ab5l6nzy.gvt1.com:8443/edgedl/chrome/dict/en-us-10-1.bdic",
+    }),
+    "cancel",
+  );
+  assert.equal(
+    linux.request({ url: "https://redirector.gvt1.com/edgedl/chrome/dict/../../../other" }),
+    "cancel",
+  );
+  assert.equal(
+    linux.request({
+      url: "https://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic",
+      initiatorOrigin: ORIGIN,
+    }),
+    "cancel",
+    "app frames still cannot reach dictionary hosts",
+  );
   assert.deepEqual(framelessAllowlistForPlatform("darwin"), []);
 });
 
@@ -298,17 +436,30 @@ test("app-frame responses from the app's origin get the cookie rewrite and lose 
   const s = setup();
   const app = s.admit();
   const genui = s.window().child(9, "aiden-genui://card/index.html");
-  const original = { "Set-Cookie": ["sid=1"], "X-Frame-Options": ["DENY"], "Report-To": ['{"group":"e"}'] };
+  const original = {
+    "Set-Cookie": ["sid=1"],
+    "X-Frame-Options": ["DENY"],
+    "Report-To": ['{"group":"e"}'],
+  };
 
-  const appHeaders = s.respond({ url: `${ORIGIN}/`, frame: app, webContentsId: 1, resourceType: "subFrame" }, original);
+  const appHeaders = s.respond(
+    { url: `${ORIGIN}/`, frame: app, webContentsId: 1, resourceType: "subFrame" },
+    original,
+  );
   assert.match(appHeaders["Set-Cookie"]![0]!, /^sid=1;.*SameSite=None/iu);
   assert.match(appHeaders["Set-Cookie"]![0]!, /Secure/u);
   assert.equal(appHeaders["X-Frame-Options"], undefined);
   assert.equal(appHeaders["Report-To"], undefined);
-  assert.ok(appHeaders["Content-Security-Policy"]!.some((value) => value.startsWith("connect-src")), "loopback-only connect-src");
+  assert.ok(
+    appHeaders["Content-Security-Policy"]!.some((value) => value.startsWith("connect-src")),
+    "loopback-only connect-src",
+  );
   assert.deepEqual(appHeaders["X-DNS-Prefetch-Control"], ["off"]);
 
-  const otherHeaders = s.respond({ url: "aiden-genui://card/index.html", frame: genui, webContentsId: 1 }, original);
+  const otherHeaders = s.respond(
+    { url: "aiden-genui://card/index.html", frame: genui, webContentsId: 1 },
+    original,
+  );
   assert.deepEqual(otherHeaders, original, "a non-app frame's response is untouched");
 });
 
@@ -317,7 +468,12 @@ test("an app-context response from another loopback origin loses reporting heade
   const app = s.admit();
   const headers = s.respond(
     { url: "http://127.0.0.1:4321/data.json", frame: app, webContentsId: 1, resourceType: "xhr" },
-    { "Set-Cookie": ["other=1"], "X-Frame-Options": ["DENY"], NEL: ["{}"], "Reporting-Endpoints": ['e="x"'] },
+    {
+      "Set-Cookie": ["other=1"],
+      "X-Frame-Options": ["DENY"],
+      NEL: ["{}"],
+      "Reporting-Endpoints": ['e="x"'],
+    },
   );
   assert.deepEqual(headers, { "Set-Cookie": ["other=1"], "X-Frame-Options": ["DENY"] });
 });
@@ -331,7 +487,8 @@ test("the debugging ports from the real switches, the floor and the registered s
     rendererOrigin: "http://127.0.0.1:4143",
   });
   const ports = s.network!.ownPorts();
-  for (const port of [9333, 9339, 9222, 9229, 4143, 47_000]) assert.equal(ports.has(port), true, String(port));
+  for (const port of [9333, 9339, 9222, 9229, 4143, 47_000])
+    assert.equal(ports.has(port), true, String(port));
   assert.equal(ports.has(5173), false);
 });
 
@@ -340,8 +497,15 @@ test("the debugging ports from the real switches, the floor and the registered s
 function liveBinding(sender: { id: number }, requestingUrl: string): GeminiLiveDisplayMediaBinding {
   return {
     sourceId: null,
-    allowsPermissionRequest: (webContents: { id: number }, permission: string, details: { isMainFrame: boolean; requestingUrl: string }) =>
-      webContents.id === sender.id && permission === "media" && details.isMainFrame && details.requestingUrl === requestingUrl,
+    allowsPermissionRequest: (
+      webContents: { id: number },
+      permission: string,
+      details: { isMainFrame: boolean; requestingUrl: string },
+    ) =>
+      webContents.id === sender.id &&
+      permission === "media" &&
+      details.isMainFrame &&
+      details.requestingUrl === requestingUrl,
     allowsDisplayRequest: () => false,
   } as unknown as GeminiLiveDisplayMediaBinding;
 }
@@ -350,20 +514,65 @@ for (const live of ["bound", "unbound"] as const) {
   for (const rendererOrigin of ["file://", "http://127.0.0.1:4143"]) {
     test(`permissions with Live ${live}, renderer ${rendererOrigin}: app context is denied, Aiden's own isn't`, () => {
       const s = setup({ rendererOrigin });
-      const rendererUrl = rendererOrigin === "file://" ? "file:///app/build/renderer/index.html" : `${rendererOrigin}/`;
+      const rendererUrl =
+        rendererOrigin === "file://"
+          ? "file:///app/build/renderer/index.html"
+          : `${rendererOrigin}/`;
       const main = s.window().contents;
       if (live === "bound") {
-        installGeminiLiveDisplayMediaGuards(s.permissionDispatcher.ownerSlot("gemini-live"), () => [liveBinding(main, rendererUrl)]);
+        installGeminiLiveDisplayMediaGuards(s.permissionDispatcher.ownerSlot("gemini-live"), () => [
+          liveBinding(main, rendererUrl),
+        ]);
       }
       s.admit();
-      assert.equal(s.ask(main, "media", { requestingUrl: `${ORIGIN}/`, isMainFrame: false, mediaTypes: ["audio"] }), false);
-      assert.equal(s.ask(main, "openExternal", { requestingUrl: `${ORIGIN}/`, isMainFrame: false }), false);
-      assert.equal(s.check(main, "media", { requestingUrl: `${ORIGIN}/`, isMainFrame: false, securityOrigin: ORIGIN }), false);
-      assert.equal(s.check(null, "background-sync", { requestingUrl: `${ORIGIN}/sw.js`, securityOrigin: ORIGIN, isMainFrame: false }), false, "a service worker's check");
+      assert.equal(
+        s.ask(main, "media", {
+          requestingUrl: `${ORIGIN}/`,
+          isMainFrame: false,
+          mediaTypes: ["audio"],
+        }),
+        false,
+      );
+      assert.equal(
+        s.ask(main, "openExternal", { requestingUrl: `${ORIGIN}/`, isMainFrame: false }),
+        false,
+      );
+      assert.equal(
+        s.check(main, "media", {
+          requestingUrl: `${ORIGIN}/`,
+          isMainFrame: false,
+          securityOrigin: ORIGIN,
+        }),
+        false,
+      );
+      assert.equal(
+        s.check(null, "background-sync", {
+          requestingUrl: `${ORIGIN}/sw.js`,
+          securityOrigin: ORIGIN,
+          isMainFrame: false,
+        }),
+        false,
+        "a service worker's check",
+      );
       if (live === "bound") {
-        assert.equal(s.ask(main, "media", { requestingUrl: rendererUrl, isMainFrame: true, mediaTypes: ["audio"] }), true, "Live's own microphone");
+        assert.equal(
+          s.ask(main, "media", {
+            requestingUrl: rendererUrl,
+            isMainFrame: true,
+            mediaTypes: ["audio"],
+          }),
+          true,
+          "Live's own microphone",
+        );
       } else {
-        assert.equal(s.check(main, "clipboard-sanitized-write", { requestingUrl: rendererUrl, isMainFrame: true }), true, "Electron's default");
+        assert.equal(
+          s.check(main, "clipboard-sanitized-write", {
+            requestingUrl: rendererUrl,
+            isMainFrame: true,
+          }),
+          true,
+          "Electron's default",
+        );
       }
     });
   }
@@ -374,13 +583,33 @@ test("an export window's requests are denied, and display and device requests fr
   const app = s.admit();
   const exportContents = { id: 42 };
   const remove = s.network!.registry.addExportContents(42);
-  assert.equal(s.ask(exportContents, "notifications", { requestingUrl: `${ORIGIN}/pricing`, isMainFrame: true }), false, "E6");
-  assert.equal(s.ask(exportContents, "media", { requestingUrl: `${ORIGIN}/pricing`, isMainFrame: true }), false, "E6");
+  assert.equal(
+    s.ask(exportContents, "notifications", {
+      requestingUrl: `${ORIGIN}/pricing`,
+      isMainFrame: true,
+    }),
+    false,
+    "E6",
+  );
+  assert.equal(
+    s.ask(exportContents, "media", { requestingUrl: `${ORIGIN}/pricing`, isMainFrame: true }),
+    false,
+    "E6",
+  );
   remove();
   let streams: unknown = "unanswered";
-  (s.permissions.state.display as unknown as (...args: unknown[]) => void)({ frame: app }, (value: unknown) => (streams = value));
+  (s.permissions.state.display as unknown as (...args: unknown[]) => void)(
+    { frame: app },
+    (value: unknown) => (streams = value),
+  );
   assert.deepEqual(streams, {});
-  assert.equal((s.permissions.state.device as unknown as (details: unknown) => boolean)({ origin: ORIGIN, deviceType: "hid" }), false);
+  assert.equal(
+    (s.permissions.state.device as unknown as (details: unknown) => boolean)({
+      origin: ORIGIN,
+      deviceType: "hid",
+    }),
+    false,
+  );
 });
 
 test("a request an export window starts is stamped on the registry, so its export can wait for quiet", () => {
@@ -390,7 +619,11 @@ test("a request an export window starts is stamped on the registry, so its expor
   s.request({ url: `${ORIGIN}/src/main.tsx`, webContentsId: 42, resourceType: "script" });
   assert.equal(s.network!.registry.lastExportRequest(42), 10_250);
   s.request({ url: `${ORIGIN}/x`, webContentsId: 43, resourceType: "script" });
-  assert.equal(s.network!.registry.lastExportRequest(43), undefined, "another web contents isn't an export window");
+  assert.equal(
+    s.network!.registry.lastExportRequest(43),
+    undefined,
+    "another web contents isn't an export window",
+  );
   remove();
 });
 
@@ -400,21 +633,48 @@ test("an inspect or export window's off-host request is cancelled, its own origi
   // The hidden window's own top frame: outside the main window, so only its registration makes it app context.
   const page = frame(4200, null, `${ORIGIN}/pricing`);
   const remove = s.network!.registry.addExportContents(42);
-  assert.equal(s.request({ url: "https://example.com/analytics.js", frame: page, webContentsId: 42, resourceType: "script" }), "cancel");
-  assert.equal(s.request({ url: `${ORIGIN}/src/main.tsx`, frame: page, webContentsId: 42, resourceType: "script" }), "pass");
+  assert.equal(
+    s.request({
+      url: "https://example.com/analytics.js",
+      frame: page,
+      webContentsId: 42,
+      resourceType: "script",
+    }),
+    "cancel",
+  );
+  assert.equal(
+    s.request({
+      url: `${ORIGIN}/src/main.tsx`,
+      frame: page,
+      webContentsId: 42,
+      resourceType: "script",
+    }),
+    "pass",
+  );
   s.flush();
   assert.deepEqual(s.window().sent, [], "nothing is reported as a frame's blocked request");
   remove();
 });
 
 /** Emits a chooser event with Electron 43's real arguments; serial has no frame, only its web contents. */
-function choose(s: ReturnType<typeof setup>, event: string, target: { frame?: Frame | null; contents?: { id: number } }) {
+function choose(
+  s: ReturnType<typeof setup>,
+  event: string,
+  target: { frame?: Frame | null; contents?: { id: number } },
+) {
   let prevented = false;
   let chosen: string | undefined;
   const preventable = { preventDefault: () => (prevented = true) };
   const callback = (id: string) => (chosen = id);
-  if (event === "select-serial-port") s.permissions.emitter.emit(event, preventable, [], target.contents, callback);
-  else s.permissions.emitter.emit(event, preventable, { frame: target.frame ?? null, deviceList: [] }, callback);
+  if (event === "select-serial-port")
+    s.permissions.emitter.emit(event, preventable, [], target.contents, callback);
+  else
+    s.permissions.emitter.emit(
+      event,
+      preventable,
+      { frame: target.frame ?? null, deviceList: [] },
+      callback,
+    );
   return { prevented, chosen };
 }
 
@@ -423,7 +683,11 @@ test("HID and USB choosers cancel for app context and pass for the main frame", 
   const app = s.admit();
   for (const event of ["select-hid-device", "select-usb-device"]) {
     assert.deepEqual(choose(s, event, { frame: app }), { prevented: true, chosen: "" }, event);
-    assert.deepEqual(choose(s, event, { frame: s.window().main }), { prevented: false, chosen: undefined }, event);
+    assert.deepEqual(
+      choose(s, event, { frame: s.window().main }),
+      { prevented: false, chosen: undefined },
+      event,
+    );
   }
 });
 
@@ -431,18 +695,33 @@ test("the serial chooser, which names no frame, cancels in the main window and e
   const s = setup();
   s.admit();
   s.network!.registry.addExportContents(42);
-  assert.deepEqual(choose(s, "select-serial-port", { contents: s.window().contents }), { prevented: true, chosen: "" });
-  assert.deepEqual(choose(s, "select-serial-port", { contents: { id: 42 } }), { prevented: true, chosen: "" });
-  assert.deepEqual(choose(s, "select-serial-port", { contents: { id: 5 } }), { prevented: false, chosen: undefined }, "another window");
+  assert.deepEqual(choose(s, "select-serial-port", { contents: s.window().contents }), {
+    prevented: true,
+    chosen: "",
+  });
+  assert.deepEqual(choose(s, "select-serial-port", { contents: { id: 42 } }), {
+    prevented: true,
+    chosen: "",
+  });
+  assert.deepEqual(
+    choose(s, "select-serial-port", { contents: { id: 5 } }),
+    { prevented: false, chosen: undefined },
+    "another window",
+  );
 });
 
 test("display capture and HID/USB choosers fail closed without a frame, deny export windows, and leave Aiden's other windows alone", () => {
   const s = setup();
   const app = s.admit();
-  s.permissionDispatcher.ownerSlot("gemini-live").setDisplayMediaRequestHandler((_request, callback) => callback({ video: "owner" } as never));
+  s.permissionDispatcher
+    .ownerSlot("gemini-live")
+    .setDisplayMediaRequestHandler((_request, callback) => callback({ video: "owner" } as never));
   const display = (request: { frame: Frame | null; securityOrigin: string }) => {
     let streams: unknown = "unanswered";
-    (s.permissions.state.display as unknown as (...args: unknown[]) => void)(request, (value: unknown) => (streams = value));
+    (s.permissions.state.display as unknown as (...args: unknown[]) => void)(
+      request,
+      (value: unknown) => (streams = value),
+    );
     return streams;
   };
   const OWNER = { video: "owner" };
@@ -453,30 +732,59 @@ test("display capture and HID/USB choosers fail closed without a frame, deny exp
   const exportChild = frame(951, exportFrame, "about:blank");
 
   assert.deepEqual(display({ frame: app, securityOrigin: ORIGIN }), {});
-  assert.deepEqual(display({ frame: null, securityOrigin: ORIGIN }), {}, "a frame that navigated away");
+  assert.deepEqual(
+    display({ frame: null, securityOrigin: ORIGIN }),
+    {},
+    "a frame that navigated away",
+  );
   assert.deepEqual(display({ frame: null, securityOrigin: "http://127.0.0.1:9999" }), {});
-  assert.deepEqual(display({ frame: null, securityOrigin: "https://example.com" }), {}, "unknown without a frame");
+  assert.deepEqual(
+    display({ frame: null, securityOrigin: "https://example.com" }),
+    {},
+    "unknown without a frame",
+  );
   assert.deepEqual(display({ frame: exportFrame, securityOrigin: ORIGIN }), {});
   assert.deepEqual(display({ frame: exportChild, securityOrigin: ORIGIN }), {});
   assert.deepEqual(display({ frame: null, securityOrigin: "file://" }), OWNER, "Aiden's renderer");
   assert.deepEqual(display({ frame: s.window().main, securityOrigin: "file://" }), OWNER);
-  assert.deepEqual(display({ frame: quickChat, securityOrigin: "file://" }), OWNER, "Quick Chat isn't an app");
+  assert.deepEqual(
+    display({ frame: quickChat, securityOrigin: "file://" }),
+    OWNER,
+    "Quick Chat isn't an app",
+  );
 
   for (const event of ["select-hid-device", "select-usb-device"]) {
-    assert.deepEqual(choose(s, event, { frame: null }), { prevented: true, chosen: "" }, `${event} without a frame`);
-    assert.deepEqual(choose(s, event, { frame: exportChild }), { prevented: true, chosen: "" }, `${event} in an export window`);
-    assert.deepEqual(choose(s, event, { frame: quickChat }), { prevented: false, chosen: undefined }, `${event} in Quick Chat`);
+    assert.deepEqual(
+      choose(s, event, { frame: null }),
+      { prevented: true, chosen: "" },
+      `${event} without a frame`,
+    );
+    assert.deepEqual(
+      choose(s, event, { frame: exportChild }),
+      { prevented: true, chosen: "" },
+      `${event} in an export window`,
+    );
+    assert.deepEqual(
+      choose(s, event, { frame: quickChat }),
+      { prevented: false, chosen: undefined },
+      `${event} in Quick Chat`,
+    );
   }
 });
 
 test("a frame nested deeper than the ancestor walk can see is app context: display capture and HID/USB choosers fail closed", () => {
   const s = setup();
   const app = s.admit();
-  s.permissionDispatcher.ownerSlot("gemini-live").setDisplayMediaRequestHandler((_request, callback) => callback({ video: "owner" } as never));
+  s.permissionDispatcher
+    .ownerSlot("gemini-live")
+    .setDisplayMediaRequestHandler((_request, callback) => callback({ video: "owner" } as never));
   let deep: Frame = app;
   for (let depth = 0; depth < 70; depth++) deep = frame(5000 + depth, deep, "about:srcdoc");
   let streams: unknown = "unanswered";
-  (s.permissions.state.display as unknown as (...args: unknown[]) => void)({ frame: deep, securityOrigin: "null" }, (value: unknown) => (streams = value));
+  (s.permissions.state.display as unknown as (...args: unknown[]) => void)(
+    { frame: deep, securityOrigin: "null" },
+    (value: unknown) => (streams = value),
+  );
   assert.deepEqual(streams, {});
   for (const event of ["select-hid-device", "select-usb-device"]) {
     assert.deepEqual(choose(s, event, { frame: deep }), { prevented: true, chosen: "" }, event);
@@ -493,15 +801,29 @@ test("downloads from an export window or an app-context frame are cancelled; the
     let prevented = false;
     let cancelled = false;
     const item = { cancel: () => (cancelled = true), getInitiatorOrigin: () => initiator };
-    s.permissions.emitter.emit("will-download", { preventDefault: () => (prevented = true) }, item, contents, target);
+    s.permissions.emitter.emit(
+      "will-download",
+      { preventDefault: () => (prevented = true) },
+      item,
+      contents,
+      target,
+    );
     return prevented && cancelled;
   };
   assert.equal(download({ id: 42 }, null), true, "E3");
   assert.equal(download(s.window().contents, app), true);
   assert.equal(download(s.window().contents, s.window().main), false);
   // The frame is gone by the time the download starts: its initiator decides.
-  assert.equal(download(s.window().contents, null, ORIGIN), true, "an app page that navigated away");
-  assert.equal(download(s.window().contents, null, "http://127.0.0.1:9999"), true, "another loopback page");
+  assert.equal(
+    download(s.window().contents, null, ORIGIN),
+    true,
+    "an app page that navigated away",
+  );
+  assert.equal(
+    download(s.window().contents, null, "http://127.0.0.1:9999"),
+    true,
+    "another loopback page",
+  );
   assert.equal(download(s.window().contents, null, "file://"), false, "Aiden's renderer");
 });
 
@@ -516,16 +838,25 @@ test("after the main window is recreated, a frame admitted in the new window is 
   s.replaceWindow(second);
   const app = s.admit(11, "f2");
   assert.equal(s.request({ url: "https://example.com/", frame: app, webContentsId: 2 }), "cancel");
-  assert.equal(s.ask(second.contents, "media", { requestingUrl: `${ORIGIN}/`, isMainFrame: false }), false);
+  assert.equal(
+    s.ask(second.contents, "media", { requestingUrl: `${ORIGIN}/`, isMainFrame: false }),
+    false,
+  );
   s.flush();
   assert.equal(first.sent.length, 0, "the closed window gets nothing");
-  assert.deepEqual(second.sent.map((event) => event.frameId), ["f2"]);
+  assert.deepEqual(
+    second.sent.map((event) => event.frameId),
+    ["f2"],
+  );
 });
 
 // ---- Service workers (S76) ---------------------------------------------------------
 
 test("an admitted origin is remembered, forgetting a workspace clears its origins, and the startup clear runs first", async () => {
-  const s = setup({ appForOrigin: (origin) => (origin === ORIGIN ? { workspaceId: "ws-1", appRoot: "." } : undefined) });
+  const s = setup({
+    appForOrigin: (origin) =>
+      origin === ORIGIN ? { workspaceId: "ws-1", appRoot: "." } : undefined,
+  });
   s.admit();
   await s.network!.forgetWorkspace("ws-2");
   await s.network!.forgetWorkspace("ws-1");
@@ -534,22 +865,48 @@ test("an admitted origin is remembered, forgetting a workspace clears its origin
 });
 
 test("every loopback page an admitted frame reaches is remembered and cleared with its workspace, not only the admitted one", async () => {
-  const s = setup({ appForOrigin: (origin) => (origin === ORIGIN ? { workspaceId: "ws-1", appRoot: "." } : undefined) });
+  const s = setup({
+    appForOrigin: (origin) =>
+      origin === ORIGIN ? { workspaceId: "ws-1", appRoot: "." } : undefined,
+  });
   const app = s.admit();
   const OTHER = "http://127.0.0.1:4321";
   // G5: the frame itself goes to another local server, and a page inside it frames a third.
-  assert.equal(s.request({ url: `${OTHER}/login`, frame: app, webContentsId: 1, resourceType: "subFrame" }), "pass");
+  assert.equal(
+    s.request({ url: `${OTHER}/login`, frame: app, webContentsId: 1, resourceType: "subFrame" }),
+    "pass",
+  );
   const inner = s.window().child(60, `${OTHER}/login`, "", app);
-  assert.equal(s.request({ url: "http://localhost:6006/iframe.html", frame: inner, webContentsId: 1, resourceType: "subFrame" }), "pass");
+  assert.equal(
+    s.request({
+      url: "http://localhost:6006/iframe.html",
+      frame: inner,
+      webContentsId: 1,
+      resourceType: "subFrame",
+    }),
+    "pass",
+  );
   // A fetch isn't a page: nothing there can register a worker for that origin.
-  s.request({ url: "http://127.0.0.1:7070/api", frame: app, webContentsId: 1, resourceType: "xhr" });
+  s.request({
+    url: "http://127.0.0.1:7070/api",
+    frame: app,
+    webContentsId: 1,
+    resourceType: "xhr",
+  });
   await new Promise((resolve) => setImmediate(resolve));
   await s.network!.forgetWorkspace("ws-1");
   await new Promise((resolve) => setImmediate(resolve));
   const cleared = s.workers.calls.find((call) => call.startsWith("clear http"));
-  assert.deepEqual(new Set(cleared?.slice("clear ".length).split(",")), new Set([ORIGIN, OTHER, "http://localhost:6006"]));
-  for (const origin of [ORIGIN, OTHER, "http://localhost:6006"]) assert.ok(s.workers.calls.includes(`remember ${origin}`), origin);
-  assert.equal(s.workers.calls.some((call) => call.includes("7070")), false);
+  assert.deepEqual(
+    new Set(cleared?.slice("clear ".length).split(",")),
+    new Set([ORIGIN, OTHER, "http://localhost:6006"]),
+  );
+  for (const origin of [ORIGIN, OTHER, "http://localhost:6006"])
+    assert.ok(s.workers.calls.includes(`remember ${origin}`), origin);
+  assert.equal(
+    s.workers.calls.some((call) => call.includes("7070")),
+    false,
+  );
 });
 
 test("a local server two workspaces' frames both reach keeps its worker and its record until the last of them ends", async (t) => {
@@ -566,7 +923,8 @@ test("a local server two workspaces' frames both reach keeps its worker and its 
   const s = setup({
     serviceWorkers: service,
     isAppOrigin: (origin) => origin in workspaceOf,
-    appForOrigin: (origin) => (workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined),
+    appForOrigin: (origin) =>
+      workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined,
   });
   const one = s.admit(7, "f1", ORIGIN);
   const two = s.admit(8, "f2", SECOND);
@@ -582,7 +940,11 @@ test("a local server two workspaces' frames both reach keeps its worker and its 
 
   await s.network!.forgetWorkspace("ws-1");
   assert.deepEqual(cleared, [ORIGIN], "ws-2's page on the shared server keeps its worker");
-  assert.deepEqual(new Set(await service.list()), new Set([SECOND, SHARED]), "and its record, for the next start or ws-2's end");
+  assert.deepEqual(
+    new Set(await service.list()),
+    new Set([SECOND, SHARED]),
+    "and its record, for the next start or ws-2's end",
+  );
 
   // ws-2's page there is still live and registers again; ws-2's end clears it.
   s.request({ url: `${SHARED}/account`, frame: two, webContentsId: 1, resourceType: "subFrame" });
@@ -616,7 +978,8 @@ test("a workspace that reaches a local server while another workspace's end is s
   const s = setup({
     serviceWorkers: service,
     isAppOrigin: (origin) => origin in workspaceOf,
-    appForOrigin: (origin) => (workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined),
+    appForOrigin: (origin) =>
+      workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined,
   });
   const one = s.admit(7, "f1", ORIGIN);
   const two = s.admit(8, "f2", SECOND);
@@ -639,7 +1002,11 @@ test("a workspace that reaches a local server while another workspace's end is s
   assert.equal(two.reloads, 0, "nothing was cleared under ws-2's page, so it isn't reloaded");
 
   await s.network!.forgetWorkspace("ws-2");
-  assert.deepEqual(new Set(cleared), new Set([ORIGIN, SECOND, SHARED]), "ws-2's end still clears it");
+  assert.deepEqual(
+    new Set(cleared),
+    new Set([ORIGIN, SECOND, SHARED]),
+    "ws-2's end still clears it",
+  );
   assert.deepEqual(await service.list(), []);
 });
 
@@ -667,7 +1034,8 @@ test("a frame that reaches a local server while that server's worker is being cl
   const s = setup({
     serviceWorkers: service,
     isAppOrigin: (origin) => origin in workspaceOf,
-    appForOrigin: (origin) => (workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined),
+    appForOrigin: (origin) =>
+      workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined,
   });
   const one = s.admit(7, "f1", ORIGIN);
   const two = s.admit(8, "f2", SECOND);
@@ -695,7 +1063,11 @@ test("a frame that reaches a local server while that server's worker is being cl
   assert.equal(seen, 1);
   assert.equal(reached, true, "ws-2 reached the server while its clear ran");
   assert.equal(workers.has(SHARED), false, "the clear that was already running took the worker");
-  assert.equal(two.reloads, 1, "so ws-2's frame is reloaded, and its page registers the worker again");
+  assert.equal(
+    two.reloads,
+    1,
+    "so ws-2's frame is reloaded, and its page registers the worker again",
+  );
   assert.equal(one.reloads, 0, "the ending workspace's frame isn't");
   assert.ok((await service.list()).includes(SHARED), "the server is listed again, now ws-2's");
   await s.network!.forgetWorkspace("ws-2");
@@ -707,13 +1079,17 @@ test("past the list's cap, a live workspace's origins keep their workers: only u
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "origins.json");
   const cleared: string[] = [];
-  const service = createAppServiceWorkerOrigins({ file, session: { clearStorageData: async ({ origin }) => void cleared.push(origin) } });
+  const service = createAppServiceWorkerOrigins({
+    file,
+    session: { clearStorageData: async ({ origin }) => void cleared.push(origin) },
+  });
   const SECOND = "http://127.0.0.1:5174";
   const workspaceOf: Record<string, string> = { [ORIGIN]: "ws-1", [SECOND]: "ws-2" };
   const s = setup({
     serviceWorkers: service,
     isAppOrigin: (origin) => origin in workspaceOf,
-    appForOrigin: (origin) => (workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined),
+    appForOrigin: (origin) =>
+      workspaceOf[origin] ? { workspaceId: workspaceOf[origin]!, appRoot: "." } : undefined,
   });
   await service.list();
   // An earlier run's origin whose startup clear didn't take; nobody owns it now.
@@ -721,11 +1097,21 @@ test("past the list's cap, a live workspace's origins keep their workers: only u
   s.admit(7, "f1", ORIGIN); // ws-1's app: soon the oldest owned origin
   const two = s.admit(8, "f2", SECOND);
   // ws-2's page goes through 70 local servers (G5).
-  for (let port = 6000; port < 6070; port++) s.request({ url: `http://127.0.0.1:${port}/`, frame: two, webContentsId: 1, resourceType: "subFrame" });
+  for (let port = 6000; port < 6070; port++)
+    s.request({
+      url: `http://127.0.0.1:${port}/`,
+      frame: two,
+      webContentsId: 1,
+      resourceType: "subFrame",
+    });
   await service.list();
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
   await service.list();
-  assert.deepEqual(cleared, ["http://127.0.0.1:9000"], "only the unowned origin is evicted; ws-1's and ws-2's live origins keep their workers");
+  assert.deepEqual(
+    cleared,
+    ["http://127.0.0.1:9000"],
+    "only the unowned origin is evicted; ws-1's and ws-2's live origins keep their workers",
+  );
   const listed = await service.list();
   assert.equal(listed.includes(ORIGIN), true);
   assert.equal(listed.length, 72, "every live origin stays listed past the cap");
@@ -747,7 +1133,10 @@ test("6a (S29, M5): composed app+board origin restriction persists after board s
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "origins.json");
   const cleared: string[] = [];
-  const service = createAppServiceWorkerOrigins({ file, session: { clearStorageData: async ({ origin }) => void cleared.push(origin) } });
+  const service = createAppServiceWorkerOrigins({
+    file,
+    session: { clearStorageData: async ({ origin }) => void cleared.push(origin) },
+  });
   const BOARD_ORIGIN = "http://127.0.0.1:5174";
   let boardRunning = true;
   const sessionBoardOrigins = new Set<string>([BOARD_ORIGIN]);
@@ -755,16 +1144,28 @@ test("6a (S29, M5): composed app+board origin restriction persists after board s
     serviceWorkers: service,
     isAppOrigin: (origin) => origin === ORIGIN || sessionBoardOrigins.has(origin),
     appForOrigin: (origin) =>
-      origin === BOARD_ORIGIN && boardRunning ? { workspaceId: "ws-board", appRoot: "." } : undefined,
+      origin === BOARD_ORIGIN && boardRunning
+        ? { workspaceId: "ws-board", appRoot: "." }
+        : undefined,
   });
   await service.list();
   const boardFrame = s.admit(11, "card-1", BOARD_ORIGIN);
-  assert.equal(s.request({ url: "https://example.com/pixel", frame: boardFrame, webContentsId: 1 }), "cancel", "outbound blocked while board runs");
+  assert.equal(
+    s.request({ url: "https://example.com/pixel", frame: boardFrame, webContentsId: 1 }),
+    "cancel",
+    "outbound blocked while board runs",
+  );
   boardRunning = false;
   // After board stops, origin remains restricted for the session (S29)
-  assert.equal(s.request({ url: "https://example.com/pixel", frame: boardFrame, webContentsId: 1 }), "cancel", "outbound stays blocked after board stops");
+  assert.equal(
+    s.request({ url: "https://example.com/pixel", frame: boardFrame, webContentsId: 1 }),
+    "cancel",
+    "outbound stays blocked after board stops",
+  );
   // forgetWorkspace clears board origin's service worker
   await s.network!.forgetWorkspace("ws-board");
-  assert.ok(cleared.includes(BOARD_ORIGIN), "forgetWorkspace cleared the board origin service worker");
+  assert.ok(
+    cleared.includes(BOARD_ORIGIN),
+    "forgetWorkspace cleared the board origin service worker",
+  );
 });
-

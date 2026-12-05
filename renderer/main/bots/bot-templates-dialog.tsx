@@ -15,7 +15,7 @@ import { LiveGuard } from "../../components/live-guard";
 import { Callout, Dialog, Text } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { queryKeys } from "../../lib/queries";
+import { queryKeys, useBotCapabilityCatalog } from "../../lib/queries";
 import { cn } from "../../lib/ui-utils";
 import { connectionSuggestionFor } from "../../shared/bot-connections";
 import { BOT_PRESETS, botPresetRoutineSchedule, type BotPreset } from "../../shared/bot-presets";
@@ -32,7 +32,10 @@ function presetAvatar(preset: BotPreset) {
 }
 
 /** "Weekdays at 8:00 AM, paused until you turn it on". */
-export function templateRoutineLine(preset: BotPreset, currentYear = new Date().getFullYear()): string | null {
+export function templateRoutineLine(
+  preset: BotPreset,
+  currentYear = new Date().getFullYear(),
+): string | null {
   const routine = preset.suggestedRoutine;
   if (!routine) return null;
   return `${formatBotRoutineLabel(botPresetRoutineSchedule(routine.schedule), { currentYear })}, paused until you turn it on`;
@@ -44,10 +47,19 @@ function Sample({ preset, className }: { preset: BotPreset; className?: string }
     <div
       aria-label={`What ${preset.name} writes`}
       role="group"
-      className={cn("rounded-card bg-well p-3 [mask-image:linear-gradient(to_bottom,black_45%,transparent)]", className)}
+      className={cn(
+        "rounded-card bg-well p-3 [mask-image:linear-gradient(to_bottom,black_45%,transparent)]",
+        className,
+      )}
     >
       {preset.sample.map((line) => (
-        <Text key={line} as="p" variant="small" color="secondary" className="[overflow-wrap:anywhere]">
+        <Text
+          key={line}
+          as="p"
+          variant="small"
+          color="secondary"
+          className="[overflow-wrap:anywhere]"
+        >
           {line}
         </Text>
       ))}
@@ -80,7 +92,13 @@ function AddsRow({ title, children }: { title: string; children?: React.ReactNod
         <Text as="span" variant="small">
           {title}
         </Text>
-        <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", open && "rotate-180")} />
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
+        />
       </button>
       {open ? (
         <div id={bodyId} className="px-3 pb-3">
@@ -100,6 +118,9 @@ function TemplateDetail({
   existing: boolean;
 }) {
   const setup = useConnectionSetup(() => undefined);
+  // A review-first choice stands: main makes the Bot with only its model.
+  const catalog = useBotCapabilityCatalog(!existing);
+  const reviewFirst = catalog.data?.notice.acceptedDecision === "customize_first";
   const routine = templateRoutineLine(preset);
   const apps = preset.suggestedConnections.flatMap((pluginId) => {
     const suggestion = connectionSuggestionFor(pluginId);
@@ -147,13 +168,22 @@ function TemplateDetail({
             {apps.map((app) => {
               const connected = setup.isConnected(app.pluginId);
               return (
-                <li key={app.pluginId} className="flex items-center gap-2 py-1" data-works-with={app.pluginId}>
+                <li
+                  key={app.pluginId}
+                  className="flex items-center gap-2 py-1"
+                  data-works-with={app.pluginId}
+                >
                   <ConnectionIconTile suggestion={app} size="small" />
                   <Text as="span" variant="small" className="flex-1">
                     {app.name}
                   </Text>
                   {connected ? (
-                    <Text as="span" variant="small" color="secondary" className="inline-flex items-center gap-1">
+                    <Text
+                      as="span"
+                      variant="small"
+                      color="secondary"
+                      className="inline-flex items-center gap-1"
+                    >
                       <Check aria-hidden="true" className="size-3.5 text-status-green" />
                       Connected
                     </Text>
@@ -171,6 +201,13 @@ function TemplateDetail({
           </Text>
         </section>
       ) : null}
+      {!existing ? (
+        <Text as="p" variant="small" color="tertiary">
+          {reviewFirst
+            ? "You chose to review a Bot’s access first, so it starts with only its model: it can talk, nothing more. Give it more in its Settings tab."
+            : "Starts with Full access. You can narrow what it may reach any time in its Settings tab."}
+        </Text>
+      ) : null}
     </div>
   );
 }
@@ -183,11 +220,13 @@ export function BotTemplatesDialog({
   open,
   onOpenChange,
   onOpenChat,
+  returnFocus,
   presets = BOT_PRESETS,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
   onOpenChat(bot: BotDefinition): void;
+  returnFocus?: () => HTMLElement | null;
   presets?: readonly BotPreset[];
 }) {
   const qc = useQueryClient();
@@ -195,9 +234,11 @@ export function BotTemplatesDialog({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [wasOpen, setWasOpen] = React.useState(open);
+  const openingChatRef = React.useRef(false);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
+      openingChatRef.current = false;
       setChosen(null);
       setError(null);
     }
@@ -215,10 +256,15 @@ export function BotTemplatesDialog({
     setBusy(true);
     setError(null);
     try {
-      const { bot } = await botsApi.createFromPreset({ presetId: preset.id, version: preset.version });
+      const { bot } = await botsApi.createFromPreset({
+        presetId: preset.id,
+        version: preset.version,
+      });
       addBotToCache(qc, bot);
       void qc.invalidateQueries({ queryKey: queryKeys.bots });
+      void qc.invalidateQueries({ queryKey: queryKeys.botCapabilityCatalog });
       void qc.invalidateQueries({ queryKey: BOT_PRESET_BOTS_QUERY_KEY });
+      openingChatRef.current = true;
       onOpenChange(false);
       onOpenChat(bot);
     } catch (error) {
@@ -234,6 +280,7 @@ export function BotTemplatesDialog({
       void made.refetch();
       return;
     }
+    openingChatRef.current = true;
     onOpenChange(false);
     onOpenChat(bot);
   };
@@ -243,9 +290,14 @@ export function BotTemplatesDialog({
       <Dialog
         open={open}
         onOpenChange={onOpenChange}
+        returnFocus={() => (openingChatRef.current ? false : (returnFocus?.() ?? null))}
         size={preset ? undefined : "large"}
         title={preset ? preset.name : "Templates"}
-        description={preset ? undefined : "Ready-made Bots. Each one starts with its own instructions, and any routine stays paused until you turn it on."}
+        description={
+          preset
+            ? undefined
+            : "Ready-made Bots. Each one starts with its own instructions, and any routine stays paused until you turn it on."
+        }
         {...(preset
           ? {
               confirmLabel: existingId ? "Open" : busy ? "Creating…" : "Create bot",
@@ -283,7 +335,11 @@ export function BotTemplatesDialog({
                   className="no-squircle flex h-full w-full flex-col gap-3 rounded-card bg-well p-4 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none"
                 >
                   <div className="flex items-center gap-3">
-                    <BotAvatar avatar={presetAvatar(candidate)} name={candidate.name} size="medium" />
+                    <BotAvatar
+                      avatar={presetAvatar(candidate)}
+                      name={candidate.name}
+                      size="medium"
+                    />
                     <div className="min-w-0">
                       <Text as="span" variant="strong" className="block truncate">
                         {candidate.name}

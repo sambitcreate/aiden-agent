@@ -677,10 +677,6 @@ export class CodexProviderService {
     return model;
   }
 
-  async getAvailableModels(): Promise<readonly Model<Api>[]> {
-    return this.models.getAvailable(OPENAI_CODEX_PROVIDER_ID);
-  }
-
   /**
    * Main-owned dispatch lease for a killable provider worker. Credentials are
    * refreshed and re-read behind the same generation barrier as streamSimple;
@@ -787,7 +783,10 @@ export class CodexProviderService {
       const prepared = await this.prepareIsolatedStream(model, options);
       const source = provider.streamSimple(prepared.model, normalizeContext(context), {
         ...prepared.options,
-        transport: inProcessCodexTransport(options?.transport, { baseUrl: prepared.model.baseUrl, env: prepared.options.env }),
+        transport: inProcessCodexTransport(options?.transport, {
+          baseUrl: prepared.model.baseUrl,
+          env: prepared.options.env,
+        }),
       });
       void source
         .result()

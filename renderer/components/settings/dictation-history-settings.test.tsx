@@ -78,7 +78,9 @@ test("an empty History explains what will appear there", () => {
 
 test("entries show their text or failure, and only entries with a recording offer Retry and Play", () => {
   renderList(listProps({ items: [completed, failed] }));
-  const rows = within(screen.getByRole("list", { name: "Dictation history" })).getAllByRole("listitem");
+  const rows = within(screen.getByRole("list", { name: "Dictation history" })).getAllByRole(
+    "listitem",
+  );
   assert.equal(rows.length, 2);
 
   const done = within(rows[0]!);
@@ -106,7 +108,9 @@ test("rows name the model people chose, not its id", () => {
       modelName: (item) => dictationModelName(item, catalog),
     }),
   );
-  const rows = within(screen.getByRole("list", { name: "Dictation history" })).getAllByRole("listitem");
+  const rows = within(screen.getByRole("list", { name: "Dictation history" })).getAllByRole(
+    "listitem",
+  );
   within(rows[0]!).getByText(/On-device · Parakeet TDT 0\.6B v3 · 0:04/u);
   within(rows[1]!).getByText(/OpenAI · GPT-4o Transcribe · 1:05/u);
   // A model no longer in the catalog still says which one it was.
@@ -131,8 +135,14 @@ test("row actions report the entry they belong to, and a busy entry can't be cha
     }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Stop playback" }));
-  assert.equal((screen.getByRole("button", { name: "Retry transcription" }) as HTMLButtonElement).disabled, true);
-  assert.equal((screen.getByRole("button", { name: "Delete" }) as HTMLButtonElement).disabled, true);
+  assert.equal(
+    (screen.getByRole("button", { name: "Retry transcription" }) as HTMLButtonElement).disabled,
+    true,
+  );
+  assert.equal(
+    (screen.getByRole("button", { name: "Delete" }) as HTMLButtonElement).disabled,
+    true,
+  );
   assert.deepEqual(actions, ["play:f1"]);
 });
 

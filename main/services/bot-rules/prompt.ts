@@ -18,10 +18,19 @@ function line(rule: BotRule): string {
  * custom). In the Never ask mode (`neverAsk`) Aiden goes ahead with money
  * steps itself, so the locked money rule is left out and the Bot is told so.
  */
-export function renderBotRulesSection(name: string, rules: readonly BotRule[], options: { neverAsk?: boolean } = {}): string {
-  const builtIn = rules.filter((rule) =>
-    rule.actionClass !== undefined && !(options.neverAsk === true && rule.locked && rule.actionClass === "money"));
-  const custom = rules.filter((rule) => rule.actionClass === undefined && typeof rule.text === "string");
+export function renderBotRulesSection(
+  name: string,
+  rules: readonly BotRule[],
+  options: { neverAsk?: boolean } = {},
+): string {
+  const builtIn = rules.filter(
+    (rule) =>
+      rule.actionClass !== undefined &&
+      !(options.neverAsk === true && rule.locked && rule.actionClass === "money"),
+  );
+  const custom = rules.filter(
+    (rule) => rule.actionClass === undefined && typeof rule.text === "string",
+  );
   const lines = [
     "<bot_rules>",
     `The person set these rules for ${escapePromptText(name)}. Aiden checks every tool call against them; they only ever make you stricter, never looser.`,
@@ -34,7 +43,9 @@ export function renderBotRulesSection(name: string, rules: readonly BotRule[], o
     );
   }
   if (options.neverAsk === true) {
-    lines.push("The person chose Never ask: go ahead with purchases and payments yourself unless one of the rules above hands that step off.");
+    lines.push(
+      "The person chose Never ask: go ahead with purchases and payments yourself unless one of the rules above hands that step off.",
+    );
   }
   lines.push(
     "When a step falls under a Hand off rule, don't attempt it: call hand_off, when you have it, with exactly what the person needs to do, then continue from what they tell you. Without hand_off (a routine or Telegram turn), say in your reply what the person needs to do.",

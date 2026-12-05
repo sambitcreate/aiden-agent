@@ -32,7 +32,9 @@ export function DesignCanvasRegion({
   // metadata says so. The canvas then opens on that workspace at once, until
   // the metadata names a workspace of its own, which is newer.
   // It belongs to the chat it was found for: another chat of the same workspace opens on its own.
-  const [moved, setMoved] = React.useState<{ chatId: string; from: string; to: string } | null>(null);
+  const [moved, setMoved] = React.useState<{ chatId: string; from: string; to: string } | null>(
+    null,
+  );
   const current = moved && moved.chatId === chatId && moved.from === workspaceId ? moved : null;
   if (moved && !current) setMoved(null);
   const shownWorkspace = current ? current.to : workspaceId;
@@ -48,7 +50,9 @@ export function DesignCanvasRegion({
       aria-hidden={hidden || undefined}
       className={cn(
         "design-canvas-region min-h-0 overflow-hidden bg-background",
-        placement === "stacked" ? "absolute inset-x-0 bottom-0 top-13 z-20" : "relative h-full shrink-0",
+        placement === "stacked"
+          ? "absolute inset-x-0 bottom-0 top-13 z-20"
+          : "relative h-full shrink-0",
         hidden && "invisible",
       )}
       style={
@@ -79,8 +83,15 @@ export function DesignCanvasRegion({
  */
 function DesignCanvasLoading() {
   return (
-    <div role="status" aria-label="Loading canvas" className="flex h-full items-center justify-center">
-      <div aria-hidden className="h-24 w-40 animate-pulse rounded-button bg-control motion-reduce:animate-none" />
+    <div
+      role="status"
+      aria-label="Loading canvas"
+      className="flex h-full items-center justify-center"
+    >
+      <div
+        aria-hidden
+        className="h-24 w-40 animate-pulse rounded-button bg-control motion-reduce:animate-none"
+      />
     </div>
   );
 }

@@ -6,7 +6,8 @@
 // streaming models' scores are estimated from the English error and speed
 // results in the upstream catalog at e95d488, relative to Parakeet v3.
 
-export const SPEECH_MODEL_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+export const SPEECH_MODEL_RELEASE =
+  "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
 export const TRANSCRIBE_CPP_MODEL_REPOSITORY = "https://huggingface.co/handy-computer";
 
 export type SpeechModelFamily =
@@ -71,20 +72,140 @@ export interface SpeechModelSpec {
 }
 
 const PARAKEET_V3_LANGUAGES = [
-  "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
-  "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+  "bg",
+  "hr",
+  "cs",
+  "da",
+  "nl",
+  "en",
+  "et",
+  "fi",
+  "fr",
+  "de",
+  "el",
+  "hu",
+  "it",
+  "lv",
+  "lt",
+  "mt",
+  "pl",
+  "pt",
+  "ro",
+  "ru",
+  "sk",
+  "sl",
+  "es",
+  "sv",
+  "uk",
 ] as const;
 
 // Whisper's 99 languages, in Whisper's own order.
 const WHISPER_LANGUAGES = [
-  "en","zh","de","es","ru","ko","fr","ja","pt","tr","pl","ca","nl","ar","sv","it","id","hi","fi","vi",
-  "he","uk","el","ms","cs","ro","da","hu","ta","no","th","ur","hr","bg","lt","la","mi","ml","cy","sk",
-  "te","fa","lv","bn","sr","az","sl","kn","et","mk","br","eu","is","hy","ne","mn","bs","kk","sq","sw",
-  "gl","mr","pa","si","km","sn","yo","so","af","oc","ka","be","tg","sd","gu","am","yi","lo","uz","fo",
-  "ht","ps","tk","nn","mt","sa","lb","my","bo","tl","mg","as","tt","haw","ln","ha","ba","jw","su",
+  "en",
+  "zh",
+  "de",
+  "es",
+  "ru",
+  "ko",
+  "fr",
+  "ja",
+  "pt",
+  "tr",
+  "pl",
+  "ca",
+  "nl",
+  "ar",
+  "sv",
+  "it",
+  "id",
+  "hi",
+  "fi",
+  "vi",
+  "he",
+  "uk",
+  "el",
+  "ms",
+  "cs",
+  "ro",
+  "da",
+  "hu",
+  "ta",
+  "no",
+  "th",
+  "ur",
+  "hr",
+  "bg",
+  "lt",
+  "la",
+  "mi",
+  "ml",
+  "cy",
+  "sk",
+  "te",
+  "fa",
+  "lv",
+  "bn",
+  "sr",
+  "az",
+  "sl",
+  "kn",
+  "et",
+  "mk",
+  "br",
+  "eu",
+  "is",
+  "hy",
+  "ne",
+  "mn",
+  "bs",
+  "kk",
+  "sq",
+  "sw",
+  "gl",
+  "mr",
+  "pa",
+  "si",
+  "km",
+  "sn",
+  "yo",
+  "so",
+  "af",
+  "oc",
+  "ka",
+  "be",
+  "tg",
+  "sd",
+  "gu",
+  "am",
+  "yi",
+  "lo",
+  "uz",
+  "fo",
+  "ht",
+  "ps",
+  "tk",
+  "nn",
+  "mt",
+  "sa",
+  "lb",
+  "my",
+  "bo",
+  "tl",
+  "mg",
+  "as",
+  "tt",
+  "haw",
+  "ln",
+  "ha",
+  "ba",
+  "jw",
+  "su",
 ] as const;
 
-const NVIDIA_CC_BY = { name: "CC-BY-4.0 (NVIDIA)", url: "https://creativecommons.org/licenses/by/4.0/" };
+const NVIDIA_CC_BY = {
+  name: "CC-BY-4.0 (NVIDIA)",
+  url: "https://creativecommons.org/licenses/by/4.0/",
+};
 const TRANSDUCER_FILES = {
   encoder: "encoder.int8.onnx",
   decoder: "decoder.int8.onnx",
@@ -107,17 +228,42 @@ const TRANSCRIBE_CPP_HOSTS: readonly SpeechModelHost[] = [
 // Nemotron 3.5 hears 32 locales; Aiden's language setting holds base codes,
 // so each maps to the upstream default locale (the first one listed).
 const NEMOTRON_LOCALES: Readonly<Record<string, string>> = {
-  en: "en-US", es: "es-US", fr: "fr-FR", it: "it-IT", pt: "pt-BR", nl: "nl-NL", de: "de-DE",
-  tr: "tr-TR", ru: "ru-RU", ar: "ar-AR", hi: "hi-IN", ja: "ja-JP", ko: "ko-KR", vi: "vi-VN",
-  uk: "uk-UA", pl: "pl-PL", sv: "sv-SE", cs: "cs-CZ", no: "nb-NO", da: "da-DK", bg: "bg-BG",
-  fi: "fi-FI", hr: "hr-HR", sk: "sk-SK", zh: "zh-CN", hu: "hu-HU", ro: "ro-RO", et: "et-EE",
+  en: "en-US",
+  es: "es-US",
+  fr: "fr-FR",
+  it: "it-IT",
+  pt: "pt-BR",
+  nl: "nl-NL",
+  de: "de-DE",
+  tr: "tr-TR",
+  ru: "ru-RU",
+  ar: "ar-AR",
+  hi: "hi-IN",
+  ja: "ja-JP",
+  ko: "ko-KR",
+  vi: "vi-VN",
+  uk: "uk-UA",
+  pl: "pl-PL",
+  sv: "sv-SE",
+  cs: "cs-CZ",
+  no: "nb-NO",
+  da: "da-DK",
+  bg: "bg-BG",
+  fi: "fi-FI",
+  hr: "hr-HR",
+  sk: "sk-SK",
+  zh: "zh-CN",
+  hu: "hu-HU",
+  ro: "ro-RO",
+  et: "et-EE",
 };
 
 export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechModelSpec[]>([
   {
     id: PARAKEET_V3_METAL_ID,
     name: "Parakeet TDT 0.6B v3 · Metal",
-    description: "Parakeet v3 on this Mac's GPU. About 2.5 times faster, and shows words as you speak.",
+    description:
+      "Parakeet v3 on this Mac's GPU. About 2.5 times faster, and shows words as you speak.",
     family: "parakeet-gguf",
     archive: {
       url: `${TRANSCRIBE_CPP_MODEL_REPOSITORY}/parakeet-tdt-0.6b-v3-gguf/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf`,
@@ -127,8 +273,16 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     },
     files: { model: "parakeet-tdt-0.6b-v3-Q8_0.gguf" },
     languages: PARAKEET_V3_LANGUAGES,
-    capabilities: { autoDetect: true, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
-    accuracy: 0.9, speed: 0.95, recommended: true, license: NVIDIA_CC_BY,
+    capabilities: {
+      autoDetect: true,
+      languageHint: false,
+      translateToEnglish: false,
+      maxWindowSeconds: null,
+    },
+    accuracy: 0.9,
+    speed: 0.95,
+    recommended: true,
+    license: NVIDIA_CC_BY,
     quant: "Q8_0",
     hosts: [APPLE_SILICON],
     livePreview: true,
@@ -138,11 +292,23 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     name: "Parakeet TDT 0.6B v3",
     description: "Fast and accurate across 25 European languages.",
     family: "nemo-transducer",
-    archive: { url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2`, bytes: 487_170_055, sha256: "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf" },
+    archive: {
+      url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2`,
+      bytes: 487_170_055,
+      sha256: "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
+    },
     files: TRANSDUCER_FILES,
     languages: PARAKEET_V3_LANGUAGES,
-    capabilities: { autoDetect: true, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
-    accuracy: 0.88, speed: 0.79, recommended: true, license: NVIDIA_CC_BY,
+    capabilities: {
+      autoDetect: true,
+      languageHint: false,
+      translateToEnglish: false,
+      maxWindowSeconds: null,
+    },
+    accuracy: 0.88,
+    speed: 0.79,
+    recommended: true,
+    license: NVIDIA_CC_BY,
   },
   {
     id: PARAKEET_UNIFIED_EN_ID,
@@ -157,8 +323,16 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     },
     files: { model: "parakeet-unified-en-0.6b-Q8_0.gguf" },
     languages: ["en"],
-    capabilities: { autoDetect: false, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
-    accuracy: 0.91, speed: 0.95, recommended: false, license: NVIDIA_CC_BY,
+    capabilities: {
+      autoDetect: false,
+      languageHint: false,
+      translateToEnglish: false,
+      maxWindowSeconds: null,
+    },
+    accuracy: 0.91,
+    speed: 0.95,
+    recommended: false,
+    license: NVIDIA_CC_BY,
     quant: "Q8_0",
     hosts: TRANSCRIBE_CPP_HOSTS,
     streaming: true,
@@ -166,7 +340,8 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
   {
     id: NEMOTRON_STREAMING_ID,
     name: "Nemotron 3.5 Streaming 0.6B",
-    description: "Streams your words as you speak in 28 languages, and finishes the moment you stop.",
+    description:
+      "Streams your words as you speak in 28 languages, and finishes the moment you stop.",
     family: "parakeet-gguf",
     archive: {
       url: `${TRANSCRIBE_CPP_MODEL_REPOSITORY}/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/6d44e540bc31b0de1dbe174a3cea87f53a7f22fb/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf`,
@@ -176,8 +351,15 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     },
     files: { model: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf" },
     languages: Object.keys(NEMOTRON_LOCALES),
-    capabilities: { autoDetect: true, languageHint: true, translateToEnglish: false, maxWindowSeconds: null },
-    accuracy: 0.85, speed: 0.9, recommended: false,
+    capabilities: {
+      autoDetect: true,
+      languageHint: true,
+      translateToEnglish: false,
+      maxWindowSeconds: null,
+    },
+    accuracy: 0.85,
+    speed: 0.9,
+    recommended: false,
     license: { name: "OpenMDW-1.1 (NVIDIA)", url: "https://openmdw.ai/license/1-1/" },
     quant: "Q8_0",
     hosts: TRANSCRIBE_CPP_HOSTS,
@@ -189,56 +371,134 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     name: "Parakeet TDT 0.6B v2",
     description: "English only, and the most accurate model for English.",
     family: "nemo-transducer",
-    archive: { url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2`, bytes: 482_468_385, sha256: "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad" },
+    archive: {
+      url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2`,
+      bytes: 482_468_385,
+      sha256: "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
+    },
     files: TRANSDUCER_FILES,
     languages: ["en"],
-    capabilities: { autoDetect: false, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
-    accuracy: 0.89, speed: 0.85, recommended: false, license: NVIDIA_CC_BY,
+    capabilities: {
+      autoDetect: false,
+      languageHint: false,
+      translateToEnglish: false,
+      maxWindowSeconds: null,
+    },
+    accuracy: 0.89,
+    speed: 0.85,
+    recommended: false,
+    license: NVIDIA_CC_BY,
   },
   {
     id: "canary-180m-flash",
     name: "Canary 180M Flash",
-    description: "Small and very fast. English, German, Spanish and French, with translation to English.",
+    description:
+      "Small and very fast. English, German, Spanish and French, with translation to English.",
     family: "nemo-canary",
-    archive: { url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8.tar.bz2`, bytes: 153_692_328, sha256: "7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9" },
+    archive: {
+      url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8.tar.bz2`,
+      bytes: 153_692_328,
+      sha256: "7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9",
+    },
     files: { encoder: "encoder.int8.onnx", decoder: "decoder.int8.onnx", tokens: "tokens.txt" },
     languages: ["en", "de", "es", "fr"],
-    capabilities: { autoDetect: false, languageHint: true, translateToEnglish: true, maxWindowSeconds: null },
-    accuracy: 0.88, speed: 0.98, recommended: false, license: NVIDIA_CC_BY,
+    capabilities: {
+      autoDetect: false,
+      languageHint: true,
+      translateToEnglish: true,
+      maxWindowSeconds: null,
+    },
+    accuracy: 0.88,
+    speed: 0.98,
+    recommended: false,
+    license: NVIDIA_CC_BY,
   },
   {
     id: "whisper-turbo",
     name: "Whisper Large v3 Turbo",
     description: "Broadest language coverage. Slower than the others.",
     family: "whisper",
-    archive: { url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-whisper-turbo.tar.bz2`, bytes: 563_790_207, sha256: "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22" },
-    files: { encoder: "turbo-encoder.int8.onnx", decoder: "turbo-decoder.int8.onnx", tokens: "turbo-tokens.txt" },
+    archive: {
+      url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-whisper-turbo.tar.bz2`,
+      bytes: 563_790_207,
+      sha256: "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
+    },
+    files: {
+      encoder: "turbo-encoder.int8.onnx",
+      decoder: "turbo-decoder.int8.onnx",
+      tokens: "turbo-tokens.txt",
+    },
     languages: WHISPER_LANGUAGES,
-    capabilities: { autoDetect: true, languageHint: true, translateToEnglish: false, maxWindowSeconds: 30 },
-    accuracy: 0.88, speed: 0.35, recommended: false, license: { name: "MIT (OpenAI Whisper)", url: "https://github.com/openai/whisper/blob/main/LICENSE" },
+    capabilities: {
+      autoDetect: true,
+      languageHint: true,
+      translateToEnglish: false,
+      maxWindowSeconds: 30,
+    },
+    accuracy: 0.88,
+    speed: 0.35,
+    recommended: false,
+    license: {
+      name: "MIT (OpenAI Whisper)",
+      url: "https://github.com/openai/whisper/blob/main/LICENSE",
+    },
   },
   {
     id: "sense-voice",
     name: "SenseVoice Small",
     description: "Fast Chinese, Cantonese, English, Japanese and Korean.",
     family: "sense-voice",
-    archive: { url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2`, bytes: 163_002_883, sha256: "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e" },
+    archive: {
+      url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2`,
+      bytes: 163_002_883,
+      sha256: "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+    },
     files: { model: "model.int8.onnx", tokens: "tokens.txt" },
     languages: ["zh", "yue", "en", "ja", "ko"],
-    capabilities: { autoDetect: true, languageHint: true, translateToEnglish: false, maxWindowSeconds: 30 },
-    accuracy: 0.81, speed: 0.98, recommended: false,
-    license: { name: "FunASR Model License 1.1", url: "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE", attribution: "SenseVoice Small, Alibaba FunAudioLLM" },
+    capabilities: {
+      autoDetect: true,
+      languageHint: true,
+      translateToEnglish: false,
+      maxWindowSeconds: 30,
+    },
+    accuracy: 0.81,
+    speed: 0.98,
+    recommended: false,
+    license: {
+      name: "FunASR Model License 1.1",
+      url: "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+      attribution: "SenseVoice Small, Alibaba FunAudioLLM",
+    },
   },
   {
     id: "moonshine-base-en",
     name: "Moonshine Base",
     description: "Tiny English model for computers with little free memory.",
     family: "moonshine-v2",
-    archive: { url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2`, bytes: 111_266_225, sha256: "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891" },
-    files: { encoder: "encoder_model.ort", mergedDecoder: "decoder_model_merged.ort", tokens: "tokens.txt" },
+    archive: {
+      url: `${SPEECH_MODEL_RELEASE}/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2`,
+      bytes: 111_266_225,
+      sha256: "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
+    },
+    files: {
+      encoder: "encoder_model.ort",
+      mergedDecoder: "decoder_model_merged.ort",
+      tokens: "tokens.txt",
+    },
     languages: ["en"],
-    capabilities: { autoDetect: false, languageHint: false, translateToEnglish: false, maxWindowSeconds: 30 },
-    accuracy: 0.8, speed: 0.99, recommended: false, license: { name: "MIT (Moonshine English models)", url: "https://github.com/moonshine-ai/moonshine/blob/main/LICENSE" },
+    capabilities: {
+      autoDetect: false,
+      languageHint: false,
+      translateToEnglish: false,
+      maxWindowSeconds: 30,
+    },
+    accuracy: 0.8,
+    speed: 0.99,
+    recommended: false,
+    license: {
+      name: "MIT (Moonshine English models)",
+      url: "https://github.com/moonshine-ai/moonshine/blob/main/LICENSE",
+    },
   },
 ]);
 
@@ -260,12 +520,17 @@ export const PORTABLE_SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze(
 /** The models the desktop app offers on `host`, in catalog order. */
 export function speechModelsForHost(host: SpeechModelHost): readonly SpeechModelSpec[] {
   return SPEECH_MODELS.filter(
-    (model) => !model.hosts || model.hosts.some((entry) => entry.platform === host.platform && entry.arch === host.arch),
+    (model) =>
+      !model.hosts ||
+      model.hosts.some((entry) => entry.platform === host.platform && entry.arch === host.arch),
   );
 }
 
 /** The code transcribe.cpp expects for `language` on this model (a locale for Nemotron). */
-export function engineLanguageCode(spec: Pick<SpeechModelSpec, "engineLanguages">, language: string): string {
+export function engineLanguageCode(
+  spec: Pick<SpeechModelSpec, "engineLanguages">,
+  language: string,
+): string {
   return spec.engineLanguages?.[language] ?? language;
 }
 
@@ -275,12 +540,20 @@ export function recommendedSpeechModelId(catalog: readonly SpeechModelSpec[]): s
 }
 
 export function formatSizeLabel(bytes: number): string {
-  return bytes >= 1_000_000_000 ? `${(bytes / 1_000_000_000).toFixed(1)} GB` : `${Math.round(bytes / 1_000_000)} MB`;
+  return bytes >= 1_000_000_000
+    ? `${(bytes / 1_000_000_000).toFixed(1)} GB`
+    : `${Math.round(bytes / 1_000_000)} MB`;
 }
 
 const LANGUAGE_NAMES: Record<string, string> = {
-  en: "English", zh: "Chinese", yue: "Cantonese", ja: "Japanese", ko: "Korean",
-  de: "German", es: "Spanish", fr: "French",
+  en: "English",
+  zh: "Chinese",
+  yue: "Cantonese",
+  ja: "Japanese",
+  ko: "Korean",
+  de: "German",
+  es: "Spanish",
+  fr: "French",
 };
 
 export function languagesLabel(spec: Pick<SpeechModelSpec, "languages">): string {
