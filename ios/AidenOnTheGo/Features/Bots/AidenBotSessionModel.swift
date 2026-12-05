@@ -87,6 +87,8 @@ enum AidenBotChatRoute: Equatable {
 protocol AidenBotSessionTransport: Sendable {
     func botSession(botId: String) async throws -> AidenBotSession
     func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error>
+    /// Revision 73: optional `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume.
+    func botSessionEvents(botId: String, lastEventId: String?) -> AsyncThrowingStream<AidenBotSessionEvent, Error>
     func sendBotMessage(
         botId: String,
         request: AidenBotMessageRequest,
@@ -168,6 +170,11 @@ protocol AidenBotSessionTransport: Sendable {
 }
 
 extension AidenBotSessionTransport {
+    /// A transport without `Last-Event-ID` support falls back to opening the feed fresh.
+    func botSessionEvents(botId: String, lastEventId: String?) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        botSessionEvents(botId: botId)
+    }
+
     /// A transport without Bot uploads refuses them, as a Mac without the feature does.
     func uploadBotAttachment(botId: String, upload: AidenAttachmentUpload) async throws -> AidenAttachmentReference {
         throw AidenRemoteClientError.invalidResponse
@@ -1401,6 +1408,11 @@ final class AidenBotSessionModel {
     /// `reopenFeed()` or `wakeForForeground()` ended the connection, so the
     /// next one opens at once.
     private var feedReopenRequested = false
+    /// Revision 73: set by `reopenFeed()` (capability change) so the next
+    /// stream omits `Last-Event-ID` and receives a fresh full snapshot shaped
+    /// for the new grants; cleared once any SSE frame arrives.
+    private var feedConnectionGeneration: UInt64 = 0
+    private var resumeCursorRequiresGeneration: UInt64?
     /// Suppresses the "Reconnecting to your computer" banner briefly on
     /// foreground wake while a suspended socket is silently replaced.
     private var foregroundWakeGraceUntil: ContinuousClock.Instant?
@@ -1879,10 +1891,14 @@ final class AidenBotSessionModel {
             }
             defer { firstFrameWatchdog?.cancel() }
             do {
-                for try await event in openFeedConnection() {
+                let (connectionGeneration, stream) = openFeedConnection()
+                for try await event in stream {
                     firstFrameWatchdog?.cancel()
                     firstFrameWatchdog = nil
                     currentFeedDeliveredFrame = true
+                    if let required = resumeCursorRequiresGeneration, connectionGeneration >= required {
+                        resumeCursorRequiresGeneration = nil
+                    }
                     attemptedFallbackSnapshot = false
                     failures = 0
                     isStreamDown = false
@@ -1952,6 +1968,10 @@ final class AidenBotSessionModel {
     /// as they are. Between connections it does nothing: the next one opens
     /// with the grants held then.
     func reopenFeed() {
+        // Fence by generation so buffered events draining from the ending stream
+        // can never clear suppression before the replacement connection delivers
+        // a fresh snapshot under the updated grants.
+        resumeCursorRequiresGeneration = feedConnectionGeneration &+ 1
         approvalGeneration += 1
         inFlight.remove(.answerApproval)
         approvalSuccessNotice = nil
@@ -1962,9 +1982,16 @@ final class AidenBotSessionModel {
     }
 
     /// One connection of the feed, which `reopenFeed()` can end.
-    private func openFeedConnection() -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
-        let feed = transport.botSessionEvents(botId: botID)
-        return AsyncThrowingStream { continuation in
+    private func openFeedConnection() -> (generation: UInt64, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>) {
+        feedConnectionGeneration &+= 1
+        let generation = feedConnectionGeneration
+        let lastEventId: String? = if hasLiveSnapshot, resumeCursorRequiresGeneration == nil, let epoch, !epoch.isEmpty, seq > 0 {
+            "\(epoch):\(seq)"
+        } else {
+            nil
+        }
+        let feed = transport.botSessionEvents(botId: botID, lastEventId: lastEventId)
+        let stream = AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
             let forwarding = Task {
                 do {
                     for try await event in feed { continuation.yield(event) }
@@ -1977,6 +2004,7 @@ final class AidenBotSessionModel {
             continuation.onTermination = { _ in forwarding.cancel() }
             endFeedConnection = { continuation.finish() }
         }
+        return (generation, stream)
     }
 
     enum EventOutcome: Equatable {

@@ -601,7 +601,8 @@ final class AidenHostConnection {
     /// continuity watches, Open work, routine models and peers (revision 59),
     /// messaging, access requests, plans and allowed lists (revisions 54–57),
     /// the five revision-61 Bot UX opt-ins, `approval:plain-words` (revision
-    /// 69), and `live:voice` (revision 72). Advertised groups are negotiated
+    /// 69), `live:voice` (revision 72), and `inbox:events` /
+    /// `runs:prompt-snapshot` (revision 73). Advertised groups are negotiated
     /// together in one batched request by `negotiateAdvertisedCapabilitiesIfNeeded`,
     /// falling back to one call per group if the host rejects the batch.
     static let capabilitiesAskedForAlone: [[AidenRemoteCapability]] = [
@@ -633,6 +634,8 @@ final class AidenHostConnection {
         [.botTemplates],
         [.approvalPlainWords],
         [.liveVoice],
+        [.inboxEvents],
+        [.runsPromptSnapshot],
     ]
 
     /// Intersects `capabilitiesAskedForAlone` against `server.serverCapabilities`

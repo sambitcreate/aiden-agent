@@ -2367,7 +2367,20 @@
           "bot:read",
           "chat:read"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Revision 73. Optional <epoch>:<seq> cursor from an in-memory live snapshot for bounded ring-journal resume; malformed, foreign-epoch, overflowed, or audience-changed cursors fall back transparently to a full snapshot.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[\\x21-\\x7e]{1,128}$"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Server-sent events: snapshot first, then partial, entry, state and closed frames",
@@ -6616,6 +6629,36 @@
         }
       }
     },
+    "/inbox/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "inboxEvents",
+        "description": "Contract revision 73. Phone-only lightweight invalidation hint stream behind the negotiable inbox:events opt-in (refused with capability_denied to paired desktops, not_found when unwired). Immediately emits a ready frame, sends a heartbeat comment every 25 seconds, and coalesces (~150 ms) domain invalidation hint events filtered strictly by the device's own grants. Bot-only chat and run changes never emit chats or runs hints.",
+        "x-aiden-capability": "inbox:events",
+        "x-aiden-sse-event": {
+          "$ref": "#/components/schemas/InboxHintEvent"
+        },
+        "responses": {
+          "200": {
+            "description": "Lightweight invalidation hint event stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/chats/{chatId}/messages": {
       "parameters": [
         {
@@ -6661,6 +6704,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatMessagesWindow"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/runs/current/prompt": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "chatCurrentRunPrompt",
+        "description": "Contract revision 73. Phone-only direct pending approval and question snapshot for a chat's current run behind the negotiable runs:prompt-snapshot opt-in (refused with capability_denied to paired desktops). Requires runs:observe, chat:read, and per-chat read access. Projects approvals with the exact same device projection as run SSE frames and returns HTTP 200 with null runId/state and empty arrays when no run is currently held for the chat (a recently finished done, failed, or cancelled run may be returned with empty approvals and questions arrays).",
+        "x-aiden-archived-access": "readable",
+        "x-aiden-capability": "runs:prompt-snapshot",
+        "x-aiden-capabilities": [
+          "runs:prompt-snapshot",
+          "runs:observe",
+          "chat:read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current run pending approvals and questions snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentRunPromptResponse"
                 }
               }
             }
@@ -10684,7 +10765,9 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "live:voice"
+                "live:voice",
+                "inbox:events",
+                "runs:prompt-snapshot"
               ]
             },
             "uniqueItems": true
@@ -10751,7 +10834,9 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "live:voice"
+                "live:voice",
+                "inbox:events",
+                "runs:prompt-snapshot"
               ]
             },
             "uniqueItems": true
@@ -10924,7 +11009,9 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "live:voice"
+                "live:voice",
+                "inbox:events",
+                "runs:prompt-snapshot"
               ]
             },
             "uniqueItems": true
@@ -11000,7 +11087,9 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "live:voice"
+                "live:voice",
+                "inbox:events",
+                "runs:prompt-snapshot"
               ]
             },
             "uniqueItems": true
@@ -26567,6 +26656,119 @@
             }
           }
         ]
+      },
+      "InboxHintDomain": {
+        "type": "string",
+        "enum": [
+          "chats",
+          "bots",
+          "workspaces",
+          "runs",
+          "models",
+          "schedules",
+          "keep_awake",
+          "routine_feed"
+        ]
+      },
+      "InboxHintEvent": {
+        "description": "Contract revision 73. One JSON payload on GET /inbox/events.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocolVersion",
+              "type"
+            ],
+            "properties": {
+              "protocolVersion": {
+                "const": 1
+              },
+              "type": {
+                "const": "ready"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocolVersion",
+              "type",
+              "domains"
+            ],
+            "properties": {
+              "protocolVersion": {
+                "const": 1
+              },
+              "type": {
+                "const": "hint"
+              },
+              "domains": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/components/schemas/InboxHintDomain"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "CurrentRunPromptResponse": {
+        "type": "object",
+        "description": "Contract revision 73. Direct snapshot of pending approvals and questions on a chat's current run.",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "chatId",
+          "runId",
+          "state",
+          "approvals",
+          "questions"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "const": 1
+          },
+          "chatId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
       }
     }
   }

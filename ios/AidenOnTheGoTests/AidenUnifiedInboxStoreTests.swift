@@ -2303,5 +2303,186 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         XCTAssertEqual(polls("studio"), 3)
         store.stop()
     }
+
+    // MARK: Contract revision 73 (invalidation hint stream)
+
+    private func coordinatorWithInboxEvents(_ ids: String...) -> AidenRemoteCoordinator {
+        AidenDemoHosts.coordinator(
+            installations: ids.map {
+                var installation = AidenDemoHosts.installation(instanceId: $0, name: $0)
+                installation.deviceCapabilities.append(.inboxEvents)
+                installation.serverCapabilities?.append(.inboxEvents)
+                return installation
+            },
+            responder: responder
+        )
+    }
+
+    @MainActor
+    private final class HintStreamController {
+        private(set) var openCount = 0
+        private(set) var cancelledCount = 0
+        private(set) var continuations: [AsyncThrowingStream<AidenInboxHintEvent, Error>.Continuation] = []
+
+        func open(_ connection: AidenHostConnection) -> AsyncThrowingStream<AidenInboxHintEvent, Error> {
+            openCount += 1
+            let (stream, continuation) = AsyncThrowingStream<AidenInboxHintEvent, Error>.makeStream()
+            continuation.onTermination = { [weak self] reason in
+                guard case .cancelled = reason else { return }
+                Task { @MainActor in self?.cancelledCount += 1 }
+            }
+            continuations.append(continuation)
+            return stream
+        }
+
+        func send(_ event: AidenInboxHintEvent) {
+            continuations.last?.yield(event)
+        }
+
+        func drop(with error: Error? = nil) {
+            if let error {
+                continuations.last?.finish(throwing: error)
+            } else {
+                continuations.last?.finish()
+            }
+        }
+    }
+
+    func testInboxHintStreamRelaxesTimerOnReadyWakesPollerOnHintAndFallsBackOnDisconnect() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+
+        let hints = HintStreamController()
+        let fixedNow = now
+        let store = AidenUnifiedInboxStore(
+            hosts: coordinator.hosts,
+            preferences: preferences,
+            cache: cache,
+            clock: clock,
+            jitter: { 0 },
+            now: { fixedNow },
+            hintStream: { connection in hints.open(connection) }
+        )
+        store.connectScheduler = scheduler
+        store.setInboxVisible(true)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        XCTAssertEqual(polls("studio"), 1)
+
+        // Receiving `.ready` triggers one immediate conditional catch-up poll
+        // (because the server holds no hint history) and then relaxes focused
+        // timer polling from 15s to 120s.
+        serve([row("ready-catchup", age: 1)], on: "studio")
+        hints.send(.ready)
+        await waitUntil("immediate catch-up poll on ready") { self.polls("studio") == 2 }
+        await untilAsleep(1)
+        XCTAssertEqual(store.snapshots["studio"]?.chats.map(\.id), ["ready-catchup"])
+        await advance(by: .seconds(60), asleep: 1)
+        XCTAssertEqual(polls("studio"), 2, "Live hint stream must relax timer polling past 15s/60s to 120s.")
+
+        // Non-inbox domain hints must not trigger spurious Inbox polls.
+        hints.send(.hint(domains: [.models]))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(polls("studio"), 2, "Non-inbox hint domain must not wake the Inbox poller.")
+
+        // `.chats` hint wakes the poller immediately without advancing the clock.
+        serve([row("from-hint", age: 0)], on: "studio")
+        hints.send(.hint(domains: [.chats]))
+        await waitUntil("poll triggered by chats hint") { self.polls("studio") == 3 }
+        await untilAsleep(1)
+        XCTAssertEqual(store.snapshots["studio"]?.chats.map(\.id), ["from-hint"])
+
+        // Safety heartbeat still fires at 120 seconds when no hints arrive.
+        await advance(by: .seconds(119), asleep: 1)
+        XCTAssertEqual(polls("studio"), 3)
+        clock.advance(by: .seconds(1))
+        await waitUntil("120s safety heartbeat poll") { self.polls("studio") == 4 }
+        await untilAsleep(1)
+
+        // Dropping the hint stream reverts cleanly to standard 15-second focused polling.
+        hints.drop(with: URLError(.networkConnectionLost))
+        await untilAsleep(1)
+        await advance(by: .seconds(14), asleep: 1)
+        XCTAssertEqual(polls("studio"), 4)
+        clock.advance(by: .seconds(1))
+        await waitUntil("standard 15s poll after hint disconnect") { self.polls("studio") == 5 }
+        await untilAsleep(1)
+
+        store.suspend()
+        store.stop()
+    }
+
+    func testWorkspacesHintWakesPollerAndPreservesHintAcrossTransientFailureAndSuspendCancelsHintStream() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("chat-1", age: 2)], on: "studio")
+
+        let hints = HintStreamController()
+        let fixedNow = now
+        let store = AidenUnifiedInboxStore(
+            hosts: coordinator.hosts,
+            preferences: preferences,
+            cache: cache,
+            clock: clock,
+            jitter: { 0 },
+            now: { fixedNow },
+            hintStream: { connection in hints.open(connection) }
+        )
+        store.connectScheduler = scheduler
+        store.setInboxVisible(true)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("catch-up poll on ready") { self.polls("studio") == 2 }
+        await untilAsleep(1)
+        let workspaceReadsBefore = workspaceReads("studio")
+
+        // If the forced workspace refresh fails with a 5xx, the hint is retained
+        // so the next poll retries and loads the workspace once it recovers.
+        responder.reply(instanceId: "studio", path: "/workspaces", status: 503, json: serverErrorJSON)
+        hints.send(.hint(domains: [.workspaces]))
+        await waitUntil("first workspace refresh attempt") {
+            self.workspaceReads("studio") == workspaceReadsBefore + 1
+        }
+        await untilAsleep(1)
+
+        serveWorkspaces("workspace_app", "workspace_new", on: "studio")
+        await store.refreshAll()
+        await waitUntil("retried workspace refresh succeeds") {
+            self.workspaceReads("studio") == workspaceReadsBefore + 2
+        }
+        XCTAssertEqual(store.snapshots["studio"]?.workspaceNames["workspace_new"], "workspace_new")
+
+        store.suspend()
+        await waitUntil("hint stream cancelled on suspend") { hints.cancelledCount == 1 }
+        store.stop()
+    }
+
+    func testHostWithoutInboxEventsNeverOpensHintStreamAndKeepsStandardPolling() async throws {
+        let coordinator = coordinator("studio")
+        await connectAll(coordinator)
+        serve([row("legacy", age: 1)], on: "studio")
+
+        let hints = HintStreamController()
+        let fixedNow = now
+        let store = AidenUnifiedInboxStore(
+            hosts: coordinator.hosts,
+            preferences: preferences,
+            cache: cache,
+            clock: clock,
+            jitter: { 0 },
+            now: { fixedNow },
+            hintStream: { connection in hints.open(connection) }
+        )
+        store.connectScheduler = scheduler
+        store.setInboxVisible(true)
+        await startAndSettle(store, machines: 1)
+
+        XCTAssertEqual(hints.openCount, 0, "Rev <= 72 host without inbox:events must never open /inbox/events.")
+        clock.advance(by: .seconds(15))
+        await waitUntil("standard 15s poll on legacy host") { self.polls("studio") == 2 }
+        store.stop()
+    }
 }
 #endif

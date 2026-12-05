@@ -21,7 +21,7 @@ final class AidenLiveVoiceContractTests: XCTestCase {
     }
 
     func testTheSharedFixtureDecodesStatusSessionAndEvents() throws {
-        XCTAssertEqual(try fixture("contractRevision") as? Int, 72)
+        XCTAssertEqual(try fixture("contractRevision") as? Int, 73)
         XCTAssertEqual(try fixture("liveVoice", "capability") as? String, AidenRemoteCapability.liveVoice.rawValue)
 
         let status = try AidenRemoteJSONDecoder.decode(AidenLiveVoiceStatus.self, from: data(fixture("liveVoice", "status")))

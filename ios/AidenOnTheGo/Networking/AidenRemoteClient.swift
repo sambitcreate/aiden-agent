@@ -1930,6 +1930,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
             .botLastActive, .botMemoryText,
             .liveVoice,
+            .inboxEvents, .runsPromptSnapshot,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -2886,18 +2887,31 @@ final class AidenRemoteClient: @unchecked Sendable {
         return session
     }
 
-    /// The Bot's live session stream. The first frame is always a snapshot;
-    /// every frame must name this Bot.
+    /// The Bot's live session stream. Without `lastEventId`, the first frame is
+    /// always a snapshot; every frame must name this Bot.
     func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        botSessionEvents(botId: botId, lastEventId: nil)
+    }
+
+    /// Revision 73: opens `/bots/{botId}/session/events` with an optional
+    /// `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume. Never
+    /// appends a `?after=` query parameter so revision <= 72 Macs accept the
+    /// request unchanged.
+    func botSessionEvents(botId: String, lastEventId: String?) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
         do {
             try validateBotIdentifier(botId)
         } catch {
             return AsyncThrowingStream { $0.finish(throwing: error) }
         }
+        var headers: [String: String] = [:]
+        if let lastEventId, !lastEventId.isEmpty {
+            headers["Last-Event-ID"] = lastEventId
+        }
         return sseStream(
             path: ["bots", botId, "session", "events"],
             after: 0,
-            parser: AidenBotSessionSSEParser()
+            parser: AidenBotSessionSSEParser(),
+            headers: headers
         ) { event in
             guard event.botId == botId else { throw AidenRemoteClientError.invalidResponse }
         }
@@ -4265,6 +4279,30 @@ final class AidenRemoteClient: @unchecked Sendable {
         ) { event in
             try identity.check(event)
         }
+    }
+
+    /// Contract revision 73 (`runs:prompt-snapshot`): direct pending approval
+    /// and question snapshot for a chat's current run without opening an SSE
+    /// stream.
+    func currentRunPendingPrompt(chatId: String) async throws -> AidenCurrentRunPendingPrompt {
+        let result: AidenCurrentRunPendingPrompt = try await send(
+            method: "GET",
+            path: ["chats", chatId, "runs", "current", "prompt"]
+        )
+        guard result.chatId == chatId else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        return result
+    }
+
+    /// Contract revision 73 (`inbox:events`): phone-only lightweight
+    /// invalidation hint stream (`GET /inbox/events`).
+    func inboxEvents() -> AsyncThrowingStream<AidenInboxHintEvent, Error> {
+        sseStream(
+            path: ["inbox", "events"],
+            after: 0,
+            parser: AidenInboxHintSSEParser()
+        ) { _ in }
     }
 
     /// Resumes one run after `sequence` (the last fully delivered event).

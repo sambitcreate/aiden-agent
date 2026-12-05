@@ -7,6 +7,17 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import sbtbiswas.AidenOnTheGo.models.AidenQuestionContractCodec
+import sbtbiswas.AidenOnTheGo.models.AidenRemoteRunQuestion
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunApproval
+import sbtbiswas.AidenOnTheGo.networking.AidenRunEventCodec
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
@@ -738,6 +749,20 @@ data class AidenRemoteCapability(val rawValue: String) {
          */
         val LIVE_VOICE = AidenRemoteCapability("live:voice")
 
+        /**
+         * Revision 73: phone-only lightweight invalidation hint stream (`GET /inbox/events`).
+         * Advertised in `serverCapabilities` only for phones while inbox hints are wired, and
+         * negotiable via `POST /device/capabilities`.
+         */
+        val INBOX_EVENTS = AidenRemoteCapability("inbox:events")
+
+        /**
+         * Revision 73: phone-only direct pending approval/question snapshot
+         * (`GET /chats/{chatId}/runs/current/prompt`). Advertised in `serverCapabilities` only for
+         * phones while host runs and chats are wired, and negotiable via `POST /device/capabilities`.
+         */
+        val RUNS_PROMPT_SNAPSHOT = AidenRemoteCapability("runs:prompt-snapshot")
+
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
             WORKSPACE_READ, WORKSPACE_BROWSE, WORKSPACE_MANAGE,
@@ -798,13 +823,16 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 71: each negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_REVISION_71 = listOf(BOT_LAST_ACTIVE, BOT_MEMORY_TEXT)
 
+        /** Revision 73: phone-only seamless sync opt-ins (`inbox:events`, `runs:prompt-snapshot`). */
+        val PHONE_SEAMLESS_SYNC = listOf(INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT)
+
         /** Every grant `POST /device/capabilities` may add. */
         val NEGOTIABLE = PROGRESS + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
             PHONE_BOT_HANDOFFS + PHONE_SCHEDULE_CARDS + PHONE_BOT_IMAGES + PHONE_BOT_ISSUES + PHONE_CHAT_JOBS +
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_SEAMLESS_SYNC
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -812,7 +840,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_SEAMLESS_SYNC
     }
 }
 
@@ -954,5 +982,173 @@ object AidenRemoteEventTypeSerializer : KSerializer<AidenRemoteEventType> {
     override fun deserialize(decoder: Decoder): AidenRemoteEventType {
         val raw = decoder.decodeString()
         return AidenRemoteEventType(raw)
+    }
+}
+
+/** Revision 73 (`inbox:events`): invalidation hint domains emitted on `GET /inbox/events`. */
+enum class AidenInboxHintDomain(val wireName: String) {
+    CHATS("chats"),
+    BOTS("bots"),
+    WORKSPACES("workspaces"),
+    RUNS("runs"),
+    MODELS("models"),
+    SCHEDULES("schedules"),
+    KEEP_AWAKE("keep_awake"),
+    ROUTINE_FEED("routine_feed");
+
+    companion object {
+        fun fromWire(raw: String?): AidenInboxHintDomain? = entries.firstOrNull { it.wireName == raw }
+    }
+}
+
+/** Revision 73 (`inbox:events`): one event frame on `GET /inbox/events`. */
+sealed class AidenInboxHintEvent {
+    object Ready : AidenInboxHintEvent()
+    data class Hint(val domains: List<AidenInboxHintDomain>) : AidenInboxHintEvent()
+}
+
+/** Revision 73 (`runs:prompt-snapshot`): `GET /chats/{chatId}/runs/current/prompt` response. */
+data class AidenCurrentRunPrompt(
+    val protocolVersion: Int,
+    val chatId: String,
+    val runId: String?,
+    val state: String?,
+    val approvals: List<AidenRemoteRunApproval>,
+    val questions: List<AidenRemoteRunQuestion>
+)
+
+/**
+ * Revision 73 (`inbox:events`, `runs:prompt-snapshot`): strict JSON decoders for seamless
+ * desktop ↔ mobile sync shapes matching `protocol/aiden-remote/v1/fixtures/contract.json`.
+ */
+object AidenSeamlessSyncWire {
+    val VALID_RUN_STATES = setOf("working", "needs_approval", "needs_input", "done", "failed", "cancelled")
+    private val PROMPT_KEYS = setOf("protocolVersion", "chatId", "runId", "state", "approvals", "questions")
+    private val json = Json { ignoreUnknownKeys = false }
+
+    private fun fail(message: String): Nothing = throw AidenRemoteContractException.ProtocolViolation(message)
+
+    private fun parseObject(rawBytes: ByteArray, label: String): JsonObject {
+        if (rawBytes.size > AidenRemoteProtocol.MAX_JSON_BODY_BYTES) {
+            throw AidenRemoteContractException.PayloadTooLarge
+        }
+        AidenRawJsonDuplicateKeyScanner.validate(rawBytes)
+        val parsed = try {
+            json.parseToJsonElement(String(rawBytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            throw AidenRemoteContractException.InvalidJson("Invalid JSON in $label")
+        }
+        return parsed as? JsonObject ?: throw AidenRemoteContractException.InvalidJson("Expected $label object")
+    }
+
+    private fun JsonObject.assertOnlyKeys(allowed: Set<String>, label: String) {
+        val unknown = keys.firstOrNull { it !in allowed }
+        if (unknown != null) fail("$label contains unsupported field $unknown.")
+    }
+
+    private fun JsonObject.assertExactKeys(expected: Set<String>, label: String) {
+        assertOnlyKeys(expected, label)
+        val missing = expected.firstOrNull { !containsKey(it) }
+        if (missing != null) fail("$label is missing required field $missing.")
+    }
+
+    private fun JsonElement?.boundedText(label: String, maxLength: Int = AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH): String {
+        val primitive = this as? JsonPrimitive
+        if (primitive == null || primitive is JsonNull || !primitive.isString) fail("$label must be text.")
+        val value = primitive.content
+        if (value.isEmpty() || value.codePointCount(0, value.length) > maxLength) {
+            fail("$label must be non-empty text of at most $maxLength characters.")
+        }
+        return value
+    }
+
+    fun inboxHintEvent(rawBytes: ByteArray): AidenInboxHintEvent =
+        inboxHintEvent(parseObject(rawBytes, "inbox hint event"))
+
+    fun inboxHintEvent(body: JsonObject): AidenInboxHintEvent {
+        val protocolVersion = (body["protocolVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+        if (protocolVersion != AidenRemoteProtocol.VERSION) {
+            throw AidenRemoteContractException.InvalidProtocolVersion
+        }
+        val type = (body["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return when (type) {
+            "ready" -> {
+                body.assertExactKeys(setOf("protocolVersion", "type"), "Inbox hint ready event")
+                AidenInboxHintEvent.Ready
+            }
+            "hint" -> {
+                body.assertExactKeys(setOf("protocolVersion", "type", "domains"), "Inbox hint event")
+                val rawDomains = body["domains"] as? JsonArray
+                    ?: fail("Inbox hint event domains must be a list.")
+                if (rawDomains.isEmpty() || rawDomains.size > AidenInboxHintDomain.entries.size) {
+                    fail("Inbox hint event domains must be a non-empty bounded list.")
+                }
+                val seen = LinkedHashSet<AidenInboxHintDomain>()
+                val domains = ArrayList<AidenInboxHintDomain>(rawDomains.size)
+                for (entry in rawDomains) {
+                    val raw = (entry as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    val domain = AidenInboxHintDomain.fromWire(raw)
+                        ?: fail("Inbox hint domain is not recognised.")
+                    if (!seen.add(domain)) fail("Inbox hint domain \"${domain.wireName}\" is duplicated.")
+                    domains.add(domain)
+                }
+                AidenInboxHintEvent.Hint(domains)
+            }
+            else -> fail("Inbox hint event type is invalid.")
+        }
+    }
+
+    fun currentRunPrompt(rawBytes: ByteArray): AidenCurrentRunPrompt =
+        currentRunPrompt(parseObject(rawBytes, "current run prompt"))
+
+    fun currentRunPrompt(body: JsonObject): AidenCurrentRunPrompt {
+        body.assertExactKeys(PROMPT_KEYS, "Current run prompt snapshot")
+        val protocolVersion = (body["protocolVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+        if (protocolVersion != AidenRemoteProtocol.VERSION) {
+            throw AidenRemoteContractException.InvalidProtocolVersion
+        }
+        val chatId = body["chatId"].boundedText("Current run prompt chatId")
+        val runIdElement = body["runId"]
+        val runId = if (runIdElement is JsonNull) {
+            null
+        } else {
+            runIdElement.boundedText("Current run prompt runId")
+        }
+        val stateElement = body["state"]
+        val state = if (stateElement is JsonNull) {
+            null
+        } else {
+            val rawState = (stateElement as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (rawState == null || rawState !in VALID_RUN_STATES) {
+                fail("Current run prompt state is invalid.")
+            }
+            rawState
+        }
+        if ((runId == null) != (state == null)) {
+            fail("Current run prompt runId and state must both be null or both be present.")
+        }
+        val rawApprovals = body["approvals"] as? JsonArray
+            ?: fail("Current run prompt approvals must be a list.")
+        val approvals = rawApprovals.map { element ->
+            val obj = element as? JsonObject
+                ?: fail("Current run prompt approvals must contain objects.")
+            AidenRunEventCodec.parseApproval(obj, "currentRunPrompt.approvals")
+        }
+        val rawQuestions = body["questions"] as? JsonArray
+            ?: fail("Current run prompt questions must be a list.")
+        val questions = rawQuestions.map { element ->
+            AidenQuestionContractCodec.parseRunQuestion(element, "currentRunPrompt.questions")
+        }
+        if (runId == null && (approvals.isNotEmpty() || questions.isNotEmpty())) {
+            fail("Current run prompt without an active run must carry no prompts.")
+        }
+        return AidenCurrentRunPrompt(
+            protocolVersion = protocolVersion,
+            chatId = chatId,
+            runId = runId,
+            state = state,
+            approvals = approvals,
+            questions = questions
+        )
     }
 }

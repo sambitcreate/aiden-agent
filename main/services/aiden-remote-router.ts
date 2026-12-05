@@ -99,6 +99,8 @@ import {
   AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
+  AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
+  AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -142,6 +144,7 @@ import {
 } from "./aiden-remote-protocol.js";
 import type { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
 import type { AidenRemoteHostFeedService } from "./aiden-remote-host-feed.js";
+import type { AidenRemoteInboxHintService } from "./aiden-remote-inbox-hints.js";
 import {
   AidenRemoteServiceError,
   asAidenRemoteServiceError,
@@ -492,6 +495,12 @@ export interface AidenRemoteRouterDependencies {
    */
   hostFeed?: Pick<AidenRemoteHostFeedService, "open">;
   /**
+   * Phone-only invalidation hint feed (`inbox:events`, contract revision 73).
+   * Absent: `/inbox/events` is `not_found` and `inbox:events` is neither
+   * offered nor negotiable.
+   */
+  inboxHints?: Pick<AidenRemoteInboxHintService, "open">;
+  /**
    * Host-wide run streams (`runs:observe`) and controls (`runs:control`).
    * Absent: `/runs/*` is `not_found` and neither grant is advertised.
    */
@@ -504,7 +513,8 @@ export interface AidenRemoteRouterDependencies {
     | "respondApproval"
     | "respondQuestion"
     | "submitInput"
-  >;
+  > &
+    Partial<Pick<AidenRemoteHostRunService, "currentPendingPrompt">>;
   /** The host platform published by the opt-in `/health?detail=host` descriptor. */
   platform?: AidenRemoteHostPlatform;
   /** Revision 71: `GET /server`'s `host.kind`; the desktop app unless `aiden serve` says otherwise. */
@@ -634,9 +644,11 @@ export type AidenRemoteRouteLabel =
   | "simulators"
   | "simulatorHub"
   | "hostEvents"
+  | "inboxEvents"
   | "chatMessages"
   | "runEvents"
   | "chatCurrentRunEvents"
+  | "chatCurrentRunPrompt"
   | "runCancel"
   | "runApprovalRespond"
   | "runQuestionRespond"
@@ -773,9 +785,11 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel
   simulators: ["/simulators", "/simulators/:action"],
   simulatorHub: ["/simulators/hub/:path"],
   hostEvents: ["/host/events"],
+  inboxEvents: ["/inbox/events"],
   chatMessages: ["/chats/:id/messages"],
   runEvents: ["/runs/:runId/events"],
   chatCurrentRunEvents: ["/chats/:id/runs/current/events"],
+  chatCurrentRunPrompt: ["/chats/:id/runs/current/prompt"],
   runCancel: ["/runs/:runId/cancel"],
   runApprovalRespond: ["/runs/:runId/approvals/:approvalId/respond"],
   runQuestionRespond: ["/runs/:runId/questions/:promptId/respond"],
@@ -1825,6 +1839,16 @@ function liveVoiceWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return Boolean(dependencies.liveVoice);
 }
 
+/** Revision 73: whether this host serves the phone-only invalidation hint stream (`inbox:events`). */
+function inboxEventsWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.inboxHints);
+}
+
+/** Revision 73: whether this host serves direct pending prompt snapshots for phones (`runs:prompt-snapshot`). */
+function runPromptSnapshotWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.hostRuns?.currentPendingPrompt && dependencies.chats);
+}
+
 /** Revision 70: whether a turn can save its selection as the chat's own (`chat:agent-slider`). */
 function agentSliderWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.chats?.supportsAgentSlider === true;
@@ -2591,6 +2615,9 @@ function advertisedServerCapabilities(
     ...(agentSliderWired(dependencies) ? AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES : []),
     // Revision 72: offered to phones while Live is wired on this computer.
     ...(liveVoiceWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES : []),
+    // Revision 73: offered to phones while inbox hints or direct prompt snapshots are wired.
+    ...(inboxEventsWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES : []),
+    ...(runPromptSnapshotWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES : []),
     ...(device.acceptsProgressCapabilities === true
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
@@ -3129,6 +3156,22 @@ export function createAidenRemoteRequestHandler(
             if (!liveVoiceWired(dependencies)) {
               throw new AidenRemoteServiceError("not_found", "Live voice is unavailable on this Aiden installation.", 404);
             }
+          } else if ((AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 73: phones only, and only while inbox hints are wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Inbox hint streams are for paired phones.", 403);
+            }
+            if (!inboxEventsWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Inbox hints are unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 73: phones only, and only while host runs and chats are wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Run prompt snapshots are for paired phones.", 403);
+            }
+            if (!runPromptSnapshotWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Run prompt snapshots are unavailable on this Aiden installation.", 404);
+            }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
             if (device.type !== "mac" && device.type !== "linux") {
@@ -3560,30 +3603,35 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:read");
         deviceIdSuffix = device.id.slice(-8);
         requireDeviceCapabilities(device, ["chat:read"]);
+        const lastEventId = typeof request.headers["last-event-id"] === "string"
+          ? request.headers["last-event-id"].trim() || undefined
+          : undefined;
+        const openOptions = {
+          cards: device.capabilities.has("bot:cards"),
+          activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
+          handoffs: holdsBotHandoffs(device, dependencies),
+          handoffNotes: holdsBotHandoffNotes(device, dependencies),
+          handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
+          images: holdsBotImages(device, dependencies),
+          memoryText: holdsBotMemoryText(device, dependencies),
+          issues: holdsBotIssues(device, dependencies),
+          peers: holdsBotPeers(device, dependencies),
+          accessRequests: holdsBotAccessRequests(device, dependencies),
+          plans: holdsBotPlans(device, dependencies),
+          allowed: holdsBotAllowed(device, dependencies),
+          approvalCards: holdsApprovalCards(device),
+          approvalPlainWords: holdsApprovalPlainWords(device),
+          settingsChanges: holdsBotSettingsChanges(device, dependencies),
+          suggestions: holdsBotSuggestions(device, dependencies),
+          ...(lastEventId ? { lastEventId } : {}),
+        };
         // Registration crosses the revocation fence; revokeDevice closes it later.
         await botSessionsOrNotFound(dependencies).openEvents(
           device.id,
           botSessionEventsMatch[1]!,
           response,
           admitDevice(device.id),
-          {
-            cards: device.capabilities.has("bot:cards"),
-            activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
-            handoffs: holdsBotHandoffs(device, dependencies),
-            handoffNotes: holdsBotHandoffNotes(device, dependencies),
-            handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
-            images: holdsBotImages(device, dependencies),
-            memoryText: holdsBotMemoryText(device, dependencies),
-            issues: holdsBotIssues(device, dependencies),
-            peers: holdsBotPeers(device, dependencies),
-            accessRequests: holdsBotAccessRequests(device, dependencies),
-            plans: holdsBotPlans(device, dependencies),
-            allowed: holdsBotAllowed(device, dependencies),
-            approvalCards: holdsApprovalCards(device),
-            approvalPlainWords: holdsApprovalPlainWords(device),
-            settingsChanges: holdsBotSettingsChanges(device, dependencies),
-            suggestions: holdsBotSuggestions(device, dependencies),
-          },
+          openOptions,
         );
         return;
       }
@@ -5865,6 +5913,24 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
+      if (path === "/inbox/events" && request.method === "GET") {
+        requireNoQuery(query);
+        route = "inboxEvents";
+        const device = await authenticate(request, dependencies.devices, "inbox:events");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError("capability_denied", "Inbox hint streams are for paired phones.", 403);
+        }
+        if (!dependencies.inboxHints) {
+          throw new AidenRemoteServiceError("not_found", "Inbox hints are unavailable on this Aiden installation.", 404);
+        }
+        dependencies.inboxHints.open(
+          { id: device.id, capabilities: device.capabilities },
+          response,
+          admitDevice(device.id),
+        );
+        return;
+      }
       const chatMessagesMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/messages$/u.exec(path);
       if (chatMessagesMatch && request.method === "GET") {
         route = "chatMessages";
@@ -5894,6 +5960,22 @@ export function createAidenRemoteRequestHandler(
           200,
           withAppPanelFallback(device, await dependencies.chats.messagesWindow(chatMessagesMatch[1]!, input)),
         );
+        return;
+      }
+      const currentRunPromptMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/prompt$/u.exec(path);
+      if (currentRunPromptMatch && request.method === "GET") {
+        requireNoQuery(query);
+        route = "chatCurrentRunPrompt";
+        const device = await authenticate(request, dependencies.devices, "runs:prompt-snapshot");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError("capability_denied", "Run prompt snapshots are for paired phones.", 403);
+        }
+        requirePhoneRunGrant(device, "runs:observe");
+        requirePhoneRunGrant(device, "chat:read");
+        if (!dependencies.hostRuns?.currentPendingPrompt || !dependencies.chats) throw hostRunsUnavailable();
+        await requireChatAccess(dependencies.chats, device, currentRunPromptMatch[1]!, "read", "stream");
+        writeJson(response, 200, dependencies.hostRuns.currentPendingPrompt(currentRunPromptMatch[1]!, device));
         return;
       }
       const currentRunMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/events$/u.exec(path);
