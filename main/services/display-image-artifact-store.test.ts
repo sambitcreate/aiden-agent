@@ -333,7 +333,7 @@ test("generation stages an artifact before announcing or retaining it in memory"
 });
 
 test("main blocks new sends and copies until staged artifacts are recovered", async () => {
-  const [handlers, applicationService, recovery] = await Promise.all([
+  const [handlers, applicationService, chatRead, recovery] = await Promise.all([
     fs.readFile(
       path.join(path.dirname(fileURLToPath(import.meta.url)), "../handlers/chats.ts"),
       "utf8",
@@ -342,20 +342,22 @@ test("main blocks new sends and copies until staged artifacts are recovered", as
       path.join(path.dirname(fileURLToPath(import.meta.url)), "chat-application-service.ts"),
       "utf8",
     ),
+    fs.readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "chat-read.ts"), "utf8"),
     fs.readFile(
       path.join(path.dirname(fileURLToPath(import.meta.url)), "gui-artifact-recovery.ts"),
       "utf8",
     ),
   ]);
-  assert.match(applicationService, /deps\.displayImageArtifactStore\.hasPending\(chatId\)/u);
-  assert.match(applicationService, /deps\.generativeUiArtifactStore\.hasPending\(chatId\)/u);
+  assert.match(applicationService, /return readChatForRenderer\(deps, chatId\)/u);
+  assert.match(chatRead, /deps\.displayImageArtifactStore\.hasPending\(chatId\)/u);
+  assert.match(chatRead, /deps\.generativeUiArtifactStore\.hasPending\(chatId\)/u);
   assert.match(recovery, /Delete this chat to discard it/iu);
   assert.match(recovery, /Settings → About → Diagnostics and choose Reveal/iu);
   const exportHandler = handlers.slice(handlers.indexOf('ipcMain.handle("chats:export"'));
   assert.match(exportHandler, /unresolvedGuiArtifactMessage\(chatId\)/u);
   assert.ok(
-    applicationService.indexOf("deps.displayImageArtifactStore.hasPending(chatId)") <
-      applicationService.indexOf("deps.llmClient.isChatBusy(chatId)"),
+    chatRead.indexOf("deps.displayImageArtifactStore.hasPending(chatId)") <
+      chatRead.indexOf("deps.llmClient.isChatBusy(chatId)"),
   );
 });
 

@@ -14,6 +14,7 @@ import {
   useEnvironmentDockInset,
   useEnvironmentGuards,
   useEnvironmentPanel,
+  useEnvironmentSubagents,
   useEnvironmentSurface,
   type EnvironmentActionsContextValue,
   type EnvironmentPanelContextValue,
@@ -631,4 +632,61 @@ test("split environment panel slices isolate contextDetails, dockInset, and guar
   await act(async () => {
     actionsRef.setGitOperationBusy(false);
   });
+});
+
+test("syncSubagents is idempotent when called repeatedly with unchanged owner and snapshots", async () => {
+  installBotTestIpc({
+    "workspaces:list": () => [RETURNING_WORKSPACE],
+    "workspace-artifacts:list": () => [],
+    "subagents:list": () => [],
+    "subagents:escalations": () => [],
+  });
+
+  let actionsRef!: EnvironmentActionsContextValue;
+  let subagentRenders = 0;
+  let lastSubagentViews: unknown;
+
+  function Consumer() {
+    actionsRef = useEnvironmentActions();
+    const subagents = useEnvironmentSubagents();
+    subagentRenders += 1;
+    lastSubagentViews = subagents.subagentViews;
+    return null;
+  }
+
+  await act(async () => {
+    render(
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppCapabilitiesProvider capabilities={CAPABILITIES} refresh={async () => CAPABILITIES}>
+          <WorkspaceProvider>
+            <WorkspaceTerminalProvider>
+              <CommandSystemProvider>
+                <EnvironmentPanelProvider>
+                  <Consumer />
+                </EnvironmentPanelProvider>
+              </CommandSystemProvider>
+            </WorkspaceTerminalProvider>
+          </WorkspaceProvider>
+        </AppCapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await nextFrame();
+  });
+
+  await act(async () => {
+    actionsRef.syncSubagents("chat-stable", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+
+  const rendersAfterFirstSync = subagentRenders;
+  const viewsAfterFirstSync = lastSubagentViews;
+
+  await act(async () => {
+    actionsRef.syncSubagents("chat-stable", RETURNING_WORKSPACE.id, [], []);
+    actionsRef.syncSubagents("chat-stable", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+
+  assert.equal(subagentRenders, rendersAfterFirstSync);
+  assert.equal(lastSubagentViews, viewsAfterFirstSync);
 });

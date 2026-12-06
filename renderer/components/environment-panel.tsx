@@ -370,6 +370,15 @@ export type EnvironmentSubagentsContextValue = Pick<
   | "subagentEscalations"
 >;
 
+function sameArrayElements<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 const EnvironmentActionsContext = React.createContext<EnvironmentActionsContextValue | undefined>(
   undefined,
 );
@@ -1068,11 +1077,24 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
           references,
           { chatId, workspaceId },
         );
+        const nextBackgroundSnapshots = changedOwner ? [] : current.backgroundSnapshots;
+        if (
+          !changedOwner &&
+          current.chatId === chatId &&
+          current.workspaceId === workspaceId &&
+          sameArrayElements(current.references, references) &&
+          sameArrayElements(current.backgroundSnapshots, nextBackgroundSnapshots) &&
+          sameArrayElements(current.loadedSnapshots, handoff.loadedSnapshots) &&
+          sameArrayElements(current.handoffSnapshots, handoff.handoffSnapshots) &&
+          sameArrayElements(current.liveSnapshots, handoff.liveSnapshots)
+        ) {
+          return undefined;
+        }
         return {
           chatId,
           workspaceId,
           references,
-          backgroundSnapshots: changedOwner ? [] : current.backgroundSnapshots,
+          backgroundSnapshots: nextBackgroundSnapshots,
           ...handoff,
         };
       });

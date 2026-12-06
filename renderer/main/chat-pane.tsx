@@ -405,10 +405,7 @@ import {
   useSubagentHelperChatSelector,
   useSubagentHelperChatStore,
 } from "../lib/subagent-helper-chat-store";
-import {
-  withSubagentApprovalWaitSnapshots,
-  withSubagentApprovalWaitViews,
-} from "../lib/subagent-helper-chat-state";
+import { withSubagentApprovalWaitViews } from "../lib/subagent-helper-chat-state";
 import { focusRegion } from "../lib/focus-regions";
 import { visibleSubagentReferences } from "../lib/subagent-feature-gate";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
@@ -469,6 +466,8 @@ function useDeclaredThinkingLevels<T extends string>(
       : supported;
   }, [allLevels, declared, fallback, ensureLevel]);
 }
+
+const EMPTY_SUBAGENT_ESCALATIONS: readonly never[] = [];
 
 export function ChatPane({ chatId }: { chatId: string }) {
   const qc = useQueryClient();
@@ -1347,7 +1346,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const chatSubagentEscalations =
     environmentSubagents.subagents.chatId === chatId
       ? environmentSubagents.subagentEscalations
-      : [];
+      : EMPTY_SUBAGENT_ESCALATIONS;
   const shownSubagentViews = React.useMemo(
     () =>
       chatSubagentViews
@@ -1914,21 +1913,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
         visibleDetachedProjection?.subagents ?? [],
         { chatId, workspaceId: effectiveWorkspaceId },
       );
-      const shown = withSubagentApprovalWaitSnapshots(
-        merged,
-        approvals,
-        chatSubagentViews ?? merged,
-        chatSubagentEscalations,
-      );
-      environmentPanel.syncSubagents(chatId, effectiveWorkspaceId, subagentReferences, [...shown]);
+      environmentPanel.syncSubagents(chatId, effectiveWorkspaceId, subagentReferences, merged);
     };
     sync();
     return liveTurnStore.subscribeSubagents(sync);
   }, [
-    approvals,
     chatId,
-    chatSubagentEscalations,
-    chatSubagentViews,
     effectiveWorkspaceId,
     environmentPanel.subagentsEnabled,
     environmentPanel.syncSubagents,

@@ -158,14 +158,16 @@ export async function startApp(startup: StartupReads): Promise<void> {
         if (initialChat) {
           queryClient.setQueryData(queryKeys.chat(initialChat.id), initialChat);
           markChatRecentlyPromoted(initialChat.id);
-          if (router.state.location.pathname === "/") {
-            await router
-              .navigate({
-                to: "/chat/$chatId",
-                params: { chatId: initialChat.id },
-                replace: true,
-              })
-              .catch(() => undefined);
+          if (router.history.location.pathname === "/") {
+            // Replace history + preload before RouterProvider mounts; calling
+            // router.navigate() pre-mount deadlocks waiting on Transitioner's
+            // history subscription.
+            const target = router.buildLocation({
+              to: "/chat/$chatId",
+              params: { chatId: initialChat.id },
+            });
+            router.history.replace(target.href);
+            await router.load().catch(() => undefined);
           }
         }
       }

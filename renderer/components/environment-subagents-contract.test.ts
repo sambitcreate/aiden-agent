@@ -325,7 +325,7 @@ test("live snapshots are owner-checked, revisioned, and released across route tr
   );
   assert.match(
     pane,
-    /environmentPanel\.syncSubagents\(chatId, effectiveWorkspaceId, subagentReferences, \[\.\.\.shown\]\)/u,
+    /environmentPanel\.syncSubagents\(chatId, effectiveWorkspaceId, subagentReferences, merged\)/u,
   );
   assert.match(
     pane,
