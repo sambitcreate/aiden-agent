@@ -105,12 +105,13 @@ beforeEach(() => {
     chat("second-plain-chat"),
     chat("bot-chat", { botId: "bot-1" }),
   ];
+  const shortcuts = {
+    overrides: { version: 1, commands: {} },
+    effective: effectiveBindings(undefined),
+    global: [],
+  };
   installBotTestIpc({
-    "shortcut:get": () => ({
-      overrides: { version: 1, commands: {} },
-      effective: effectiveBindings(undefined),
-      global: [],
-    }),
+    "shortcut:get": () => shortcuts,
     "workspaces:list": () => [WORKSPACE],
     "browser:link-preference": () => "ask",
     "chats:get": (id) => ({
@@ -141,6 +142,7 @@ beforeEach(() => {
   for (const entry of chats) queryClient.setQueryData(queryKeys.chat(entry.id), entry);
   queryClient.setQueryData<ChatMeta[]>(queryKeys.chats, chats);
   queryClient.setQueryData(queryKeys.workspaces, [WORKSPACE]);
+  queryClient.setQueryData(queryKeys.shortcuts, shortcuts);
 });
 
 afterEach(() => {

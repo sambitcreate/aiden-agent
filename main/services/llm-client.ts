@@ -7027,17 +7027,17 @@ export const llmClient = {
             }
             return visible.id;
           },
-          ...(currentUser
+          ...(effectiveCurrentUser
             ? {
                 appendInput: async (_session, _message, following) => {
                   await syncChatMessagesToPiSession(
                     promptJournal,
-                    [currentUser],
+                    [effectiveCurrentUser],
                     model,
                     supportsImages,
                     contentOverrides,
-                    new Map([[currentUser.id, following]]),
-                    new Map([[currentUser.id, headJournaling.withPrompt]]),
+                    new Map([[effectiveCurrentUser.id, following]]),
+                    new Map([[effectiveCurrentUser.id, headJournaling.withPrompt]]),
                   );
                 },
               }

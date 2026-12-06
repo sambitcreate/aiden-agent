@@ -638,7 +638,7 @@ export function WorkspaceToolButtons({
                     data-workspace-tool={id}
                     aria-label={pressed ? `Hide ${tool.label}` : `Show ${tool.label}`}
                     aria-pressed={pressed}
-                    aria-controls="environment-panel"
+                    aria-controls={surface.toolsOpen ? "environment-panel" : undefined}
                     title={tool.label}
                     disabled={guards.gitOperationDimmed}
                     onClick={() => activate(id)}

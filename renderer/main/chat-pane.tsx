@@ -1149,6 +1149,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const terminalShortcut = useShortcutLabel("terminal.toggle");
   const terminalShortcutBinding = useShortcutBinding("terminal.toggle");
   const approvalDenyRef = React.useRef<HTMLButtonElement | null>(null);
+  const pendingApprovalFocusIdRef = React.useRef<string | null>(null);
   const approvalCardRef = React.useRef<HTMLElement | null>(null);
   const remoteApprovalRefreshRef = React.useRef(0);
   const pendingDeltaRef = React.useRef("");
@@ -4238,18 +4239,54 @@ export function ChatPane({ chatId }: { chatId: string }) {
   ]);
   const usageLimitWait = useUsageLimitWait("chat", draft ? undefined : chatId);
 
+  const pendingApprovalId = pending?.approvalId ?? null;
+  const setApprovalDenyRef = React.useCallback(
+    (node: HTMLButtonElement | null) => {
+      approvalDenyRef.current = node;
+      if (!node || pendingApprovalFocusIdRef.current !== pendingApprovalId) return;
+      pendingApprovalFocusIdRef.current = null;
+      const currentFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (
+        approvalShouldTakeFocus({
+          typing: isEditableTypingTarget(currentFocus) || isReservedTypingSurface(currentFocus),
+          overlayOpen: typingRedirectBlockedByOverlay(currentFocus),
+        })
+      ) {
+        node.focus();
+      }
+    },
+    [pendingApprovalId],
+  );
   React.useEffect(() => {
-    if (!pending) return;
+    if (!pending) {
+      pendingApprovalFocusIdRef.current = null;
+      return;
+    }
+    const approvalId = pending.approvalId;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const takeFocus = approvalShouldTakeFocus({
       typing: isEditableTypingTarget(previousFocus) || isReservedTypingSurface(previousFocus),
       overlayOpen: typingRedirectBlockedByOverlay(previousFocus),
     });
-    if (!takeFocus) return;
-    const frame = requestAnimationFrame(() => approvalDenyRef.current?.focus());
+    if (!takeFocus) {
+      pendingApprovalFocusIdRef.current = null;
+      return;
+    }
+    pendingApprovalFocusIdRef.current = approvalId;
+    const frame = requestAnimationFrame(() => {
+      if (pendingApprovalFocusIdRef.current !== approvalId) return;
+      const button = approvalDenyRef.current;
+      if (!button) return;
+      pendingApprovalFocusIdRef.current = null;
+      button.focus();
+    });
     return () => {
       cancelAnimationFrame(frame);
+      if (pendingApprovalFocusIdRef.current === approvalId) {
+        pendingApprovalFocusIdRef.current = null;
+      }
       // A chat opened from the sidebar (an Inbox row, ⌘1–9) answers in the chat:
       // once the prompt resolves, focus stays with the composer.
       if (previousFocus && !previousFocus.closest("[data-sidebar]")) {
@@ -4993,7 +5030,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       void decideApproval(pending, decision, options)
                     }
                     cardRef={approvalCardRef}
-                    denyRef={approvalDenyRef}
+                    denyRef={setApprovalDenyRef}
                     pendingCount={approvals.length}
                     keyboardShortcuts={!helperChatExpanded}
                     liveVoice={pendingLiveVoice}

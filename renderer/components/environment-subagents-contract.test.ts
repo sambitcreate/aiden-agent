@@ -196,7 +196,7 @@ test("Environment and Quick View have independent toolbar and command routes", (
 
   assert.match(environment, /export function EnvironmentPanelToggle/u);
   assert.match(environment, /onClick=\{panel\.toggleTools\}/u);
-  assert.match(environment, /aria-controls="environment-panel"/u);
+  assert.match(environment, /aria-controls=\{active \? "environment-panel" : undefined\}/u);
   assert.match(environment, /title=\{`Toggle Environment/u);
   assert.match(environment, /export function QuickViewToggle/u);
   assert.match(environment, /onClick=\{panel\.toggleQuickView\}/u);

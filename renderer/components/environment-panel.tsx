@@ -2705,7 +2705,7 @@ export function EnvironmentPanelToggle({ disabled = false }: { disabled?: boolea
       aria-label={active ? "Hide Environment" : "Show Environment"}
       aria-keyshortcuts={ariaKeyShortcut(toggleShortcutBinding)}
       aria-pressed={active}
-      aria-controls="environment-panel"
+      aria-controls={active ? "environment-panel" : undefined}
       title={`Toggle Environment (${toggleShortcut})`}
       data-environment-toggle
     >
@@ -2748,7 +2748,7 @@ export function QuickViewToggle({ disabled = false }: { disabled?: boolean }) {
       disabled={disabled || guards.gitOperationDimmed}
       aria-label={active ? "Hide Quick View" : "Show Quick View"}
       aria-pressed={active}
-      aria-controls="quick-view-card"
+      aria-controls={active ? "quick-view-card" : undefined}
       title="Toggle Quick View"
       data-quick-view-toggle
     >
