@@ -365,7 +365,7 @@ test("reopening a draft uses its shared pending state instead of fresh composer 
 
 test("voice recovery preserves the draft and offers a direct settings action", () => {
   const composer = source("./composer.tsx");
-  const recorder = source("../lib/use-voice-recorder.ts");
+  const recorder = `${source("../lib/use-voice-recorder.ts")}\n${source("../lib/voice-recorder-engine.ts")}`;
   assert.match(composer, /voice.lastError/u);
   assert.match(composer, /Open voice settings/u);
   assert.match(composer, /Your draft is still here/u);
