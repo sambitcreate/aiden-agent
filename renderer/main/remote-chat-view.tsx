@@ -877,9 +877,9 @@ export function RemoteChatPane({
         autoScrollResetKey={snapshot ? `${snapshot.hostId}/${snapshot.chatId}` : null}
         autoScrollDeps={[
           messages.length,
-          row?.streamingText,
-          row?.streamingReasoning,
-          row?.timeline,
+          Boolean(row?.streamingText),
+          Boolean(row?.streamingReasoning),
+          row?.timeline?.steps.length ?? 0,
           row?.agentActivity?.phase,
           approvals.length,
           questions.length,

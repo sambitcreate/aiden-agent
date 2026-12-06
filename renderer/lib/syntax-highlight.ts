@@ -130,11 +130,15 @@ export function resolveHighlightLanguage(label: string | undefined): string | un
   return Object.prototype.hasOwnProperty.call(GRAMMARS, language) ? language : undefined;
 }
 
+const HIGHLIGHT_CACHE_LIMIT = 512;
+
 let core: HLJSApi | undefined;
 let corePromise: Promise<HLJSApi> | undefined;
 const registered = new Set<string>();
 const pending = new Map<string, Promise<boolean>>();
 const listeners = new Set<() => void>();
+const languageListeners = new Map<string, Set<() => void>>();
+const highlightCache = new Map<string, string>();
 let version = 0;
 
 function loadCore(): Promise<HLJSApi> {
@@ -172,6 +176,11 @@ export function loadHighlightLanguage(label: string | undefined): Promise<boolea
       () => {
         version += 1;
         for (const listener of listeners) listener();
+        const targetListeners = languageListeners.get(language);
+        if (targetListeners) {
+          languageListeners.delete(language);
+          for (const listener of targetListeners) listener();
+        }
         return true;
       },
       () => {
@@ -192,11 +201,49 @@ export function loadHighlightLanguage(label: string | undefined): Promise<boolea
 export function highlightCode(code: string, label: string | undefined): string | null {
   const language = resolveHighlightLanguage(label);
   if (!language || !core || !registered.has(language)) return null;
+  const cacheKey = `${language}\0${code}`;
+  const cached = highlightCache.get(cacheKey);
+  if (cached !== undefined) {
+    highlightCache.delete(cacheKey);
+    highlightCache.set(cacheKey, cached);
+    return cached;
+  }
   try {
-    return core.highlight(code, { language, ignoreIllegals: true }).value;
+    const html = core.highlight(code, { language, ignoreIllegals: true }).value;
+    if (highlightCache.size >= HIGHLIGHT_CACHE_LIMIT) {
+      const oldestKey = highlightCache.keys().next().value;
+      if (oldestKey !== undefined) highlightCache.delete(oldestKey);
+    }
+    highlightCache.set(cacheKey, html);
+    return html;
   } catch {
     return null;
   }
+}
+
+/** Whether `label`'s canonical grammar is already registered. */
+export function isHighlightLanguageReady(label: string | undefined): boolean {
+  const language = resolveHighlightLanguage(label);
+  return Boolean(language && core && registered.has(language));
+}
+
+/** `useSyncExternalStore` hook: fires once when `label`'s grammar finishes loading. */
+export function subscribeHighlightLanguage(
+  label: string | undefined,
+  listener: () => void,
+): () => void {
+  const language = resolveHighlightLanguage(label);
+  if (!language || (core && registered.has(language))) return () => {};
+  let bucket = languageListeners.get(language);
+  if (!bucket) {
+    bucket = new Set();
+    languageListeners.set(language, bucket);
+  }
+  bucket.add(listener);
+  return () => {
+    bucket.delete(listener);
+    if (bucket.size === 0) languageListeners.delete(language);
+  };
 }
 
 /** `useSyncExternalStore` hooks: the version changes whenever a grammar loads. */

@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   highlightCode,
   highlightLanguagesVersion,
+  isHighlightLanguageReady,
   loadHighlightLanguage,
   resolveHighlightLanguage,
+  subscribeHighlightLanguage,
   subscribeHighlightLanguages,
 } from "./syntax-highlight.js";
 
@@ -64,4 +66,38 @@ test("embedded grammars load with their host so HTML highlights inline scripts",
   const html = highlightCode("<script>const x = 1;</script>", "xml");
   assert.ok(html);
   assert.match(html, /<span class="hljs-keyword">const<\/span>/u);
+});
+
+test("per-language subscriptions only notify listeners for the loaded language and cache repeats", async () => {
+  assert.equal(isHighlightLanguageReady("rust"), false);
+  assert.equal(isHighlightLanguageReady("json"), false);
+
+  let rustNotifications = 0;
+  let jsonNotifications = 0;
+  const stopRust = subscribeHighlightLanguage("rs", () => {
+    rustNotifications += 1;
+  });
+  const stopJson = subscribeHighlightLanguage("json", () => {
+    jsonNotifications += 1;
+  });
+  try {
+    assert.equal(await loadHighlightLanguage("rust"), true);
+    assert.equal(rustNotifications, 1);
+    assert.equal(jsonNotifications, 0, "unrelated language subscribers stay silent");
+    assert.equal(isHighlightLanguageReady("rust"), true);
+    assert.equal(isHighlightLanguageReady("json"), false);
+
+    // Bounded LRU cache handles repeated hits and >512 distinct snippets cleanly.
+    const first = highlightCode("fn main() {}", "rust");
+    const repeat = highlightCode("fn main() {}", "rust");
+    assert.ok(first);
+    assert.equal(repeat, first);
+    for (let i = 0; i < 530; i += 1) {
+      assert.ok(highlightCode(`let v_${i} = ${i};`, "rust"));
+    }
+    assert.equal(highlightCode("fn main() {}", "rust"), first);
+  } finally {
+    stopRust();
+    stopJson();
+  }
 });

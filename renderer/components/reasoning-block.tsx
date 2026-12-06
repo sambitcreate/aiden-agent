@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/ui-utils";
+import { useScrollAreaContentGrowth } from "./ui";
 import { latestReasoningLine, reduceReasoningDisclosure } from "../lib/reasoning-disclosure";
 import { useStickySectionCollapse } from "../lib/sticky-section";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
@@ -56,6 +57,18 @@ export function ReasoningBlock({
   React.useLayoutEffect(() => {
     if (!expanded) restoreAfterCollapse();
   }, [expanded, restoreAfterCollapse]);
+
+  const notifyContentGrew = useScrollAreaContentGrowth();
+  const previousStreamedContentRef = React.useRef("");
+  React.useLayoutEffect(() => {
+    if (!expanded || !streaming) {
+      previousStreamedContentRef.current = content;
+      return;
+    }
+    if (content === previousStreamedContentRef.current) return;
+    previousStreamedContentRef.current = content;
+    notifyContentGrew?.();
+  }, [content, expanded, notifyContentGrew, streaming]);
 
   React.useEffect(() => {
     if (phase !== "closing") return;

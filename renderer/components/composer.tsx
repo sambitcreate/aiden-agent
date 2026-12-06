@@ -301,6 +301,15 @@ const PALETTE_SLASH_COMMANDS: Partial<Record<CommandId, string>> = {
   "workspace.access": "access",
 };
 
+const SLASH_COMMANDS_BY_NAME = new Map(SLASH_COMMANDS.map((command) => [command.name, command]));
+
+const EMPTY_RANKED_SLASH_RESULTS: ReturnType<typeof rankSlashResults> = {
+  results: [],
+  truncated: false,
+};
+
+const EMPTY_STRING_ARRAY: string[] = [];
+
 interface ComposerProps {
   /** True when a provider + model are selected and a message can be sent. */
   ready: boolean;
@@ -1012,12 +1021,27 @@ export function Composer({
   const composerInputLocked = sessionCommandBusy && !queueDuringCompaction;
   const [worktreeRequest, setWorktreeRequest] = React.useState(0);
   const [selection, setSelection] = React.useState({ start: 0, end: 0 });
+  const selectionRef = React.useRef({ start: 0, end: 0 });
   const [composing, setComposing] = React.useState(false);
   const [activeSlashId, setActiveSlashId] = React.useState<string>();
   const updateSelection = React.useCallback(
-    (next: React.SetStateAction<{ start: number; end: number }>) => {
-      markSlashInteraction();
-      setSelection(next);
+    (next: { start: number; end: number }, options?: { forceState?: boolean }) => {
+      const prev = selectionRef.current;
+      const unchanged = prev.start === next.start && prev.end === next.end;
+      if (unchanged && !options?.forceState) return;
+      selectionRef.current = next;
+      if (!unchanged) markSlashInteraction();
+      const { text: currentText, slashTracker: currentTracker } = draftRef.current;
+      const shouldUpdateState =
+        options?.forceState ||
+        (currentTracker.active && currentTracker.dismissedEpoch !== currentTracker.epoch) ||
+        currentText.includes("@") ||
+        currentText.includes("＠") ||
+        dictationAnchorRef.current !== null;
+      if (!shouldUpdateState) return;
+      setSelection((current) =>
+        current.start === next.start && current.end === next.end ? current : next,
+      );
     },
     [markSlashInteraction],
   );
@@ -1149,9 +1173,10 @@ export function Composer({
     const input = inputRef?.current;
     setDictationAnchor(
       (current) =>
-        current ?? (input ? { start: input.selectionStart, end: input.selectionEnd } : selection),
+        current ??
+        (input ? { start: input.selectionStart, end: input.selectionEnd } : selectionRef.current),
     );
-  }, [inputRef, selection, voice.recording]);
+  }, [inputRef, voice.recording]);
   React.useEffect(() => {
     if (!voice.recording && !voice.transcribing) setDictationAnchor(null);
   }, [voice.recording, voice.transcribing]);
@@ -1247,7 +1272,7 @@ export function Composer({
       cancelHistoryCaretRaf();
       setText(nextText, { persist: options?.persist ?? false });
       const caret = nextText.length;
-      setSelection({ start: caret, end: caret });
+      updateSelection({ start: caret, end: caret }, { forceState: true });
       historyCaretRafRef.current = requestAnimationFrame(() => {
         historyCaretRafRef.current = null;
         const textarea = resolvedInputRef.current;
@@ -1257,7 +1282,7 @@ export function Composer({
         textarea.setSelectionRange(caret, caret);
       });
     },
-    [cancelHistoryCaretRaf, resolvedInputRef, setText],
+    [cancelHistoryCaretRaf, resolvedInputRef, setText, updateSelection],
   );
   const detachHistory = React.useCallback(
     (caret: number, persistText = true) => {
@@ -1319,13 +1344,17 @@ export function Composer({
       applyHistoryText(dismissed.text, { persist: false });
     },
   });
+  const forkDialogVisible = Boolean(forkDialogOpen && !slashSessionBlockedReason);
   const forkSummaryTurnIds = React.useMemo(
-    () => (sessionChat && onForkWithSummary ? forkSummaryRows(sessionChat.messages) : null),
-    [onForkWithSummary, sessionChat],
+    () =>
+      forkDialogVisible && sessionChat && onForkWithSummary
+        ? forkSummaryRows(sessionChat.messages)
+        : null,
+    [forkDialogVisible, onForkWithSummary, sessionChat],
   );
   const visibleForkTurns = React.useMemo(() => {
-    return filterForkTurnChoices(completedForkTurns, forkQuery);
-  }, [completedForkTurns, forkQuery]);
+    return forkDialogVisible ? filterForkTurnChoices(completedForkTurns, forkQuery) : [];
+  }, [completedForkTurns, forkDialogVisible, forkQuery]);
 
   const skillsOffered = surfaces.slashCommands || Boolean(hostSkills);
   const slashSession = React.useMemo(() => {
@@ -1400,6 +1429,8 @@ export function Composer({
     !composing &&
     !dictationPreviewing &&
     (!selectedSkillState || selectedSkillState.state === "valid");
+  const slashSessionKind = slashSession?.kind;
+  const slashSessionQuery = slashSession?.query;
   const designCommandOffered = designControls !== null;
   const slashCommands = React.useMemo(
     () =>
@@ -1410,14 +1441,21 @@ export function Composer({
   );
   const rankedSlashResults = React.useMemo(
     () =>
-      rankSlashResults(
-        slashSession?.query ?? "",
-        skillCatalog.data ?? [],
-        slashSession?.kind ?? "command",
-        slashCommands,
-      ),
-    [skillCatalog.data, slashCommands, slashSession?.kind, slashSession?.query],
+      slashSessionKind === undefined
+        ? EMPTY_RANKED_SLASH_RESULTS
+        : rankSlashResults(
+            slashSessionQuery ?? "",
+            skillCatalog.data ?? [],
+            slashSessionKind,
+            slashCommands,
+          ),
+    [skillCatalog.data, slashCommands, slashSessionKind, slashSessionQuery],
   );
+  const hasAttachmentsOrSelectedSkill =
+    attachments.length > 0 || grabbedElements.length > 0 || Boolean(selectedSkill);
+  const hasPayloadAfterSlashToken = slashSession
+    ? Boolean(consumeSlashToken(text, slashSession).trim()) || hasAttachmentsOrSelectedSkill
+    : false;
   const slashActionContext = React.useMemo(
     () => ({
       canExecuteCommand: commandSystem.canExecute,
@@ -1475,23 +1513,13 @@ export function Composer({
       environmentBlockedReason: gitOperationBusy
         ? "Wait for the current Git operation to finish before changing panels."
         : undefined,
-      payloadAfterToken: slashSession
-        ? Boolean(
-            consumeSlashToken(text, slashSession).trim() ||
-            attachments.length > 0 ||
-            grabbedElements.length > 0 ||
-            selectedSkill,
-          )
-        : Boolean(
-            text.trim() || attachments.length > 0 || grabbedElements.length > 0 || selectedSkill,
-          ),
-      hasAttachmentsOrSelectedSkill:
-        attachments.length > 0 || grabbedElements.length > 0 || Boolean(selectedSkill),
+      payloadAfterToken: hasPayloadAfterSlashToken,
+      hasAttachmentsOrSelectedSkill,
       designModeAvailable: designCommandOffered,
     }),
     [
-      attachments.length,
-      grabbedElements.length,
+      hasAttachmentsOrSelectedSkill,
+      hasPayloadAfterSlashToken,
       designCommandOffered,
       attaching,
       commandSystem.canExecute,
@@ -1514,10 +1542,7 @@ export function Composer({
       slashNavigationBlockedReason,
       slashSessionBlockedReason,
       sideQuestionBlockedReason,
-      slashSession,
-      selectedSkill,
       surfaces.localContext,
-      text,
       voice.recording,
       voice.transcribing,
       workspace,
@@ -1535,6 +1560,7 @@ export function Composer({
     [commandAvailability],
   );
   const selectableSlashIds = React.useMemo(() => {
+    if (slashSessionKind === undefined) return EMPTY_STRING_ARRAY;
     const ids: string[] = [];
     for (const result of rankedSlashResults.results) {
       if (slashResultSelectable(result)) ids.push(result.id);
@@ -1543,7 +1569,13 @@ export function Composer({
       ids.push(COMPOSER_SLASH_RETRY_ID);
     }
     return ids;
-  }, [rankedSlashResults.results, skillCatalog.isError, slashResultSelectable, slashSession?.kind]);
+  }, [
+    rankedSlashResults.results,
+    skillCatalog.isError,
+    slashResultSelectable,
+    slashSessionKind,
+    slashSession?.kind,
+  ]);
   const effectiveActiveSlashId = slashSession
     ? selectableSlashIds.includes(activeSlashId ?? "")
       ? activeSlashId
@@ -1636,7 +1668,7 @@ export function Composer({
     if (!mentionTrigger) return;
     const next = removeMentionTrigger(text, mentionTrigger);
     setText(next.text);
-    setSelection({ start: next.caret, end: next.caret });
+    updateSelection({ start: next.caret, end: next.caret }, { forceState: true });
     setMentions((current) =>
       addMention(current, { path: candidate.entry.path, kind: candidate.entry.kind }),
     );
@@ -2099,7 +2131,7 @@ export function Composer({
           if (!textarea) return;
           textarea.focus({ preventScroll: true });
           textarea.setSelectionRange(nextCaret, nextCaret);
-          setSelection({ start: nextCaret, end: nextCaret });
+          updateSelection({ start: nextCaret, end: nextCaret }, { forceState: true });
         });
         return;
       }
@@ -2117,7 +2149,7 @@ export function Composer({
         // Send runs it with whatever follows.
         const completion = completeSlashCommandToken(text, session, result.command);
         setText(completion.text);
-        setSelection({ start: completion.caret, end: completion.caret });
+        updateSelection({ start: completion.caret, end: completion.caret }, { forceState: true });
         dismissSlash();
         setActiveSlashId(undefined);
         requestAnimationFrame(() => {
@@ -2293,7 +2325,7 @@ export function Composer({
           if (!textarea) return;
           textarea.focus({ preventScroll: true });
           textarea.setSelectionRange(nextCaret, nextCaret);
-          setSelection({ start: nextCaret, end: nextCaret });
+          updateSelection({ start: nextCaret, end: nextCaret }, { forceState: true });
         });
         void attempted.completion.then((attempt) => {
           if (attempt.error) {
@@ -2359,7 +2391,7 @@ export function Composer({
         const textarea = inputRef?.current;
         if (!textarea || document.activeElement !== textarea) return;
         textarea.setSelectionRange(nextCaret, nextCaret);
-        setSelection({ start: nextCaret, end: nextCaret });
+        updateSelection({ start: nextCaret, end: nextCaret }, { forceState: true });
       });
     },
     [
@@ -2387,6 +2419,7 @@ export function Composer({
       slashResultSelectable,
       slashSession,
       text,
+      updateSelection,
       skillScopeId,
     ],
   );
@@ -2520,7 +2553,7 @@ export function Composer({
   };
   const paletteSlashCommand = (commandId: CommandId) => {
     const name = PALETTE_SLASH_COMMANDS[commandId];
-    const command = name ? SLASH_COMMANDS.find((item) => item.name === name) : undefined;
+    const command = name ? SLASH_COMMANDS_BY_NAME.get(name) : undefined;
     const available =
       surfaces.slashCommands &&
       command !== undefined &&
@@ -2727,7 +2760,7 @@ export function Composer({
       setText((current) => `${current.slice(0, start)}${pastedText}${current.slice(end)}`);
       requestAnimationFrame(() => {
         target.setSelectionRange(cursor, cursor);
-        updateSelection({ start: cursor, end: cursor });
+        updateSelection({ start: cursor, end: cursor }, { forceState: true });
       });
     }
     void readClipboardImages(images);
@@ -2816,7 +2849,16 @@ export function Composer({
       ? parseSubmittedSlashCommand(text, slashCommands)
       : null;
     if (submittedCommand) {
-      const availability = slashCommandAvailability(submittedCommand.command, slashActionContext);
+      const submissionContext = slashSession
+        ? slashActionContext
+        : {
+            ...slashActionContext,
+            payloadAfterToken: Boolean(
+              consumeSlashToken(text, submittedCommand.session).trim() ||
+              hasAttachmentsOrSelectedSkill,
+            ),
+          };
+      const availability = slashCommandAvailability(submittedCommand.command, submissionContext);
       if (!availability.available) {
         blockSend(availability.reason ?? "That command is unavailable right now.");
         return;
@@ -3728,6 +3770,7 @@ export function Composer({
                 });
               }}
               onBlur={(event) => {
+                flushComposerDraft(chatId);
                 if (slashSession && !sessionCommandBusyRef.current) dismissSlash();
                 if (mentionTrigger) setMentionDismissedAt(mentionTrigger.start);
                 if (historyOpen) {
@@ -4281,7 +4324,7 @@ export function Composer({
         />
       </Dialog>
       <Dialog
-        open={forkDialogOpen && !slashSessionBlockedReason}
+        open={forkDialogVisible}
         onOpenChange={(open) => {
           setForkDialogOpen(open);
           if (!open) setForkQuery("");
@@ -4296,84 +4339,90 @@ export function Composer({
         busy={sessionCommandBusy}
         returnFocus={() => inputRef?.current ?? null}
       >
-        <Input
-          value={forkQuery}
-          onChange={(event) => setForkQuery(event.target.value.slice(0, MAX_FORK_QUERY_CODE_UNITS))}
-          maxLength={MAX_FORK_QUERY_CODE_UNITS}
-          placeholder="Search completed turns"
-          aria-label="Search completed turns"
-          autoFocus
-        />
-        <Text
-          variant="small"
-          color="tertiary"
-          className="mb-2 mt-2"
-          role="status"
-          aria-live="polite"
-        >
-          {visibleForkTurns.length === completedForkTurns.length
-            ? `${completedForkTurns.length} completed ${completedForkTurns.length === 1 ? "turn" : "turns"}`
-            : `${visibleForkTurns.length} shown · search by text or turn number`}
-        </Text>
-        <ul className="flex flex-col gap-1" aria-label="Completed turns">
-          {visibleForkTurns.length > 0 ? (
-            visibleForkTurns.map((turn) => (
-              <li key={turn.id} className="flex items-center gap-1">
-                <Button
-                  variant="transparent"
-                  className="h-auto min-h-11 min-w-0 flex-1 justify-start px-3 py-2 text-left"
-                  disabled={sessionCommandBusy}
-                  onClick={() => void forkFromTurn(turn.id)}
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate text-small-strong">
-                      Turn {turn.turnNumber}: {turn.label}
-                    </span>
-                    <span className="block text-small text-tertiary">
-                      Completed {new Date(turn.createdAt).toLocaleString()}
-                    </span>
-                  </span>
-                </Button>
-                {turn.userMessageId ? (
-                  <Button
-                    variant="transparent"
-                    size="small"
-                    className="shrink-0"
-                    disabled={sessionCommandBusy}
-                    aria-label={`Edit turn ${turn.turnNumber} prompt in a fork`}
-                    onClick={() => void forkFromTurn(turn.userMessageId!, "before")}
-                  >
-                    Edit in fork
-                  </Button>
-                ) : null}
-                {forkSummaryTurnIds?.has(turn.id) ? (
-                  <Button
-                    variant="transparent"
-                    size="small"
-                    className="shrink-0"
-                    disabled={sessionCommandBusy}
-                    aria-label={`Fork from turn ${turn.turnNumber} with a summary of what followed`}
-                    onClick={() => {
-                      setForkDialogOpen(false);
-                      setForkQuery("");
-                      onForkWithSummary?.(turn.id, "after");
-                    }}
-                  >
-                    With summary…
-                  </Button>
-                ) : null}
-              </li>
-            ))
-          ) : (
-            <li>
-              <Text variant="small" color="secondary">
-                {forkQuery.trim()
-                  ? "No completed turns match that search."
-                  : "This chat does not have a completed assistant turn yet."}
-              </Text>
-            </li>
-          )}
-        </ul>
+        {forkDialogVisible ? (
+          <>
+            <Input
+              value={forkQuery}
+              onChange={(event) =>
+                setForkQuery(event.target.value.slice(0, MAX_FORK_QUERY_CODE_UNITS))
+              }
+              maxLength={MAX_FORK_QUERY_CODE_UNITS}
+              placeholder="Search completed turns"
+              aria-label="Search completed turns"
+              autoFocus
+            />
+            <Text
+              variant="small"
+              color="tertiary"
+              className="mb-2 mt-2"
+              role="status"
+              aria-live="polite"
+            >
+              {visibleForkTurns.length === completedForkTurns.length
+                ? `${completedForkTurns.length} completed ${completedForkTurns.length === 1 ? "turn" : "turns"}`
+                : `${visibleForkTurns.length} shown · search by text or turn number`}
+            </Text>
+            <ul className="flex flex-col gap-1" aria-label="Completed turns">
+              {visibleForkTurns.length > 0 ? (
+                visibleForkTurns.map((turn) => (
+                  <li key={turn.id} className="flex items-center gap-1">
+                    <Button
+                      variant="transparent"
+                      className="h-auto min-h-11 min-w-0 flex-1 justify-start px-3 py-2 text-left"
+                      disabled={sessionCommandBusy}
+                      onClick={() => void forkFromTurn(turn.id)}
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-small-strong">
+                          Turn {turn.turnNumber}: {turn.label}
+                        </span>
+                        <span className="block text-small text-tertiary">
+                          Completed {new Date(turn.createdAt).toLocaleString()}
+                        </span>
+                      </span>
+                    </Button>
+                    {turn.userMessageId ? (
+                      <Button
+                        variant="transparent"
+                        size="small"
+                        className="shrink-0"
+                        disabled={sessionCommandBusy}
+                        aria-label={`Edit turn ${turn.turnNumber} prompt in a fork`}
+                        onClick={() => void forkFromTurn(turn.userMessageId!, "before")}
+                      >
+                        Edit in fork
+                      </Button>
+                    ) : null}
+                    {forkSummaryTurnIds?.has(turn.id) ? (
+                      <Button
+                        variant="transparent"
+                        size="small"
+                        className="shrink-0"
+                        disabled={sessionCommandBusy}
+                        aria-label={`Fork from turn ${turn.turnNumber} with a summary of what followed`}
+                        onClick={() => {
+                          setForkDialogOpen(false);
+                          setForkQuery("");
+                          onForkWithSummary?.(turn.id, "after");
+                        }}
+                      >
+                        With summary…
+                      </Button>
+                    ) : null}
+                  </li>
+                ))
+              ) : (
+                <li>
+                  <Text variant="small" color="secondary">
+                    {forkQuery.trim()
+                      ? "No completed turns match that search."
+                      : "This chat does not have a completed assistant turn yet."}
+                  </Text>
+                </li>
+              )}
+            </ul>
+          </>
+        ) : null}
       </Dialog>
       <Dialog
         open={sessionDialogOpen}
@@ -4383,7 +4432,7 @@ export function Composer({
         confirmHidden
         returnFocus={() => inputRef?.current ?? null}
       >
-        {sessionChat ? (
+        {sessionDialogOpen && sessionChat ? (
           <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-x-4 gap-y-2 text-small">
             <dt className="text-tertiary">Title</dt>
             <dd className="min-w-0 break-words text-primary">{sessionChat.title}</dd>
@@ -4423,36 +4472,38 @@ export function Composer({
         confirmHidden
         returnFocus={() => inputRef?.current ?? null}
       >
-        {authenticatedProviders.length > 0 ? (
-          <div className="space-y-1">
-            {authenticatedProviders.map((provider) => (
-              <Button
-                key={provider.id}
-                variant="transparent"
-                className="h-auto min-h-11 w-full justify-start px-3 py-2 text-left"
-                onClick={() => {
-                  setLogoutProvider(provider);
-                  setLogoutChooserOpen(false);
-                  setLogoutConfirmOpen(true);
-                }}
-              >
-                <ProviderIcon
-                  providerId={provider.id}
-                  providerLabel={provider.label}
-                  className="size-4 text-secondary"
-                />
-                <span>
-                  <span className="block text-small-strong">{provider.label}</span>
-                  <span className="block text-small text-tertiary">{provider.detail}</span>
-                </span>
-              </Button>
-            ))}
-          </div>
-        ) : (
-          <Text variant="small" color="secondary">
-            There is no authenticated provider to sign out.
-          </Text>
-        )}
+        {logoutChooserOpen ? (
+          authenticatedProviders.length > 0 ? (
+            <div className="space-y-1">
+              {authenticatedProviders.map((provider) => (
+                <Button
+                  key={provider.id}
+                  variant="transparent"
+                  className="h-auto min-h-11 w-full justify-start px-3 py-2 text-left"
+                  onClick={() => {
+                    setLogoutProvider(provider);
+                    setLogoutChooserOpen(false);
+                    setLogoutConfirmOpen(true);
+                  }}
+                >
+                  <ProviderIcon
+                    providerId={provider.id}
+                    providerLabel={provider.label}
+                    className="size-4 text-secondary"
+                  />
+                  <span>
+                    <span className="block text-small-strong">{provider.label}</span>
+                    <span className="block text-small text-tertiary">{provider.detail}</span>
+                  </span>
+                </Button>
+              ))}
+            </div>
+          ) : (
+            <Text variant="small" color="secondary">
+              There is no authenticated provider to sign out.
+            </Text>
+          )
+        ) : null}
       </Dialog>
       <AlertDialog
         open={logoutConfirmOpen}

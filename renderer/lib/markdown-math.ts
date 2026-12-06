@@ -5,7 +5,6 @@
 // Until it is ready the message renders without the math plugins (the TeX
 // source shows as typed), then re-renders once KaTeX lands.
 
-import remarkMath from "remark-math";
 import type { Element, ElementContent, Root, RootContent } from "hast";
 import type { Options } from "react-markdown";
 import type { Plugin } from "unified";
@@ -35,18 +34,18 @@ export function contentMayContainMath(content: string): boolean {
 const loadKatexStylesheet = () => import("katex/dist/katex.min.css");
 
 /**
- * Load rehype-katex and the KaTeX stylesheet once per renderer. Resolves
- * `false` when a chunk fails to load; a later message may retry.
+ * Load remark-math, rehype-katex, and the KaTeX stylesheet once per renderer.
+ * Resolves `false` when a chunk fails to load; a later message may retry.
  */
 export function loadMarkdownMath(
   loadStylesheet: () => Promise<unknown> = loadKatexStylesheet,
 ): Promise<boolean> {
   if (plugins) return Promise.resolve(true);
-  pending ??= Promise.all([import("rehype-katex"), loadStylesheet()]).then(
-    ([rehypeKatex]) => {
-      const rehype = cachedRehypeMath(rehypeKatex.default as () => RehypeTransform);
+  pending ??= Promise.all([import("remark-math"), import("rehype-katex"), loadStylesheet()]).then(
+    ([remarkMathModule, rehypeKatexModule]) => {
+      const rehype = cachedRehypeMath(rehypeKatexModule.default as () => RehypeTransform);
       plugins = {
-        remark: remarkMath,
+        remark: remarkMathModule.default as RemarkPlugin,
         rehype,
         rehypeStreaming: [rehype, { streaming: true } satisfies CachedMathOptions],
       };

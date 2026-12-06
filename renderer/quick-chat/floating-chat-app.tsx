@@ -1269,7 +1269,7 @@ export function FloatingChatApp() {
           autoScrollToBottom
           autoScrollDeps={[
             chat?.messages.length,
-            streamingText,
+            Boolean(streamingText),
             approvals.length,
             questionnaire?.promptId,
           ]}

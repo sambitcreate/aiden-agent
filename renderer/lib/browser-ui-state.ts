@@ -199,6 +199,21 @@ export function browserOcclusionScrolled(
   return target.contains(host) || occluders.some((occluder) => target.contains(occluder));
 }
 
+/** Whether a CSS transition ended on the host chain or a visible occluder. */
+export function browserOcclusionTransitionEnded(
+  target: EventTarget | null,
+  host: Node,
+  occluders: readonly Node[],
+): boolean {
+  if (!isElementNode(target)) return false;
+  return (
+    target.contains(host) ||
+    host.contains(target) ||
+    target.closest(BROWSER_NATIVE_OCCLUDER_SELECTOR) !== null ||
+    occluders.some((occluder) => target.contains(occluder) || occluder.contains(target))
+  );
+}
+
 export function visibleBrowserNativeOccluders(root: ParentNode = document): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(BROWSER_NATIVE_OCCLUDER_SELECTOR)).filter(
     (element) => {

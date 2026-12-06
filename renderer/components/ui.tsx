@@ -1209,6 +1209,13 @@ function nestedScrollerConsumesKey(
  */
 let lastPressedFollowViewport: HTMLElement | null = null;
 
+const ScrollAreaContentGrowthContext = React.createContext<(() => void) | null>(null);
+
+/** Subscribe to synchronous bottom-follow pinning when streamed content grows inside a ScrollArea. */
+export function useScrollAreaContentGrowth(): (() => void) | null {
+  return React.useContext(ScrollAreaContentGrowthContext);
+}
+
 export function ScrollArea({
   title,
   titleAccessory,
@@ -1374,8 +1381,26 @@ export function ScrollArea({
   const snapIfFollowing = React.useCallback(
     (element: HTMLElement) => {
       const state = followRef.current;
-      if (autoScrollRef.current && state.following && !state.jumpPending && !state.scrollbarHeld) {
-        element.scrollTop = element.scrollHeight;
+      const shouldSnap =
+        autoScrollRef.current && state.following && !state.jumpPending && !state.scrollbarHeld;
+      if (shouldSnap) {
+        const height = element.scrollHeight;
+        const viewportHeight = element.clientHeight;
+        const top = element.scrollTop;
+        const currentDistance = distanceFromScrollBottom(height, viewportHeight, top);
+        const previous = scrollSampleRef.current;
+        if (
+          previous &&
+          previous.height === height &&
+          previous.viewport === viewportHeight &&
+          previous.top === top &&
+          currentDistance <= 0 &&
+          state.distance === currentDistance &&
+          state.pinnedTop === top
+        ) {
+          return;
+        }
+        element.scrollTop = height;
       }
       scrollSampleRef.current = {
         top: element.scrollTop,
@@ -1761,7 +1786,11 @@ export function ScrollArea({
             }}
           >
             <div ref={content} data-scroll-content className="min-h-full">
-              {children}
+              <ScrollAreaContentGrowthContext.Provider
+                value={autoScrollToBottom ? scheduleFollowBottom : null}
+              >
+                {children}
+              </ScrollAreaContentGrowthContext.Provider>
             </div>
           </div>
           {focusRegion ? (

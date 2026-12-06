@@ -4913,9 +4913,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
         autoScrollResetKey={chatId}
         autoScrollDeps={[
           messages.length,
-          displayedStreamingText,
-          displayedStreamingReasoning,
-          displayedGenerationTimeline,
+          displayedStreamingText !== null,
+          displayedStreamingReasoning !== null,
+          displayedGenerationTimeline?.steps.length ?? 0,
+          streamComplete,
           agentActivity?.phase,
           worktreeSend?.view.status,
           worktreeSend?.view.progress.phase,

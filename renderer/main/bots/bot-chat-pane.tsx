@@ -818,7 +818,7 @@ export function BotChatPane({ botId }: { botId: string }) {
       autoScrollResetKey={botId}
       autoScrollDeps={[
         snapshot?.entries.length,
-        snapshot?.partial,
+        Boolean(snapshot?.partial),
         state?.kind,
         approvals.prompts.length,
         needsYouChoice,

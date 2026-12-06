@@ -52,7 +52,7 @@ import {
   isBotsPath,
 } from "../lib/bot-routes";
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
-import { LiveAppControlLayer } from "../components/assistant/live-app-control-layer";
+import { liveSessionBus } from "../lib/live-session-bus";
 import { queryKeys, upsertCreatedWorkspaceInCache, useSettings } from "../lib/queries";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
@@ -67,7 +67,6 @@ import {
   draftWorkspaceMenu,
   requestDraftWorkspaceMenu,
 } from "../lib/draft-workspace-menu";
-import { LiveChatToolsHost } from "./live-chat-tools-host";
 import { KeyboardRegions } from "../components/keyboard-regions";
 import {
   openWorkspaceSettings,
@@ -921,9 +920,8 @@ function RootContent() {
           onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
         />
         <AssistantDock rightInset={environmentPanel.dockRightInset} />
-        <LiveAppControlLayer />
+        <LiveSessionHosts navigationBlockedReason={navigationBlockedReason} />
         <DeferredCommandPalette navigationBlockedReason={navigationBlockedReason} />
-        <LiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
         <WindowControls />
         <KeyboardRegions />
         <DeferredKeyboardShortcutsDialog />
@@ -943,6 +941,36 @@ const LazyAssistantDock = React.lazy(() =>
     default: module.AssistantDock,
   })),
 );
+const LazyLiveAppControlLayer = React.lazy(() =>
+  import("../components/assistant/live-app-control-layer").then((module) => ({
+    default: module.LiveAppControlLayer,
+  })),
+);
+const LazyLiveChatToolsHost = React.lazy(() =>
+  import("./live-chat-tools-host").then((module) => ({
+    default: module.LiveChatToolsHost,
+  })),
+);
+
+function LiveSessionHosts({ navigationBlockedReason }: { navigationBlockedReason: string | null }) {
+  const [sessionActive, setSessionActive] = React.useState(() =>
+    Boolean(liveSessionBus.currentSessionId()),
+  );
+  React.useEffect(() => {
+    setSessionActive(Boolean(liveSessionBus.currentSessionId()));
+    return liveSessionBus.onSession((sessionId) => {
+      setSessionActive(Boolean(sessionId));
+    });
+  }, []);
+
+  if (!sessionActive) return null;
+  return (
+    <React.Suspense fallback={null}>
+      <LazyLiveAppControlLayer />
+      <LazyLiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
+    </React.Suspense>
+  );
+}
 const LazyAppCommandPalette = React.lazy(() =>
   import("../components/command-palette").then((module) => ({
     default: module.AppCommandPalette,
@@ -1005,6 +1033,8 @@ function AssistantDock({ rightInset = 0 }: { rightInset?: number }) {
   mountedRef.current = mounted;
 
   const requestOpen = React.useCallback(() => {
+    void import("../components/assistant/live-app-control-layer");
+    void import("./live-chat-tools-host");
     setOpenRequestNonce((current) => current + 1);
     setLoaded(true);
   }, []);

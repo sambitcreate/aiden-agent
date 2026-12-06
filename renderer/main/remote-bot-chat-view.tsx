@@ -399,7 +399,7 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
       autoScrollResetKey={`${hostId}/${botId}`}
       autoScrollDeps={[
         snapshot?.entries.length,
-        snapshot?.partial,
+        Boolean(snapshot?.partial),
         state?.kind,
         view?.approval?.waitId,
         view?.handoff?.waitId,

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { MARKDOWN_CLASSNAME, MarkdownContent } from "./markdown";
+import { useScrollAreaContentGrowth } from "./ui";
 import { useReduceMotion } from "../lib/use-reduce-motion";
 import {
   advanceStreamingRevealGate,
@@ -103,6 +104,13 @@ export function StreamingMarkdownReveal({
         Math.max(streamingRevealVisibleEnd(blocks, Number.POSITIVE_INFINITY), gate.flushed),
       );
   const source = complete ? content : content.slice(0, Math.max(visibleEnd, replayedTextLength));
+  const notifyContentGrew = useScrollAreaContentGrowth();
+  const previousSourceRef = React.useRef("");
+  React.useLayoutEffect(() => {
+    if (source === previousSourceRef.current) return;
+    previousSourceRef.current = source;
+    notifyContentGrew?.();
+  }, [notifyContentGrew, source]);
 
   const handoffNotified = React.useRef(false);
   const notifyHandoffComplete = React.useCallback(() => {
