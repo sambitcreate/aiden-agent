@@ -31,7 +31,11 @@ import {
   writeConfinedWorkspaceText,
   writeWorkspaceBinaryFile,
 } from "./coding-tools.js";
-import { withCodingToolMatcher } from "./coding-tool-matcher.js";
+import {
+  disposeCodingToolMatcherPool,
+  withCodingToolGlob,
+  withCodingToolMatcher,
+} from "./coding-tool-matcher.js";
 import { createShareImageTool } from "./share-image-tool.js";
 import { agentCommandEnvironment } from "./agent-command-environment.js";
 import { runToolCall } from "@earendil-works/pi-agent-core";
@@ -4606,5 +4610,179 @@ test("buildPinnedCodingTools enforces expected canonical path, inode, and birtht
     );
   } finally {
     await fs.rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termination, and disposes cleanly", async () => {
+  await disposeCodingToolMatcherPool();
+  const originalTerminate = Worker.prototype.terminate;
+  const originalPostMessage = Worker.prototype.postMessage;
+  let terminateCount = 0;
+  const postedWorkers = new Set<Worker>();
+  Worker.prototype.terminate = async function terminateWithCount(this: Worker) {
+    terminateCount++;
+    return originalTerminate.call(this);
+  };
+  Worker.prototype.postMessage = function postMessageWithCount(this: Worker, ...args) {
+    postedWorkers.add(this);
+    return originalPostMessage.apply(this, args as [unknown]);
+  };
+  try {
+    const first = await withCodingToolMatcher(
+      "grep",
+      "needle",
+      Date.now() + 5_000,
+      undefined,
+      (match) => match(["haystack", "needle-1"], 10),
+    );
+    assert.deepEqual(first, [1]);
+
+    const second = await withCodingToolGlob(
+      "src/*.ts",
+      Date.now() + 5_000,
+      undefined,
+      async (seeds, step) =>
+        step({
+          task: seeds[0]!,
+          directory: true,
+          entries: [
+            { name: "a.ts", directory: false, link: false },
+            { name: "b.js", directory: false, link: false },
+          ],
+        }),
+    );
+    assert.deepEqual(second.matches, ["src/a.ts"]);
+
+    const third = await withCodingToolMatcher(
+      "grep",
+      "^alpha",
+      Date.now() + 5_000,
+      undefined,
+      (match) => match(["beta", "alpha-2"], 10),
+    );
+    assert.deepEqual(third, [1]);
+
+    // All three sequential searches reused the single warm pooled worker without terminating it.
+    assert.equal(postedWorkers.size, 1);
+    assert.equal(terminateCount, 0);
+
+    // A timed-out catastrophic matcher is terminated and never returned to the pool.
+    await assert.rejects(
+      () =>
+        withCodingToolMatcher("grep", "(a+)+$", Date.now() + 80, undefined, (match) =>
+          match([`${"a".repeat(32)}!`], 10),
+        ),
+      (err: unknown) => err instanceof Error && err.constructor.name === "CodingToolMatchTimeout",
+    );
+    assert.equal(terminateCount, 1);
+
+    // An aborted matcher is likewise terminated instead of pooled, then a fresh worker replaces it.
+    const abortController = new AbortController();
+    await assert.rejects(
+      () =>
+        withCodingToolMatcher(
+          "grep",
+          "hello",
+          Date.now() + 5_000,
+          abortController.signal,
+          async (match) => {
+            abortController.abort(new Error("user cancelled search"));
+            return match(["hello"], 10);
+          },
+        ),
+      /user cancelled search/u,
+    );
+    assert.equal(terminateCount, 2);
+
+    const recovered = await withCodingToolMatcher(
+      "grep",
+      "ok",
+      Date.now() + 5_000,
+      undefined,
+      (match) => match(["ok"], 10),
+    );
+    assert.deepEqual(recovered, [0]);
+    assert.equal(postedWorkers.size, 3);
+
+    // Disposing the pool terminates the remaining warm worker.
+    await disposeCodingToolMatcherPool();
+    assert.equal(terminateCount, 3);
+  } finally {
+    Worker.prototype.terminate = originalTerminate;
+    Worker.prototype.postMessage = originalPostMessage;
+    await disposeCodingToolMatcherPool();
+  }
+});
+
+test("parent and subagent grep skip binary files with NUL bytes in the leading 8 KiB while scanning surrounding text files", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-binary-"));
+  try {
+    await fs.writeFile(
+      path.join(dir, "01-binary.bin"),
+      Buffer.concat([Buffer.from("match-inside-binary\0"), Buffer.alloc(128, 0x78)]),
+    );
+    await fs.writeFile(path.join(dir, "02-text.txt"), "before\nmatch-inside-text\nafter\n");
+
+    const parentTools = buildCodingTools(dir);
+    const parentGrep = parentTools.find((tool) => tool.name === "grep")!;
+    const parentResult = await parentGrep.execute("pg", { pattern: "match-inside-" });
+    const parentText = parentResult.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("\n");
+    assert.match(parentText, /02-text\.txt:2:\s*match-inside-text/);
+    assert.doesNotMatch(parentText, /01-binary\.bin/);
+
+    const subTools = buildSubagentCodingTools(dir, ["read_file", "grep"]);
+    const subGrep = subTools.find((tool) => tool.name === "grep")!;
+    const subResult = await subGrep.execute("sg", { pattern: "match-inside-" });
+    const subText = subResult.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("\n");
+    assert.match(subText, /02-text\.txt:2:\s*match-inside-text/);
+    assert.doesNotMatch(subText, /01-binary\.bin/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await disposeCodingToolMatcherPool();
+  }
+});
+
+test("stat-sized read allocation reads both small and multi-chunk files accurately and detects truncation", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-stat-read-"));
+  try {
+    await fs.writeFile(path.join(dir, "tiny.txt"), "alpha\nbeta\ngamma\n");
+    const multiChunk = `${"x".repeat(70_000)}\nline-two\n`;
+    await fs.writeFile(path.join(dir, "large.txt"), multiChunk);
+    await fs.writeFile(path.join(dir, "over-cap.txt"), "y".repeat(205_000));
+
+    for (const tools of [
+      buildCodingTools(dir),
+      buildSubagentCodingTools(dir, ["read_file", "grep"]),
+    ]) {
+      const read = tools.find((tool) => tool.name === "read_file")!;
+      const tiny = await read.execute("t", { path: "tiny.txt" });
+      const tinyText = tiny.content
+        .filter((item): item is { type: "text"; text: string } => item.type === "text")
+        .map((item) => item.text)
+        .join("");
+      assert.equal(tinyText, "alpha\nbeta\ngamma\n");
+
+      const large = await read.execute("l", { path: "large.txt" });
+      const largeText = large.content
+        .filter((item): item is { type: "text"; text: string } => item.type === "text")
+        .map((item) => item.text)
+        .join("");
+      assert.equal(largeText, multiChunk);
+
+      const overCap = await read.execute("o", { path: "over-cap.txt" });
+      const overCapText = overCap.content
+        .filter((item): item is { type: "text"; text: string } => item.type === "text")
+        .map((item) => item.text)
+        .join("");
+      assert.match(overCapText, /… \[truncated\]$/u);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

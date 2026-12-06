@@ -2,7 +2,7 @@ import { Worker } from "node:worker_threads";
 import { closeForegroundResource } from "./foreground-read-scope.js";
 import { createRequire } from "node:module";
 import {
-  CODING_GLOB_WORKER_SOURCE,
+  CODING_GLOB_ENGINE_SOURCE,
   type CodingGlobRequest,
   type CodingGlobReply,
   type CodingGlobTask,
@@ -10,26 +10,61 @@ import {
 
 // Fixed code, with all model input passed as data. Keeping this self-contained
 // also works in the packaged Electron main bundle without a worker asset loader.
-const SOURCE = (kind: "grep" | "glob") => `
+const POOL_WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads');
-try {
-${kind === "glob" ? CODING_GLOB_WORKER_SOURCE : "const regex = new RegExp(workerData.pattern);"}
-  parentPort.on('message', request => {
-    try {
-      ${
-        kind === "glob"
-          ? "parentPort.postMessage({ result: globStep(request) });"
-          : `
-      const indices = [];
-      for (let i = 0; i < request.values.length && indices.length < request.limit; i++) {
-        if (regex.test(request.values[i])) indices.push(i);
+${CODING_GLOB_ENGINE_SOURCE}
+let activeKind = null;
+let activeRegex = null;
+let activeGlobStep = null;
+
+parentPort.on('message', (msg) => {
+  try {
+    if (msg.type === 'reset') {
+      activeKind = null;
+      activeRegex = null;
+      activeGlobStep = null;
+      return;
+    }
+    if (msg.type === 'init') {
+      activeKind = null;
+      activeRegex = null;
+      activeGlobStep = null;
+      if (msg.kind === 'glob') {
+        const session = __createCodingGlobSession(msg.pattern);
+        activeGlobStep = session.globStep;
+        activeKind = 'glob';
+        parentPort.postMessage({ id: msg.id, result: session.seeds });
+      } else {
+        activeRegex = new RegExp(msg.pattern);
+        activeKind = 'grep';
+        parentPort.postMessage({ id: msg.id, result: [] });
       }
-      parentPort.postMessage({ result: indices });`
+      return;
+    }
+    if (msg.type === 'step') {
+      if (activeKind === 'glob') {
+        parentPort.postMessage({ id: msg.id, result: activeGlobStep(msg.request) });
+      } else if (activeKind === 'grep') {
+        const indices = [];
+        const { values, limit } = msg.request;
+        for (let i = 0; i < values.length && indices.length < limit; i++) {
+          if (activeRegex.test(values[i])) indices.push(i);
+        }
+        parentPort.postMessage({ id: msg.id, result: indices });
+      } else {
+        parentPort.postMessage({ id: msg.id, error: 'Matcher is not initialized.' });
       }
-    } catch(error) { parentPort.postMessage({ error: error.message }); }
-  });
-  parentPort.postMessage({ result: ${kind === "glob" ? "seeds" : "[]"} });
-} catch (error) { parentPort.postMessage({ error: error.message }); }
+    }
+  } catch (error) {
+    activeKind = null;
+    activeRegex = null;
+    activeGlobStep = null;
+    parentPort.postMessage({
+      id: msg.id,
+      error: error && error.message ? error.message : String(error),
+    });
+  }
+});
 `;
 
 export function withCodingToolMatcher<T>(
@@ -59,9 +94,102 @@ export function withCodingToolGlob<T>(
 }
 
 export class CodingToolMatchTimeout extends Error {}
-let activeMatchers = 0;
 
-/** One sequential matcher per search; terminated before its capacity is released. */
+const MAX_ACTIVE_MATCHERS = 4;
+const MAX_WARM_WORKERS = 2;
+const WORKER_IDLE_REAP_MS = 30_000;
+
+interface PooledWorker {
+  worker: Worker;
+  idleTimer: NodeJS.Timeout | undefined;
+  broken: boolean;
+  onError?: (error: Error) => void;
+  onExit?: () => void;
+}
+
+let activeMatchers = 0;
+let nextRequestId = 0;
+let minimatchPath: string | undefined;
+const idlePool: PooledWorker[] = [];
+
+function resolveMinimatchPath(): string {
+  return (minimatchPath ??= createRequire(import.meta.url).resolve("minimatch"));
+}
+
+function removeFromPool(entry: PooledWorker): void {
+  const index = idlePool.indexOf(entry);
+  if (index !== -1) idlePool.splice(index, 1);
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+}
+
+function createPooledWorker(): PooledWorker {
+  const worker = new Worker(POOL_WORKER_SOURCE, {
+    eval: true,
+    execArgv: [],
+    workerData: { minimatchPath: resolveMinimatchPath() },
+    resourceLimits: { maxOldGenerationSizeMb: 32 },
+  });
+  const entry: PooledWorker = { worker, idleTimer: undefined, broken: false };
+  worker.on("error", (error) => {
+    entry.broken = true;
+    removeFromPool(entry);
+    entry.onError?.(error);
+  });
+  worker.on("exit", () => {
+    entry.broken = true;
+    removeFromPool(entry);
+    entry.onExit?.();
+  });
+  return entry;
+}
+
+function acquireWorker(): PooledWorker {
+  while (idlePool.length > 0) {
+    const entry = idlePool.pop()!;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    if (entry.broken) continue;
+    entry.worker.ref();
+    return entry;
+  }
+  return createPooledWorker();
+}
+
+function releaseIdleWorker(entry: PooledWorker): void {
+  if (entry.broken || idlePool.length >= MAX_WARM_WORKERS) return;
+  entry.worker.postMessage({ type: "reset" });
+  entry.worker.unref();
+  idlePool.push(entry);
+  entry.idleTimer = setTimeout(() => {
+    entry.idleTimer = undefined;
+    removeFromPool(entry);
+    entry.broken = true;
+    void entry.worker.terminate().catch(() => undefined);
+  }, WORKER_IDLE_REAP_MS);
+  entry.idleTimer.unref();
+}
+
+/** Terminate any idle pooled search workers immediately (for shutdown or tests). */
+export async function disposeCodingToolMatcherPool(): Promise<void> {
+  const entries = idlePool.splice(0, idlePool.length);
+  await Promise.allSettled(
+    entries.map(async (entry) => {
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+      entry.broken = true;
+      await entry.worker.terminate();
+    }),
+  );
+}
+
+/** One sequential matcher per search; tainted workers terminate before capacity is released. */
 async function withWorker<T>(
   kind: "grep" | "glob",
   pattern: string,
@@ -70,27 +198,32 @@ async function withWorker<T>(
   run: (send: (request?: unknown) => Promise<unknown>, ready: unknown) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted();
-  if (activeMatchers >= 4) throw new Error("File searches are busy; try again shortly.");
-  const worker = new Worker(SOURCE(kind), {
-    eval: true,
-    execArgv: [],
-    workerData: {
-      kind,
-      pattern,
-      minimatchPath:
-        kind === "glob" ? createRequire(import.meta.url).resolve("minimatch") : undefined,
-    },
-    resourceLimits: { maxOldGenerationSizeMb: 32 },
-  });
+  if (activeMatchers >= MAX_ACTIVE_MATCHERS) {
+    throw new Error("File searches are busy; try again shortly.");
+  }
   activeMatchers++;
+  let entry: PooledWorker;
+  try {
+    entry = acquireWorker();
+  } catch (error) {
+    activeMatchers--;
+    throw error;
+  }
+  const { worker } = entry;
   let failure: Error | undefined;
+  let tainted = false;
+  let inFlight = false;
   let rejectPending: ((error: Error) => void) | undefined;
   const failed = (error: Error) => {
     failure = error;
     rejectPending?.(error);
   };
   let termination: Promise<number> | undefined;
-  const terminate = () => (termination ??= worker.terminate());
+  const terminate = () => {
+    tainted = true;
+    entry.broken = true;
+    return (termination ??= worker.terminate());
+  };
   const abortWorker = () => {
     failed(signal?.reason ?? new Error("File search cancelled."));
     void terminate().catch(failed);
@@ -103,24 +236,41 @@ async function withWorker<T>(
     },
     Math.max(0, deadline - Date.now()),
   );
-  worker.on("error", failed);
-  worker.on("exit", () => failed(new Error("File search matcher exited.")));
-  const receive = (request?: unknown) =>
+  entry.onError = (error) => {
+    tainted = true;
+    failed(error);
+  };
+  entry.onExit = () => {
+    tainted = true;
+    failed(new Error("File search matcher exited."));
+  };
+  const sendRequest = (
+    payload:
+      | { type: "init"; kind: "grep" | "glob"; pattern: string }
+      | { type: "step"; request: unknown },
+  ) =>
     new Promise<unknown>((resolve, reject) => {
       if (failure) return reject(failure);
       if (signal?.aborted) return reject(signal.reason ?? new Error("File search cancelled."));
       const remaining = deadline - Date.now();
       if (remaining <= 0) return reject(new CodingToolMatchTimeout());
+      const requestId = ++nextRequestId;
+      inFlight = true;
       const finish = (error?: Error, result?: unknown) => {
         clearTimeout(timer);
         worker.off("message", message);
         signal?.removeEventListener("abort", abort);
         rejectPending = undefined;
+        inFlight = false;
         if (error) reject(error);
         else resolve(result);
       };
-      const abort = () => finish(signal?.reason ?? new Error("File search cancelled."));
-      const message = (reply: { error?: string; result: unknown }) =>
+      const abort = () => {
+        tainted = true;
+        finish(signal?.reason ?? new Error("File search cancelled."));
+      };
+      const message = (reply: { id?: number; error?: string; result: unknown }) => {
+        if (reply.id !== requestId) return;
         finish(
           reply.error
             ? new Error(
@@ -129,23 +279,36 @@ async function withWorker<T>(
             : undefined,
           reply.result,
         );
-      const timer = setTimeout(() => finish(new CodingToolMatchTimeout()), remaining);
+      };
+      const timer = setTimeout(() => {
+        void terminate().catch(() => undefined);
+        finish(new CodingToolMatchTimeout());
+      }, remaining);
       rejectPending = (error) => finish(error);
-      worker.once("message", message);
+      worker.on("message", message);
       signal?.addEventListener("abort", abort, { once: true });
-      if (request) worker.postMessage(request);
+      worker.postMessage({ ...payload, id: requestId });
     });
   try {
-    const ready = await receive();
-    return await run(receive, ready);
+    const ready = await sendRequest({ type: "init", kind, pattern });
+    return await run((request) => sendRequest({ type: "step", request }), ready);
   } finally {
     clearTimeout(lifetimeTimer);
     signal?.removeEventListener("abort", abortWorker);
-    await closeForegroundResource({
-      close: async () => {
-        await terminate();
-      },
-    });
-    activeMatchers--;
+    entry.onError = undefined;
+    entry.onExit = undefined;
+    try {
+      if (inFlight || tainted || entry.broken || idlePool.length >= MAX_WARM_WORKERS) {
+        await closeForegroundResource({
+          close: async () => {
+            await terminate();
+          },
+        });
+      } else {
+        releaseIdleWorker(entry);
+      }
+    } finally {
+      activeMatchers--;
+    }
   }
 }
