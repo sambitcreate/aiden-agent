@@ -6,6 +6,7 @@
 mod activity_feed;
 mod ask_user_question_recap;
 mod interface_polish;
+mod markdown_math;
 mod message_attachments_snapshots;
 mod message_bubble;
 mod message_list_settle;

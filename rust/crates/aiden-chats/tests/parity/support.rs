@@ -3,7 +3,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aiden_chats::{ChatStore, ChatStoreIo, ChatStoreOptions};
 use aiden_json::{Object, Value};
@@ -99,4 +100,51 @@ pub fn contents(chat: &Object) -> Vec<String> {
 
 pub fn parse_file(path: &Path) -> Value {
     aiden_json::parse(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Manual timers, fired by the test (`manualTimers()` in TS).
+#[derive(Default)]
+pub struct ManualTimer {
+    next: AtomicU64,
+    slots: Mutex<Vec<TimerSlot>>,
+}
+
+struct TimerSlot {
+    handle: u64,
+    callback: Arc<dyn Fn() + Send + Sync>,
+    ms: u64,
+    cleared: bool,
+}
+
+impl ManualTimer {
+    /// The handles and delays of timers that have not fired or been cleared.
+    pub fn live(&self) -> Vec<(u64, u64)> {
+        self.slots.lock().unwrap().iter().filter(|s| !s.cleared).map(|s| (s.handle, s.ms)).collect()
+    }
+
+    /// Fire the first live timer, as its deadline passing would.
+    pub fn fire_first(&self) {
+        let callback = {
+            let mut slots = self.slots.lock().unwrap();
+            let Some(slot) = slots.iter_mut().find(|s| !s.cleared) else { panic!("no timer armed") };
+            slot.cleared = true;
+            slot.callback.clone()
+        };
+        callback();
+    }
+}
+
+impl aiden_chats::TriageTimer for ManualTimer {
+    fn set(&self, callback: Arc<dyn Fn() + Send + Sync>, ms: u64) -> u64 {
+        let handle = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        self.slots.lock().unwrap().push(TimerSlot { handle, callback, ms, cleared: false });
+        handle
+    }
+
+    fn clear(&self, handle: u64) {
+        let mut slots = self.slots.lock().unwrap();
+        if let Some(slot) = slots.iter_mut().find(|s| s.handle == handle) {
+            slot.cleared = true;
+        }
+    }
 }

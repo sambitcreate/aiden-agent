@@ -9,11 +9,19 @@ description = "tokio + hyper 1 + tokio-rustls LAN listener, router, auth and rev
 [dependencies]
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-config.workspace = true
+aiden-approvals.workspace = true
+aiden-memory.workspace = true
+aiden-providers.workspace = true
 aiden-chats.workspace = true
 aiden-remote-proto.workspace = true
 aiden-remote-crypto.workspace = true
 aiden-remote-host.workspace = true
 aiden-generation-core.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-protocol.workspace = true
+aiden-skills.workspace = true
+aiden-slash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -32,8 +40,20 @@ rustls.workspace = true
 flate2.workspace = true
 thiserror.workspace = true
 aiden-shared.workspace = true
+# `turn_extensions`: a phone turn's `ask_user_question` and tool policy, shared by both hosts.
+aiden-agent-runtime.workspace = true
+aiden-composer-core.workspace = true
+aiden-extensions.workspace = true
+# `turn_input`: a phone's steer/follow-up admitted by the host's generation service.
+aiden-chat-orchestration.workspace = true
+
+# In-process mDNS: the Linux Bonjour backend publishes `_aiden-agent._tcp` itself.
+[target.'cfg(target_os = "linux")'.dependencies]
+mdns-sd.workspace = true
 
 [dev-dependencies]
+aiden-extensions.workspace = true
+async-trait.workspace = true
 aiden-remote-tls.workspace = true
 aiden-testkit.workspace = true
 aiden-config.workspace = true

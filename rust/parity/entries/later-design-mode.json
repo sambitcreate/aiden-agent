@@ -1595,7 +1595,9 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "Opt-in live LM Studio vision acceptance spec skipped in CI unless AIDEN_E2E_LIVE_LMSTUDIO=1 (test.skip(!LIVE_LM_STUDIO_ACCEPTANCE)). Deterministic multimodal LM Studio attachment behavior is ported in rust/apps/aiden-desktop/tests/e2e/lmstudio_chat_attachments.rs."
   },
   {
     "ts": "tests/e2e/lmstudio-chat-attachments.spec.ts",
@@ -1603,7 +1605,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/lmstudio_chat_attachments.rs"
+    ],
+    "reason": "Both cases ported; images reach the composer through a real Rune clipboard paste (composer on_input_paste -> App::paste_image) and the multimodal user message is built in aiden-chat-orchestration service.rs.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "3379e8de85eba0b4af572e26f379824f2e061c4f1a2e5b9bd4531a973565086b"
+    }
   },
   {
     "ts": "tests/e2e/studio-foundation.spec.ts",

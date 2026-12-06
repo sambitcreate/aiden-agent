@@ -442,6 +442,52 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "group",
+                      "name": "What’s sent",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "What’s sent",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Every event and field Aiden can send, straight from the app’s own list.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "View",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "View",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
                     }
                   ]
                 }

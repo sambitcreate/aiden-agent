@@ -206,3 +206,42 @@ fn while_a_question_waits_focus_sent_to_the_message_box_lands_on_the_answers() {
     h.settle();
     assert!(focused_on(&h, &option_key(0, 1)), "the current answer");
 }
+
+/// ts: Enter that confirms an IME composition leaves the custom answer unsent
+#[test]
+fn enter_that_confirms_an_ime_composition_leaves_the_custom_answer_unsent() {
+    let mut h = mount_question(vec![question("Database", false)]);
+    assert!(h.click("ask-user-question-custom"));
+    h.settle();
+    assert!(focused_on(&h, CUSTOM_INPUT_KEY));
+    h.update(|s, _| {
+        let edit = s.state.question.custom_drafts.entry(0).or_default();
+        edit.text = "にほんご".to_owned();
+        edit.set_caret(edit.text.len());
+    });
+    // The IME's candidate confirmation arrives as Enter while still composing.
+    h.rt.ime(rune::Ime::Preedit("に".to_owned(), Some((0, 3)), Vec::new()));
+    h.rt.frame(0.0);
+    h.press("Enter");
+    h.settle();
+    assert!(h.state().answers.is_empty(), "a composing Enter submitted the questionnaire");
+    assert!(h.by_key(CUSTOM_INPUT_KEY).is_some(), "the custom answer stays open");
+
+    h.rt.ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
+    h.rt.ime(rune::Ime::Disabled);
+    h.rt.frame(0.0);
+    let draft = h.state().state.question.custom_drafts.get(&0).cloned().unwrap_or_default();
+    assert!(!draft.is_composing(), "still composing: {draft:?}, focused: {:?}", h.focused());
+    assert_eq!(draft.text, "にほんご");
+    h.press("Enter");
+    h.settle();
+    let answers: Vec<_> = h.state().answers.iter().map(|r| r.answers.clone()).collect();
+    assert_eq!(
+        answers,
+        [vec![AskUserQuestionAnswer::Custom { question_index: 0, answer: "にほんご".to_owned() }]],
+        "focused={:?}, custom_open={}, draft={:?}",
+        h.focused(),
+        h.state().state.question.custom_open,
+        h.state().state.question.custom_drafts.get(&0)
+    );
+}

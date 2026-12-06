@@ -1,0 +1,18 @@
+[package]
+name = "aiden-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure safe Rust VT100/xterm screen grid, scrollback, DEC 2026 synchronized output, mouse tracking, selection, terminal context formatting, and local PTY sessions."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-fs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

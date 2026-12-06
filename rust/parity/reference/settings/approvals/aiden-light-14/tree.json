@@ -84,6 +84,84 @@
                   ]
                 },
                 {
+                  "role": "button",
+                  "name": "Context & Limits",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Context & Limits",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Capabilities",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Skills",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Skills",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Connectors",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Connectors",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Web Search",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Web Search",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Memory",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Memory",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
                   "role": "generic",
                   "name": "",
                   "states": [],
@@ -104,6 +182,32 @@
                     {
                       "role": "StaticText",
                       "name": "Approvals",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Voice & Channels",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Control this device",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Control this device",
                       "states": [],
                       "children": []
                     }
@@ -366,6 +470,81 @@
                               "name": "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.",
                               "states": [],
                               "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Advanced",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Advanced",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Approval model",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Approval model",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "combobox",
+                              "name": "Approval model",
+                              "states": [
+                                "disabled"
+                              ],
+                              "children": [
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "The chat's model",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ]
                             }
                           ]
                         }

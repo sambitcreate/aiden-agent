@@ -536,6 +536,7 @@ pub fn dialog<S: 'static>(
         .key(format!("{key}-body"))
         .mt(16.0)
         .min_h(0.0)
+        .shrink()
         .pl(2.0)
         .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
         .scroll(ScrollSpec::default());
@@ -1116,4 +1117,27 @@ pub fn info_hint_content(key: &str, anchor: &str, body: &str, m: &Motion, p: &Pa
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)
+}
+
+/// One-shot return-focus target (`ProviderEditorFocusTarget` in `provider-editor-focus.ts`).
+/// Capturing every open path and consuming on close prevents an earlier Configure button from
+/// stealing focus after a later Add-provider flow; detached controls are never focused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderEditorFocusTarget<T> {
+    target: Option<(T, bool)>,
+}
+
+impl<T> ProviderEditorFocusTarget<T> {
+    pub fn new() -> Self {
+        Self { target: None }
+    }
+
+    pub fn capture(&mut self, target: Option<(T, bool)>) {
+        self.target = target;
+    }
+
+    pub fn take(&mut self) -> Option<T> {
+        let (target, connected) = self.target.take()?;
+        connected.then_some(target)
+    }
 }

@@ -292,6 +292,42 @@
                                           "children": []
                                         }
                                       ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Quick View",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show terminal",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Changes",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Files",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "More workspace tools",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Environment",
+                                      "states": [],
+                                      "children": []
                                     }
                                   ]
                                 }
@@ -333,6 +369,12 @@
                                       "children": []
                                     }
                                   ]
+                                },
+                                {
+                                  "role": "button",
+                                  "name": "Edit in fork",
+                                  "states": [],
+                                  "children": []
                                 },
                                 {
                                   "role": "paragraph",
@@ -430,13 +472,7 @@
                                     },
                                     {
                                       "role": "button",
-                                      "name": "Set up read aloud",
-                                      "states": [],
-                                      "children": []
-                                    },
-                                    {
-                                      "role": "status",
-                                      "name": "",
+                                      "name": "Fork from here",
                                       "states": [],
                                       "children": []
                                     }
@@ -549,15 +585,13 @@
                                           "children": []
                                         },
                                         {
-                                          "role": "switch",
-                                          "name": "Hide local model reasoning",
-                                          "states": [
-                                            "checked"
-                                          ],
+                                          "role": "button",
+                                          "name": "Context usage, 0 percent",
+                                          "states": [],
                                           "children": [
                                             {
                                               "role": "StaticText",
-                                              "name": "Reasoning",
+                                              "name": "<1%",
                                               "states": [],
                                               "children": []
                                             }

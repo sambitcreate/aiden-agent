@@ -49,7 +49,7 @@ export function installApiStub({ fixture, defaults, storageKey, appearance, stri
   const own = (fixture && fixture.channels) || {};
   const base = defaults || {};
   const has = (table, channel) => Object.prototype.hasOwnProperty.call(table, channel);
-  const state = { unhandled: [], invoked: [], listeners: new Map() };
+  const state = { unhandled: [], invoked: [], listeners: new Map(), lastStreamId: null };
   const dark = appearance.mode === "dark";
   // The computer's own look matches the variant (the references are of a Mac in that mode).
   const derived = {
@@ -75,10 +75,17 @@ export function installApiStub({ fixture, defaults, storageKey, appearance, stri
   };
   const invoke = (channel, ...args) => {
     state.invoked.push(channel);
+    if (channel === "chat:start" && typeof args[0] === "string") state.lastStreamId = args[0];
     for (const table of [own, derived, base]) {
       if (!has(table, channel)) continue;
       const answer = resolve(table[channel], args);
-      if (answer) return answer;
+      if (answer) {
+        return answer.then((v) =>
+          v && typeof v === "object" && !Array.isArray(v) && v.streamId === "$lastStreamId" && state.lastStreamId
+            ? { ...v, streamId: state.lastStreamId }
+            : v,
+        );
+      }
     }
     // A caller that passes no defaults (an older tool) gets the old answer for anything else.
     if (defaults === undefined) return Promise.resolve(null);
@@ -97,7 +104,11 @@ export function installApiStub({ fixture, defaults, storageKey, appearance, stri
     return () => set.delete(callback);
   };
   state.emit = (channel, payload) => {
-    for (const callback of state.listeners.get(channel) ?? []) callback(clone(payload));
+    const resolved =
+      payload && typeof payload === "object" && !Array.isArray(payload) && payload.streamId === "$lastStreamId" && state.lastStreamId
+        ? { ...payload, streamId: state.lastStreamId }
+        : payload;
+    for (const callback of state.listeners.get(channel) ?? []) callback(clone(resolved));
   };
   state.emitFixtureNotifications = () => {
     for (const { channel, payload } of (fixture && fixture.notifications) || []) state.emit(channel, payload);

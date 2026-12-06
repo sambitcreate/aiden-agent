@@ -211,15 +211,16 @@ fn validate_payload(event_type: EventType, payload: &Object, stream_id: &str) ->
     Ok(())
 }
 
-/// The structural half of `parseGenerationTimeline`: a version-3 timeline the shared model
-/// reads, with at most 200 steps. The offset and fold checks port with `aiden-generation-core`.
+/// The structural half of `parseGenerationTimeline`: a version 1–3 timeline the shared model
+/// reads, with at most 200 steps. The offset, fold and recap checks port with
+/// `aiden-generation-core`, which a journal migration also relies on.
 fn is_structural_timeline(value: Option<&Value>) -> bool {
     let Some(value) = value else { return false };
     let steps_ok = value
         .get("steps")
         .and_then(Value::as_array)
         .is_some_and(|steps| steps.len() <= aiden_protocol::timeline::MAX_GENERATION_TIMELINE_STEPS);
-    value.get("version").and_then(Value::as_f64) == Some(3.0)
+    value.get("version").and_then(Value::as_f64).is_some_and(|version| [1.0, 2.0, 3.0].contains(&version))
         && steps_ok
         && aiden_json::from_value_ref::<aiden_protocol::timeline::GenerationTimeline>(value).is_ok()
 }

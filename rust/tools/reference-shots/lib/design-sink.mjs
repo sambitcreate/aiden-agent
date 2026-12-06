@@ -11,7 +11,7 @@ import { createServer } from "vite";
 
 import { installSinkStub, readFixture } from "./api-stub.mjs";
 import { axTreeOf } from "./ax-tree.mjs";
-import { appearanceSeed, readContract, repoRoot, variants } from "./contract.mjs";
+import { appearanceSeed, chromiumLaunchOptions, readContract, repoRoot, variants } from "./contract.mjs";
 import { referenceShotsConfig } from "../vite.config.mjs";
 
 export async function runDesignShard(args) {
@@ -102,7 +102,7 @@ export async function runDesignShard(args) {
   await server.listen();
   const origin = server.resolvedUrls?.local.find((url) => url.includes("127.0.0.1"));
   if (!origin) throw new Error("Vite did not bind 127.0.0.1");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch(chromiumLaunchOptions(executable));
   let written = 0;
   try {
     for (const variant of selectedVariants) {

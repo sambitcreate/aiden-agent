@@ -319,7 +319,8 @@ pub fn display_image_dimensions(bytes: &[u8], mime_type: &str) -> Option<(u64, u
     }
 }
 
-fn valid_raster_structure(bytes: &[u8], mime_type: &str) -> bool {
+/// Whether `bytes` has a complete, single-frame raster structure for `mime_type` (`hasValidRasterStructure`).
+pub fn valid_raster_structure(bytes: &[u8], mime_type: &str) -> bool {
     match mime_type {
         "image/png" => valid_png_structure(bytes),
         "image/jpeg" => bytes.len() >= 4 && bytes.ends_with(&[0xff, 0xd9]),

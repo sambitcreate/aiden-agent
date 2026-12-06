@@ -106,3 +106,15 @@ fn an_upgraded_install_sees_what_changed_once_got_it_hides_it_for_good() {
     let h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
     assert!(h.by_role("note", "What changed").is_none());
 }
+
+/// ts: the Approval model setting says the actions it reviews are sent to that model
+#[test]
+fn the_approval_model_setting_says_the_actions_it_reviews_are_sent_to_that_model() {
+    let h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
+    assert!(
+        crate::texts(&h).iter().any(|t| t.contains(
+            "Each action it reviews is sent to this model, with typed text, passwords and card details left out."
+        )),
+        "Approval model description must disclose what is sent"
+    );
+}

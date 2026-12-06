@@ -2,10 +2,14 @@
 //!
 //! The cases about what a person sees when moving between chats are ported against the real app
 //! through the in-process harness: switching, drafts, composer keying, an Agent Slider stop's
-//! model and effort, per-chat model picking, and a revisited live generation's Stop/queue/steer.
-//! React cache, remount and effect-ordering internals, Remote, side questions, Resume, images,
-//! subagents, compaction and desktop handoff cases are excluded in the desktop ledger shard with
-//! their milestones.
+//! model and effort, per-chat model picking, a revisited live generation's Stop/queue/steer,
+//! failure-card compaction, a pending Resume and a stale send settling under another chat.
+//! Image recovery, append reconciliation, a detached stream's responding window, a late chat copy
+//! and the post-append send guards run against the real app; the copy and post-append races use
+//! pause seams whose release goes through the same production guard an unheld send or copy uses.
+//! React cache, remount and effect-ordering internals, races over awaits the synchronous Rune send
+//! path does not have, Remote, side questions, subagents and desktop handoff cases are excluded in
+//! the desktop ledger shard with their milestones.
 
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
@@ -83,6 +87,18 @@ fn first_chat(app: &AppHarness) -> String {
 }
 
 /// Opens a saved chat through the sidebar host.
+/// TS chat-pane `forkDisabledReason`: the settled reply's Fork from here is aria-disabled and its
+/// tooltip says why, or enabled with its own label when `reason` is `None`.
+#[track_caller]
+fn assert_fork_reason(app: &AppHarness, reason: Option<&str>) {
+    assert_eq!(app.is_disabled("button", "Fork from here"), reason.is_some(), "Fork from here disabled state");
+    let tip = reason.unwrap_or("Fork from here");
+    assert!(
+        app.h.elements().iter().any(|e| !e.inert && e.help.as_deref() == Some(tip)),
+        "expected a fork control with tooltip {tip:?}"
+    );
+}
+
 fn open_chat(app: &mut AppHarness, id: &str) {
     let id = id.to_owned();
     app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &id, tx));
@@ -400,7 +416,7 @@ fn revisited_generations_expose_stop_and_queue_steer_without_admitting_a_second_
     // Steer guidance joins the running response and does not finish it.
     app.fill(COMPOSER_INPUT_KEY, "Steer after revisiting");
     app.click_button("Choose message action");
-    app.click_role("menuitemradio", "Steer");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
     app.wait_until("the steer receipt", |a| a.has_text_containing("Guidance sent"));
     assert_eq!(composer_text(&app), "");
     app.wait_until("the guidance in the transcript", |a| live_texts(a, "Steer after revisiting") == 1);
@@ -412,7 +428,7 @@ fn revisited_generations_expose_stop_and_queue_steer_without_admitting_a_second_
     app.fill(COMPOSER_INPUT_KEY, "Queue after revisiting");
     app.click_button("Choose message action");
     app.wait_until("the mode menu", |a| a.role("menu", "Choose message action").is_some());
-    app.click_role("menuitemradio", "Queue");
+    app.click_role("menuitemradio", "Queue Run after this response");
     app.wait_until("the queued row", |a| queued(a).iter().any(|text| text == "Queue after revisiting"));
     assert_eq!(composer_text(&app), "");
     assert_eq!(requests_with(&app, "Queue after revisiting"), 0, "the queued turn started early");
@@ -430,4 +446,726 @@ fn revisited_generations_expose_stop_and_queue_steer_without_admitting_a_second_
     assert_eq!(requests_with(&app, "Queue after revisiting"), 0, "Stop released the queue early");
     assert_eq!(requests_with(&app, "Revisited generation stays live"), 1, "Stop re-admitted the first turn");
     assert_eq!(live_texts(&app, "Steer after revisiting"), 1, "the accepted steer guidance was lost");
+}
+
+fn seed_failed_chat(app: &mut AppHarness, chat_id: &str, category: &str, title: &str) {
+    let now = 1_767_225_600_000.0;
+    let chats_dir = app.paths().user_data.join("chats");
+    std::fs::create_dir_all(&chats_dir).unwrap();
+    let chat = aiden_json::json!({
+        "id": chat_id,
+        "workspaceId": "default",
+        "title": title,
+        "providerId": aiden_fake_provider::LM_STUDIO_PROVIDER_ID,
+        "model": aiden_fake_provider::E2E_MODEL_ID,
+        "createdAt": now,
+        "updatedAt": now,
+        "messages": [
+            { "id": format!("{chat_id}-u1"), "role": "user", "content": "Continue please", "createdAt": now },
+            {
+                "id": format!("failure-{chat_id}"),
+                "role": "assistant",
+                "content": "",
+                "createdAt": now + 1.0,
+                "providerFailure": {
+                    "version": 1,
+                    "category": category,
+                    "attempts": 1,
+                    "retryExhausted": false
+                }
+            }
+        ]
+    });
+    std::fs::write(chats_dir.join(format!("{chat_id}.json")), aiden_json::to_string(&chat)).unwrap();
+    let idx_path = chats_dir.join("index.json");
+    let mut rows = match aiden_e2e::read_optional_json(&idx_path) {
+        Some(Value::Array(arr)) => arr,
+        _ => Vec::new(),
+    };
+    rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(chat_id));
+    rows.push(aiden_json::json!({
+        "id": chat_id,
+        "workspaceId": "default",
+        "title": title,
+        "providerId": aiden_fake_provider::LM_STUDIO_PROVIDER_ID,
+        "model": aiden_fake_provider::E2E_MODEL_ID,
+        "createdAt": now,
+        "updatedAt": now,
+    }));
+    std::fs::write(&idx_path, aiden_json::to_string(&Value::Array(rows))).unwrap();
+    app.h.update(|s, _| {
+        s.reload_chats();
+        s.sync();
+    });
+    app.pump();
+}
+
+/// ts: a persisted provider failure replaces the transient stream error
+#[test]
+fn a_persisted_provider_failure_replaces_the_transient_stream_error() {
+    let mut app = launched();
+    seed_failed_chat(&mut app, "chat-persisted-fail", "network", "Persisted fail");
+    open_chat(&mut app, "chat-persisted-fail");
+    // Even if a transient stream error was recorded for this chat, the persisted providerFailure
+    // card replaces it so only the persisted callout is shown.
+    app.h.update(|s, _| {
+        s.turns.turn_errors.insert("chat-persisted-fail".to_owned(), "Transient stream error".to_owned());
+        s.sync();
+    });
+    app.pump();
+    assert!(app.state().transcript.error.is_none(), "persisted providerFailure clears transient stream error");
+    assert!(app.button("Try again").is_some(), "persisted failure card renders Try again");
+    assert!(!app.has_text_containing("Transient stream error"));
+}
+
+/// ts: a pending failure-card compaction keeps its chat busy while another chat starts one
+#[test]
+fn a_pending_failure_card_compaction_keeps_its_chat_busy_while_another_chat_starts_one() {
+    let mut app = launched();
+    seed_failed_chat(&mut app, "chat-a", "context_window", "Chat chat-a");
+    seed_failed_chat(&mut app, "chat-b", "context_window", "Chat chat-b");
+
+    // Hold chat-a's compaction in flight, then visit chat-b.
+    open_chat(&mut app, "chat-a");
+    assert!(app.button("Compact and try again").is_some());
+    assert!(!app.is_disabled("button", "Compact and try again"));
+    // The compaction's summary request is held, so chat A's compaction stays in flight.
+    app.provider.hold_completions();
+    app.click_button("Compact and try again");
+    app.wait_until("chat A's compaction is running", |a| a.state().turns.manual_compacting.contains_key("chat-a"));
+    assert!(app.is_disabled("button", "Compact and try again"), "Chat A's compaction disables its button");
+
+    open_chat(&mut app, "chat-b");
+    assert!(!app.is_disabled("button", "Compact and try again"), "Chat B is not busy");
+    app.click_button("Compact and try again");
+    app.wait_until("chat B's compaction is running", |a| a.state().turns.manual_compacting.contains_key("chat-b"));
+    assert!(app.is_disabled("button", "Compact and try again"), "Chat B is now compacting");
+
+    // Revisiting chat-a still sees its own compaction busy.
+    open_chat(&mut app, "chat-a");
+    assert!(app.is_disabled("button", "Compact and try again"), "Chat A's compaction is still running");
+    assert!(app.state().turns.manual_compacting.contains_key("chat-a"));
+    assert!(app.state().turns.manual_compacting.contains_key("chat-b"));
+    app.provider.release_completions();
+    app.wait_until("both compactions settle", |a| a.state().turns.manual_compacting.is_empty());
+}
+
+/// ts: a failure-card compaction that settles (${compacted ? "compacted" : "not compacted"}) after leaving the chat leaves the next chat alone
+#[test]
+fn a_failure_card_compaction_that_settles_after_leaving_the_chat_leaves_the_next_chat_alone() {
+    for compacted in [true, false] {
+        let mut app = launched();
+        seed_failed_chat(&mut app, "chat-a", "context_window", "Chat chat-a");
+        seed_failed_chat(&mut app, "chat-b", "network", "Chat chat-b");
+
+        open_chat(&mut app, "chat-a");
+        app.h.update(|s, _| {
+            s.turns.manual_compacting.insert("chat-a".to_owned(), None);
+            s.sync();
+        });
+        app.pump();
+
+        open_chat(&mut app, "chat-b");
+        assert!(!app.is_disabled("button", "Try again"), "Chat B must not inherit chat A's pending action");
+
+        // Settle chat-a's compaction while viewing chat-b.
+        app.h.update(move |s, _| {
+            aiden_desktop::turns::apply_event(
+                s,
+                aiden_desktop::turns::Event::Compacted {
+                    chat_id: "chat-a".to_owned(),
+                    timeline: None,
+                    model: aiden_fake_provider::E2E_MODEL_ID.to_owned(),
+                    result: Ok(compacted),
+                },
+            );
+            s.sync();
+        });
+        app.pump();
+
+        assert_eq!(app.state().open_chat_id(), Some("chat-b"));
+        assert_eq!(app.state().top.title, "Chat chat-b");
+        assert!(!app.is_disabled("button", "Try again"), "Chat B's Try again stays enabled");
+        assert!(
+            app.provider.requests().iter().all(|r| !r.url.ends_with("/chat/completions")),
+            "Chat A's follow-up must not be sent from chat B's pane"
+        );
+    }
+}
+
+/// The visible follow-up a Resume sends (`RESUME_TURN`).
+const RESUME_TURN: &str = "Continue where you left off.";
+
+/// Streams one reply into a new chat and returns the chat's id once its first words show, with
+/// the still-open reply.
+fn stream_into_new_chat(
+    app: &mut AppHarness,
+    prompt: &str,
+    words: &str,
+) -> (String, aiden_fake_provider::StreamedReplyController) {
+    let reply = app.provider.enqueue_streamed_reply(prompt).expect("enqueue streamed reply");
+    app.send(prompt);
+    reply.push(words);
+    app.wait_until("streamed text visible", |a| a.has_text_containing(words));
+    (app.state().open_chat_id().map(str::to_owned).expect("the streamed chat opened"), reply)
+}
+
+/// ts: a pending Resume in one chat leaves another interrupted chat's Resume usable
+#[test]
+fn a_pending_resume_in_one_chat_leaves_another_interrupted_chats_resume_usable() {
+    let mut app = launched();
+    let (chat_a, _) = stream_into_new_chat(&mut app, "Write the long report for chat A", "First section for chat A");
+    app.click_button("New Agent");
+    app.wait_until("an empty draft", |a| a.state().open_chat_id().is_none());
+    let (chat_b, _) = stream_into_new_chat(&mut app, "Write the long report for chat B", "First section for chat B");
+    assert_ne!(chat_a, chat_b);
+    // A crash cuts both replies short, so both chats offer Resume after relaunch.
+    let mut app = app.relaunch_after_crash(|_| {});
+
+    open_chat(&mut app, &chat_a);
+    app.wait_until("chat A offers Resume", |a| a.button("Resume").is_some());
+    // Chat A's Resume stays pending: its follow-up generation is held mid-flight.
+    app.provider.hold_completions();
+    app.click_button("Resume");
+    app.wait_until("chat A's Resume turn is in flight", |a| a.has_text_containing(RESUME_TURN));
+
+    app.click_key(&format!("chat-{chat_b}"));
+    app.wait_until("chat B", |a| a.state().open_chat_id() == Some(chat_b.as_str()));
+    app.wait_until("chat B offers Resume", |a| a.button("Resume").is_some());
+    assert!(!app.is_disabled("button", "Resume"), "Chat B must not inherit chat A's pending Resume");
+    assert!(!app.has_text_containing(RESUME_TURN), "chat A's follow-up leaked into chat B");
+
+    // Chat A's pending Resume settles while chat B is showing.
+    app.provider.release_completions();
+    app.wait_until("chat A's Resume settles", |a| !a.state().turns.live.contains_key(&chat_a));
+    assert_eq!(app.state().open_chat_id(), Some(chat_b.as_str()), "settling chat A navigated away from chat B");
+    assert!(app.button("Resume").is_some());
+    assert!(!app.is_disabled("button", "Resume"));
+}
+
+/// ts: a stale send cannot clear the next chat's starting-generation guard
+#[test]
+fn a_stale_send_cannot_clear_the_next_chats_starting_generation_guard() {
+    let mut app = launched();
+    let (chat_a, reply_a) = stream_into_new_chat(&mut app, "Chat A keeps streaming", "Chat A is answering");
+    app.click_button("New Agent");
+    app.wait_until("an empty draft", |a| a.state().open_chat_id().is_none());
+    let (chat_b, reply_b) = stream_into_new_chat(&mut app, "Chat B starts its own reply", "Chat B is answering");
+    assert!(app.button(STOP).is_some(), "chat B's generation owns the pane");
+
+    // Chat A's older send settles while chat B is showing: chat B stays busy and in place.
+    reply_a.push(" and is done");
+    reply_a.finish(false);
+    app.wait_until("chat A settles", |a| !a.state().turns.live.contains_key(&chat_a));
+    assert_eq!(app.state().open_chat_id(), Some(chat_b.as_str()), "chat A's settle navigated away");
+    assert!(app.button(STOP).is_some(), "chat A's settle cleared chat B's busy guard");
+    assert!(app.state().turns.live.contains_key(&chat_b));
+    assert!(!app.has_text_containing("Chat A is answering"), "chat A's reply leaked into chat B");
+
+    reply_b.finish(false);
+    app.wait_until("chat B settles", |a| a.button(STOP).is_none());
+    open_chat(&mut app, &chat_a);
+    app.wait_until("chat A's settled reply", |a| a.has_text_containing("Chat A is answering and is done"));
+    assert!(app.button(STOP).is_none());
+}
+
+/// ts: an unpersisted image response blocks sends, copies, and the composer until deletion
+#[test]
+fn an_unpersisted_image_response_blocks_sends_copies_and_the_composer_until_deletion() {
+    let mut app = launched();
+    app.send("Generate a diagram");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_id = app.state().open_chat_id().expect("open chat").to_owned();
+
+    // Stage an unrecovered image artifact in the real DisplayImageArtifactStore for this chat.
+    let chat_for_stage = chat_id.clone();
+    app.h.update(move |s, _| {
+        let png_b64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+        let artifact = aiden_chats::chat_artifacts::ChatImageArtifact {
+            attachment: aiden_chats::chat_artifacts::ChatImageAttachment {
+                id: "staged-img-1".to_owned(),
+                name: "diagram.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                size: 70,
+                data: png_b64.to_owned(),
+            },
+        };
+        s.services
+            .display_image_artifacts
+            .stage(&chat_for_stage, "gen-1", Some("aiden-e2e-vision"), &artifact, 1)
+            .expect("stage image artifact");
+        s.sync();
+    });
+    app.pump();
+
+    // Composer is blocked, readiness message tells the user to delete this chat, and transcript shows error.
+    assert!(!app.state().composer_snap.ready, "composer must be disabled while image recovery is pending");
+    assert_fork_reason(&app, Some("Recover this chat's visual artifacts before forking"));
+    assert!(
+        app.state()
+            .composer_snap
+            .readiness_message
+            .as_deref()
+            .is_some_and(|m| m.contains("Delete this chat to discard it")),
+        "expected Delete-to-discard readiness message, got {:?}",
+        app.state().composer_snap.readiness_message
+    );
+    assert!(
+        app.state().transcript.error.as_deref().is_some_and(|m| m.contains("Delete this chat to discard it")),
+        "expected Delete-to-discard transcript error, got {:?}",
+        app.state().transcript.error
+    );
+
+    // Send and copy are both refused with the pending-recovery messages.
+    let send_err = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let copy_err = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let send_err_c = send_err.clone();
+    let copy_err_c = copy_err.clone();
+    let chat_for_ops = chat_id.clone();
+    app.h.update(move |s, _| {
+        *send_err_c.lock().unwrap() = s.send_message("Should be blocked").err();
+        *copy_err_c.lock().unwrap() = aiden_desktop::turns::fork::fork_or_duplicate(s, &chat_for_ops, None).err();
+    });
+    assert!(
+        send_err.lock().unwrap().as_deref().is_some_and(|e| e.contains("Delete this chat to discard it")),
+        "send must be blocked: {:?}",
+        *send_err.lock().unwrap()
+    );
+    assert!(
+        copy_err.lock().unwrap().as_deref().is_some_and(|e| e.contains("Delete this chat to discard it")),
+        "copy must be blocked: {:?}",
+        *copy_err.lock().unwrap()
+    );
+
+    // Unavailable staging surfaces the Diagnostics Reveal guidance and also blocks send, copy, and composer.
+    app.h.update(|s, _| {
+        s.turns.test_seams.image_staging_unavailable = true;
+        s.sync();
+    });
+    app.pump();
+    assert!(!app.state().composer_snap.ready);
+    assert!(
+        app.state()
+            .composer_snap
+            .readiness_message
+            .as_deref()
+            .is_some_and(|m| m.contains("Settings → About → Diagnostics and choose Reveal")),
+        "expected Diagnostics Reveal message, got {:?}",
+        app.state().composer_snap.readiness_message
+    );
+    let send_unavail = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let copy_unavail = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let su = send_unavail.clone();
+    let cu = copy_unavail.clone();
+    let chat_for_unavail = chat_id.clone();
+    app.h.update(move |s, _| {
+        *su.lock().unwrap() = s.send_message("Blocked while unavailable").err();
+        *cu.lock().unwrap() = aiden_desktop::turns::fork::fork_or_duplicate(s, &chat_for_unavail, None).err();
+        s.turns.test_seams.image_staging_unavailable = false;
+        s.sync();
+    });
+    assert!(
+        send_unavail
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|e| e.contains("Settings → About → Diagnostics and choose Reveal"))
+    );
+    assert!(
+        copy_unavail
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|e| e.contains("Settings → About → Diagnostics and choose Reveal"))
+    );
+
+    // Deleting the chat discards the staged image artifact and returns to a ready draft.
+    let chat_for_del = chat_id.clone();
+    app.h.update(move |s, _| {
+        aiden_shell::host::SidebarHost::delete_chat(s, &chat_for_del).expect("delete chat");
+    });
+    app.pump();
+    assert!(!app.state().services.display_image_artifacts.has_pending(&chat_id).unwrap_or(true));
+    assert!(app.state().composer_snap.ready, "composer is ready again on a fresh draft after deletion");
+}
+
+/// ts: an indeterminate append blocks retries until an application reload reconciles storage
+#[test]
+fn an_indeterminate_append_blocks_retries_until_an_application_reload_reconciles_storage() {
+    let mut app = launched();
+    app.send("Chat A initial");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+    app.click_button("New Agent");
+    app.send("Chat B initial");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_b = app.state().open_chat_id().expect("chat B").to_owned();
+
+    open_chat(&mut app, &chat_a);
+    let err = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let err_c = err.clone();
+    app.h.update(move |s, _| {
+        s.turns.test_seams.fail_next_append_indeterminate = true;
+        *err_c.lock().unwrap() = s.send_message("Indeterminate prompt").err();
+    });
+    app.pump();
+    assert!(err.lock().unwrap().is_some(), "indeterminate append must fail");
+    assert!(app.state().turns.append_reconciliation_chats.contains(&chat_a));
+    assert!(!app.state().composer_snap.ready, "composer blocked after indeterminate append");
+    assert_eq!(
+        app.state().composer_snap.readiness_message.as_deref(),
+        Some(aiden_desktop::turns::recovery::APPEND_RECONCILIATION_COMPOSER)
+    );
+    assert_fork_reason(&app, Some("Reload Aiden before forking this chat"));
+
+    // Switching to chat B and back to chat A does NOT clear append reconciliation.
+    open_chat(&mut app, &chat_b);
+    assert!(app.state().turns.append_reconciliation_chats.contains(&chat_a));
+    open_chat(&mut app, &chat_a);
+    assert!(app.state().turns.append_reconciliation_chats.contains(&chat_a));
+    assert!(!app.state().composer_snap.ready, "retry remains blocked after switching chats");
+    let retry_err = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let retry_err_c = retry_err.clone();
+    app.h.update(move |s, _| {
+        *retry_err_c.lock().unwrap() = s.send_message("Retry prompt").err();
+    });
+    assert!(retry_err.lock().unwrap().is_some(), "retry must stay blocked until reload");
+
+    // Reloading (relaunching) the app reconciles storage and unblocks chat A.
+    let mut app = app.relaunch();
+    open_chat(&mut app, &chat_a);
+    assert!(!app.state().turns.append_reconciliation_required);
+    assert!(app.state().composer_snap.ready, "reloaded app reconciles and unlocks composer");
+    assert_fork_reason(&app, None);
+}
+
+/// ts: append reconciliation is surfaced across route remounts and chat creation paths
+#[test]
+fn append_reconciliation_is_surfaced_across_route_remounts_and_chat_creation_paths() {
+    let mut app = launched();
+    app.send("Chat A initial");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+
+    app.h.update(|s, _| {
+        s.turns.test_seams.fail_next_append_indeterminate = true;
+        // The append is forced indeterminate; the outcome is checked through the toast below.
+        drop(s.send_message("Trigger reconciliation"));
+    });
+    app.pump();
+
+    // Persistent root toast (infinite duration) is surfaced.
+    assert!(
+        app.state().live_toasts().iter().any(|t| t == aiden_desktop::turns::recovery::APPEND_RECONCILIATION_TOAST),
+        "expected persistent reconciliation toast, got {:?}",
+        app.state().live_toasts()
+    );
+    let has_infinite_toast = app.state().toasts.ids().into_iter().any(|id| {
+        app.state().toasts.spec(id).is_some_and(|spec| {
+            spec.title == aiden_desktop::turns::recovery::APPEND_RECONCILIATION_TOAST
+                && spec.duration_ms == Some(f64::INFINITY)
+        })
+    });
+    assert!(has_infinite_toast, "reconciliation toast must have infinite duration");
+
+    // Sidebar New Agent is disabled, new_chat refuses to create a draft, and copy refuses.
+    assert!(app.state().sidebar.new_agent_disabled, "sidebar New Agent must be disabled");
+    let before_route = app.state().route().clone();
+    app.h.update(|s, _| s.new_chat(None));
+    app.pump();
+    assert_eq!(app.state().route(), &before_route, "new_chat must not navigate when reconciliation is required");
+    let copy_err = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let copy_err_c = copy_err.clone();
+    let chat_a_c = chat_a.clone();
+    app.h.update(move |s, _| {
+        *copy_err_c.lock().unwrap() = aiden_desktop::turns::fork::fork_or_duplicate(s, &chat_a_c, None).err();
+    });
+    assert_eq!(copy_err.lock().unwrap().as_deref(), Some(aiden_desktop::turns::recovery::APPEND_RECONCILIATION_COPY));
+
+    // Navigating to Settings and back preserves the reconciliation block across route changes.
+    app.click_button("Settings");
+    app.wait_until("settings open", |a| matches!(a.state().route(), aiden_shell_core::route::Route::Settings { .. }));
+    open_chat(&mut app, &chat_a);
+    assert!(app.state().turns.append_reconciliation_required);
+    assert!(!app.state().composer_snap.ready);
+    assert!(app.state().sidebar.new_agent_disabled);
+}
+
+/// ts: a revisited detached stream restores the responding window from its last text delta
+#[test]
+fn a_revisited_detached_stream_restores_the_responding_window_from_its_last_text_delta() {
+    let mut app = launched();
+    let (chat_a, reply_a) = stream_into_new_chat(&mut app, "Stream into A", "Partial detached prose");
+    // Leave chat A while its stream is still running (detaching the pane from chat A).
+    app.click_button("New Agent");
+    app.wait_until("draft route", |a| a.state().open_chat_id().is_none());
+
+    // Push a fresh text delta while away, then revisit chat A within TEXT_STREAMING_IDLE_MS.
+    reply_a.push(" and more");
+    app.wait_until("detached delta absorbed", |a| {
+        a.state().turns.live.get(&chat_a).is_some_and(|l| l.text.contains("and more") && l.last_text_delta_at.is_some())
+    });
+    open_chat(&mut app, &chat_a);
+    app.wait_until("revisited streaming text", |a| a.has_text_containing("Partial detached prose and more"));
+    let now_on_revisit = app.state().now() as f64;
+    let remaining = aiden_desktop::turns::recovery::detached_text_streaming_remaining(
+        app.state().turns.live.get(&chat_a).and_then(|l| l.last_text_delta_at),
+        now_on_revisit,
+        aiden_desktop::turns::TEXT_STREAMING_IDLE_MS,
+    );
+    assert!(remaining > 0.0, "revisited detached stream must restore remaining responding window");
+    assert!(app.state().turns.live.get(&chat_a).is_some_and(|l| l.text_streaming(now_on_revisit)));
+
+    // Once the idle window elapses without another delta, text_streaming transitions to false while
+    // streaming_text remains visible.
+    let expired_now = now_on_revisit + aiden_desktop::turns::TEXT_STREAMING_IDLE_MS + 100.0;
+    assert_eq!(
+        aiden_desktop::turns::recovery::detached_text_streaming_remaining(
+            app.state().turns.live.get(&chat_a).and_then(|l| l.last_text_delta_at),
+            expired_now,
+            aiden_desktop::turns::TEXT_STREAMING_IDLE_MS,
+        ),
+        0.0
+    );
+    assert!(!app.state().turns.live.get(&chat_a).unwrap().text_streaming(expired_now));
+    assert!(
+        app.state().transcript.streaming_text.as_deref().is_some_and(|t| t.contains("Partial detached prose and more"))
+    );
+
+    reply_a.finish(false);
+    app.wait_until("chat A settles", |a| !a.state().turns.live.contains_key(&chat_a));
+}
+
+/// ts: a committed append is not presented as unsent when generation start later fails
+#[test]
+fn a_committed_append_is_not_presented_as_unsent_when_generation_start_later_fails() {
+    let mut app = launched();
+    app.send("Initial message");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_id = app.state().open_chat_id().expect("open chat").to_owned();
+
+    // Inject a generation-start failure after the user message append commits.
+    app.h.update(|s, _| {
+        s.turns.test_seams.fail_next_generation_start = Some("Generation failed to start.".to_owned());
+    });
+    app.send("Committed even if start fails");
+    app.pump();
+
+    // The committed prompt is NOT restored to the composer as unsent; it is in the transcript,
+    // and the start failure is surfaced as the transcript error.
+    assert_eq!(composer_text(&app), "", "committed append must not be presented back in the composer as unsent");
+    assert!(app.has_text_containing("Committed even if start fails"), "committed prompt stays in transcript");
+    assert_eq!(app.state().transcript.error.as_deref(), Some("Generation failed to start."));
+    assert!(!app.state().turns.live.contains_key(&chat_id));
+}
+
+/// ts: a completed chat copy cannot override newer navigation
+#[test]
+fn a_completed_chat_copy_cannot_override_newer_navigation() {
+    let mut app = launched();
+    app.send("Chat A to copy");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+    app.click_button("New Agent");
+    app.send("Chat B destination");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_b = app.state().open_chat_id().expect("chat B").to_owned();
+
+    open_chat(&mut app, &chat_a);
+    let copied_id = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let copied_c = copied_id.clone();
+    let chat_a_c = chat_a.clone();
+    app.h.update(move |s, _| {
+        s.turns.test_seams.hold_copy_visible_history = true;
+        *copied_c.lock().unwrap() =
+            aiden_desktop::turns::fork::fork_or_duplicate(s, &chat_a_c, None).expect("hold copy");
+    });
+    assert!(copied_id.lock().unwrap().is_some());
+
+    // User navigates to chat B before the copy completes.
+    open_chat(&mut app, &chat_b);
+    assert_eq!(app.state().open_chat_id(), Some(chat_b.as_str()));
+
+    // Now the copy completes: it must NOT override navigation to chat B.
+    app.h.update(|s, _| aiden_desktop::turns::recovery::complete_pending_copies(s));
+    app.pump();
+    assert_eq!(app.state().open_chat_id(), Some(chat_b.as_str()), "late copy must not override newer navigation");
+    let new_id = copied_id.lock().unwrap().clone().unwrap();
+    assert!(app.state().sidebar.chats.iter().any(|c| c.id == new_id), "copied chat is still listed in the sidebar");
+
+    // Control: a held copy that settles while the person is still on its source chat opens it.
+    open_chat(&mut app, &chat_a);
+    let second = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let second_c = second.clone();
+    let source = chat_a.clone();
+    app.h.update(move |s, _| {
+        s.turns.test_seams.hold_copy_visible_history = true;
+        *second_c.lock().unwrap() = aiden_desktop::turns::fork::fork_or_duplicate(s, &source, None).expect("hold copy");
+    });
+    assert_eq!(app.state().open_chat_id(), Some(chat_a.as_str()), "a held copy has not navigated yet");
+    app.h.update(|s, _| aiden_desktop::turns::recovery::complete_pending_copies(s));
+    app.pump();
+    let second_id = second.lock().unwrap().clone().expect("second copy id");
+    assert_eq!(app.state().open_chat_id(), Some(second_id.as_str()), "an undisturbed copy opens its new chat");
+}
+
+/// ts: ordinary sends retain their generation-intent guard while draft promotion also checks its view owner
+#[test]
+fn ordinary_sends_retain_their_generation_intent_guard_while_draft_promotion_also_checks_its_view_owner() {
+    let mut app = launched();
+    app.send("Ordinary chat setup");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+
+    // 1) Ordinary send: held after append, user switches to a draft (without cancelling intent),
+    //    then releases -> ordinary send STILL starts generation because generation_intent matches.
+    app.h.update(|s, _| s.turns.test_seams.hold_after_append = true);
+    app.send("Ordinary background start");
+    app.click_button("New Agent");
+    app.wait_until("on draft", |a| a.state().open_chat_id().is_none());
+    app.h.update(|s, _| s.release_pending_post_append_starts());
+    app.wait_until("ordinary send ran in background", |a| requests_with(a, "Ordinary background start") == 1);
+    app.wait_until("chat A settles", |a| !a.state().turns.live.contains_key(&chat_a));
+
+    // 2) Ordinary send whose intent IS bumped (Stop) does NOT start generation.
+    open_chat(&mut app, &chat_a);
+    app.h.update(|s, _| s.turns.test_seams.hold_after_append = true);
+    app.send("Cancelled intent prompt");
+    app.h.update(|s, _| s.stop());
+    app.h.update(|s, _| s.release_pending_post_append_starts());
+    app.pump();
+    assert_eq!(requests_with(&app, "Cancelled intent prompt"), 0, "bumped generation_intent must block start");
+
+    // 3) Draft promotion: held after create+append, user moves away to chat A (losing draft view
+    //    owner), then releases -> draft promotion does NOT start generation or navigate back.
+    app.click_button("New Agent");
+    app.wait_until("fresh draft", |a| a.state().open_chat_id().is_none());
+    app.h.update(|s, _| s.turns.test_seams.hold_after_append = true);
+    app.send("Draft losing view owner");
+    open_chat(&mut app, &chat_a);
+    app.h.update(|s, _| s.release_pending_post_append_starts());
+    app.pump();
+    assert_eq!(requests_with(&app, "Draft losing view owner"), 0, "lost draft view owner must block generation start");
+    assert_eq!(app.state().open_chat_id(), Some(chat_a.as_str()), "late draft receipt must not navigate back");
+}
+
+fn show_completed_side_question(app: &mut AppHarness, chat_id: &str, request_id: &str, answer: &str) {
+    use aiden_extensions::btw_shared::{BtwEventPayload, BtwEventV1, BtwTerminalStatus};
+    let cid = chat_id.to_owned();
+    let rid = request_id.to_owned();
+    let ans = answer.to_owned();
+    app.h.update(move |s, _| {
+        s.inject_btw_event_for_tests(BtwEventV1 {
+            version: 1,
+            chat_id: cid.clone(),
+            request_id: rid.clone(),
+            sequence: 0,
+            payload: BtwEventPayload::Started {
+                question: format!("Question in {cid}"),
+                has_history: false,
+                context_trimmed: false,
+            },
+        });
+        s.inject_btw_event_for_tests(BtwEventV1 {
+            version: 1,
+            chat_id: cid,
+            request_id: rid,
+            sequence: 1,
+            payload: BtwEventPayload::Terminal {
+                status: BtwTerminalStatus::Completed,
+                answer: Some(ans),
+                message: None,
+                context_trimmed: false,
+            },
+        });
+    });
+    app.pump();
+}
+
+/// ts: a refused follow-up side question keeps the card and the typed text
+#[test]
+fn a_refused_follow_up_side_question_keeps_the_card_and_the_typed_text() {
+    let mut app = launched();
+    app.send("Chat A initial");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+
+    // Refuse btwStart on the host.
+    app.h.update(|s, _| {
+        s.turns.btw.test_seams.refuse_start = Some("The side question could not start.".to_owned());
+    });
+
+    // A completed side question is on screen with its follow-up box.
+    show_completed_side_question(&mut app, &chat_a, "btw-1", "It parses the config.");
+    assert!(app.has_text_containing("It parses the config."), "completed side-question answer must be rendered");
+
+    // Type a follow-up into the mounted BtwCard input and press Enter.
+    app.h.focus(aiden_feature_composer::BTW_INPUT_KEY);
+    app.type_text("And the defaults?");
+    app.press("Enter");
+    app.pump();
+
+    // The previous completed card stays visible and the typed follow-up text is preserved.
+    assert!(app.has_text_containing("It parses the config."), "refusal must keep the completed side-question card");
+    assert_eq!(
+        app.state().turns.btw.draft_for(&chat_a).text,
+        "And the defaults?",
+        "refusal must restore the typed follow-up text"
+    );
+    assert!(
+        app.state().live_toasts().iter().any(|t| t.contains("The side question could not start.")),
+        "refusal must surface an error toast, got {:?}",
+        app.state().live_toasts()
+    );
+}
+
+/// ts: a late refusal from the previous chat cannot restore its side question into the next chat
+#[test]
+fn a_late_refusal_from_the_previous_chat_cannot_restore_its_side_question_into_the_next_chat() {
+    let mut app = launched();
+    app.send("Chat A initial");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+    app.click_button("New Agent");
+    app.send("Chat B initial");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_b = app.state().open_chat_id().expect("chat B").to_owned();
+
+    // Hold btwStart calls so we can reject chat A's start after navigating to chat B.
+    app.h.update(|s, _| {
+        s.turns.btw.test_seams.hold_starts = true;
+    });
+
+    open_chat(&mut app, &chat_a);
+    show_completed_side_question(&mut app, &chat_a, "btw-a", "Answer from chat A.");
+    app.h.focus(aiden_feature_composer::BTW_INPUT_KEY);
+    app.type_text("A follow-up");
+    app.press("Enter");
+    app.pump();
+    assert!(app.state().turns.btw.test_seams.held_starts.contains_key(&chat_a), "chat A start should be held");
+
+    // Navigate to chat B, show its completed side question, and start a follow-up there.
+    open_chat(&mut app, &chat_b);
+    show_completed_side_question(&mut app, &chat_b, "btw-b", "Answer from chat B.");
+    app.h.focus(aiden_feature_composer::BTW_INPUT_KEY);
+    app.type_text("B follow-up");
+    app.press("Enter");
+    app.pump();
+    assert!(app.state().turns.btw.test_seams.held_starts.contains_key(&chat_b), "chat B start should be held");
+
+    // Reject chat A's start late while chat B is open.
+    let chat_a_for_reject = chat_a.clone();
+    app.h.update(move |s, _| {
+        s.settle_held_btw_start_for_tests(&chat_a_for_reject, Err("The side question could not start.".to_owned()));
+    });
+    app.pump();
+
+    assert_eq!(app.state().open_chat_id(), Some(chat_b.as_str()));
+    assert!(!app.has_text_containing("Answer from chat A."), "Chat A's answer must not appear in chat B");
+    assert_eq!(
+        app.state().turns.btw.view_for(&chat_b).map(|v| v.status),
+        Some(aiden_feature_composer::BtwCardStatus::Starting),
+        "Chat B's pending side question must stay in Starting state"
+    );
 }

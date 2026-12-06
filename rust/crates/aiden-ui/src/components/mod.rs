@@ -13,6 +13,7 @@ pub mod settings;
 pub mod shell;
 pub mod text;
 pub mod toast_view;
+pub mod usage_data_sheet;
 
 /// A boxed press handler.
 pub type Handler<S> = Box<dyn Fn(&mut S, &mut rune::Tx)>;

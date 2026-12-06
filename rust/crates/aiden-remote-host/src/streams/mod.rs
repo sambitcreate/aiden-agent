@@ -6,4 +6,7 @@ pub mod service;
 
 pub use journal::JournalWrite;
 pub use project::{RunContentProjection, RunProjectionContext, RunProjectionState, StreamState, project_event};
-pub use service::{EventCursor, PendingApproval, Pull, StreamOptions, StreamOwner, StreamService, StreamStatus};
+pub use service::{
+    EventCursor, InputAdmission, PendingApproval, PendingQuestion, Pull, RespondQuestion, StreamInput, StreamOptions,
+    StreamOwner, StreamService, StreamStatus, SubmitInput,
+};

@@ -4,22 +4,36 @@
 //! holds everything; `main.rs` only parses the desktop's own flags and runs [`rune_app`].
 
 pub mod app;
+pub mod app_controls;
+pub mod command_palette;
 pub mod commands;
 pub mod core;
+pub mod credential_snapshot;
+pub mod diagnostics;
+pub mod environment_ui;
 pub mod hosts;
+pub mod image_actions;
 pub mod launch;
+pub mod limits_settings;
 pub mod links;
 pub mod menu;
 pub mod providers;
 pub use providers::onboarding;
+pub mod quick_view;
+pub mod remote_access;
+pub mod remote_api;
 pub mod scenes;
 pub mod shell_wiring;
+pub mod startup_artifacts;
+pub mod terminal;
 pub mod turns;
 pub use turns::generation;
 pub use turns::limits;
 pub mod ui_state;
 pub mod view;
 pub mod window_state;
+pub mod workspace_folder;
+pub mod workspace_intake;
 pub mod workspaces;
 pub mod write_guard;
 
@@ -39,6 +53,12 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if matches!(ev.key, rune::Key::Modifier { .. }) {
         aiden_shell::sidebar::modifiers_changed(s, ev.mods, tx);
         return false;
+    }
+    if command_palette::handle_key(s, ev, tx) {
+        return true;
+    }
+    if ev.key == rune::Key::Escape && (environment_ui::handle_escape(s, tx) || workspace_folder::handle_escape(s)) {
+        return true;
     }
     menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || shell_wiring::handle_type_focus(s, ev, tx)
 }

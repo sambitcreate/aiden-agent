@@ -608,21 +608,32 @@ pub fn deliver_images(app: &mut App, chat_id: &str, images: &[Attachment]) -> bo
     aiden_feature_composer::deliver_composer_images(app, &registry, chat_id, images, true)
 }
 
-/// Decodes and caches an image attachment's thumbnail for staged chips and queued rows.
+/// Decodes and caches an image attachment for staged chips, queued rows, and transcript images
+/// (both inline base64 `data` and stored `aiden-attachment://` URLs).
 pub fn attachment_thumbnail(app: &App, attachment: &Attachment) -> Option<rune::Image> {
     if attachment.kind != aiden_protocol::AttachmentKind::Image {
         return None;
     }
-    let data = attachment.data.as_deref()?;
     let mut cache = app.queue.attachment_thumbnails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(cached) = cache.get(&attachment.id) {
         return cached.clone();
     }
-    use base64::Engine as _;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()
-        .map(|bytes| app.shell_cores.image_cache.load(bytes));
+    let decoded = if let Some(data) = attachment.data.as_deref() {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(data).ok().map(|bytes| app.shell_cores.image_cache.load(bytes))
+    } else if let Some(url) = attachment.url.as_deref().filter(|u| u.starts_with("aiden-attachment:")) {
+        let resp = aiden_chats::renderer::handle_chat_attachment_request(
+            &app.services.chats,
+            &aiden_chats::renderer::AttachmentRequest {
+                method: "GET".to_owned(),
+                url: url.to_owned(),
+                if_none_match: None,
+            },
+        );
+        (resp.status == 200 && !resp.body.is_empty()).then(|| app.shell_cores.image_cache.load(resp.body))
+    } else {
+        None
+    };
     cache.insert(attachment.id.clone(), decoded.clone());
     decoded
 }

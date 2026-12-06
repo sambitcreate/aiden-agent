@@ -435,7 +435,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/app_controls.rs"
+    ],
+    "reason": "3/3 cases. turns/tools.rs registers app_controls::build_app_control_tools for every desktop turn: inert in-chat settings cards (memory/appearance) save without inference, aiden_set_preference checks the TS revision and refuses models no provider lists, aiden_open navigates. Gap: aiden_help answers from a fixed text, not the bounded offline docs index (app-controls-core.ts, a later row).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "6bfc25a2e2257db957b40f646e234285200e6d83b60e508e04fa95574436fc2c"
+    }
   },
   {
     "ts": "tests/e2e/chat-top-bar.spec.ts",
@@ -443,7 +451,37 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a draft in New worktree mode creates its worktree on send and runs there",
+        "milestone": "v0.3",
+        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
+      },
+      {
+        "title": "a failed worktree send waits for Retry, Cancel or Run in this checkout, even after leaving",
+        "milestone": "v0.3",
+        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
+      },
+      {
+        "title": "Retry chosen after leaving a failed worktree send creates the worktree and starts the reply",
+        "milestone": "v0.3",
+        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
+      },
+      {
+        "title": "⌥↵ in New chat in… opens the draft with New worktree selected",
+        "milestone": "v0.3",
+        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chat_top_bar.rs"
+    ],
+    "reason": "12/16 cases; the 4 managed-worktree draft cases are excluded (v0.3). view.rs draws aiden_shell::top_bar::chat_top_bar (title menu, workspace chip menu, Quick View/terminal/tools/More/Environment toggles, density + 560px chip hiding) wired through hosts/shell.rs ChatTopBarHost and environment_ui.rs (tools surface, Files editor guard on history traversal).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "8852f4bd38f30a43f989288f3c102bcbd4adac600c6c2f04797e3e4e0e176e25"
+    }
   },
   {
     "ts": "tests/e2e/environment-focus.spec.ts",
@@ -451,7 +489,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_focus.rs"
+    ],
+    "reason": "7/7 cases. environment_ui.rs (mounted by view.rs) owns Quick View/tools surfaces, focus hand-off to tabs and back to the opening row/toggle, stacked placement under 1000px, git-busy disabling, branch search create-from-text. Known debt: environment_panel.rs (workspace-panel row) still draws a second Environment panel and toggle; the two need merging.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "28f8d367dd9125edff902db9e39b0bb4ce5e0de8f1427b6fe25a4aba3dc6768f"
+    }
   },
   {
     "ts": "tests/e2e/floating-chat.spec.ts",
@@ -475,6 +521,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/linux_window_controls.rs"
+    ],
+    "reason": "4/4 cases ported. Linux title bar only (view.rs draws aiden_shell::window_controls under WindowChrome::Aiden resolved at launch, app:window-state drives Maximize/Restore and full screen, Settings → Appearance Use system title bar applies on relaunch). Setup hit-tests the window controls over the onboarding usage-data What’s sent sheet (UsageDataSheetLink layer=\"onboarding\", live analytics registry, no network), as TS does.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "477a048512fe7aa3876f4ab514ca32f268b5fd276ef24aa90b4cabe990f6facd"
+    }
   }
 ]

@@ -14,7 +14,7 @@ use aiden_feature_composer::COMPOSER_KEY;
 use aiden_feature_settings::appearance::{
     BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, MODE_GROUP_KEY, THEME_GROUP_KEY, WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
 };
-use aiden_feature_settings::shell::CONTENT_KEY;
+use aiden_feature_settings::shell::{CONTENT_KEY, SIDEBAR_SCROLL_KEY};
 use aiden_feature_transcript::list::{SCROLL_KEY, STACK_KEY};
 use aiden_json::{Object, Value};
 use aiden_theme::WorkspacePathFormat;
@@ -70,6 +70,12 @@ fn reveal(app: &mut AppHarness, key: &str) {
         app.h.wheel(CONTENT_KEY, -(y - height / 2.0));
         app.pump();
     }
+}
+
+/// `locator.fill` after revealing the field.
+fn fill_revealed(app: &mut AppHarness, key: &str, text: &str) {
+    reveal(app, key);
+    app.fill(key, text);
 }
 
 /// Clicks a control by key after revealing it.
@@ -154,7 +160,7 @@ fn theme_tiles_select_a_preset_for_both_schemes_persist_it_and_reflow_to_the_con
 
 /// ts: all Settings pages fit narrow and wide windows; Telegram toggles stay on the right
 ///
-/// The Telegram half is 8.2 (Bots); every v0.1 page is exercised at all three widths.
+/// The Telegram half is 8.2 (Bots); every ported page is exercised at all three widths.
 #[test]
 fn all_settings_pages_fit_narrow_and_wide_windows() {
     let mut app = launched();
@@ -162,14 +168,29 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let destinations: Vec<String> =
         keyed(&app, "button", "settings-nav-").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    assert_eq!(destinations, ["Providers", "Approvals", "Appearance", "Keyboard shortcuts", "About"]);
+    assert_eq!(
+        destinations,
+        [
+            "Providers",
+            "Context & Limits",
+            "Skills",
+            "Connectors",
+            "Web Search",
+            "Memory",
+            "Approvals",
+            "Control this device",
+            "Appearance",
+            "Keyboard shortcuts",
+            "About"
+        ]
+    );
 
     for destination in &destinations {
         app.resize((1280.0, 800.0));
         if app.button("Show sidebar").is_some() {
             app.click_button("Show sidebar");
         }
-        app.click_button(destination);
+        click_nav(&mut app, destination);
         app.wait_until("the page heading", |a| a.role("heading", destination).is_some());
         let heading_count = app
             .h
@@ -214,21 +235,37 @@ fn a_settings_page_opens_at_the_top_not_at_the_last_pages_offset() {
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
 
-    app.click_button("Appearance");
+    click_nav(&mut app, "Appearance");
     app.wait_until("the Appearance heading", |a| a.role("heading", "Appearance").is_some());
     // Scroll the page away from its top.
     app.h.wheel(CONTENT_KEY, -600.0);
     app.pump();
     app.wait_until("a scrolled page", |a| !in_viewport(a, "heading", "Appearance"));
 
-    app.click_button("Approvals");
+    click_nav(&mut app, "Approvals");
     app.wait_until("the Approvals heading", |a| a.role("heading", "Approvals").is_some());
     assert!(in_viewport(&app, "heading", "Approvals"), "a page opens at its top");
 
     // Reopening the previously scrolled page starts at the top too, not its old offset.
-    app.click_button("Appearance");
+    click_nav(&mut app, "Appearance");
     app.wait_until("the Appearance heading", |a| a.role("heading", "Appearance").is_some());
     assert!(in_viewport(&app, "heading", "Appearance"), "reopened page starts at its top");
+}
+
+/// Clicks a Settings nav destination, first bringing it into view as Playwright's `click()`
+/// scrolls an element into view: a short window shows only part of the nav.
+#[track_caller]
+fn click_nav(app: &mut AppHarness, name: &str) {
+    // The sidebar slides open after "Show sidebar"; a person waits for it before reaching for a
+    // destination near its foot, then scrolls the nav (it scrolls on its own when the list is
+    // taller than the window) to bring that destination into view.
+    app.h.settle();
+    if app.button(name).is_some_and(|n| !app.hittable(&n)) {
+        app.h.wheel(SIDEBAR_SCROLL_KEY, -400.0);
+        app.pump();
+        app.h.settle();
+    }
+    app.click_button(name);
 }
 
 fn workspace_row_texts(app: &AppHarness, workspace_name: &str) -> (String, Vec<String>) {
@@ -516,4 +553,258 @@ fn appearance_sidebar_view_and_the_chat_sidebar_share_one_setting() {
 
 fn a_hidden_settings_sidebar(app: &AppHarness) -> bool {
     app.button("Show sidebar").is_some() && app.role("navigation", "Settings").is_none_or(|nav| nav.info.rect[2] <= 0.5)
+}
+
+fn open_context_and_limits(app: &mut AppHarness) {
+    app.click_button("Settings");
+    app.wait_until("Settings nav", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Context & Limits");
+    app.wait_until("Context & Limits page", |a| a.h.by_key("settings-limits-page").is_some());
+}
+
+/// ts: model compaction budgets validate, survive relaunch and reset to defaults
+#[test]
+fn model_compaction_budgets_validate_survive_relaunch_and_reset_to_defaults() {
+    let mut app = launched();
+    open_context_and_limits(&mut app);
+    click_revealed(&mut app, aiden_desktop::limits_settings::BUDGETS_KEY);
+    app.wait_until("budget model input", |a| a.role("combobox", "Model for compaction budget").is_some());
+
+    fill_revealed(&mut app, aiden_desktop::limits_settings::BUDGET_MODEL_KEY, "fixture/exact-model");
+    assert!(app.role("spinbutton", "Compaction reserved tokens").is_some());
+    fill_revealed(&mut app, aiden_desktop::limits_settings::BUDGET_RESERVED_KEY, "-1");
+    click_revealed(&mut app, "limits-save-budget");
+    app.wait_until("validation alert", |a| {
+        a.all("alert").iter().any(|n| n.name().is_some_and(|name| name.contains("whole numbers")))
+    });
+
+    fill_revealed(&mut app, aiden_desktop::limits_settings::BUDGET_RESERVED_KEY, "8192");
+    fill_revealed(&mut app, aiden_desktop::limits_settings::BUDGET_RECENT_KEY, "0");
+    // `fill("fixture/exact")` then `pressSequentially("-model")`: typing a new model key keeps
+    // the numbers typed for it.
+    fill_revealed(&mut app, aiden_desktop::limits_settings::BUDGET_MODEL_KEY, "fixture/exact");
+    app.type_text("-model");
+    assert_eq!(app.state().limits_ui.model.text, "fixture/exact-model");
+    assert_eq!(app.state().limits_ui.reserved.text, "8192");
+    assert_eq!(app.state().limits_ui.recent.text, "0");
+    click_revealed(&mut app, "limits-save-budget");
+    app.wait_until("saved model button", |a| a.button("fixture/exact-model").is_some());
+
+    let mut app = app.relaunch();
+    open_context_and_limits(&mut app);
+    click_revealed(&mut app, "limits-saved-fixture/exact-model");
+    assert_eq!(app.state().limits_ui.reserved.text, "8192");
+    assert_eq!(app.state().limits_ui.recent.text, "0");
+
+    click_revealed(&mut app, "limits-reset-budget");
+    app.wait_until("saved model removed", |a| a.button("fixture/exact-model").is_none());
+    assert_eq!(app.state().limits_ui.reserved.text, "");
+    assert_eq!(app.state().limits_ui.recent.text, "");
+
+    let mut app = app.relaunch();
+    open_context_and_limits(&mut app);
+    assert!(app.button("fixture/exact-model").is_none());
+}
+
+/// ts: paid cache warming stays off until explicitly enabled and can be disabled after relaunch
+#[test]
+fn paid_cache_warming_stays_off_until_explicitly_enabled_and_can_be_disabled_after_relaunch() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+    app.fill("onboarding-name", aiden_e2e::E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
+    app.connect_onboarding_lm_studio();
+    app.click_starting("button", "Other features and privacy");
+    app.wait_until("the prompt cache paragraph", |a| a.has_text_containing("optional prompt cache warming"));
+    assert!(
+        app.h.elements().iter().any(|e| !e.inert
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("optional prompt cache warming") && t.contains("off by default"))),
+        "onboarding says prompt cache warming is off by default"
+    );
+    app.click_button("Start using Aiden");
+    app.wait_until("the setup dialog to close", |a| a.role("dialog", "Set up Aiden").is_none());
+    open_context_and_limits(&mut app);
+    assert!(!app.has_state("switch", "Warm prompt caches during active chats", "checked"));
+    assert!(app.has_text_containing("Optional paid one-token requests"));
+
+    app.click_role("switch", "Warm prompt caches during active chats");
+    app.wait_until("cache warming checked", |a| {
+        a.has_state("switch", "Warm prompt caches during active chats", "checked")
+    });
+
+    let mut app = app.relaunch();
+    open_context_and_limits(&mut app);
+    assert!(app.has_state("switch", "Warm prompt caches during active chats", "checked"));
+    app.click_role("switch", "Warm prompt caches during active chats");
+    app.wait_until("cache warming unchecked", |a| {
+        !a.has_state("switch", "Warm prompt caches during active chats", "checked")
+    });
+    assert!(
+        app.provider.requests().iter().all(|r| !r.url.ends_with("/chat/completions")),
+        "no paid completion requests fired"
+    );
+}
+
+#[test]
+fn usage_and_spending_limit_groups_render_and_persist() {
+    let mut app = launched();
+    open_context_and_limits(&mut app);
+
+    // Usage limits group is rendered with default "Up to 6 hours".
+    assert!(app.has_text("Usage limits"));
+    assert!(app.has_text("Wait for a limit to clear"));
+    assert!(combobox_shows(&app, aiden_desktop::limits_settings::WAIT_HOURS_KEY, "Up to 6 hours"));
+
+    // Only local LM Studio is connected -> "Nothing here costs money yet".
+    assert!(app.has_text("Spending limits"));
+    assert!(app.has_text("Nothing here costs money yet"));
+    assert!(app.h.by_key(aiden_desktop::limits_settings::CHAT_LIMIT_KEY).is_none());
+
+    // Changing Usage limit wait hours saves to settings.
+    reveal(&mut app, aiden_desktop::limits_settings::WAIT_HOURS_KEY);
+    app.click_key(aiden_desktop::limits_settings::WAIT_HOURS_KEY);
+    app.wait_until("wait hours menu open", |a| a.role("menuitemradio", "Up to 12 hours").is_some());
+    app.click_role("menuitemradio", "Up to 12 hours");
+    app.wait_until("wait hours updated", |a| {
+        combobox_shows(a, aiden_desktop::limits_settings::WAIT_HOURS_KEY, "Up to 12 hours")
+    });
+    assert_eq!(
+        app.state().settings.as_ref().and_then(|s| s.extra.get("usageLimitWaitHours")).and_then(Value::as_i64),
+        Some(12)
+    );
+
+    // Connecting a metered hosted provider with an API key reveals the 4 Spending limit pickers.
+    app.h.update(|s, _| {
+        s.providers.list.push(aiden_provider_prefs::types::Provider {
+            id: "openai".to_owned(),
+            kind: "openai".to_owned(),
+            label: "OpenAI".to_owned(),
+            base_url: "https://api.openai.com/v1".to_owned(),
+            models: vec!["gpt-5".to_owned()],
+            needs_key: true,
+            deployment: Some("hosted".to_owned()),
+            has_key: true,
+            credential_type: Some("api_key".to_owned()),
+            ..Default::default()
+        });
+        s.sync();
+    });
+    app.pump();
+    assert!(app.h.by_key(aiden_desktop::limits_settings::CHAT_LIMIT_KEY).is_some());
+    assert!(app.h.by_key(aiden_desktop::limits_settings::BOT_MONTH_LIMIT_KEY).is_some());
+    assert!(app.h.by_key(aiden_desktop::limits_settings::ROUTINE_RUN_LIMIT_KEY).is_some());
+    assert!(app.h.by_key(aiden_desktop::limits_settings::MONTH_START_DAY_KEY).is_some());
+    assert!(combobox_shows(&app, aiden_desktop::limits_settings::CHAT_LIMIT_KEY, "No limit"));
+    assert!(combobox_shows(&app, aiden_desktop::limits_settings::MONTH_START_DAY_KEY, "The 1st"));
+
+    // Pick "$10.00" for Each chat and verify persistence.
+    reveal(&mut app, aiden_desktop::limits_settings::CHAT_LIMIT_KEY);
+    app.click_key(aiden_desktop::limits_settings::CHAT_LIMIT_KEY);
+    app.wait_until("chat limit menu open", |a| a.role("menuitemradio", "$10.00").is_some());
+    app.click_role("menuitemradio", "$10.00");
+    app.wait_until("chat limit updated", |a| {
+        combobox_shows(a, aiden_desktop::limits_settings::CHAT_LIMIT_KEY, "$10.00")
+    });
+    assert_eq!(
+        app.state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.extra.get("spendingLimits"))
+            .and_then(|v| v.get("chatUsd"))
+            .and_then(Value::as_f64),
+        Some(10.0)
+    );
+
+    // Both choices were written to the settings store, not just the in-memory copy.
+    let app = app.relaunch();
+    let saved = app.state().settings.as_ref().expect("settings after relaunch");
+    assert_eq!(saved.extra.get("usageLimitWaitHours").and_then(Value::as_i64), Some(12));
+    assert_eq!(saved.extra.get("spendingLimits").and_then(|v| v.get("chatUsd")).and_then(Value::as_f64), Some(10.0));
+}
+
+/// ts: disabling Skills removes hidden instructions from the next provider request
+#[test]
+fn disabling_skills_removes_hidden_instructions_from_the_next_provider_request() {
+    let mut app = launched();
+    app.h.update(|s, _| {
+        aiden_desktop::turns::skills::save_skill(
+            s,
+            &aiden_json::json!({
+                "id": "skills-off-fixture",
+                "name": "Review fixture",
+                "description": "A deterministic review skill",
+                "instructions": "PRIVATE_SKILL_INSTRUCTION_MARKER: Review the supplied code.",
+                "enabled": true,
+            }),
+        )
+        .expect("skills:save succeeds");
+        s.sync();
+    });
+    let mut app = app.relaunch();
+
+    app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, "$");
+    app.wait_until("Skills listbox", |a| a.role("listbox", "Skills").is_some());
+    let listbox = app.role("listbox", "Skills").expect("Skills listbox");
+    let option = app
+        .within(&listbox.info.path, "option")
+        .into_iter()
+        .find(|n| n.name().is_some_and(|name| name.contains("Review fixture")))
+        .expect("Review fixture option");
+    app.h.click_node(&option);
+    app.pump();
+
+    app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, "Review the fixture code.");
+    app.click_button("Send message");
+    app.wait_until("first turn copy buttons", |a| {
+        a.all("button").into_iter().filter(|n| n.name() == Some("Copy message")).count() == 2
+    });
+    assert!(
+        app.provider
+            .requests()
+            .iter()
+            .any(|req| aiden_json::to_string(&req.body).contains("PRIVATE_SKILL_INSTRUCTION_MARKER")),
+        "first turn provider request must contain the private skill instruction marker"
+    );
+
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    let nav = app.role("navigation", "Settings").expect("Settings navigation");
+    let skills_nav = app
+        .within(&nav.info.path, "button")
+        .into_iter()
+        .find(|n| n.name() == Some("Skills"))
+        .expect("Skills nav button");
+    app.h.click_node(&skills_nav);
+    app.pump();
+    app.wait_until("Use skills globally switch", |a| a.role("switch", "Use skills globally").is_some());
+    app.click_role("switch", "Use skills globally");
+    app.wait_until("Use skills globally unchecked", |a| !a.has_state("switch", "Use skills globally", "checked"));
+    app.click_button("Back to app");
+    app.wait_until("composer visible", |a| a.h.by_key(aiden_desktop::view::COMPOSER_INPUT_KEY).is_some());
+
+    app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, "Continue after disabling skills.");
+    app.click_button("Send message");
+    app.wait_until("second turn copy buttons", |a| {
+        a.all("button").into_iter().filter(|n| n.name() == Some("Copy message")).count() == 4
+    });
+
+    let requests = app.provider.requests();
+    let next = requests.iter().rev().find(|req| {
+        req.body.get("stream").and_then(Value::as_bool) == Some(true)
+            && aiden_json::to_string(&req.body).contains("Continue after disabling skills.")
+    });
+    let next = next.expect("second turn streaming provider request");
+    let next_body = aiden_json::to_string(&next.body);
+    assert!(
+        !next_body.contains("PRIVATE_SKILL_INSTRUCTION_MARKER"),
+        "disabling Skills must remove hidden instructions from the next provider request"
+    );
+
+    app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, "$");
+    app.wait_until("Skills listbox", |a| a.role("listbox", "Skills").is_some());
+    let listbox = app.role("listbox", "Skills").expect("Skills listbox");
+    assert_eq!(app.within(&listbox.info.path, "option").len(), 0);
 }

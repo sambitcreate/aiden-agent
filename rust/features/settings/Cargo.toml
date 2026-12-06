@@ -16,8 +16,12 @@ aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-keymap.workspace = true
 aiden-approvals.workspace = true
+aiden-mcp.workspace = true
+aiden-web.workspace = true
+aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-updater.workspace = true
 aiden-settings-core.workspace = true
+qrcode.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true

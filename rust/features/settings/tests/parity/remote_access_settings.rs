@@ -1,0 +1,893 @@
+//! port-of: renderer/components/settings/remote-access-settings.test.tsx
+
+use aiden_core::Platform;
+use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_feature_settings::remote_access::{
+    RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
+    RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
+    RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview, close_open_pairing,
+    page as remote_access_page, sync_remote_snapshot, view,
+};
+use aiden_feature_settings::{Look, SettingsHost, SettingsUi};
+use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
+use aiden_rune_test::Harness;
+use aiden_settings_core::{SettingsCapabilities, SettingsSection};
+use rune::{Cx, El, Tx, col};
+
+use crate::{has_text, states};
+
+// Never a legitimate piece of UI copy: any appearance in the DOM is a leak.
+const PAIRING_SECRET: &str = "SENTINEL-PAIRING-SECRET-7f3c9a";
+const MANUAL_CODE: &str = "ABCD-EFGH-JKLM";
+const INSTANCE_ID: &str = "instance-0000-4a1b2c";
+const NOW_MS: i64 = 1_760_000_000_000;
+
+fn default_status() -> RemoteStatusView {
+    RemoteStatusView {
+        enabled: true,
+        running: true,
+        connection_mode: RemoteConnectionMode::Lan,
+        lan_port: 48_100,
+        lan_endpoint: Some("https://192.168.1.20:48100/api/aiden/v1".to_owned()),
+        tailscale_endpoint: None,
+        tailscale_route_preview: None,
+        tailscale_connected: false,
+        tailscale_installed: true,
+        tailscale_route_state: "available".to_owned(),
+        tailscale_error_code: None,
+        paired_device_count: 0,
+        approved_root_count: 0,
+        accept_pairing_requests: None,
+        error_code: None,
+        error: None,
+    }
+}
+
+fn default_snapshot() -> RemoteSettingsSnapshot {
+    RemoteSettingsSnapshot {
+        instance_id: INSTANCE_ID.to_owned(),
+        display_name: "Studio Mac".to_owned(),
+        status: default_status(),
+        devices: vec![],
+        approved_roots: vec![],
+        pairing: None,
+    }
+}
+
+fn default_device() -> RemoteDeviceView {
+    RemoteDeviceView {
+        id: "device-1".to_owned(),
+        name: "Sam's iPhone".to_owned(),
+        device_type: "iphone".to_owned(),
+        client_version: "1.0.0".to_owned(),
+        capabilities: vec![],
+        created_at: NOW_MS - 60_000,
+        last_seen_at: NOW_MS - 1_000,
+        revoked_at: None,
+    }
+}
+
+fn iso_future(offset_ms: i64) -> String {
+    let total_ms = NOW_MS + offset_ms;
+    let secs = total_ms.div_euclid(1_000);
+    let ms = total_ms.rem_euclid(1_000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
+}
+
+fn make_bootstrap(session_id: &str, endpoint: &str) -> RemotePairingBootstrapView {
+    RemotePairingBootstrapView {
+        pairing_session_id: session_id.to_owned(),
+        protocol_version: 1,
+        instance_id: INSTANCE_ID.to_owned(),
+        endpoint: endpoint.to_owned(),
+        server_spki_sha256: "0123456789abcdef0123456789abcdef".to_owned(),
+        secret: PAIRING_SECRET.to_owned(),
+        expires_at: iso_future(300_000),
+        qr_payload: format!(r#"{{"v":1,"endpoint":"{endpoint}","secret":"{PAIRING_SECRET}"}}"#),
+        manual_code: MANUAL_CODE.to_owned(),
+    }
+}
+
+struct RemoteTestHost {
+    inner: FakeSettingsHost,
+    platform: Platform,
+    bots: bool,
+    snapshot: RemoteSettingsSnapshot,
+    sessions: usize,
+    clipboard: Vec<String>,
+    toasts: Vec<String>,
+    begin_pairing_calls: Vec<RemotePairingTransport>,
+    setup_pairing_calls: Vec<(RemotePairingTransport, RemoteSetupReview)>,
+    close_pairing_calls: Vec<String>,
+    set_enabled_calls: Vec<bool>,
+    set_display_name_calls: Vec<String>,
+    revoke_device_calls: Vec<String>,
+    add_root_calls: usize,
+    remove_root_calls: Vec<String>,
+    move_port_calls: usize,
+    takeover_calls: Vec<String>,
+    reconcile_calls: usize,
+    begin_pairing_override: Option<Result<RemoteBeginPairingResult, String>>,
+    setup_pairing_override: Option<Result<RemoteBeginPairingResult, String>>,
+    takeover_override: Option<String>,
+}
+
+impl RemoteTestHost {
+    fn new(snapshot: RemoteSettingsSnapshot) -> Self {
+        Self {
+            inner: FakeSettingsHost::new(SettingsSection::RemoteAccess),
+            platform: Platform::MacOs,
+            bots: false,
+            snapshot,
+            sessions: 0,
+            clipboard: vec![],
+            toasts: vec![],
+            begin_pairing_calls: vec![],
+            setup_pairing_calls: vec![],
+            close_pairing_calls: vec![],
+            set_enabled_calls: vec![],
+            set_display_name_calls: vec![],
+            revoke_device_calls: vec![],
+            add_root_calls: 0,
+            remove_root_calls: vec![],
+            move_port_calls: 0,
+            takeover_calls: vec![],
+            reconcile_calls: 0,
+            begin_pairing_override: None,
+            setup_pairing_override: None,
+            takeover_override: None,
+        }
+    }
+
+    fn pair(&mut self, transport: RemotePairingTransport) -> RemoteBeginPairingResult {
+        self.sessions += 1;
+        let endpoint = if transport == RemotePairingTransport::Tailscale {
+            "https://studio.tailnet.ts.net/api/aiden/v1"
+        } else {
+            "https://192.168.1.20:48100/api/aiden/v1"
+        };
+        let next = make_bootstrap(&format!("pairing-{}", self.sessions), endpoint);
+        self.snapshot.pairing = Some(RemotePairingStatusView {
+            session_id: next.pairing_session_id.clone(),
+            state: RemotePairingStatusState::AwaitingScan,
+            device_id: None,
+        });
+        RemoteBeginPairingResult::Bootstrap(next)
+    }
+}
+
+impl AppEnv for RemoteTestHost {
+    fn platform(&self) -> Platform {
+        self.platform
+    }
+    fn now_ms(&self) -> i64 {
+        NOW_MS
+    }
+}
+
+impl AppFeedback for RemoteTestHost {
+    fn toast(&mut self, title: &str, _description: Option<&str>) {
+        self.toasts.push(title.to_owned());
+    }
+    fn toast_success(&mut self, title: &str, _description: Option<&str>) {
+        self.toasts.push(title.to_owned());
+    }
+    fn toast_error(&mut self, title: &str, _description: Option<&str>) {
+        self.toasts.push(title.to_owned());
+    }
+}
+
+impl AppOverlays for RemoteTestHost {}
+
+impl SettingsHost for RemoteTestHost {
+    fn settings_ui(&self) -> &SettingsUi {
+        self.inner.settings_ui()
+    }
+    fn settings_ui_mut(&mut self) -> &mut SettingsUi {
+        self.inner.settings_ui_mut()
+    }
+    fn settings_look(&self) -> Look {
+        self.inner.settings_look()
+    }
+    fn settings_capabilities(&self) -> SettingsCapabilities {
+        self.inner.settings_capabilities()
+    }
+    fn viewport_width(&self) -> f32 {
+        900.0
+    }
+    fn settings_viewport_height(&self) -> f32 {
+        2400.0
+    }
+    fn leave_settings(&mut self, tx: &mut Tx) {
+        self.inner.leave_settings(tx);
+    }
+    fn app_settings(&self) -> Option<&aiden_settings_core::AppSettings> {
+        self.inner.app_settings()
+    }
+    fn save_settings(&mut self, patch: &aiden_json::Value) -> Result<(), String> {
+        self.inner.save_settings(patch)
+    }
+    fn appearance_config(&self) -> Option<&aiden_theme::AppearanceConfig> {
+        self.inner.appearance_config()
+    }
+    fn preview_appearance(&mut self, config: &aiden_theme::AppearanceConfig) {
+        self.inner.preview_appearance(config);
+    }
+    fn save_appearance(&mut self, config: &aiden_theme::AppearanceConfig) -> Result<(), String> {
+        self.inner.save_appearance(config)
+    }
+    fn system_dark(&self) -> bool {
+        self.inner.system_dark()
+    }
+    fn request_theme_source(&mut self, mode: aiden_theme::AppearanceMode) {
+        self.inner.request_theme_source(mode);
+    }
+    fn effective_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
+        self.inner.effective_binding(id)
+    }
+    fn binding_overridden(&self, id: aiden_keymap::CommandId) -> bool {
+        self.inner.binding_overridden(id)
+    }
+    fn sidebar_view(&self) -> aiden_feature_settings::SidebarView {
+        self.inner.sidebar_view()
+    }
+    fn set_sidebar_view(&mut self, view: aiden_feature_settings::SidebarView) {
+        self.inner.set_sidebar_view(view);
+    }
+    fn usable_model(&self) -> Option<bool> {
+        self.inner.usable_model()
+    }
+    fn open_external(&mut self, url: &str) -> Result<(), String> {
+        self.inner.open_external(url)
+    }
+    fn app_info(&self) -> aiden_feature_settings::AppInfoState {
+        self.inner.app_info()
+    }
+    fn update_snapshot(&self) -> aiden_updater::AppUpdateSnapshot {
+        self.inner.update_snapshot()
+    }
+    fn update_capabilities(&self) -> aiden_updater::UpdateCapabilities {
+        self.inner.update_capabilities()
+    }
+    fn check_for_updates(&mut self) -> Result<aiden_updater::AppUpdateCheckOutcome, String> {
+        self.inner.check_for_updates()
+    }
+    fn restart_to_update(&mut self) -> Result<aiden_updater::AppUpdateRestartResult, String> {
+        self.inner.restart_to_update()
+    }
+    fn reopen_onboarding(&mut self) -> Result<(), String> {
+        self.inner.reopen_onboarding()
+    }
+    fn usage_data_status(&self) -> Option<aiden_feature_settings::UsageDataStatus> {
+        self.inner.usage_data_status()
+    }
+    fn set_usage_data_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        self.inner.set_usage_data_enabled(enabled)
+    }
+
+    fn remote_access_snapshot(&self) -> Option<Result<RemoteSettingsSnapshot, String>> {
+        Some(Ok(self.snapshot.clone()))
+    }
+    fn remote_access_bots_enabled(&self) -> bool {
+        self.bots
+    }
+    fn remote_begin_pairing(&mut self, transport: RemotePairingTransport) -> Result<RemoteBeginPairingResult, String> {
+        self.begin_pairing_calls.push(transport);
+        if let Some(ref ov) = self.begin_pairing_override {
+            return ov.clone();
+        }
+        Ok(self.pair(transport))
+    }
+    fn remote_setup_pairing(
+        &mut self,
+        transport: RemotePairingTransport,
+        review: &RemoteSetupReview,
+    ) -> Result<RemoteBeginPairingResult, String> {
+        self.setup_pairing_calls.push((transport, review.clone()));
+        if let Some(ref ov) = self.setup_pairing_override {
+            return ov.clone();
+        }
+        self.snapshot.status.enabled = true;
+        self.snapshot.status.running = true;
+        Ok(self.pair(transport))
+    }
+    fn remote_close_pairing(&mut self, session_id: &str) -> Result<bool, String> {
+        self.close_pairing_calls.push(session_id.to_owned());
+        self.snapshot.pairing = None;
+        Ok(true)
+    }
+    fn remote_set_enabled(&mut self, enabled: bool) -> Result<RemoteSettingsSnapshot, String> {
+        self.set_enabled_calls.push(enabled);
+        self.snapshot.status.enabled = enabled;
+        Ok(self.snapshot.clone())
+    }
+    fn remote_set_display_name(&mut self, name: &str) -> Result<RemoteSettingsSnapshot, String> {
+        self.set_display_name_calls.push(name.to_owned());
+        self.snapshot.display_name = name.to_owned();
+        Ok(self.snapshot.clone())
+    }
+    fn remote_revoke_device(&mut self, device_id: &str) -> Result<RemoteSettingsSnapshot, String> {
+        self.revoke_device_calls.push(device_id.to_owned());
+        for dev in &mut self.snapshot.devices {
+            if dev.id == device_id {
+                dev.revoked_at = Some(NOW_MS);
+            }
+        }
+        Ok(self.snapshot.clone())
+    }
+    fn remote_add_approved_root(&mut self) -> Result<RemoteSettingsSnapshot, String> {
+        self.add_root_calls += 1;
+        self.snapshot.approved_roots.push(RemoteApprovedRootView {
+            id: "root-new".to_owned(),
+            label: "Notes".to_owned(),
+            folder_path: "/Users/sam/Notes".to_owned(),
+            created_at: 1,
+        });
+        Ok(self.snapshot.clone())
+    }
+    fn remote_remove_approved_root(&mut self, root_id: &str) -> Result<RemoteSettingsSnapshot, String> {
+        self.remove_root_calls.push(root_id.to_owned());
+        self.snapshot.approved_roots.retain(|r| r.id != root_id);
+        Ok(self.snapshot.clone())
+    }
+    fn remote_move_to_available_port(&mut self) -> Result<RemoteSettingsSnapshot, String> {
+        self.move_port_calls += 1;
+        self.snapshot.status.lan_port = 48_101;
+        self.snapshot.status.error_code = None;
+        self.snapshot.status.error = None;
+        self.snapshot.status.running = true;
+        Ok(self.snapshot.clone())
+    }
+    fn remote_review_tailscale_takeover(&mut self) -> Result<RemoteTakeoverReview, String> {
+        Ok(RemoteTakeoverReview { token: "takeover-token".to_owned(), expires_at: NOW_MS + 60_000 })
+    }
+    fn remote_take_over_tailscale(&mut self, token: &str) -> Result<RemoteSettingsSnapshot, String> {
+        self.takeover_calls.push(token.to_owned());
+        if let Some(ref err) = self.takeover_override {
+            return Err(err.clone());
+        }
+        self.snapshot.status.tailscale_route_state = "owned".to_owned();
+        self.snapshot.status.tailscale_connected = true;
+        Ok(self.snapshot.clone())
+    }
+    fn remote_reconcile_tailscale(&mut self) -> Result<RemoteSettingsSnapshot, String> {
+        self.reconcile_calls += 1;
+        self.snapshot.status.tailscale_route_state = "owned".to_owned();
+        Ok(self.snapshot.clone())
+    }
+    fn remote_copy_to_clipboard(&mut self, text: &str, _tx: &mut Tx) -> Result<(), String> {
+        self.clipboard.push(text.to_owned());
+        Ok(())
+    }
+}
+
+fn mount_remote(host: RemoteTestHost) -> Harness<RemoteTestHost> {
+    fn render_view(s: &RemoteTestHost, _cx: &mut Cx<RemoteTestHost>) -> El {
+        let look = s.settings_look();
+        col().w_full().fill(look.p.window_base).padding(24.0).child(remote_access_page(s, &look))
+    }
+    Harness::mount(host, render_view, (900.0, 2400.0), false)
+}
+
+fn rendered_surface(h: &Harness<RemoteTestHost>) -> String {
+    let mut parts = Vec::new();
+    for el in h.elements() {
+        if let Some(t) = el.text {
+            parts.push(t);
+        }
+        if let Some(k) = el.key {
+            parts.push(k);
+        }
+    }
+    parts.push(h.a11y().to_string());
+    parts.join("\n")
+}
+
+fn open_pairing_dialog(h: &mut Harness<RemoteTestHost>) {
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some(), "pairing dialog should open");
+}
+
+fn push_snapshot(h: &mut Harness<RemoteTestHost>, change: impl FnOnce(&mut RemoteSettingsSnapshot)) {
+    h.update(|s, _tx| {
+        change(&mut s.snapshot);
+        sync_remote_snapshot(s);
+    });
+}
+
+/// ts: the security hint says what a phone can reach and that keys stay on this computer
+#[test]
+fn the_security_hint_says_what_a_phone_can_reach_and_that_keys_stay_on_this_computer() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    h.click(view::COMPUTER_DISCLOSURE_KEY);
+    h.click(view::SECURITY_HINT_KEY);
+    assert!(has_text(&h, "capabilities and folders approved on this Mac"));
+    assert!(has_text(&h, "Provider keys never leave Aiden."));
+}
+
+/// ts: pairing shows the address and setup code, copies the code, and never renders the secret
+#[test]
+fn pairing_shows_the_address_and_setup_code_copies_the_code_and_never_renders_the_secret() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    open_pairing_dialog(&mut h);
+    assert_eq!(h.state().begin_pairing_calls, vec![RemotePairingTransport::Lan]);
+    assert!(has_text(&h, "Nearby computer address"));
+    assert!(has_text(&h, "192.168.1.20"));
+    assert!(has_text(&h, MANUAL_CODE));
+    assert!(has_text(&h, "Certificate check 789ABCDE"));
+    assert!(has_text(&h, "Expires in"));
+    let qr = h.by_key(view::PAIRING_QR_KEY).expect("QR image");
+    assert_eq!(qr.name(), Some("One-time Aiden pairing QR code"));
+
+    h.click(view::COPY_CODE_KEY);
+    assert_eq!(h.state().clipboard, vec![MANUAL_CODE]);
+    h.click(view::COPY_ADDRESS_KEY);
+    assert_eq!(h.state().clipboard, vec![MANUAL_CODE, "https://192.168.1.20:48100/api/aiden/v1"]);
+
+    assert!(!rendered_surface(&h).contains(PAIRING_SECRET), "the pairing secret leaked into the DOM");
+}
+
+/// ts: a Tailscale-only computer pairs over its private address
+#[test]
+fn a_tailscale_only_computer_pairs_over_its_private_address() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_connected = true;
+    snap.status.tailscale_route_state = "owned".to_owned();
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    open_pairing_dialog(&mut h);
+    assert_eq!(h.state().begin_pairing_calls, vec![RemotePairingTransport::Tailscale]);
+    assert!(has_text(&h, "Private Tailscale address"));
+    assert!(has_text(&h, "studio.tailnet.ts.net"));
+    assert!(!rendered_surface(&h).contains(PAIRING_SECRET));
+}
+
+/// ts: a consumed code hides the setup code, then a connected device closes pairing and is announced
+#[test]
+fn a_consumed_code_hides_the_setup_code_then_a_connected_device_closes_pairing_and_is_announced() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    open_pairing_dialog(&mut h);
+
+    push_snapshot(&mut h, |s| {
+        s.pairing = Some(RemotePairingStatusView {
+            session_id: "pairing-1".to_owned(),
+            state: RemotePairingStatusState::Finishing,
+            device_id: Some("device-1".to_owned()),
+        });
+        let mut d = default_device();
+        d.last_seen_at = 0;
+        s.devices = vec![d];
+    });
+    assert!(has_text(&h, "Code unavailable"));
+    assert!(!has_text(&h, MANUAL_CODE));
+    assert!(h.by_key(view::COPY_CODE_KEY).is_none());
+    assert!(has_text(&h, "Finishing connection"));
+    assert!(!h.all_by_role("status").is_empty(), "progress is announced to assistive tech");
+
+    push_snapshot(&mut h, |s| {
+        s.devices = vec![default_device()];
+    });
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
+    assert_eq!(h.state().close_pairing_calls, vec!["pairing-1"]);
+    assert!(h.state().toasts.iter().any(|t| t == "Sam's iPhone connected."));
+    assert!(h.by_key("remote-device-device-1").is_some());
+    assert!(!rendered_surface(&h).contains(PAIRING_SECRET));
+}
+
+/// ts: a failed pairing offers a fresh code on the same transport
+#[test]
+fn a_failed_pairing_offers_a_fresh_code_on_the_same_transport() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    open_pairing_dialog(&mut h);
+
+    push_snapshot(&mut h, |s| {
+        s.pairing = Some(RemotePairingStatusView {
+            session_id: "pairing-1".to_owned(),
+            state: RemotePairingStatusState::Failed,
+            device_id: None,
+        });
+    });
+    assert!(has_text(&h, "Pairing failed"));
+    h.click(&format!("{}-confirm", view::PAIRING_DIALOG_KEY));
+    assert_eq!(h.state().begin_pairing_calls, vec![RemotePairingTransport::Lan, RemotePairingTransport::Lan]);
+    assert!(has_text(&h, MANUAL_CODE));
+}
+
+/// ts: a pairing window replaced elsewhere closes with an explanation
+#[test]
+fn a_pairing_window_replaced_elsewhere_closes_with_an_explanation() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    open_pairing_dialog(&mut h);
+
+    push_snapshot(&mut h, |s| {
+        s.pairing = Some(RemotePairingStatusView {
+            session_id: "pairing-other".to_owned(),
+            state: RemotePairingStatusState::AwaitingScan,
+            device_id: None,
+        });
+    });
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
+    assert!(h.state().toasts.iter().any(|t| t == "This pairing code was replaced by a newer pairing window."));
+}
+
+/// ts: unmounting Settings closes an open pairing window
+#[test]
+fn unmounting_settings_closes_an_open_pairing_window() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    open_pairing_dialog(&mut h);
+    h.update(|s, _tx| close_open_pairing(s));
+    assert_eq!(h.state().close_pairing_calls, vec!["pairing-1"]);
+}
+
+/// ts: an unreachable TLS endpoint is reported without opening a pairing window
+#[test]
+fn an_unreachable_tls_endpoint_is_reported_without_opening_a_pairing_window() {
+    let mut host = RemoteTestHost::new(default_snapshot());
+    host.begin_pairing_override = Some(Ok(RemoteBeginPairingResult::TlsEndpointFailure {
+        code: "unreachable".to_owned(),
+        message: "Your phone couldn't reach this computer.".to_owned(),
+    }));
+    let mut h = mount_remote(host);
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(h.state().toasts.iter().any(|t| t == "Your phone couldn't reach this computer."));
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
+}
+
+/// ts: a Tailscale permission failure shows the operator remediation without IPC noise
+#[test]
+fn a_tailscale_permission_failure_shows_the_operator_remediation_without_ipc_noise() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_connected = true;
+    snap.status.tailscale_route_state = "owned".to_owned();
+    let mut host = RemoteTestHost::new(snap);
+    host.begin_pairing_override =
+        Some(Err("Error invoking remote method 'remote:beginPairing': Error: tailscale_permission_denied".to_owned()));
+    let mut h = mount_remote(host);
+
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(has_text(&h, "sudo tailscale set --operator=$USER"));
+    assert!(!has_text(&h, "Error invoking"));
+    assert!(!has_text(&h, "tailscale_permission_denied"));
+}
+
+/// ts: guided setup confirms the change and sends the snapshot it was reviewed against
+#[test]
+fn guided_setup_confirms_the_change_and_sends_the_snapshot_it_was_reviewed_against() {
+    let mut snap = default_snapshot();
+    snap.status.enabled = false;
+    snap.status.running = false;
+    let mut host = RemoteTestHost::new(snap);
+    host.bots = true;
+    let mut h = mount_remote(host);
+
+    assert!(has_text(&h, "Bots and workspaces from your phone or tablet while Aiden runs on this Mac."));
+    h.click("remote-setup-transport-lan");
+    h.click(view::CONNECT_BUTTON_KEY);
+
+    assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Connect your phone to this Mac?"));
+    assert!(has_text(&h, "Your AI keys stay on this Mac"));
+    assert!(has_text(&h, "phone access stays on until you turn it off"));
+    assert!(has_text(&h, "and Bot access stay unchanged"));
+    assert!(h.state().setup_pairing_calls.is_empty(), "nothing changes before confirmation");
+
+    h.click(&format!("{}-confirm", view::SETUP_REVIEW_DIALOG_KEY));
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
+    assert_eq!(
+        h.state().setup_pairing_calls,
+        vec![(
+            RemotePairingTransport::Lan,
+            RemoteSetupReview {
+                transport: RemotePairingTransport::Lan,
+                instance_id: INSTANCE_ID.to_owned(),
+                enabled: false,
+                connection_mode: RemoteConnectionMode::Lan,
+            }
+        )]
+    );
+}
+
+/// ts: guided setup on a non-Mac host without Bots advertises only workspaces
+#[test]
+fn guided_setup_on_a_non_mac_host_without_bots_advertises_only_workspaces() {
+    let mut snap = default_snapshot();
+    snap.status.enabled = false;
+    snap.status.running = false;
+    let mut host = RemoteTestHost::new(snap);
+    host.platform = Platform::Linux;
+    host.bots = false;
+    let mut h = mount_remote(host);
+
+    assert!(has_text(&h, "Use your workspaces from your phone or tablet while Aiden runs on this computer."));
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(has_text(&h, "Connect your phone to this computer?"));
+    assert!(!has_text(&h, "Bot access"));
+}
+
+/// ts: a setup failure stays visible inside the review dialog
+#[test]
+fn a_setup_failure_stays_visible_inside_the_review_dialog() {
+    let mut snap = default_snapshot();
+    snap.status.enabled = false;
+    snap.status.running = false;
+    let mut host = RemoteTestHost::new(snap);
+    host.setup_pairing_override =
+        Some(Err("Error invoking remote method 'remote:setupPairing': Error: tailscale_not_connected".to_owned()));
+    let mut h = mount_remote(host);
+
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
+    h.click(&format!("{}-confirm", view::SETUP_REVIEW_DIALOG_KEY));
+    assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Open Tailscale and sign in before connecting Aiden."));
+}
+
+/// ts: a local-only service with Tailscale signed out explains what is ready and how to fix the route
+#[test]
+fn a_local_only_service_with_tailscale_signed_out_explains_what_is_ready_and_how_to_fix_the_route() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.tailscale_route_state = "unavailable".to_owned();
+    snap.status.tailscale_error_code = Some("not_connected".to_owned());
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    assert!(has_text(&h, "Local Network + Tailscale · Local ready · Sign in required"));
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    assert!(has_text(&h, "Local service ready"));
+    assert!(has_text(&h, "Open Tailscale and sign in before connecting Aiden’s mobile route."));
+    assert!(has_text(&h, "never enables Funnel, and never resets unrelated routes"));
+}
+
+/// ts: an HTTPS-less Tailscale name and a missing install each name their fix
+#[test]
+fn an_https_less_tailscale_name_and_a_missing_install_each_name_their_fix() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "unavailable".to_owned();
+    snap.status.tailscale_error_code = Some("https_unavailable".to_owned());
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    assert!(has_text(&h, "Enable HTTPS for this Tailscale device name, then try again."));
+
+    let mut snap2 = default_snapshot();
+    snap2.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap2.status.tailscale_route_state = "unavailable".to_owned();
+    snap2.status.tailscale_installed = false;
+    snap2.status.tailscale_error_code = Some("not_installed".to_owned());
+    let mut h2 = mount_remote(RemoteTestHost::new(snap2));
+    h2.click(view::CONNECTION_DISCLOSURE_KEY);
+    assert!(has_text(&h2, "Install Tailscale to use this connection method."));
+    assert!(has_text(&h2, "Tailscale not found"));
+}
+
+/// ts: a stale Aiden route is taken over only after an explicit, bounded review
+#[test]
+fn a_stale_aiden_route_is_taken_over_only_after_an_explicit_bounded_review() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "other_aiden_stale".to_owned();
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    h.click(view::TAILSCALE_ACTION_KEY);
+    assert!(h.by_key(view::TAKEOVER_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Take over Aiden’s mobile route?"));
+    assert!(has_text(&h, "replace only /api/aiden/v1"));
+    assert!(has_text(&h, "preserve every other Serve handler"));
+    assert!(h.state().takeover_calls.is_empty());
+
+    h.click(&format!("{}-confirm", view::TAKEOVER_DIALOG_KEY));
+    assert!(h.state().toasts.iter().any(|t| t == "This Aiden profile now owns the mobile route."));
+    assert_eq!(h.state().takeover_calls, vec!["takeover-token"]);
+    assert!(h.by_key(view::TAKEOVER_DIALOG_KEY).is_none());
+    assert!(has_text(&h, "Disconnect"));
+}
+
+/// ts: a takeover that lost the race explains it in plain words
+#[test]
+fn a_takeover_that_lost_the_race_explains_it_in_plain_words() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "other_aiden_stale".to_owned();
+    let mut host = RemoteTestHost::new(snap);
+    host.takeover_override =
+        Some("Error invoking remote method 'remote:tailscaleTakeOver': Error: tailscale_route_live".to_owned());
+    let mut h = mount_remote(host);
+
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    h.click(view::TAILSCALE_ACTION_KEY);
+    h.click(&format!("{}-confirm", view::TAKEOVER_DIALOG_KEY));
+    assert!(
+        h.state().toasts.iter().any(|t| t == "Another Aiden profile is active on this route. Nothing was changed.")
+    );
+}
+
+/// ts: a live route owned by another profile is disclosed with no takeover action
+#[test]
+fn a_live_route_owned_by_another_profile_is_disclosed_with_no_takeover_action() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "other_aiden_live".to_owned();
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    assert!(has_text(&h, "Another running Aiden profile owns this Mac’s mobile route"));
+    assert!(h.by_key(view::TAILSCALE_ACTION_KEY).is_none());
+}
+
+/// ts: an uncertain Tailscale update requires an explicit verification
+#[test]
+fn an_uncertain_tailscale_update_requires_an_explicit_verification() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "reconciliation_required".to_owned();
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    assert!(has_text(&h, "Verification needed"));
+    h.click(view::TAILSCALE_ACTION_KEY);
+    assert_eq!(h.state().reconcile_calls, 1);
+    assert!(!has_text(&h, "Verify update"));
+}
+
+/// ts: a saved endpoint collision is never moved silently
+#[test]
+fn a_saved_endpoint_collision_is_never_moved_silently() {
+    let mut snap = default_snapshot();
+    snap.status.running = false;
+    snap.status.error_code = Some("remote_port_in_use".to_owned());
+    snap.status.error = Some("Remote Access couldn't start because its saved port is in use.".to_owned());
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    assert!(has_text(&h, "Another local Aiden profile is using this saved endpoint"));
+    assert!(has_text(&h, "Aiden will never move a saved mobile connection silently"));
+    h.click(view::USE_ANOTHER_PORT_KEY);
+    assert!(h.by_key(view::MOVE_PORT_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Move this Remote Access endpoint?"));
+    assert!(has_text(&h, "Previously paired devices may need to discover this Mac again"));
+    assert_eq!(h.state().move_port_calls, 0);
+
+    h.click(&format!("{}-confirm", view::MOVE_PORT_DIALOG_KEY));
+    assert_eq!(h.state().move_port_calls, 1);
+    assert!(h.by_key(view::MOVE_PORT_DIALOG_KEY).is_none());
+    assert!(has_text(&h, "Private API port 48101"));
+}
+
+/// ts: the enable switch and computer name write through to main
+#[test]
+fn the_enable_switch_and_computer_name_write_through_to_main() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    h.click(view::COMPUTER_DISCLOSURE_KEY);
+    h.click(view::ENABLE_SWITCH_KEY);
+    assert_eq!(h.state().set_enabled_calls, vec![false]);
+
+    assert!(has_text(&h, "Identity remains 4a1b2c."));
+    assert!(states(&h, view::DISPLAY_NAME_SAVE_KEY).iter().any(|s| s == "disabled"));
+
+    let name = h.by_role("textbox", "Computer display name").expect("Computer display name textbox");
+    assert_eq!(name.key(), view::DISPLAY_NAME_INPUT_KEY);
+    // `maxLength={80}`: a longer name stops at 80 characters.
+    h.focus(view::DISPLAY_NAME_INPUT_KEY);
+    h.press("cmd+a");
+    h.paste(&"x".repeat(90));
+    assert_eq!(h.state().settings_ui().remote.display_name_draft.text.chars().count(), 80);
+    h.press("cmd+a");
+    h.type_text("Desk Mac");
+    assert_eq!(h.state().settings_ui().remote.display_name_draft.text, "Desk Mac");
+    assert!(!states(&h, view::DISPLAY_NAME_SAVE_KEY).iter().any(|s| s == "disabled"));
+    h.click(view::DISPLAY_NAME_SAVE_KEY);
+    assert_eq!(h.state().set_display_name_calls, vec!["Desk Mac"]);
+}
+
+/// ts: removing a device asks first and moves it to previous connections
+#[test]
+fn removing_a_device_asks_first_and_moves_it_to_previous_connections() {
+    let mut old = default_device();
+    old.id = "device-old".to_owned();
+    old.name = "Old iPad".to_owned();
+    old.device_type = "ipad".to_owned();
+    old.revoked_at = Some(NOW_MS - 1_000);
+    let mut snap = default_snapshot();
+    snap.devices = vec![default_device(), old];
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    assert!(h.by_key("remote-device-device-1").is_some());
+    assert!(has_text(&h, "Active"));
+    assert!(has_text(&h, "Previous connections"));
+    let add_buttons: Vec<_> = h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add device")).collect();
+    assert_eq!(add_buttons.len(), 2);
+    assert!(!has_text(&h, "Connect a device"));
+
+    h.click("remote-revoke-device-1");
+    assert!(h.by_key(view::REVOKE_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Remove this device’s access?"));
+    assert!(has_text(&h, "“Sam's iPhone” will immediately lose Remote Access"));
+    h.click(&format!("{}-confirm", view::REVOKE_DIALOG_KEY));
+    assert_eq!(h.state().revoke_device_calls, vec!["device-1"]);
+    assert!(h.by_key("remote-revoke-device-1").is_none());
+}
+
+/// ts: approved folders are added and removed through main without touching workspaces
+#[test]
+fn approved_folders_are_added_and_removed_through_main_without_touching_workspaces() {
+    let mut snap = default_snapshot();
+    snap.approved_roots = vec![RemoteApprovedRootView {
+        id: "root-1".to_owned(),
+        label: "Projects".to_owned(),
+        folder_path: "/Users/sam/Projects".to_owned(),
+        created_at: 1,
+    }];
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    h.click(view::WORKSPACE_DISCLOSURE_KEY);
+    assert!(has_text(&h, "Paired devices can explore only these roots"));
+    h.click(view::ADD_FOLDER_KEY);
+    assert!(has_text(&h, "Notes"));
+    assert_eq!(h.state().add_root_calls, 1);
+
+    h.click("remote-remove-root-root-1");
+    assert!(h.by_key(view::REMOVE_ROOT_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Remove this approved folder?"));
+    assert!(has_text(&h, "Existing Aiden workspaces are unchanged"));
+    h.click(&format!("{}-confirm", view::REMOVE_ROOT_DIALOG_KEY));
+    assert_eq!(h.state().remove_root_calls, vec!["root-1"]);
+    assert!(!has_text(&h, "/Users/sam/Projects"));
+}
+
+/// ts: Tailscale pairing requires the local service to be running, even when Serve still owns the route
+#[test]
+fn tailscale_pairing_requires_the_local_service_to_be_running_even_when_serve_still_owns_the_route() {
+    let mut snap = default_snapshot();
+    snap.status.enabled = true;
+    snap.status.running = false;
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.tailscale_connected = true;
+    snap.status.tailscale_route_state = "owned".to_owned();
+    snap.devices = vec![default_device()];
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+
+    let add_buttons: Vec<_> = h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add device")).collect();
+    assert_eq!(add_buttons.len(), 2);
+    // The Mobile devices shortcut stays disabled until a transport listener is actually running.
+    assert!(states(&h, view::ADD_DEVICE_BUTTON_KEY).iter().any(|s| s == "disabled"));
+
+    // Phone setup goes through guided setup (which starts the service) instead of calling beginPairing directly.
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
+    assert!(has_text(&h, "Connect your phone to this Mac?"));
+    assert!(h.state().begin_pairing_calls.is_empty());
+
+    h.click(&format!("{}-confirm", view::SETUP_REVIEW_DIALOG_KEY));
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
+    assert!(h.state().begin_pairing_calls.is_empty());
+    assert_eq!(
+        h.state().setup_pairing_calls,
+        vec![(
+            RemotePairingTransport::Tailscale,
+            RemoteSetupReview {
+                transport: RemotePairingTransport::Tailscale,
+                instance_id: INSTANCE_ID.to_owned(),
+                enabled: true,
+                connection_mode: RemoteConnectionMode::Both,
+            }
+        )]
+    );
+}

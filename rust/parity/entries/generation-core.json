@@ -38,23 +38,14 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-generation-core/tests/parity/generation_messages.rs"
+      "rust/crates/aiden-generation-core/tests/parity/generation_messages.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_messages_provenance.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "c7aac9df3dccd5c922f578d8eb3a15c06979595915da914041b4d921f937435e"
     },
     "excludedCases": [
-      {
-        "title": "stored Pi provenance rejects malformed nested provider protocol",
-        "reason": "tests pi-message-storage.ts (stored Pi provenance), which the agent runtime crate owns; no Rust reader exists yet",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "stored Pi provenance strips raw provider errors and diagnostics",
-        "reason": "tests pi-message-storage.ts (stored Pi provenance), which the agent runtime crate owns; no Rust reader exists yet",
-        "milestone": "v0.2"
-      },
       {
         "title": "grabbed elements serialize deterministically for vision and text-only models without noisy fallbacks",
         "reason": "grabbed browser elements (renderer/shared/browser-element-grab.ts) arrive with the browser element grab feature",
@@ -75,7 +66,8 @@
         "reason": "grabbed browser elements (renderer/shared/browser-element-grab.ts) arrive with the browser element grab feature; also pi-model-image-references.ts",
         "milestone": "later"
       }
-    ]
+    ],
+    "reason": "Stored Pi provenance is read by aiden-chats::message_fields::parse_stored_pi_assistant_message and the chat store privacy migration on every owner load; both cases pass. Grabbed browser elements stay later."
   },
   {
     "ts": "main/services/generation-settlement.test.ts",

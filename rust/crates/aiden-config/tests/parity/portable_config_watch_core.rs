@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_config::{
-    AfterReload, LastSafeSnapshotReload, LastSafeSnapshotTracker, PortableConfigWatcher, SafeSnapshotTransition,
-    ThrottledTrigger, TriggerAction,
+    AfterReload, CredentialSnapshotError, LastSafeSnapshotReload, LastSafeSnapshotTracker, PortableConfigWatcher,
+    PortableCredentialSnapshot, SafeSnapshotTransition, ThrottledTrigger, TriggerAction,
 };
 use aiden_json::{Value, json};
 
@@ -397,4 +397,81 @@ fn a_panicking_listener_still_settles_the_refresh() {
     });
     done.join().unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// ts: portable credential snapshot notifications await the installed listener
+#[test]
+fn portable_credential_snapshot_notifications_await_the_installed_listener() {
+    let snapshot = Arc::new(PortableCredentialSnapshot::new());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let (entered_tx, gate_rx) = (Mutex::new(entered_tx), Mutex::new(gate_rx));
+    let completed = Arc::new(AtomicBool::new(false));
+    let listener_completed = completed.clone();
+    snapshot.set_listener(move || {
+        entered_tx.lock().unwrap().send(()).ok();
+        gate_rx.lock().unwrap().recv().map_err(|e| CredentialSnapshotError(e.to_string()))?;
+        listener_completed.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+
+    let syncing = snapshot.clone();
+    let sync = std::thread::spawn(move || syncing.sync());
+    entered_rx.recv().unwrap();
+    assert!(!completed.load(Ordering::SeqCst));
+    gate_tx.send(()).unwrap();
+    sync.join().unwrap().unwrap();
+    assert!(completed.load(Ordering::SeqCst));
+}
+
+/// ts: portable mutation sync releases an inner credential queue before reconciliation
+#[test]
+fn portable_mutation_sync_releases_an_inner_credential_queue_before_reconciliation() {
+    // The inner queue is a FIFO lane that is not reentrant, like the provider and MCP credential
+    // queues the real listener enters: running the listener inside the mutation would deadlock.
+    let inner = Arc::new(aiden_fs::SerialQueue::new());
+    let events: Arc<Mutex<Vec<&str>>> = Arc::default();
+    let snapshot = Arc::new(PortableCredentialSnapshot::new());
+    let (listener_inner, listener_events) = (inner.clone(), events.clone());
+    snapshot.set_listener(move || {
+        listener_inner.run(|| listener_events.lock().unwrap().push("reconciled"));
+        Ok(())
+    });
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (mutating, mutation_inner, mutation_events) = (snapshot.clone(), inner.clone(), events.clone());
+    std::thread::spawn(move || {
+        let result = mutating.mutate_and_sync(|| {
+            Ok::<_, CredentialSnapshotError>(mutation_inner.run(|| {
+                mutation_events.lock().unwrap().push("mutated");
+                "saved"
+            }))
+        });
+        done_tx.send(result).ok();
+    });
+    let result = done_rx.recv_timeout(std::time::Duration::from_secs(1)).expect("portable mutation self-deadlocked");
+
+    assert_eq!(result.unwrap(), "saved");
+    assert_eq!(*events.lock().unwrap(), ["reconciled", "mutated", "reconciled"]);
+}
+
+/// ts: the first portable mutation seeds its baseline before absorbing an external edit
+#[test]
+fn the_first_portable_mutation_seeds_its_baseline_before_absorbing_an_external_edit() {
+    let h = Harness::new(endpoint("https://a.example"));
+    let reload = Arc::new(h.reload(false, |_, _| {}));
+    let snapshot = PortableCredentialSnapshot::new();
+    let listener_reload = reload.clone();
+    snapshot.set_listener(move || listener_reload.sync_current().map_err(|e| CredentialSnapshotError(e.to_string())));
+
+    snapshot
+        .mutate_and_sync(|| {
+            // Model the first Settings write reloading an external endpoint edit before
+            // publishing its own field.
+            h.set_cache(endpoint("https://b.example"));
+            Ok::<_, CredentialSnapshotError>(())
+        })
+        .unwrap();
+
+    assert_eq!(*h.transitions.lock().unwrap(), [(endpoint("https://a.example"), endpoint("https://b.example"))]);
 }

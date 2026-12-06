@@ -1,0 +1,417 @@
+//! `renderer/shared/connector-catalog.ts`: Aiden's connector catalog — the hosted (and a few
+//! local) MCP servers Aiden can connect to with a stored API key, a browser sign-in, or no
+//! credential at all. Maintained by hand; nothing is fetched.
+
+/// The one name the desktop's MCP connections give a server (`AIDEN_MCP_CLIENT_NAME`).
+pub const AIDEN_MCP_CLIENT_NAME: &str = "aiden-agent";
+
+/// A Mac app that serves MCP over stdio from a command inside its bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorMacApp {
+    /// The app bundle, looked up in /Applications and then ~/Applications.
+    pub bundle_name: String,
+    /// CFBundleIdentifier an installed copy must declare.
+    pub bundle_id: String,
+    /// The running app's process name; its server only answers while the app is open.
+    pub process_name: String,
+    /// The stdio server, relative to the bundle.
+    pub server_path: String,
+    /// Where people get the app.
+    pub download_url: String,
+    /// Oldest macOS the app runs on, as its vendor states it.
+    pub minimum_macos: String,
+    /// Setup step: where in the app the person chooses what Aiden may use.
+    pub choose_access: String,
+    /// Shown after a failed connection.
+    pub troubleshooting: String,
+}
+
+/// `McpPresetAuth`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpPresetAuth {
+    /// A stored header value.
+    ApiKey {
+        /// Header the key is sent in.
+        header_name: String,
+        /// Label shown in the settings field.
+        key_label: String,
+        /// Help link for obtaining a key.
+        key_help_url: String,
+        /// Prepended to the stored key when the vendor needs a scheme.
+        header_value_prefix: Option<String>,
+    },
+    /// Browser sign-in (MCP OAuth) as "Aiden Agent".
+    OAuth,
+    /// No credential: a server running on this device.
+    None,
+}
+
+impl McpPresetAuth {
+    /// `auth.kind`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::ApiKey { .. } => "apiKey",
+            Self::OAuth => "oauth",
+            Self::None => "none",
+        }
+    }
+}
+
+/// A connector Aiden cannot connect to yet, with its reason and alternative.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorUnavailable {
+    /// Why it cannot connect.
+    pub reason: String,
+    /// Catalog id of a connector that does the same job.
+    pub alternative_id: Option<String>,
+}
+
+/// `ConnectorCatalogEntry`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorCatalogEntry {
+    /// Catalog id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// One-line description.
+    pub tagline: String,
+    /// Vendor line.
+    pub vendor: String,
+    /// Category.
+    pub category: String,
+    /// Vendor documentation.
+    pub docs_url: String,
+    /// Set when the connector cannot be set up.
+    pub availability: Option<ConnectorUnavailable>,
+    /// Default Streamable HTTP endpoint.
+    pub url: Option<String>,
+    /// Authentication.
+    pub auth: McpPresetAuth,
+    /// Runs on this device (plain HTTP on loopback only).
+    pub local: bool,
+    /// Served by a Mac app (stdio).
+    pub mac_app: Option<ConnectorMacApp>,
+}
+
+impl ConnectorCatalogEntry {
+    /// Whether this connector can be set up now (`isConnectorAvailable`).
+    pub fn is_available(&self) -> bool {
+        self.availability.is_none()
+    }
+
+    /// Whether this device offers the connector at all (`isConnectorOffered`).
+    pub fn is_offered(&self, mac_app_connectors: bool) -> bool {
+        self.mac_app.is_none() || mac_app_connectors
+    }
+
+    /// The transport main connects with (`McpPreset.transport`).
+    pub fn transport(&self) -> &'static str {
+        if self.mac_app.is_some() { "stdio" } else { "http" }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn http(
+    id: &str,
+    name: &str,
+    tagline: &str,
+    vendor: &str,
+    category: &str,
+    docs_url: &str,
+    url: &str,
+    auth: McpPresetAuth,
+) -> ConnectorCatalogEntry {
+    ConnectorCatalogEntry {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        tagline: tagline.to_owned(),
+        vendor: vendor.to_owned(),
+        category: category.to_owned(),
+        docs_url: docs_url.to_owned(),
+        availability: None,
+        url: Some(url.to_owned()),
+        auth,
+        local: false,
+        mac_app: None,
+    }
+}
+
+/// `CONNECTOR_CATALOG`.
+pub fn connector_catalog() -> Vec<ConnectorCatalogEntry> {
+    let oauth = || McpPresetAuth::OAuth;
+    let mut entries = vec![
+        http(
+            "composio",
+            "Composio",
+            "One API key connects Gmail, Google Calendar, Slack and hundreds more apps.",
+            "By Composio",
+            "Productivity",
+            "https://docs.composio.dev/docs/composio-connect",
+            "https://connect.composio.dev/mcp",
+            McpPresetAuth::ApiKey {
+                header_name: "x-consumer-api-key".to_owned(),
+                key_label: "Composio API key".to_owned(),
+                key_help_url: "https://dashboard.composio.dev".to_owned(),
+                header_value_prefix: None,
+            },
+        ),
+        http(
+            "linear",
+            "Linear",
+            "Plan and build products: issues, projects and initiatives.",
+            "By Linear",
+            "Productivity",
+            "https://linear.app/docs/mcp",
+            "https://mcp.linear.app/mcp",
+            oauth(),
+        ),
+        http(
+            "atlassian-rovo",
+            "Atlassian Rovo",
+            "Work with Jira and Confluence from the conversation.",
+            "By Atlassian",
+            "Productivity",
+            "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+            "https://mcp.atlassian.com/v1/mcp/authv2",
+            oauth(),
+        ),
+        http(
+            "canva",
+            "Canva",
+            "Create, refine and review Canva designs.",
+            "By Canva",
+            "Creativity",
+            "https://www.canva.com/help/mcp-agent-setup/",
+            "https://mcp.canva.com/mcp",
+            oauth(),
+        ),
+    ];
+    let mut figma = http(
+        "figma",
+        "Figma",
+        "Inspect designs, extract specs and implement from Figma's hosted server.",
+        "By Figma",
+        "Creativity",
+        "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
+        "https://mcp.figma.com/mcp",
+        oauth(),
+    );
+    figma.availability = Some(ConnectorUnavailable {
+        reason: "Figma only lets approved apps connect to its hosted server, and Aiden isn’t approved yet. Use Figma Desktop instead."
+            .to_owned(),
+        alternative_id: Some("figma-desktop".to_owned()),
+    });
+    entries.push(figma);
+    let mut figma_desktop = http(
+        "figma-desktop",
+        "Figma Desktop",
+        "Use the designs open in the Figma desktop app. Needs Dev Mode’s desktop MCP server and a Dev or Full seat.",
+        "By Figma",
+        "Creativity",
+        "https://developers.figma.com/docs/figma-mcp-server/local-server-installation/",
+        "http://127.0.0.1:3845/mcp",
+        McpPresetAuth::None,
+    );
+    figma_desktop.local = true;
+    entries.push(figma_desktop);
+    entries.push(ConnectorCatalogEntry {
+        id: "imcp".to_owned(),
+        name: "iMCP".to_owned(),
+        tagline: "Calendar, Contacts, Messages, Reminders and more from this Mac, through the free iMCP app."
+            .to_owned(),
+        vendor: "By Mattt".to_owned(),
+        category: "Productivity".to_owned(),
+        docs_url: "https://github.com/mattt/iMCP#readme".to_owned(),
+        availability: None,
+        url: None,
+        auth: McpPresetAuth::None,
+        local: false,
+        mac_app: Some(ConnectorMacApp {
+            bundle_name: "iMCP.app".to_owned(),
+            bundle_id: "co.dododo.iMCP".to_owned(),
+            process_name: "iMCP".to_owned(),
+            server_path: "Contents/MacOS/imcp-server".to_owned(),
+            download_url: "https://imcp.app/download".to_owned(),
+            minimum_macos: "15.3".to_owned(),
+            choose_access: format!(
+                "In iMCP’s menu bar menu, turn on only the services you want Aiden to use, such as Calendar or Reminders. The first time Aiden connects, iMCP asks whether to allow “{AIDEN_MCP_CLIENT_NAME}”: choose Allow."
+            ),
+            troubleshooting: format!(
+                "In iMCP, check that Enable MCP Server is on and that you allowed “{AIDEN_MCP_CLIENT_NAME}”. In System Settings → Privacy & Security → Local Network, turn on imcp-server."
+            ),
+        }),
+    });
+    entries.extend([
+        http(
+            "stripe",
+            "Stripe",
+            "Create products, prices and payment links, and run Stripe operations.",
+            "By Stripe",
+            "Finance",
+            "https://docs.stripe.com/mcp",
+            "https://mcp.stripe.com",
+            oauth(),
+        ),
+        http(
+            "vercel",
+            "Vercel",
+            "Build, preview and deploy Vercel projects.",
+            "By Vercel",
+            "Developer Tools",
+            "https://vercel.com/docs/agent-resources/vercel-mcp",
+            "https://mcp.vercel.com",
+            oauth(),
+        ),
+        http(
+            "github",
+            "GitHub",
+            "Inspect repositories, triage pull requests and issues, and debug CI.",
+            "By GitHub",
+            "Developer Tools",
+            "https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server",
+            "https://api.githubcopilot.com/mcp/",
+            McpPresetAuth::ApiKey {
+                header_name: "Authorization".to_owned(),
+                key_label: "GitHub personal access token".to_owned(),
+                key_help_url: "https://github.com/settings/personal-access-tokens".to_owned(),
+                header_value_prefix: Some("Bearer ".to_owned()),
+            },
+        ),
+        http(
+            "notion",
+            "Notion",
+            "Search, read and update pages and databases in your workspace.",
+            "By Notion",
+            "Productivity",
+            "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+            "https://mcp.notion.com/mcp",
+            oauth(),
+        ),
+        http(
+            "cloudflare",
+            "Cloudflare",
+            "Workers, Wrangler and the Cloudflare API.",
+            "By Cloudflare",
+            "Developer Tools",
+            "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+            "https://mcp.cloudflare.com/mcp",
+            oauth(),
+        ),
+        http(
+            "sentry",
+            "Sentry",
+            "Inspect recent issues, events and performance in Sentry.",
+            "By Sentry",
+            "Developer Tools",
+            "https://mcp.sentry.dev/",
+            "https://mcp.sentry.dev/mcp",
+            oauth(),
+        ),
+        http(
+            "granola",
+            "Granola",
+            "Bring meeting history and notes into the conversation.",
+            "By Granola",
+            "Productivity",
+            "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+            "https://mcp.granola.ai/mcp",
+            oauth(),
+        ),
+        http(
+            "monday-com",
+            "monday.com",
+            "Search boards and create or update items, columns and assignments.",
+            "By monday.com",
+            "Productivity",
+            "https://developer.monday.com/api-reference/docs/integrate-with-monday-mcp",
+            "https://mcp.monday.com/mcp",
+            oauth(),
+        ),
+        http(
+            "supabase",
+            "Supabase",
+            "Manage projects, SQL, schemas and edge functions.",
+            "By Supabase",
+            "Developer Tools",
+            "https://supabase.com/docs/guides/ai-tools/mcp",
+            "https://mcp.supabase.com/mcp",
+            oauth(),
+        ),
+        http(
+            "datadog",
+            "Datadog (Preview)",
+            "Analyze and act on Datadog telemetry (US1 preview).",
+            "By Datadog",
+            "Developer Tools",
+            "https://docs.datadoghq.com/mcp_server/",
+            "https://mcp.datadoghq.com/v1/mcp",
+            oauth(),
+        ),
+        http(
+            "airtable",
+            "Airtable",
+            "Ask questions and create or update records in Airtable.",
+            "By Airtable",
+            "Productivity",
+            "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
+            "https://mcp.airtable.com/mcp",
+            oauth(),
+        ),
+        http(
+            "posthog",
+            "PostHog",
+            "Product analytics, flags, experiments, errors and LLM analytics.",
+            "By PostHog",
+            "Data & Analytics",
+            "https://posthog.com/docs/model-context-protocol",
+            "https://mcp.posthog.com/mcp",
+            oauth(),
+        ),
+        http(
+            "dropbox",
+            "Dropbox",
+            "Find files, save generated content and create sharing links.",
+            "By Dropbox",
+            "Productivity",
+            "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+            "https://mcp.dropbox.com/mcp",
+            oauth(),
+        ),
+        http(
+            "clickup",
+            "ClickUp",
+            "Manage ClickUp tasks, docs and spaces.",
+            "By ClickUp",
+            "Productivity",
+            "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+            "https://mcp.clickup.com/mcp",
+            oauth(),
+        ),
+        http(
+            "consensus",
+            "Consensus",
+            "Search and synthesize 220M+ peer-reviewed papers.",
+            "By Consensus",
+            "Education & Research",
+            "https://consensus.app/home/mcp/",
+            "https://mcp.consensus.app/mcp",
+            oauth(),
+        ),
+        http(
+            "higgsfield",
+            "Higgsfield",
+            "Generate images and videos from text or a photo. Uses your plan’s credits.",
+            "By Higgsfield",
+            "Creativity",
+            "https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp",
+            "https://mcp.higgsfield.ai/mcp",
+            oauth(),
+        ),
+    ]);
+    entries
+}
+
+/// `getConnectorCatalogEntry`.
+pub fn get_connector_catalog_entry(id: &str) -> Option<ConnectorCatalogEntry> {
+    connector_catalog().into_iter().find(|entry| entry.id == id)
+}

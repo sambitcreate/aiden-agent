@@ -182,7 +182,7 @@ fn busy_send_pill_offers_only_steer_and_queue_with_hold_drag_release_choosing() 
     h.settle();
     let items: Vec<String> =
         h.all_by_role("menuitemradio").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    assert_eq!(items, vec!["Steer", "Queue"]);
+    assert_eq!(items, vec!["Steer Add guidance without stopping", "Queue Run after this response"]);
     h.press("Escape");
     h.settle();
 
@@ -246,7 +246,7 @@ fn steer_eligibility_requires_host_flag_and_no_attachments() {
     });
     assert!(h.click("composer-busy-mode"));
     h.settle();
-    assert!(states(&h, "menuitemradio", "Steer").contains(&"disabled".to_owned()));
+    assert!(states(&h, "menuitemradio", "Steer Add guidance without stopping").contains(&"disabled".to_owned()));
     h.press("Escape");
     h.focus(COMPOSER_INPUT_KEY);
     h.press("Enter");

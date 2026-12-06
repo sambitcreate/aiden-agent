@@ -34,10 +34,21 @@ use aiden_ui::{Pal, Type};
 use rune::{El, Tx};
 
 pub use aiden_approvals::approval_mode::ApprovalMode;
-pub use state::{ComposerState, PickerState, QuestionState, SlashUi};
+pub use state::{
+    ComposerState, PickerMode, PickerState, QuestionState, SlashUi, WorkspaceCloneOutcome, WorkspaceClonePreview,
+    WorkspaceCloneProgress, WorkspaceCloneRequest, WorkspacePathInspection,
+};
 pub use views::approvals::{
     APPROVALS_CONTROL_KEY, APPROVALS_OPTIONS_KEY, APPROVALS_TRIGGER_KEY, APPROVALS_WORKSPACE_SETTINGS_KEY,
     approval_choice_key,
+};
+pub use views::btw_card::{
+    BTW_CANCEL_KEY, BTW_CARD_KEY, BTW_CLEAR_KEY, BTW_CLOSE_KEY, BTW_INPUT_KEY, BTW_SEND_KEY, BtwCardHost,
+    BtwCardStatus, BtwCardView, BtwLiveView, btw_card, btw_slash_blocked_reason, reduce_btw_view,
+};
+pub use views::context_panel::{
+    ChatContextDetails, RecordedChatUsage, chat_context_panel, format_usage_tokens, recorded_chat_usage,
+    resolve_context_icon_slug,
 };
 pub use views::headline::new_chat_headline;
 pub use views::history::{
@@ -48,9 +59,13 @@ pub use views::mentions::{
 };
 pub use views::meter::METER_KEY;
 pub use views::meter::context_meter;
+pub use views::meter::details as context_meter_details;
 pub use views::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
-pub use views::picker::close_picker;
-pub use views::picker::{PICKER_TRIGGER_KEY, open_picker, workspace_picker};
+pub use views::picker::{
+    CLONE_DEST_KEY, CLONE_URL_KEY, PICKER_TRIGGER_KEY, close_picker, deliver_clone_outcome, deliver_clone_progress,
+    deliver_path_inspection, finish_clone_selection, open_picker, open_picker_in_mode, sync_picker_queries,
+    workspace_picker,
+};
 pub use views::question::{
     CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, focus_answers, option_key, present_question,
 };
@@ -145,6 +160,8 @@ pub struct ComposerSnapshot {
     pub ready: bool,
     /// Why it cannot.
     pub readiness_message: Option<String>,
+    /// Settings section to open from the readiness action (`readinessSettingsSection`, e.g. `"providers"`).
+    pub readiness_settings_section: Option<String>,
     /// The chat has messages.
     pub has_messages: bool,
     /// A reply is running.
@@ -220,6 +237,8 @@ pub struct SubmittedDraft {
     pub text: String,
     /// The attachments.
     pub attachments: Vec<Attachment>,
+    /// The explicitly selected `$skill` for this turn, if any.
+    pub skill: Option<aiden_slash::core::SelectedSkillInvocation>,
 }
 
 /// How Send delivers.
@@ -290,6 +309,86 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn choose_no_workspace(&mut self);
     /// Registers a folder chosen with Open folder… and moves the draft there.
     fn open_folder(&mut self, path: PathBuf);
+    /// The user's home directory for expanding `~/...` typed paths in the workspace picker.
+    fn home_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Inspects a typed path (`workspaces:inspectPath`). Returns `Some` for synchronous answers,
+    /// or `None` when the host will deliver asynchronously via [`deliver_path_inspection`].
+    fn inspect_workspace_path(
+        &mut self,
+        query: &str,
+        relative_to_workspace_id: Option<&str>,
+    ) -> Option<WorkspacePathInspection> {
+        let _ = relative_to_workspace_id;
+        let trimmed = query.trim();
+        let candidate = if let Some(rest) = trimmed.strip_prefix("~/") {
+            self.home_dir()?.join(rest)
+        } else if trimmed == "~" {
+            self.home_dir()?
+        } else if trimmed.starts_with('/') {
+            PathBuf::from(trimmed)
+        } else {
+            return None;
+        };
+        if candidate.is_dir() {
+            let is_git_repo = candidate.join(".git").exists();
+            Some(WorkspacePathInspection::Folder { path: candidate.to_string_lossy().into_owned(), is_git_repo })
+        } else {
+            None
+        }
+    }
+    /// Opens or creates a workspace at a typed path (`workspaces:openPath`).
+    fn open_workspace_path(
+        &mut self,
+        query: &str,
+        create: bool,
+        relative_to_workspace_id: Option<&str>,
+    ) -> Result<WorkspaceEntry, String> {
+        let _ = (create, relative_to_workspace_id);
+        let path = if let Some(rest) = query.trim().strip_prefix("~/") {
+            self.home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(query.trim()))
+        } else {
+            PathBuf::from(query.trim())
+        };
+        self.open_folder(path.clone());
+        let snap = self.snapshot();
+        if let Some(ws) =
+            snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id)).cloned()
+        {
+            return Ok(ws);
+        }
+        Ok(WorkspaceEntry::new(&path.to_string_lossy(), &path.to_string_lossy(), 0))
+    }
+    /// Whether the host runs `workspaces:clone` end to end. A host without it hides "Clone repository…"
+    /// (plan D10: unported actions are hidden, never stubbed).
+    fn supports_workspace_clone(&self) -> bool {
+        false
+    }
+    /// Previews a clone URL (`workspaces:clonePreview`).
+    fn preview_workspace_clone(&mut self, _url: &str) -> Option<WorkspaceClonePreview> {
+        None
+    }
+    /// Starts cloning a repository (`workspaces:clone`). Returns `Some` when settled synchronously,
+    /// or `None` when the host will deliver via [`deliver_clone_outcome`].
+    fn start_workspace_clone(&mut self, _request: WorkspaceCloneRequest) -> Option<WorkspaceCloneOutcome> {
+        None
+    }
+    /// Cancels an in-flight clone (`workspaces:cloneCancel`).
+    fn cancel_workspace_clone(&mut self, _clone_id: &str) {}
+    /// Registers a workspace returned by a clone (even after Cancel) into the host's workspace list.
+    fn register_cloned_workspace(&mut self, _workspace: WorkspaceEntry) {}
+    /// Moves the draft to `id` after a clone finishes. Returns `true` when settled synchronously,
+    /// or `false` when deferred until [`finish_clone_selection`].
+    fn select_cloned_workspace(&mut self, id: &str) -> bool {
+        self.select_workspace(id);
+        true
+    }
+    /// Summary content for the collapsed `"Composer workspace bar"` on persisted chats (e.g.
+    /// current Git branch button or `"Approvals: Chat only."` chip). `None` hides the bar.
+    fn context_bar_summary(&self, _p: &Pal, _t: &Type) -> Option<El> {
+        None
+    }
     /// Answers or skips the waiting question.
     fn answer_question(&mut self, response: AskUserQuestionResponse);
     /// Sends or discards a late answer.
@@ -302,6 +401,15 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn open_spending_settings(&mut self) {}
     /// Runs a v0.1 slash command (`new`, `model`, `settings`, ...).
     fn run_slash_command(&mut self, name: &str, argument: &str);
+    /// Skill catalog for the composer's active workspace (`skills:catalog`).
+    /// Empty when Skills are disabled or no skills are available.
+    fn skill_catalog(&self) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
+        Vec::new()
+    }
+    /// The workspace id the composer's skill catalog is scoped to.
+    fn skill_workspace_id(&self) -> Option<String> {
+        self.snapshot().active_workspace_id.clone()
+    }
     /// Cancels the running compaction (`onCancelCompact`).
     fn cancel_compaction(&mut self) {}
     /// Removes a queued message.
@@ -320,6 +428,10 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// Another feature's view for a slot.
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
         let _ = (slot, p, t);
+        None
+    }
+    /// Optional trailing controls inside the `"Composer workspace bar"` strip (e.g. git branch / worktree picker).
+    fn context_bar_extra(&self, _p: &Pal, _t: &Type) -> Option<El> {
         None
     }
     /// The active workspace's approval fields (`None` hides the footer approvals chip).
@@ -384,6 +496,10 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     }
     /// The queued-message editor closed, saved or not (`queue.closeEditor`).
     fn end_queued_edit(&mut self) {}
+    /// Opens a Settings section from a composer readiness action (e.g. `"providers"`).
+    fn open_settings_section(&mut self, section: &str) {
+        let _ = section;
+    }
     /// Replaces the text of a queued message by `id`.
     fn edit_queued(&mut self, id: &str, text: &str) {
         let _ = (id, text);
@@ -395,5 +511,30 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// Sends a queued message immediately as Steer guidance.
     fn steer_queued(&mut self, id: &str) {
         let _ = id;
+    }
+    /// Whether this chat supports Edit in fork (`Alt+Enter` from prompt history).
+    fn supports_history_fork(&self) -> bool {
+        false
+    }
+    /// If set, blocks session slash commands and `Alt+Enter` fork from history.
+    fn slash_session_blocked_reason(&self) -> Option<String> {
+        None
+    }
+    /// Forks the chat at `message_id` (`position`: `"before"` or `"after"`).
+    fn fork_chat_at(&mut self, message_id: &str, position: &str) {
+        let _ = (message_id, position);
+    }
+    /// Whether Aiden slash commands are enabled for this chat (`false` on remote hosts).
+    fn slash_commands_enabled(&self) -> bool {
+        true
+    }
+    /// Whether argument slash commands (`/visualize`, `/btw`) are shown in the palette and run on Send.
+    fn supports_argument_slash_commands(&self) -> bool {
+        false
+    }
+    /// Sends a draft with optional command flags (`visualize`). Defaults to calling [`ComposerHost::send`].
+    fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
+        let _ = visualize;
+        self.send(draft, mode)
     }
 }

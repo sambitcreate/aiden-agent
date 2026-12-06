@@ -6,8 +6,10 @@
 mod pi_agent_runtime_harness;
 mod pi_agent_runtime_harness_context;
 mod pi_agent_runtime_harness_effects;
+mod pi_agent_runtime_harness_extensions;
 mod pi_agent_runtime_harness_failures;
 mod pi_agent_runtime_harness_finish_turn;
+mod pi_agent_runtime_harness_observers;
 mod pi_agent_runtime_harness_queue;
 mod pi_runtime_effect_store;
 mod pi_session_port;

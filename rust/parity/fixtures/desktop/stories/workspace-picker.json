@@ -1,5 +1,6 @@
 {
   "about": "desktop/workspace-picker: composer workspace picker open.",
+  "seededUuids": true,
   "localStorage": {
     "aiden-agent.providerId": "custom:lmstudio",
     "aiden-agent.model": "aiden-e2e-vision",

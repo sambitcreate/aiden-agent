@@ -18,7 +18,7 @@ use aiden_remote_host::state::{
     DataStoreStateStorage, StateDependencies, StateRegistry, SystemStateDependencies, create_default_state,
 };
 use aiden_remote_host::streams::{StreamOptions, StreamService};
-use aiden_remote_server::chats::{ChatService, ChatServiceDeps, TurnRunner};
+use aiden_remote_server::chats::{ChatService, ChatServiceDeps, SummarySources, TurnRunner};
 use aiden_remote_server::router::{RequestLog, Router, RouterDeps};
 use aiden_remote_server::server::{BindMode, ListenerOptions, RunningServer, TlsConfigCell};
 use aiden_remote_server::sse::SseTiming;
@@ -26,7 +26,7 @@ use aiden_remote_tls::{TlsIdentity, TlsIdentityOptions, load_or_create_tls_ident
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::{Models, Workspaces};
+use crate::catalog::{Workspaces, models};
 use crate::runtime::{
     AskPolicy, Limits, PiRuntime, Prompt, ProviderBook, ServerMemoryFacts, ServerUsageRecorder, Sessions,
     WorkspaceTools,
@@ -142,6 +142,10 @@ pub struct Host {
     pub streams: StreamService,
     /// Durable Pi runtime effect store (`rust-runs/pi-runtime-effects.json`).
     pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
+    /// Lazy MCP client manager (connects only when a turn or explicit status check asks).
+    pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
+    /// Portable credential snapshot listener & serialized mutation lane (`portable-credential-snapshot.ts`).
+    pub credential_snapshot: Arc<aiden_config::credential_snapshot::PortableCredentialSnapshot>,
     /// The TLS identity the profile opened with (the server pin and CA never change on renewal).
     pub tls: TlsIdentity,
     /// The identity being served, refreshed by a running listener.
@@ -150,6 +154,8 @@ pub struct Host {
     pub options: HostOptions,
     /// Closes every stream and connection.
     pub shutdown: CancellationToken,
+    /// Keeps the triage early wake subscribed to the run book while the host lives.
+    _triage_wake: aiden_chats::store::Subscription,
     _lease: ProfileLease,
 }
 
@@ -185,12 +191,31 @@ impl Host {
         };
         let hooks = StoreHooks { clock: Some(clock.clone()), ids: Some(ids.clone()), ..StoreHooks::default() };
         let stores = Arc::new(PortableConfigStores::new(roots, hooks));
+        // `ensureMigrated` + `ensureSeeded` (config-store-core.ts) before anything reads the
+        // profile. The server has no provider key store, so legacy key re-homing waits for the
+        // desktop app; a deferred migration leaves the profile read-only.
+        let config_store = Arc::new(aiden_settings_service::ConfigStore::new_shared(
+            stores.clone(),
+            Arc::new(aiden_settings_service::NoSecrets),
+        ));
+        config_store.ensure_seeded();
+        // `recoverRunningJobs` at launch: an adopted job's note promises "Aiden stops them when it
+        // next starts", so the server reaps leftover groups exactly as the desktop does.
+        aiden_chat_orchestration::follow_through::recover_running_jobs(&options.user_data);
         // Electron creates `chats/` at startup; a profile the server opens first may lack it.
         std::fs::create_dir_all(options.user_data.join("chats")).map_err(failed)?;
         let store = Arc::new(ChatStore::new(
             options.user_data.join("chats"),
-            ChatStoreOptions { clock: Some(clock.clone()), ids: Some(ids.clone()), ..ChatStoreOptions::default() },
+            ChatStoreOptions {
+                clock: Some(clock.clone()),
+                ids: Some(ids.clone()),
+                // Deletes and clears remove unused picture files after two minutes
+                // (main/services/chat-store.ts); one sweep also runs after startup.
+                image_sweep_delay_ms: Some(aiden_chats::sweeper::APP_IMAGE_SWEEP_DELAY_MS),
+                ..ChatStoreOptions::default()
+            },
         ));
+        store.schedule_image_sweep();
 
         let random = Arc::clone(&options.random);
         let default_port = aiden_remote_host::lan_ports::default_lan_port(options.profile);
@@ -216,6 +241,44 @@ impl Host {
         ))
         .map_err(failed)?;
 
+        // Agent Skills: the config store (one store per process, seeded above), the workspace
+        // records and filesystem discovery.
+        let skills_config = config_store.clone();
+        let skill_workspace_stores = stores.clone();
+        let skill_settings_config = config_store.clone();
+        let host_skills = aiden_skills::HostSkills::new(
+            aiden_skills::SkillHostSources::new(
+                {
+                    let config = skills_config.clone();
+                    move || {
+                        config
+                            .list_skills()
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(aiden_skills::configured_skill_from_value)
+                            .collect()
+                    }
+                },
+                move |id| {
+                    skill_workspace_stores
+                        .list_workspaces()
+                        .ok()?
+                        .into_iter()
+                        .find(|workspace| workspace.get("id").and_then(aiden_json::Value::as_str) == Some(id))
+                        .and_then(|workspace| aiden_skills::registry_workspace_from_value(&workspace))
+                },
+                move || {
+                    let settings = skill_settings_config.get_settings().ok().map(aiden_json::Value::Object);
+                    aiden_skills::skills_enabled_from_settings(settings.as_ref())
+                },
+            )
+            .with_home(options.home.clone())
+            // `aidenConfigDir()`: global `.aiden` skills follow `AIDEN_CONFIG_DIR`.
+            .with_aiden_dir(options.config_dir.clone())
+            .with_clock(clock.clone()),
+        )
+        .ok()
+        .map(Arc::new);
         let now_clock = clock.clone();
         let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || now_clock.now_ms());
         let pairing = Arc::new(PairingService::new(
@@ -225,7 +288,13 @@ impl Host {
             {
                 let name = document.display_name.clone();
                 aiden_remote_server::devices::pairing_hooks(
-                    aiden_remote_server::devices::HostSupport { stream_replay: true, bots: false },
+                    aiden_remote_server::devices::HostSupport {
+                        stream_replay: true,
+                        bots: false,
+                        skills: host_skills.is_some(),
+                        // The stream service below always has the question responder.
+                        questions: true,
+                    },
                     Arc::new(move || name.clone()),
                 )
             },
@@ -236,23 +305,101 @@ impl Host {
         effects.initialize().map_err(failed)?;
         let providers = ProviderBook::new(stores.clone());
         let workspaces = Arc::new(Workspaces { stores: stores.clone() });
+        let host_skills_for_chats = host_skills.clone();
         let folders = Arc::new(Mutex::default());
         let sessions = Arc::new(Sessions::new(options.user_data.clone(), clock.clone(), ids.clone()));
         let book = TurnBook::new(store.clone(), clock.clone(), ids.clone());
         let turns = Arc::new(Turns::new(book.clone(), sessions.clone(), Arc::clone(&folders), workspaces.clone()));
+        // `ask_user_question` over the Remote stream and the remote turn's tool refusal.
+        let server_extensions = crate::extensions::ServerExtensions::new();
+        turns.set_extensions(server_extensions.clone());
         let limits = Limits::open(&options.user_data, stores.clone(), clock.clone(), ids.clone());
         let runtime = PiRuntime::new(clock.clone(), providers.clone());
-        let tools = Arc::new(WorkspaceTools {
-            folders: Arc::clone(&folders),
-            env: options.child_env.clone(),
-            clock: clock.clone(),
-        });
+        // `createCliMcpPool`: `aiden serve` reads its own `<agentDir>/aiden-mcp.json` (written by
+        // `aiden mcp add`), never the desktop's Connectors list, and starts nothing until a turn.
+        let mcp_store = stores.roots().portable.join("aiden-mcp.json");
+        let mcp = Arc::new(
+            aiden_chat_orchestration::mcp::McpManager::new(
+                Arc::new(move || cli_mcp_servers(&mcp_store)),
+                options.user_data.join("mcp-stdio-approvals.json"),
+                aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
+                clock.clone(),
+            )
+            .with_cli_config_launches(),
+        );
+        let credential_snapshot = {
+            let safe_config = Arc::clone(&config_store);
+            let read_stores = Arc::clone(&stores);
+            let reload_stores = Arc::clone(&stores);
+            let mcp_for_reconcile = Arc::clone(&mcp);
+            let reload = Arc::new(aiden_config::LastSafeSnapshotReload::new(
+                move || safe_config.portable_config_safe_for_credential_reconciliation(false).unwrap_or(false),
+                move || {
+                    read_stores
+                        .portable
+                        .load()
+                        .map(|doc| {
+                            aiden_chat_orchestration::mcp::load_mcp_servers_from_value(&doc)
+                                .into_iter()
+                                .map(|s| s.to_value())
+                                .collect::<Vec<aiden_json::Value>>()
+                        })
+                        .unwrap_or_default()
+                },
+                move || reload_stores.portable.reload().unwrap_or(false),
+                move |previous: &Vec<aiden_json::Value>, current: &Vec<aiden_json::Value>| {
+                    let prev: Vec<aiden_mcp::server::McpServer> =
+                        previous.iter().map(aiden_mcp::server::McpServer::from_value).collect();
+                    let curr: Vec<aiden_mcp::server::McpServer> =
+                        current.iter().map(aiden_mcp::server::McpServer::from_value).collect();
+                    for before in &prev {
+                        let after = curr.iter().find(|s| s.id == before.id);
+                        if after.is_none_or(|a| a != before) {
+                            mcp_for_reconcile.disconnect(&before.id);
+                        }
+                    }
+                },
+            ));
+            let snapshot = Arc::new(aiden_config::credential_snapshot::PortableCredentialSnapshot::new());
+            snapshot.set_listener(move || {
+                reload
+                    .sync_current()
+                    .map_err(|error| aiden_config::credential_snapshot::CredentialSnapshotError(error.to_string()))
+            });
+            drop(snapshot.sync());
+            snapshot
+        };
+        let tools =
+            Arc::new(WorkspaceTools {
+                folders: Arc::clone(&folders),
+                env: options.child_env.clone(),
+                clock: clock.clone(),
+                skills: host_skills.clone(),
+                chat_workspace: Some({
+                    let store = store.clone();
+                    Arc::new(move |chat_id: &str| {
+                        store.get(chat_id).ok().flatten().and_then(|chat| {
+                            chat.get("workspaceId").and_then(aiden_json::Value::as_str).map(str::to_owned)
+                        })
+                    })
+                }),
+                background_jobs: Some(Arc::new(aiden_chat_orchestration::background_jobs::BackgroundJobs::new(
+                    options.user_data.clone(),
+                ))),
+                stores: Arc::clone(&stores),
+                mcp: Some(Arc::clone(&mcp)),
+            });
         let prompt = Prompt {
             folders: Arc::clone(&folders),
             tools: Arc::clone(&tools),
             workspaces: workspaces.clone(),
             memory: Some(Arc::new(ServerMemoryFacts::new(&options.config_dir, clock.clone()))),
             stable_heads: runtime.stable_heads(),
+            skills: host_skills,
+            extensions: Some(server_extensions.clone()),
+            user_data: options.user_data.clone(),
+            config_dir: options.config_dir.clone(),
+            clock: clock.clone(),
         };
         let service = GenerationService::new(ServiceDeps {
             runtime: Arc::new(runtime),
@@ -275,31 +422,63 @@ impl Host {
             usage: limits.usage.clone(),
             providers: providers.clone(),
         }))
-        .with_effect_store(effects.clone());
+        .with_effect_store(effects.clone())
+        .with_chat_store(store.clone());
         let commands = service.start();
         turns.attach(service, commands);
 
         let cancel_turns = turns.clone();
         let approve_turns = turns.clone();
-        let streams = StreamService::new(StreamOptions::new(
+        let submit_turns = turns.clone();
+        let mut stream_options = StreamOptions::new(
             now.clone(),
             Arc::new(move |stream, owner| cancel_turns.cancel(stream, owner)),
             Arc::new(move |approval, decision, owner, scope| approve_turns.approve(approval, decision, owner, scope)),
-        ))
-        .map_err(|e| failed(e.to_string()))?;
+        );
+        stream_options.submit_input =
+            Some(aiden_remote_server::turn_input::submit_input(Arc::new(move || submit_turns.service())));
+        stream_options.respond_question = Some({
+            let extensions = server_extensions.clone();
+            Arc::new(move |prompt_id, response, owner| extensions.respond_question(prompt_id, response, owner))
+        });
+        let streams = StreamService::new(stream_options).map_err(|e| failed(e.to_string()))?;
 
         let uuid_ids = ids.clone();
+        let read_markers =
+            Arc::new(aiden_chats::ChatReadMarkerStore::new(&options.user_data, Some(clock.clone()), None));
+        let triage = Arc::new(aiden_chats::ChatTriageStore::new(&options.user_data, Some(clock.clone()), None));
+        // Arm the snooze wake timer: a chat snoozed before the app closed clears on start, and
+        // later snoozes wake on their own (main/services/chat-triage.ts start()).
+        drop(triage.start());
+        // A snoozed chat wakes early when one of its phone runs fails
+        // (main/services/chat-triage-main.ts `wakeTriageOnAttention(hostRunRegistry, chatTriage)`).
+        let triage_wake = aiden_chats::triage::wake_triage_on_attention(
+            book.clone() as Arc<dyn aiden_chats::triage::AttentionRunSource>,
+            triage.clone(),
+        );
         let chats = Arc::new(
             ChatService::new(ChatServiceDeps {
                 store: store.clone(),
                 streams: streams.clone(),
-                models: Arc::new(Models { providers: providers.clone() }),
+                models: Arc::new(models(&providers)),
                 turns: turns.clone() as Arc<dyn TurnRunner>,
                 now: now.clone(),
                 random: Arc::clone(&options.random),
                 uuid: Arc::new(move || uuid_ids.uuid()),
             })
-            .map_err(|e| failed(e.to_string()))?,
+            .map_err(|e| failed(e.to_string()))?
+            .with_summary_sources(SummarySources {
+                title_pending: Arc::new(|_: &str| false),
+                active: Arc::new(std::collections::HashSet::new),
+                approvals: Arc::new(std::collections::HashSet::new),
+                inputs: Arc::new(std::collections::HashSet::new),
+                run_times: Arc::new(|_: &str| None),
+                markers: Some(read_markers),
+                triage: Some(triage),
+            })
+            .with_forks(server_forks(store.clone(), turns.clone(), workspaces.clone()))
+            .with_skills(server_chat_skills(host_skills_for_chats, registry.clone()))
+            .with_question_prompts(device_question_prompts(registry.clone())),
         );
 
         let shutdown = CancellationToken::new();
@@ -318,7 +497,7 @@ impl Host {
             chats: Some(chats.clone()),
             streams: Some(streams.clone()),
             workspaces: Some(workspaces),
-            models: Some(Arc::new(Models { providers })),
+            models: Some(Arc::new(models(&providers))),
             usage: Some(Arc::new(limits)),
             now,
             random: Arc::clone(&options.random),
@@ -335,10 +514,13 @@ impl Host {
             turns,
             streams,
             effects,
+            mcp,
+            credential_snapshot,
             tls,
             current_tls,
             options,
             shutdown,
+            _triage_wake: triage_wake,
             _lease: lease,
         })
     }
@@ -393,6 +575,23 @@ impl Host {
             Some(error) => format!("Aiden could not listen on the Remote port: {error}"),
             None => "Aiden could not listen on the Remote port.".to_owned(),
         }))
+    }
+
+    /// TS `publishBonjour` after the listener starts: announces `_aiden-agent._tcp` on the local
+    /// network only when the saved connection mode is `lan` or `both`. Callers invoke it only from
+    /// `aiden-server serve`, the person's explicit start; opening the host publishes nothing.
+    pub async fn publish_discovery(
+        &self,
+        port: u16,
+    ) -> Result<Option<aiden_remote_server::bonjour::BonjourRegistration>, HostOpenError> {
+        use aiden_remote_server::bonjour;
+        let document = self.registry.snapshot().await.map_err(|e| failed(e.to_string()))?;
+        if !bonjour::publishes_on_lan(document.connection_mode.as_str()) {
+            return Ok(None);
+        }
+        let hint = bonjour::discovery_hostname_hint(&self.options.endpoint_host);
+        let record = bonjour::BonjourRecord::new(&document.instance_id, &document.display_name, port, hint.as_deref());
+        bonjour::publish(&record).map(Some).map_err(|e| failed(e.to_string()))
     }
 
     /// The identity being served.
@@ -478,12 +677,73 @@ impl Host {
         let resources = aiden_remote_host::revocation::RevocationResources {
             state: &self.registry,
             streams: Some(&self.streams),
-            chats: Some(&noop),
+            // Its one-use attachment uploads (and uploads still waiting on a chat lookup) go too.
+            chats: Some(&*self.chats),
             workspace_owners: &noop,
         };
         aiden_remote_host::revocation::revoke_runtime_device(&resources, device_id)
             .await
             .map_err(|e| failed(e.to_string()))
+    }
+
+    /// The desktop Remote Access manager over this open profile (TS `AidenRemoteService`): it
+    /// serves this host's chats, streams, workspaces, models and usage, binds the LAN listener
+    /// and its loopback companion only when Remote Access is enabled, and advertises through
+    /// `bonjour`. Tailscale is [`aiden_remote_server::access::NoTailscale`] until v0.3.
+    pub fn remote_access(
+        &self,
+        bonjour: Arc<dyn aiden_remote_server::access::BonjourPublisher>,
+    ) -> aiden_remote_server::access::RemoteAccessService {
+        use aiden_remote_server::access::{RemoteAccessOptions, RemoteAccessService, RemoteApi, ServedIdentity};
+        let deps = self.router.deps();
+        let api = RemoteApi {
+            chats: deps.chats.clone(),
+            streams: deps.streams.clone(),
+            workspaces: deps.workspaces.clone(),
+            models: deps.models.clone(),
+            usage: deps.usage.clone(),
+            settle: None,
+        };
+        let current = Arc::clone(&self.current_tls);
+        let load_identity = Arc::new(move || {
+            let identity = current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            Box::pin(async move {
+                let body: String =
+                    identity.ca_certificate.lines().filter(|line| !line.starts_with("-----")).map(str::trim).collect();
+                let der = base64::engine::general_purpose::STANDARD.decode(body).map_err(|e| e.to_string())?;
+                Ok(ServedIdentity {
+                    server_config: aiden_remote_tls::server_config(&identity).map_err(|e| e.to_string())?,
+                    server_spki_sha256: identity.server_spki_sha256.clone(),
+                    ca_certificate_der_base64: base64::engine::general_purpose::STANDARD.encode(der),
+                })
+            }) as aiden_remote_host::util::BoxFut<'static, Result<ServedIdentity, String>>
+        });
+        let clock = Arc::clone(&self.options.clock);
+        RemoteAccessService::new(RemoteAccessOptions {
+            state: Arc::clone(&self.registry),
+            app_version: self.options.app_version.clone(),
+            hostname: self.options.endpoint_host.clone(),
+            platform: deps.platform.clone(),
+            host_platform: deps.host_platform,
+            host_kind: "desktop",
+            load_identity,
+            resolve_endpoint_pin: None,
+            tailscale: Arc::new(aiden_remote_server::access::NoTailscale),
+            bonjour,
+            workspace_api: Some(aiden_remote_server::access::memoize_workspace_api(Arc::new(move |_| {
+                let api = api.clone();
+                Box::pin(async move { Ok(api) })
+            }))),
+            port_candidates: self.options.port_candidates.clone().map(|candidates| {
+                Arc::new(move |_: u32| candidates.clone()) as Arc<dyn Fn(u32) -> Vec<u32> + Send + Sync>
+            }),
+            after_listener_bound: None,
+            lan_bind: BindMode::Wildcard,
+            now: Arc::new(move || clock.now_ms()),
+            random: Arc::clone(&self.options.random),
+            log: Arc::clone(&self.options.log),
+            sse: self.options.sse,
+        })
     }
 
     /// Stops admitting and drains.
@@ -511,4 +771,161 @@ pub fn qr_payload(bootstrap: &aiden_json::Value, tls: &TlsIdentity) -> Result<St
         return Err("Aiden Remote pairing payload is too large.".to_owned());
     }
     Ok(text)
+}
+
+/// `chat-fork-v1` for this host (`createCliChatForks` in `packages/cli/src/daemon-forks.ts`):
+/// the store copies the visible history through the cut, a chat with an admitted turn is
+/// busy, and the source's workspace must still be in the catalog. A forked chat has no Pi
+/// journal yet, so its first turn seeds one from the copied history ([`Sessions`]). This host
+/// has no workspace mutation gate, so the admission holds nothing.
+fn server_forks(
+    store: Arc<ChatStore>,
+    turns: Arc<Turns>,
+    workspaces: Arc<Workspaces>,
+) -> aiden_remote_server::chats::ForkDeps {
+    use aiden_remote_host::ports::WorkspacesPort as _;
+    aiden_remote_server::chats::ForkDeps {
+        service: Arc::new(aiden_remote_server::chats::StoreForks::new(
+            store,
+            Arc::new(move |chat_id: &str| !turns.admission().is_admitted(chat_id)),
+            Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_)))),
+        )),
+        admit_workspace: Arc::new(|_: &str| aiden_remote_server::chats::WorkspaceAdmission {
+            is_aborted: Box::new(|| false),
+            release: Box::new(|| {}),
+        }),
+        summaries: None,
+    }
+}
+
+/// `deviceSupportsQuestionPrompts`: a live device that negotiated `questions:respond`.
+fn device_question_prompts(registry: Arc<StateRegistry>) -> aiden_remote_server::chats::SkillGrantLookup {
+    Arc::new(move |device_id: &str| {
+        let registry = Arc::clone(&registry);
+        let device_id = device_id.to_owned();
+        Box::pin(async move {
+            registry.device_has_capability(&device_id, aiden_remote_proto::Capability::QuestionsRespond).await
+        })
+    })
+}
+
+/// Chat skills for phones (`chat-skills-v1`, `skills:invoke`): the registry's catalog and fresh
+/// resolver, and the device's negotiated grant read from the remote state. Unwired (no catalog)
+/// when the registry could not be built.
+fn server_chat_skills(
+    skills: Option<Arc<aiden_skills::HostSkills>>,
+    registry: Arc<StateRegistry>,
+) -> aiden_remote_server::chats::ChatSkills {
+    let Some(skills) = skills else { return aiden_remote_server::chats::ChatSkills::default() };
+    let catalog_skills = Arc::clone(&skills);
+    aiden_remote_server::chats::ChatSkills {
+        device_supports: Some(Arc::new(move |device_id: &str| {
+            let registry = Arc::clone(&registry);
+            let device_id = device_id.to_owned();
+            Box::pin(async move {
+                registry.device_has_capability(&device_id, aiden_remote_proto::Capability::SkillsInvoke).await
+            })
+        })),
+        catalog: Some(Arc::new(move |workspace_id: &str| {
+            let listed = catalog_skills.catalog(workspace_id);
+            Box::pin(async move { listed })
+        })),
+        // Bots are v0.5: no Bot chat reaches a skill catalog here.
+        bot_catalog: None,
+        resolve: Some(skills.resolver()),
+        gate: aiden_skills::workspace_mutation_gate(),
+    }
+}
+
+/// `createCliMcpPool.listServers`: the servers in `aiden-mcp.json`, without retired (SSE)
+/// entries or Mac app connectors (those are set up in Aiden Agent on a Mac). A file that cannot
+/// be read as a list of valid servers yields none, as `aiden serve` then registers no MCP tools.
+fn cli_mcp_servers(path: &std::path::Path) -> Vec<aiden_mcp::server::McpServer> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(document) = aiden_json::parse(&text) else { return Vec::new() };
+    let Some(entries) = aiden_config::without_retired_mcp_servers(&document).as_array().cloned() else {
+        return Vec::new();
+    };
+    let mut servers = Vec::new();
+    for entry in &entries {
+        // `validateMcpServer`: provider approvals from Aiden Agent do not apply to the CLI.
+        if entry.get("authProvider").is_some() {
+            return Vec::new();
+        }
+        let server = aiden_mcp::server::McpServer::from_value(entry);
+        if server.id.is_empty() {
+            return Vec::new();
+        }
+        let mac_app = server
+            .preset_id
+            .as_deref()
+            .and_then(aiden_mcp::presets::get_mcp_preset)
+            .is_some_and(|preset| preset.transport() == "stdio");
+        if !mac_app {
+            servers.push(server);
+        }
+    }
+    let unique: std::collections::HashSet<&str> = servers.iter().map(|server| server.id.as_str()).collect();
+    if servers.len() > 32 || unique.len() != servers.len() {
+        return Vec::new();
+    }
+    servers
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
+mod tests {
+    use super::*;
+
+    struct NoHostProbe;
+    impl HostProbe for NoHostProbe {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn hostname(&self) -> String {
+            "localhost".to_owned()
+        }
+        fn is_alive(&self, _pid: u32) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_open_installs_portable_credential_snapshot_listener() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let user_data = dir.path().join("userData");
+        let config_dir = dir.path().join("aiden");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let options = HostOptions {
+            user_data,
+            config_dir,
+            home,
+            profile: RuntimeProfileId::Development,
+            clock: Arc::new(aiden_core::SystemClock::new()),
+            ids: Arc::new(aiden_core::RandomIds),
+            random: Arc::new(aiden_remote_crypto::OsRandom),
+            state_deps: None,
+            host_probe: Arc::new(NoHostProbe),
+            endpoint_host: "aiden-test.local".to_owned(),
+            certificate_hostnames: vec!["aiden-test".to_owned()],
+            computer_name: "Aiden Test".to_owned(),
+            app_version: "0.1.0".to_owned(),
+            child_env: vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+            sse: SseTiming::default(),
+            log: Arc::new(|_| {}),
+            identity_clock: None,
+            tls_refresh_interval: TLS_REFRESH_INTERVAL,
+            port_candidates: None,
+        };
+        let host = Host::open(options).await.expect("open server host");
+        host.credential_snapshot.sync().expect("installed snapshot listener syncs");
+        let value = host
+            .credential_snapshot
+            .mutate_and_sync::<_, aiden_config::credential_snapshot::CredentialSnapshotError>(|| Ok("ok"))
+            .expect("mutate_and_sync runs through installed listener");
+        assert_eq!(value, "ok");
+    }
 }

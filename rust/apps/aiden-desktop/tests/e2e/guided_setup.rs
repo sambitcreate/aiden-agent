@@ -1,0 +1,158 @@
+//! port-of: tests/e2e/guided-setup.spec.ts
+
+use aiden_desktop::providers::services::install_memory_keyring_for_test;
+use aiden_e2e::{AppHarness, E2E_PROFILE_NAME, Options};
+use aiden_feature_approvals::{Decision, PendingApproval, ReplyState};
+use aiden_feature_onboarding::view::NAME_KEY;
+
+/// ts: onboarding groups connection methods and validates custom setup
+#[test]
+fn onboarding_groups_connection_methods_and_validates_custom_setup() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default().empty());
+    app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    app.fill(NAME_KEY, E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("Connect your AI heading", |a| a.role("heading", "Connect your AI").is_some());
+
+    for prefix in ["I have an account", "I have an API key", "I run a local model"] {
+        assert!(
+            app.all("button").iter().any(|b| b.name().is_some_and(|n| n.starts_with(prefix))),
+            "method button starting with {prefix:?} is visible"
+        );
+    }
+    assert!(app.button("Custom endpoint").is_none(), "Custom endpoint hidden until Advanced connection opens");
+
+    app.click_key("chooser-advanced");
+    app.wait_until("Custom endpoint visible", |a| a.button("Custom endpoint").is_some());
+    app.click_button("Custom endpoint");
+
+    let custom_dialog = "Configure Custom Provider";
+    app.wait_until("Configure Custom Provider dialog", |a| a.role("dialog", custom_dialog).is_some());
+    app.click_button("Save");
+    app.wait_until("validation error notice", |a| {
+        a.has_text("Discover models and choose an available default before continuing.")
+    });
+    app.click_button("Cancel");
+    app.wait_until("dialog closed", |a| a.role("dialog", custom_dialog).is_none());
+    assert!(app.role("heading", "Connect your AI").is_some(), "returned to Connect your AI");
+}
+
+/// ts: skipping provider setup leaves a route to Providers
+#[test]
+fn skipping_provider_setup_leaves_a_route_to_providers() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default().empty());
+    app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    app.fill(NAME_KEY, E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("Connect your AI heading", |a| a.role("heading", "Connect your AI").is_some());
+
+    app.click_button("Set up later");
+    app.wait_until("Provider setup skipped", |a| a.has_text("Provider setup skipped"));
+    app.click_button("Start using Aiden");
+    app.wait_until("onboarding hidden", |a| a.h.by_key("onboarding-panel").is_none());
+
+    app.wait_until("No workspace headline", |a| a.has_text("What’s on your mind?"));
+    // `getByRole("button", { name: "Choose a workspace" })` matches a substring of the name.
+    let picker = app
+        .all("button")
+        .into_iter()
+        .find(|b| b.name().is_some_and(|n| n.contains("Choose a workspace")))
+        .expect("Choose a workspace button");
+    let picker_text: String = app
+        .h
+        .elements()
+        .iter()
+        .filter(|e| e.path.starts_with(&format!("{}/", picker.info.path)) && !e.exiting)
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert_eq!(picker_text, "No workspace", "the workspace picker reads No workspace");
+    app.wait_until("Connect a provider button", |a| a.button("Connect a provider").is_some());
+    app.click_button("Connect a provider");
+    app.wait_until("Providers page Connect AI button", |a| {
+        a.all("button").iter().any(|b| b.name().is_some_and(|n| n == "Connect AI" || n == "Connect another AI"))
+    });
+}
+
+/// ts: classifier approval lets users inspect late payload fields before denying
+#[test]
+fn classifier_approval_lets_users_inspect_late_payload_fields_before_denying() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+
+    let state = aiden_json::to_string(&aiden_json::json!({
+        "early": "x".repeat(20_000),
+        "late": "PRIVATE-LATE-FIELD",
+    }));
+    let questions = aiden_json::to_string(&aiden_json::json!({
+        "verdict": {
+            "type": "bool",
+            "instructions": "Inspect every field",
+            "criteria": { "true": "Accept", "false": "Reject" }
+        }
+    }));
+
+    let mut pending = PendingApproval::new("classifier-inspection", "classify", "Classify structured data");
+    pending.details = Some(aiden_json::json!({
+        "kind": "model-classification",
+        "providerId": "research",
+        "providerLabel": "Research team",
+        "modelId": "judge",
+        "stateJson": state,
+        "questionsJson": questions,
+        "stateBytes": state.len(),
+        "questionsBytes": questions.len(),
+        "payloadComplete": true,
+    }));
+    app.h.update(|s, _| s.approvals.present(pending, 1));
+    app.pump();
+
+    assert!(
+        app.h.elements().iter().any(|e| e
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("Send the state and questions below to Research team"))),
+        "classifier header visible"
+    );
+
+    app.click_key("approval-classifier-state-toggle");
+    app.wait_until("Complete classification state", |a| a.h.by_key("approval-classifier-state").is_some());
+    let state_node = app.h.by_key("approval-classifier-state").expect("state inspector");
+    assert_eq!(state_node.name(), Some("Complete classification state"));
+    assert_eq!(state_node.info.text.as_deref(), Some(state.as_str()));
+    assert!(state_node.info.text.as_deref().unwrap_or_default().contains("PRIVATE-LATE-FIELD"));
+    app.h.focus("approval-classifier-state");
+    app.pump();
+    app.press("mod+End");
+    assert_eq!(app.h.focused().as_deref(), Some("approval-classifier-state"), "the inspector keeps focus");
+
+    app.click_key("approval-classifier-questions-toggle");
+    app.wait_until("Complete classification questions", |a| a.h.by_key("approval-classifier-questions").is_some());
+    let q_node = app.h.by_key("approval-classifier-questions").expect("questions inspector");
+    assert_eq!(q_node.name(), Some("Complete classification questions"));
+    assert_eq!(q_node.info.text.as_deref(), Some(questions.as_str()));
+
+    // Click without pumping, so the decision is read as it leaves the card (the injected
+    // approval is not registered with the gate, which then answers "no longer waiting").
+    let deny = app.button("Deny").expect("Deny button");
+    app.h.click_node(&deny);
+    let ReplyState::Deciding(reply) = app.state().approvals.reply.state().clone() else {
+        panic!("Deny sent a decision: {:?}", app.state().approvals.reply.state());
+    };
+    assert_eq!((reply.approval_id.as_str(), reply.decision), ("classifier-inspection", Decision::Deny));
+    app.pump();
+
+    // Malformed privileged classifier approval (details omitted) cannot be allowed.
+    let malformed = PendingApproval::new("missing-classifier-inputs", "classify", "Inputs omitted");
+    app.h.update(|s, _| s.approvals.present(malformed, 1));
+    app.pump();
+
+    assert!(
+        app.has_text("This malformed privileged action cannot be allowed. Deny it to continue."),
+        "malformed privileged action notice visible"
+    );
+    assert!(app.button("Allow once").is_none(), "Allow once button omitted on malformed classifier");
+    assert!(app.button("Deny").is_some() && !app.is_disabled("button", "Deny"), "Deny button enabled");
+}

@@ -987,8 +987,13 @@ fn saved_focus_navigation_shortcuts_take_priority_and_disabling_restores_built_i
         } else {
             app.press(chord);
         }
-        app.wait_until("model popover wins over built-in key", |a| a.role("slider", "Agent Slider").is_some());
+        // `model.change` opens the command palette's model search (v0.2), focused.
+        app.wait_until("the model search wins over the built-in key", |a| {
+            a.role("combobox", "Search models").is_some_and(|n| n.info.focused)
+        });
         app.press("Escape");
+        app.press("Escape");
+        app.wait_until("palette hidden", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
     }
 
     app.h.update(|s, _| {
@@ -1001,7 +1006,7 @@ fn saved_focus_navigation_shortcuts_take_priority_and_disabling_restores_built_i
     app.h.focus(COMPOSER_INPUT_KEY);
     press_fn(&mut app, 6, true);
     assert!(app.role("region", "Conversation").is_some_and(|n| n.info.focused));
-    assert!(app.role("slider", "Agent Slider").is_none());
+    assert!(app.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
 }
 
 /// ts: Command+/ lists every key, and the menu bar's Help, Go and Chat items show keys and grey out what can't run
@@ -1262,4 +1267,647 @@ fn delete_refuses_live_chat_and_f6_regions_cover_chat_and_composer() {
     assert!(rejected.is_err(), "live chat delete must be rejected");
     stream.finish(false);
     app.wait_for_reply("Hold live reply");
+}
+
+/// ts: Inbox view orders chats by what is waiting on the user
+#[test]
+fn inbox_view_orders_chats_by_what_is_waiting_on_the_user() {
+    let mut app = launched();
+    let ws = active_workspace_id(&app);
+    // Newest first by activity, so the Inbox order differs from recency.
+    let chats = [
+        ("attention-idle", "Idle chat", 1_800_000_400_000.0),
+        ("attention-working", "Working chat", 1_800_000_300_000.0),
+        ("attention-input", "Input chat", 1_800_000_200_000.0),
+        ("attention-approval", "Approval chat", 1_800_000_100_000.0),
+    ];
+    app.h.update(|s, _| {
+        s.sidebar.chats =
+            chats.iter().map(|(id, title, at)| aiden_shell::host::SidebarChat::new(id, &ws, title, *at)).collect();
+    });
+    app.pump();
+
+    app.click_button("Organize sidebar");
+    app.wait_until("Organize menu", |a| a.role("menuitemradio", "Inbox (Beta)").is_some());
+    app.click_role("menuitemradio", "Inbox (Beta)");
+    app.wait_until("Organize menu closed", |a| a.role("menu", "Organize sidebar").is_none());
+
+    let earlier = app.role("group", "Earlier").expect("Earlier group");
+    assert!(
+        app.within(&earlier.info.path, "button")
+            .iter()
+            .any(|n| n.name().is_some_and(|name| name.contains("Approval chat"))),
+        "Approval chat starts in Earlier"
+    );
+
+    // Hovering the Inbox list freezes its order.
+    app.h.hover(aiden_shell::sidebar::INBOX_VIEW_KEY);
+    app.pump();
+    assert!(app.state().shell.inbox_frozen, "Inbox freezes on hover");
+
+    // Activity changes arrive while frozen: rows show their new status but hold their places.
+    app.h.update(|s, _| {
+        for c in &mut s.sidebar.chats {
+            c.state = match c.id.as_str() {
+                "attention-working" => aiden_shared::chat_row_state::ChatRowState::Working,
+                "attention-approval" => aiden_shared::chat_row_state::ChatRowState::NeedsApproval,
+                "attention-input" => aiden_shared::chat_row_state::ChatRowState::NeedsInput,
+                _ => aiden_shared::chat_row_state::ChatRowState::Idle,
+            };
+        }
+    });
+    app.pump();
+    let earlier = app.role("group", "Earlier").expect("Earlier group");
+    assert!(
+        app.h
+            .elements()
+            .iter()
+            .any(|e| !e.inert && e.path.starts_with(&earlier.info.path) && e.text.as_deref() == Some("Approval")),
+        "Approval status shown in Earlier while frozen"
+    );
+    assert!(app.role("group", "Needs you").is_none(), "Needs you group stays absent while frozen");
+
+    // Moving pointer away releases the freeze: Needs you (Approval before Question), Earlier, Working.
+    app.h.rt.pointer_move(900.0, 400.0);
+    app.pump();
+    assert!(!app.state().shell.inbox_frozen, "Inbox unfreezes when pointer leaves");
+
+    let needs_you = app.role("group", "Needs you").expect("Needs you group");
+    let statuses: Vec<String> = app
+        .h
+        .elements()
+        .iter()
+        .filter(|e| !e.inert && e.path.starts_with(&needs_you.info.path))
+        .filter_map(|e| e.text.clone())
+        .filter(|t| t == "Approval" || t == "Question")
+        .collect();
+    assert!(
+        statuses.len() == 2 && statuses[0].starts_with("Approval") && statuses[1].starts_with("Question"),
+        "Needs you statuses read Approval then Question: {statuses:?}"
+    );
+    let earlier = app.role("group", "Earlier").expect("Earlier group");
+    let working = app.role("group", "Working").expect("Working group");
+    assert!(needs_you.info.rect[1] < earlier.info.rect[1], "Needs you above Earlier");
+    assert!(earlier.info.rect[1] < working.info.rect[1], "Earlier above Working");
+
+    let model = aiden_shell::sidebar::SidebarModel::of(app.state());
+    let section_labels: Vec<&str> = model.sections.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(section_labels, vec!["Needs you", "Earlier", "Working"]);
+    let needs_ids: Vec<&str> = model.sections[0].chats.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(needs_ids, vec!["attention-approval", "attention-input"]);
+    let earlier_ids: Vec<&str> = model.sections[1].chats.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(earlier_ids, vec!["attention-idle"]);
+    let working_ids: Vec<&str> = model.sections[2].chats.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(working_ids, vec!["attention-working"]);
+}
+
+fn seed_palette_chats(app: &mut AppHarness) {
+    let ws = active_workspace_id(app);
+    std::fs::create_dir_all(app.paths().user_data.join("chats")).unwrap();
+    for (id, body, at) in [
+        ("palette-chat-first", "Opened palette-chat-first", 1_800_000_200_000.0),
+        ("palette-chat-second", "Opened palette-chat-second", 1_800_000_100_000.0),
+    ] {
+        let chat = json!({
+            "id": id,
+            "workspaceId": ws,
+            "title": "Repeated palette title",
+            "createdAt": 1_800_000_000_000.0,
+            "updatedAt": at,
+            "messages": [
+                { "id": format!("{id}-m1"), "role": "user", "content": body, "createdAt": at }
+            ]
+        });
+        std::fs::write(app.paths().user_data.join("chats").join(format!("{id}.json")), aiden_json::to_string(&chat))
+            .unwrap();
+    }
+    let idx = json!([
+        {
+            "id": "palette-chat-first",
+            "workspaceId": ws,
+            "title": "Repeated palette title",
+            "createdAt": 1_800_000_000_000.0,
+            "updatedAt": 1_800_000_200_000.0
+        },
+        {
+            "id": "palette-chat-second",
+            "workspaceId": ws,
+            "title": "Repeated palette title",
+            "createdAt": 1_800_000_000_000.0,
+            "updatedAt": 1_800_000_100_000.0
+        }
+    ]);
+    std::fs::write(app.paths().user_data.join("chats").join("index.json"), aiden_json::to_string(&idx)).unwrap();
+    app.h.update(|s, _| {
+        s.reload_chats();
+        s.sync();
+    });
+    app.pump();
+}
+
+/// `[role="option"][aria-selected="true"]` count (names may repeat, so read the tree).
+fn selected_option_count(app: &AppHarness) -> usize {
+    app.h
+        .tree()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| {
+            n.get("role").and_then(|r| r.as_str()) == Some("option")
+                && n.get("states")
+                    .and_then(|s| s.as_array())
+                    .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("selected")))
+        })
+        .count()
+}
+
+fn toast_shown(app: &AppHarness, title: &str) -> bool {
+    app.h.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(title))
+}
+
+fn palette_options(app: &AppHarness) -> Vec<aiden_rune_test::Node> {
+    let Some(list) = app.h.by_key("command-palette-list") else { return Vec::new() };
+    app.within(&list.info.path, "option")
+}
+
+/// ts: command palette selects each chat with identical labels independently
+#[test]
+fn command_palette_selects_each_chat_with_identical_labels_independently() {
+    let mut app = launched();
+    seed_palette_chats(&mut app);
+
+    app.press("mod+k");
+    app.wait_until("palette open", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_some());
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Search chats");
+    app.click_role("option", "Search chats");
+    app.wait_until("Search chats mode", |a| a.role("combobox", "Search chats").is_some());
+
+    // Chats match on title only (not id).
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "palette-chat");
+    assert_eq!(palette_options(&app).len(), 0);
+
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Repeated palette title");
+    assert_eq!(palette_options(&app).len(), 2);
+    let sel0 = aiden_desktop::command_palette::resolved_selected_id(
+        &aiden_desktop::command_palette::items_for(app.state(), app.state().command_palette.as_ref().unwrap()).0,
+        app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+    );
+    assert_eq!(sel0.as_deref(), Some("chat:palette-chat-first"));
+
+    app.press("ArrowDown");
+    let sel1 = app.state().command_palette.as_ref().unwrap().selected_id.as_deref();
+    assert_eq!(sel1, Some("chat:palette-chat-second"));
+
+    // Live rename updates the search index while palette stays open.
+    app.h.update(|s, _| {
+        if let Some(c) = s.sidebar.chats.iter_mut().find(|c| c.id == "palette-chat-second") {
+            c.title = "Zebra orchard renamed".to_owned();
+            c.last_activity_at = 2_051_265_600_000.0; // 2035-01-01
+        }
+    });
+    app.pump();
+    assert_eq!(palette_options(&app).len(), 1);
+
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Zebra orchard renamed");
+    assert_eq!(palette_options(&app).len(), 1);
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "2035");
+    assert_eq!(palette_options(&app).len(), 0, "chats do not match timestamp");
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Zebra orchard renamed");
+    app.press("Enter");
+    app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+    assert_eq!(app.state().open_chat_id(), Some("palette-chat-second"));
+    assert!(app.has_text("Opened palette-chat-second"));
+}
+
+/// ts: command palette selects same-named models from distinct provider identities
+#[test]
+fn command_palette_selects_same_named_models_from_distinct_provider_identities() {
+    let mut app = launched();
+    app.h.update(|s, _| {
+        s.providers.list = ["zzq-provider-first", "zzq-provider-second"]
+            .into_iter()
+            .map(|id| aiden_provider_prefs::types::Provider {
+                id: id.to_owned(),
+                kind: "openai".to_owned(),
+                label: "Repeated provider".to_owned(),
+                base_url: "http://127.0.0.1:1234/v1".to_owned(),
+                models: vec!["repeated-model".to_owned()],
+                needs_key: false,
+                has_key: false,
+                ..Default::default()
+            })
+            .collect();
+    });
+    app.pump();
+
+    app.press("mod+k");
+    app.click_role("option", "Change model");
+    app.wait_until("Search models", |a| a.role("combobox", "Search models").is_some());
+
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Repeated provider");
+    assert_eq!(palette_options(&app).len(), 2);
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "zzq-provider");
+    assert_eq!(palette_options(&app).len(), 0, "provider id is not searchable");
+
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "repeated-model");
+    assert_eq!(palette_options(&app).len(), 2);
+    app.press("ArrowDown");
+    assert_eq!(
+        app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+        Some("model:zzq-provider-second::repeated-model")
+    );
+    app.press("ArrowUp");
+    assert_eq!(
+        app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+        Some("model:zzq-provider-first::repeated-model")
+    );
+    app.press("ArrowDown");
+
+    // Live provider rename preserves the selected model's stable identity.
+    app.h.update(|s, _| {
+        if let Some(p) = s.providers.list.iter_mut().find(|p| p.id == "zzq-provider-second") {
+            p.label = "Renamed provider".to_owned();
+        }
+    });
+    app.pump();
+    assert_eq!(
+        app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+        Some("model:zzq-provider-second::repeated-model")
+    );
+    assert!(app.has_text("Renamed provider"));
+    app.press("Enter");
+    app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+    assert_eq!(app.state().providers.selection.provider_id, "zzq-provider-second");
+    assert_eq!(app.state().providers.selection.model, "repeated-model");
+}
+
+/// ts: command palette shows each model's and provider's own logo
+#[test]
+fn command_palette_shows_each_models_and_providers_own_logo() {
+    let mut app = launched();
+    app.h.update(|s, _| {
+        s.providers.list = vec![
+            aiden_provider_prefs::types::Provider {
+                id: "zai".to_owned(),
+                kind: "openai".to_owned(),
+                label: "Z.AI".to_owned(),
+                models: vec!["glm-5.3".to_owned()],
+                needs_key: true,
+                has_key: true,
+                ..Default::default()
+            },
+            aiden_provider_prefs::types::Provider {
+                id: "anthropic".to_owned(),
+                kind: "openai".to_owned(),
+                label: "Anthropic".to_owned(),
+                models: vec!["claude-opus-4-1".to_owned()],
+                needs_key: true,
+                has_key: true,
+                ..Default::default()
+            },
+            aiden_provider_prefs::types::Provider {
+                id: "deepseek".to_owned(),
+                kind: "openai".to_owned(),
+                label: "DeepSeek".to_owned(),
+                models: vec!["deepseek-chat".to_owned()],
+                needs_key: true,
+                has_key: false,
+                ..Default::default()
+            },
+            aiden_provider_prefs::types::Provider {
+                id: "custom:studio-box".to_owned(),
+                kind: "openai".to_owned(),
+                label: "Studio Box".to_owned(),
+                models: vec!["box-model".to_owned()],
+                needs_key: false,
+                has_key: false,
+                artwork: Some(json!({ "mimeType": "image/png", "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" })),
+                ..Default::default()
+            },
+        ];
+    });
+    app.pump();
+
+    app.press("mod+k");
+    app.click_role("option", "Change model");
+    app.wait_until("Search models", |a| a.role("combobox", "Search models").is_some());
+    assert!(app.h.by_key("palette-icon-model:zai::glm-5.3-zai").is_some());
+    assert!(app.h.by_key("palette-icon-model:anthropic::claude-opus-4-1-claude").is_some());
+    assert!(app.h.by_key("palette-icon-model:custom:studio-box::box-model-custom").is_some());
+    assert!(app.h.by_key("palette-icon-provider-setup:deepseek-deepseek").is_some());
+
+    // Escape steps back to root, then Manage providers shows provider logos.
+    app.press("Escape");
+    app.click_role("option", "Manage providers");
+    app.wait_until("Search providers", |a| a.role("combobox", "Search providers").is_some());
+    assert!(app.h.by_key("palette-icon-provider:zai-zai").is_some());
+    assert!(app.h.by_key("palette-icon-provider:custom:studio-box-custom").is_some());
+}
+
+/// ts: command palette preserves selected chat on live ${field} change
+#[test]
+fn command_palette_preserves_selected_chat_on_live_field_change() {
+    for field in ["title", "timestamp"] {
+        let mut app = launched();
+        seed_palette_chats(&mut app);
+        app.press("mod+k");
+        app.click_role("option", "Search chats");
+        app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Repeated palette title");
+        assert_eq!(palette_options(&app).len(), 2);
+        app.press("ArrowDown");
+        assert_eq!(
+            app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+            Some("chat:palette-chat-second")
+        );
+        app.h.update(move |s, _| {
+            if let Some(c) = s.sidebar.chats.iter_mut().find(|c| c.id == "palette-chat-second") {
+                if field == "title" {
+                    c.title = "Repeated palette title renamed".to_owned();
+                } else {
+                    c.last_activity_at = 2_051_265_600_000.0; // 2035-01-01
+                }
+            }
+        });
+        app.pump();
+        assert_eq!(
+            app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+            Some("chat:palette-chat-second"),
+            "live {field} change preserved selected chat"
+        );
+        if field == "title" {
+            assert!(app.has_text_containing("renamed"));
+        } else {
+            assert!(app.has_text_containing("2035"));
+        }
+        app.press("Enter");
+        app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+        assert_eq!(app.state().open_chat_id(), Some("palette-chat-second"));
+    }
+}
+
+/// ts: command palette direct ${mode.label} entry discards stale root selection
+#[test]
+fn command_palette_direct_mode_entry_discards_stale_root_selection() {
+    let cases = [
+        (aiden_keymap::CommandId::ChatSearch, "chats"),
+        (aiden_keymap::CommandId::ModelChange, "models"),
+        (aiden_keymap::CommandId::ProviderManage, "providers"),
+        (aiden_keymap::CommandId::SettingsSearch, "settings"),
+    ];
+    for (cmd, label) in cases {
+        let mut app = launched();
+        app.press("mod+k");
+        app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Toggle sidebar");
+        app.press("Escape");
+        app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+        app.h.update(move |s, tx| {
+            let kernel = s.kernel.clone();
+            assert!(kernel.commands.dispatch(cmd, s, tx));
+        });
+        app.pump();
+        let expected_box = format!("Search {label}");
+        assert!(app.role("combobox", &expected_box).is_some(), "direct entry opened {expected_box}");
+        assert_eq!(app.state().command_palette.as_ref().unwrap().query.text, "");
+        // Exactly one row shows as selected, and it is enabled.
+        assert_eq!(selected_option_count(&app), 1, "one selected row for {label}");
+        let selected = palette_options(&app)
+            .into_iter()
+            .find(|n| app.has_state("option", n.name().unwrap_or(""), "selected"))
+            .and_then(|n| n.name().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(!app.is_disabled("option", &selected), "the selected row is enabled");
+        app.press("Enter");
+        if label == "providers" {
+            // `getByText(..).toBeVisible()`: Radix hides the toaster from the accessibility tree
+            // behind the modal palette (`hideOthers`), but the toast is on screen.
+            app.wait_until("the refresh toast", |a| toast_shown(a, "Provider model catalogs refreshed"));
+        } else {
+            app.wait_until("palette closed after Enter", |a| {
+                a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none()
+            });
+        }
+    }
+}
+
+/// ts: command palette clears hidden and disabled selection and reselects across back navigation
+#[test]
+fn command_palette_clears_hidden_and_disabled_selection_and_reselects_across_back_navigation() {
+    let mut app = launched();
+    app.press("mod+k");
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Toggle sidebar");
+    assert!(!palette_options(&app).is_empty());
+
+    // Non-matching query clears selection; Enter keeps palette open.
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "zzq-no-such-command");
+    assert_eq!(palette_options(&app).len(), 0);
+    app.press("Enter");
+    assert!(app.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_some());
+
+    // Disabled command cannot be selected or activated by Enter.
+    app.h.update(|s, _| {
+        s.external_editors.editors.clear();
+        s.external_editors.discovered = true;
+    });
+    app.pump();
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Open workspace in preferred editor");
+    let state = app.state().command_palette.as_ref().unwrap();
+    let (items, _) = aiden_desktop::command_palette::items_for(app.state(), state);
+    assert!(aiden_desktop::command_palette::resolved_selected_id(&items, state.selected_id.as_deref()).is_none());
+    app.press("Enter");
+    assert!(app.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_some());
+
+    // Enter Search chats -> Escape back -> reselects Search chats -> Enter -> Enter activates New chat.
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Search chats");
+    app.press("Enter");
+    assert!(app.role("combobox", "Search chats").is_some());
+    app.press("Escape");
+    assert!(app.role("combobox", "Search commands").is_some());
+    assert_eq!(app.state().command_palette.as_ref().unwrap().selected_id.as_deref(), Some("mode:chats"));
+    app.press("Enter");
+    assert!(app.role("combobox", "Search chats").is_some());
+    app.press("Enter");
+    app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+}
+
+/// ts: command palette loads model results when settings resolve after providers
+#[test]
+fn command_palette_loads_model_results_when_settings_resolve_after_providers() {
+    let mut app = launched();
+    app.h.update(|s, _| {
+        s.settings = None;
+        s.providers.list = ["first", "second"]
+            .into_iter()
+            .map(|id| aiden_provider_prefs::types::Provider {
+                id: format!("late-settings-{id}"),
+                kind: "openai".to_owned(),
+                label: "Delayed settings provider".to_owned(),
+                models: vec!["readiness-model".to_owned()],
+                needs_key: false,
+                has_key: false,
+                ..Default::default()
+            })
+            .collect();
+    });
+    app.pump();
+    app.press("mod+k");
+    app.click_role("option", "Change model");
+    app.wait_until("Search models", |a| a.role("combobox", "Search models").is_some());
+    // Hidden models come from settings: until they resolve, no model rows and no loading row.
+    assert!(!app.has_text("Loading models…"));
+    assert_eq!(palette_options(&app).len(), 0);
+    app.h.update(|s, _| {
+        s.reload_settings();
+        s.sync();
+    });
+    app.pump();
+    app.wait_until("both model rows", |a| palette_options(a).len() == 2);
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Delayed settings provider");
+    assert_eq!(palette_options(&app).len(), 2);
+    assert_eq!(selected_option_count(&app), 1);
+    app.press("Enter");
+    app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+}
+
+/// ts: command palette prefers matching provider actions over forced retries
+#[test]
+fn command_palette_prefers_matching_provider_actions_over_forced_retries() {
+    let mut app = launched();
+    // `providers:list` throws and `providers:refresh` waits on a gate, then the page reloads.
+    app.h.update(|s, _| {
+        s.palette_faults.providers_list_fails = true;
+        s.palette_faults.hold_refresh_providers = true;
+        s.reload_providers();
+        s.sync();
+    });
+    app.h.update(|s, tx| {
+        let kernel = s.kernel.clone();
+        kernel.commands.dispatch(aiden_keymap::CommandId::ProviderManage, s, tx);
+    });
+    app.pump();
+    assert!(app.role("combobox", "Search providers").is_some());
+
+    let retry_name = "Providers could not be loaded Retry";
+    assert!(app.role("option", retry_name).is_some(), "retry row must be visible");
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Retry");
+    assert!(app.has_state("option", retry_name, "selected"));
+
+    // Typing "Refresh" prefers the matching ordinary action over the forceMount retry;
+    // pressing Enter immediately invokes Refresh without needing arrows.
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Refresh");
+    assert!(app.has_state("option", "Refresh provider catalogs", "selected"));
+    app.press("Enter");
+    assert_eq!(app.state().palette_faults.providers_refresh_calls, 1);
+
+    // While Refresh is busy it becomes disabled, so the forceMount retry becomes the fallback.
+    assert!(app.is_disabled("option", "Refreshing providers…"));
+    assert!(app.has_state("option", retry_name, "selected"));
+
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "🧪 no matching palette result");
+    assert!(app.has_state("option", retry_name, "selected"));
+    let calls_before = app.state().palette_faults.providers_list_calls;
+    app.press("Enter");
+    assert!(app.state().palette_faults.providers_list_calls > calls_before);
+
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "");
+    assert!(app.has_state("option", retry_name, "selected"));
+    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Refresh");
+    assert!(app.has_state("option", retry_name, "selected"));
+
+    // Release the held refresh: Refresh becomes enabled again with the query unchanged, and
+    // selection reconciliation automatically moves off the retry fallback onto Refresh.
+    app.h.update(|s, _| aiden_desktop::command_palette::finish_held_provider_refresh(s));
+    app.pump();
+    assert!(!app.is_disabled("option", "Refresh provider catalogs"));
+    assert!(app.has_state("option", "Refresh provider catalogs", "selected"));
+    assert!(!app.has_state("option", retry_name, "selected"));
+    app.press("Enter");
+    assert_eq!(app.state().palette_faults.providers_refresh_calls, 2);
+}
+
+/// ts: command palette ${mode.label} retry fallback follows errors and recovery
+#[test]
+fn command_palette_retry_fallback_follows_errors_and_recovery() {
+    for (command, label, retry_title, ordinary) in [
+        (aiden_keymap::CommandId::ChatSearch, "chats", "Chats could not be loaded Retry", "New chat"),
+        (aiden_keymap::CommandId::ModelChange, "models", "Models could not be loaded Retry", "Aiden E2E Vision"),
+    ] {
+        let mut app = launched();
+        if label == "chats" {
+            // `chats:list` waits on a gate and then throws: the list is still loading.
+            app.h.update(|s, _| {
+                s.palette_faults.chats_list_fails = true;
+                s.sidebar.load = aiden_shell::host::LoadState::Loading;
+                s.sync();
+            });
+        } else {
+            // Provider loading reaches its error first (it gates the shell in TS too).
+            app.h.update(|s, _| {
+                s.palette_faults.providers_list_fails = true;
+                s.reload_providers();
+                s.sync();
+            });
+        }
+        app.h.update(move |s, tx| {
+            let kernel = s.kernel.clone();
+            kernel.commands.dispatch(command, s, tx);
+        });
+        app.pump();
+        assert!(app.role("combobox", &format!("Search {label}")).is_some());
+
+        app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "🧪 no matching palette result");
+        if label == "chats" {
+            assert!(app.is_disabled("option", "Loading chats…"));
+            assert_eq!(selected_option_count(&app), 0);
+            app.press("Enter");
+            assert!(app.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_some());
+            // Release the gate: the pending read settles with its error.
+            app.h.update(|s, _| {
+                s.reload_chats();
+                s.sync();
+            });
+            app.pump();
+        }
+        assert!(app.has_state("option", retry_title, "selected"), "{label}: retry must be selected");
+
+        app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, ordinary);
+        if label == "chats" {
+            assert!(app.has_state("option", "New chat", "selected"));
+            assert!(!app.has_state("option", retry_title, "selected"));
+        } else {
+            // Model errors replace ordinary results; retry is the only enabled row.
+            assert!(app.has_state("option", retry_title, "selected"));
+        }
+
+        app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "🧪 no matching palette result");
+        assert!(app.has_state("option", retry_title, "selected"));
+
+        // Mark recovered, press Enter to retry -> retry row disappears, 0 options, 0 selected.
+        app.h.update(move |s, _| {
+            if label == "chats" {
+                s.palette_faults.chats_list_fails = false;
+            } else {
+                s.palette_faults.providers_list_fails = false;
+            }
+        });
+        let calls_before = if label == "chats" {
+            app.state().palette_faults.chats_list_calls
+        } else {
+            app.state().palette_faults.providers_list_calls
+        };
+        app.press("Enter");
+        let calls_after = if label == "chats" {
+            app.state().palette_faults.chats_list_calls
+        } else {
+            app.state().palette_faults.providers_list_calls
+        };
+        assert_eq!(calls_after, calls_before + 1, "{label}: Enter must invoke retry");
+        assert!(app.role("option", retry_title).is_none());
+        assert_eq!(palette_options(&app).len(), 0);
+        assert_eq!(selected_option_count(&app), 0);
+
+        app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, ordinary);
+        assert_eq!(selected_option_count(&app), 1);
+        app.press("Enter");
+        app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+    }
 }

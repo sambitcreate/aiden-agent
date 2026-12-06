@@ -290,6 +290,14 @@ where
         lock(&self.state).owned.clone()
     }
 
+    /// `ownedPublicationPaths`: the paths an in-flight publication of this store holds (the
+    /// destination and its staged hard link), empty when none is running. A caller that hardens
+    /// this store's directory outside an access hook passes these, as TS `protectPortable()` reuses
+    /// the store's live owned-paths array.
+    pub fn owned_publication_paths(&self) -> Vec<PathBuf> {
+        self.owned_paths()
+    }
+
     fn before_access(&self) -> Result<(), StoreError> {
         if let Some(hook) = &self.options.before_access {
             hook(&self.owned_paths())?;

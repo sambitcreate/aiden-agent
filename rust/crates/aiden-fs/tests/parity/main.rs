@@ -5,4 +5,6 @@
 mod data_store;
 mod data_store_resilience;
 mod durable_fs;
+mod portable_private_storage;
+mod sqlite_reclamation;
 mod support;

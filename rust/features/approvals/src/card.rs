@@ -215,8 +215,146 @@ fn described_by(
 }
 
 const UNREVIEWABLE: &str = "Aiden cannot safely authorize this action from this view. Deny it here or review the exact action on the device that owns this chat.";
+const MALFORMED_PRIVILEGED: &str = "This malformed privileged action cannot be allowed. Deny it to continue.";
 const WORKSPACE_NOTE: &str =
     "This action needs workspace permission. To allow future actions of this type, choose Allow in this workspace.";
+
+struct ClassifierPayload {
+    provider_label: String,
+    model_id: String,
+    state_json: String,
+    questions_json: String,
+    state_bytes: usize,
+    questions_bytes: usize,
+}
+
+enum ClassifierApproval {
+    NotClassifier,
+    Valid(ClassifierPayload),
+    Malformed,
+}
+
+fn inspect_classifier(pending: &PendingApproval) -> ClassifierApproval {
+    let details = pending.details.as_ref().and_then(|v| v.as_object());
+    let claimed = pending.tool_name == "classify"
+        || details.and_then(|d| d.get("kind")).and_then(|v| v.as_str()) == Some("model-classification");
+    if !claimed {
+        return ClassifierApproval::NotClassifier;
+    }
+    let Some(d) = details else {
+        return ClassifierApproval::Malformed;
+    };
+    if d.get("kind").and_then(|v| v.as_str()) != Some("model-classification")
+        || d.get("payloadComplete").and_then(|v| v.as_bool()) != Some(true)
+    {
+        return ClassifierApproval::Malformed;
+    }
+    let (Some(provider_label), Some(model_id), Some(state_json), Some(questions_json)) = (
+        d.get("providerLabel").and_then(|v| v.as_str()),
+        d.get("modelId").and_then(|v| v.as_str()),
+        d.get("stateJson").and_then(|v| v.as_str()),
+        d.get("questionsJson").and_then(|v| v.as_str()),
+    ) else {
+        return ClassifierApproval::Malformed;
+    };
+    let state_bytes = d.get("stateBytes").and_then(|v| v.as_f64()).map(|n| n as usize).unwrap_or(state_json.len());
+    let questions_bytes =
+        d.get("questionsBytes").and_then(|v| v.as_f64()).map(|n| n as usize).unwrap_or(questions_json.len());
+    ClassifierApproval::Valid(ClassifierPayload {
+        provider_label: provider_label.to_owned(),
+        model_id: model_id.to_owned(),
+        state_json: state_json.to_owned(),
+        questions_json: questions_json.to_owned(),
+        state_bytes,
+        questions_bytes,
+    })
+}
+
+fn classifier_well<H: ApprovalsHost + 'static>(
+    payload: &ClassifierPayload,
+    show_state: bool,
+    show_questions: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let mut well = col()
+        .key("approval-classifier")
+        .w_full()
+        .mt(12.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(8.0)
+        .squircle(WELL_RADIUS)
+        .fill(p.well)
+        .child(
+            text(format!("Send the state and questions below to {} ({})?", payload.provider_label, payload.model_id))
+                .font(t.small)
+                .color(p.text)
+                .wrap(),
+        )
+        .child(
+            text("Complete classification payload. Nothing is omitted. Escaped characters in JSON represent the original text.")
+                .font(t.small)
+                .color(p.text2)
+                .wrap(),
+        );
+
+    let state_toggle = row()
+        .key("approval-classifier-state-toggle")
+        .role("button")
+        .label(format!("State · {} B", payload.state_bytes))
+        .expanded(show_state)
+        .focusable(true)
+        .focus_default(p)
+        .py(4.0)
+        .child(text(format!("State · {} B", payload.state_bytes)).font(t.small_strong).color(p.text))
+        .on_press(|h: &mut H| {
+            h.approvals_mut().ui.show_classifier_state = !h.approvals().ui.show_classifier_state;
+        });
+    well = well.child(state_toggle);
+    if show_state {
+        well = well.child(
+            text(payload.state_json.clone())
+                .key("approval-classifier-state")
+                .label("Complete classification state")
+                .focusable(true)
+                .focus_default(p)
+                .font(t.small.family(t.code.family))
+                .color(p.text)
+                .max_h(192.0)
+                .wrap(),
+        );
+    }
+
+    let questions_toggle = row()
+        .key("approval-classifier-questions-toggle")
+        .role("button")
+        .label(format!("Questions · {} B", payload.questions_bytes))
+        .expanded(show_questions)
+        .focusable(true)
+        .focus_default(p)
+        .py(4.0)
+        .child(text(format!("Questions · {} B", payload.questions_bytes)).font(t.small_strong).color(p.text))
+        .on_press(|h: &mut H| {
+            h.approvals_mut().ui.show_classifier_questions = !h.approvals().ui.show_classifier_questions;
+        });
+    well = well.child(questions_toggle);
+    if show_questions {
+        well = well.child(
+            text(payload.questions_json.clone())
+                .key("approval-classifier-questions")
+                .label("Complete classification questions")
+                .focusable(true)
+                .focus_default(p)
+                .font(t.small.family(t.code.family))
+                .color(p.text)
+                .max_h(192.0)
+                .wrap(),
+        );
+    }
+
+    well
+}
 
 fn sr_only(e: El) -> El {
     e.absolute(0.0, 0.0).w(1.0).h(1.0).clip_rounded(0.0)
@@ -227,11 +365,14 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     let m = Motion::new(host.reduced_motion());
     let deciding = state.reply.is_deciding();
     let source = pending.source();
-    let reviewable = pending.can_allow || pending.allow_elsewhere.is_some();
+    let classifier = inspect_classifier(pending);
+    let malformed_classifier = matches!(classifier, ClassifierApproval::Malformed);
+    let can_allow = pending.can_allow && !malformed_classifier;
+    let reviewable = can_allow || pending.allow_elsewhere.is_some();
     let preview = if reviewable { pending.preview.as_ref() } else { None };
     let command = if reviewable { approval_command(&source) } else { None };
     let headline = approval_headline(&source);
-    let scopes = if pending.can_allow { pending.remember_scopes() } else { Vec::new() };
+    let scopes = if can_allow { pending.remember_scopes() } else { Vec::new() };
     let workspace_note = scopes.contains(&ToolApprovalScope::Workspace);
     let tinted = state.ui.arrival_until_ms.is_some_and(|until| until > host.now_ms());
     let fill = if tinted { p.popover.mix(p.status(Tone::Accent).ink, 0.12) } else { p.popover };
@@ -273,7 +414,18 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     }
     let head = head.child(title);
 
-    let body = if !reviewable {
+    let body = if malformed_classifier {
+        text(MALFORMED_PRIVILEGED)
+            .key("approval-summary")
+            .font(t.small)
+            .color(p.text)
+            .wrap()
+            .mt(12.0)
+            .px(16.0)
+            .py(12.0)
+            .squircle(WELL_RADIUS)
+            .fill(p.well)
+    } else if !reviewable {
         text(UNREVIEWABLE)
             .key("approval-summary")
             .font(t.small)
@@ -284,6 +436,8 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .py(12.0)
             .squircle(WELL_RADIUS)
             .fill(p.well)
+    } else if let ClassifierApproval::Valid(payload) = &classifier {
+        classifier_well::<H>(payload, state.ui.show_classifier_state, state.ui.show_classifier_questions, p, t)
     } else if let Some(ToolApprovalPreview::File { operation, path, lines, omitted_lines, .. }) = preview {
         file_change(*operation, path.as_str(), lines, *omitted_lines, p, t)
     } else if let Some(command) = &command {
@@ -373,7 +527,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
                 .mt(6.0),
         );
     }
-    card = card.child(actions(host, pending, &scopes, deciding, p, t));
+    card = card.child(actions(host, can_allow, &scopes, deciding, p, t));
     for s in p.elevation.composer {
         card = card.box_shadow(to_shadow(s));
     }
@@ -555,7 +709,7 @@ fn shortcut_hint(shortcut: ApprovalShortcut, platform: aiden_core::Platform, ink
 
 fn actions<H: ApprovalsHost + 'static>(
     host: &H,
-    pending: &PendingApproval,
+    can_allow: bool,
     scopes: &[ToolApprovalScope],
     deciding: bool,
     p: &Pal,
@@ -591,7 +745,7 @@ fn actions<H: ApprovalsHost + 'static>(
             }
         })
         .child(deny);
-    if pending.can_allow {
+    if can_allow {
         let allow_label = if deciding { "Sending…" } else { "Allow once" };
         let joined = !scopes.is_empty();
         let mut allow = Button::<H>::new("approval-allow", allow_label)

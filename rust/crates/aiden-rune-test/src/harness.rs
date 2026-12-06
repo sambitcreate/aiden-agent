@@ -129,6 +129,14 @@ impl<S: 'static> Harness<S> {
         self.viewport
     }
 
+    /// Resizes the mounted viewport and updates the Rune runtime so [`Self::hittable`] and layout
+    /// stay in sync.
+    pub fn set_viewport(&mut self, viewport: (f32, f32), scale: f32) {
+        self.viewport = viewport;
+        self.scale = scale;
+        self.rt.set_viewport(viewport, scale);
+    }
+
     /// `Ok` when the offscreen clear colour (the app root's fill, sRGB-encoded as
     /// [`Runtime::clear_color`] reports it) is the opaque `base` within half a code value;
     /// otherwise the clear colour.
@@ -206,6 +214,22 @@ impl<S: 'static> Harness<S> {
         self.first(|e| e.label.as_deref() == Some(text) || e.text.as_deref() == Some(text))
     }
 
+    /// Whether a primary click at `node`'s centre lands on it (or one of its descendants) rather
+    /// than a covering overlay, modal, or different interactive target. Uses
+    /// `Pick::new().interactive(true)` so passive layers and hover-revealed
+    /// `group_opacity(0.0, 1.0)` controls (which Rune already registers as interactive hit targets
+    /// clipped to their `hover_group`) are tested the same way `pointer_down` routes clicks.
+    pub fn hittable(&self, node: &Node) -> bool {
+        let (x, y) = node.center();
+        let (w, h) = self.viewport;
+        if x < 0.0 || y < 0.0 || x > w || y > h {
+            return false;
+        }
+        self.rt
+            .element_at_with(x, y, rune::Pick::new().interactive(true))
+            .is_some_and(|hit| hit.path() == node.info.path || hit.path().starts_with(&format!("{}/", node.info.path)))
+    }
+
     /// Clicks the element with key `key` at its centre.
     pub fn click(&mut self, key: &str) -> bool {
         let Some((x, y)) = self.rt.find(key).or_else(|| self.by_key(key).map(|n| n.center())) else {
@@ -224,6 +248,7 @@ impl<S: 'static> Harness<S> {
     /// A primary click at a point.
     pub fn click_at(&mut self, x: f32, y: f32) {
         self.rt.pointer_move(x, y);
+        self.rt.frame(0.0);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.rt.frame(0.0);
@@ -231,7 +256,9 @@ impl<S: 'static> Harness<S> {
 
     /// A secondary (context) click on `key`.
     pub fn context_click(&mut self, key: &str) -> bool {
-        let Some((x, y)) = self.rt.find(key) else { return false };
+        let Some((x, y)) = self.rt.find(key).or_else(|| self.by_key(key).map(|n| n.center())) else {
+            return false;
+        };
         self.rt.secondary_down(x, y);
         self.rt.secondary_up(x, y);
         self.rt.frame(0.0);
@@ -240,7 +267,9 @@ impl<S: 'static> Harness<S> {
 
     /// Moves the pointer onto `key`.
     pub fn hover(&mut self, key: &str) -> bool {
-        let Some((x, y)) = self.rt.find(key) else { return false };
+        let Some((x, y)) = self.rt.find(key).or_else(|| self.by_key(key).map(|n| n.center())) else {
+            return false;
+        };
         self.rt.pointer_move(x, y);
         self.rt.frame(0.0);
         true
@@ -417,5 +446,95 @@ mod tests {
     #[should_panic(expected = "fill the view root")]
     fn mount_golden_rejects_a_view_that_does_not_fill_its_root() {
         let _ = Harness::mount_golden((), unfilled_view, (200.0, 100.0), false);
+    }
+
+    #[test]
+    fn hittable_and_click_reach_hover_revealed_code_block_buttons_and_respect_modals() {
+        #[derive(Default)]
+        struct S {
+            preview_clicks: u32,
+            copy_clicks: u32,
+            modal_open: bool,
+        }
+        fn view(s: &S, _: &mut Cx<S>) -> El {
+            let mut root = rune::col().w_full().h_full().child(
+                rune::col().key("transcript-stack").w_full().hover_group().child(
+                    rune::col().key("code-block").role("group").hover_group().w_full().fill(rune::Color::WHITE).child(
+                        rune::row()
+                            .key("code-header")
+                            .w_full()
+                            .padding(8.0)
+                            .gap(4.0)
+                            .child(
+                                rune::el()
+                                    .key("code-preview")
+                                    .role("button")
+                                    .label("Preview")
+                                    .size(26.0, 22.0)
+                                    .group_opacity(0.0, 1.0)
+                                    .on_press(|s: &mut S| s.preview_clicks += 1),
+                            )
+                            .child(
+                                rune::el()
+                                    .key("code-copy")
+                                    .role("button")
+                                    .label("Copy code")
+                                    .size(26.0, 22.0)
+                                    .group_opacity(0.0, 1.0)
+                                    .on_press(|s: &mut S| s.copy_clicks += 1),
+                            ),
+                    ),
+                ),
+            );
+            if s.modal_open {
+                root = root.child(
+                    rune::el()
+                        .key("scrim")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .fill(rune::Color::BLACK)
+                        .on_press(|_: &mut S| {}),
+                );
+            }
+            root
+        }
+
+        let mut h = Harness::mount(S::default(), view, (400.0, 200.0), false);
+        let preview = h.by_role("button", "Preview").expect("Preview button");
+        let copy = h.by_role("button", "Copy code").expect("Copy code button");
+        assert!(h.hittable(&preview), "hover-revealed Preview button is hittable");
+        assert!(h.hittable(&copy), "hover-revealed Copy code button is hittable");
+
+        h.click_node(&preview);
+        h.click_node(&copy);
+        assert_eq!(h.state().preview_clicks, 1);
+        assert_eq!(h.state().copy_clicks, 1);
+
+        h.update(|s, _| s.modal_open = true);
+        let preview = h.by_role("button", "Preview").expect("Preview button");
+        assert!(!h.hittable(&preview), "covering interactive overlay blocks hittable");
+    }
+
+    #[test]
+    fn set_viewport_moves_the_hittable_bounds_with_the_window() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            rune::col()
+                .w_full()
+                .child(rune::el().size(100.0, 150.0))
+                .child(rune::el().key("low").role("button").label("Low").size(100.0, 20.0).on_press(|_: &mut ()| {}))
+        }
+        let mut h = Harness::mount((), view, (100.0, 100.0), false);
+        let low = h.by_role("button", "Low").expect("Low button");
+        assert!(!h.hittable(&low), "a node below the mounted viewport misses");
+
+        h.set_viewport((100.0, 200.0), 1.0);
+        h.settle();
+        let low = h.by_role("button", "Low").expect("Low button");
+        assert_eq!(h.viewport(), (100.0, 200.0));
+        assert!(h.hittable(&low), "the taller window brings the node into reach");
+
+        h.set_viewport((100.0, 100.0), 1.0);
+        h.settle();
+        let low = h.by_role("button", "Low").expect("Low button");
+        assert!(!h.hittable(&low), "shrinking the window puts the node out of reach again");
     }
 }

@@ -18,7 +18,7 @@ pub const MEMORY_DATABASE_FILENAME: &str = "memory-v1.sqlite";
 pub const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000;
 /// `MAIN_MEMORY_BUSY_TIMEOUT_MS`: the desktop caps lock waits so a CLI write cannot stall it.
 pub const MAIN_MEMORY_BUSY_TIMEOUT_MS: u64 = 100;
-const MAX_ALWAYS_ON: i64 = 12;
+pub(crate) const MAX_ALWAYS_ON: i64 = 12;
 
 /// Errors from the memory reader. Messages match TS where TS has one.
 #[derive(Debug, thiserror::Error)]
@@ -32,9 +32,13 @@ pub enum MemoryError {
     /// A SQLite failure.
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    /// A filesystem failure.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
-const MAX_FACT_CHARS: usize = 512;
+/// `MAX_FACT_CHARS`.
+pub(crate) const MAX_FACT_CHARS: usize = 512;
 
 /// JavaScript's `\s` (and `String.prototype.trim`) set: WhiteSpace plus LineTerminator. It differs
 /// from Rust's `char::is_whitespace` at U+0085 (not JS whitespace, a control character) and
@@ -48,7 +52,7 @@ fn is_js_whitespace(c: char) -> bool {
 }
 
 /// `value.replace(/\s+/gu, " ").trim()`.
-fn collapse_js_whitespace(value: &str) -> String {
+pub(crate) fn collapse_js_whitespace(value: &str) -> String {
     value.split(is_js_whitespace).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
@@ -97,7 +101,7 @@ pub fn normalize_memory_text(value: &str) -> Result<String, MemoryError> {
 }
 
 /// `SAFE_ID`: `^[A-Za-z0-9._:-]{1,160}$`.
-fn safe_id(value: &str, label: &'static str) -> Result<(), MemoryError> {
+pub(crate) fn safe_id(value: &str, label: &'static str) -> Result<(), MemoryError> {
     let ok =
         (1..=160).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".:_-".contains(&b));
     if ok { Ok(()) } else { Err(MemoryError::InvalidId(label)) }

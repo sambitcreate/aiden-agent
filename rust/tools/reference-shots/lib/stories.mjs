@@ -1,4 +1,4 @@
-/* global console, document, getComputedStyle, window, URL */
+/* global console, crypto, document, getComputedStyle, HTMLElement, window, URL */
 // Per-package reference stories: one fresh browser context per story, size and variant, the
 // story host (`/__reference-story.html`, lib/story-host.tsx) mounting `stories/<shard>/<story>.jsx`
 // inside the app's provider tree with the IPC stub answering from the story's fixture.
@@ -36,9 +36,9 @@ import { chromium } from "playwright";
 import { createServer } from "vite";
 
 import { installApiStub, readFixture, stubOptions } from "./api-stub.mjs";
-import { V01_SETTINGS_PAGES, V01_SLASH_COMMANDS, installV01Hidden } from "./v01-hidden.mjs";
+import { hiddenOptionsForMilestone, installV01Hidden } from "./v01-hidden.mjs";
 import { axTreeOf } from "./ax-tree.mjs";
-import { appearanceSeed, readContract, repoRoot, variants } from "./contract.mjs";
+import { appearanceSeed, chromiumLaunchOptions, readContract, repoRoot, variants } from "./contract.mjs";
 import { referenceShotsConfig } from "../vite.config.mjs";
 
 /** The story variants: Aiden light and dark at UI size 14. */
@@ -182,7 +182,7 @@ async function failureDetail(page) {
   }
 }
 
-async function captureStory({ browser, origin, contract, shard, manifest, variant, size, blocked, consoleLog }) {
+async function captureStory({ browser, origin, contract, shard, manifest, variant, size, milestone, blocked, consoleLog }) {
   const fixedViewport = size ?? (manifest.viewport ? parseSize(manifest.viewport) : null);
   const viewport = fixedViewport ?? contract.viewport;
   const context = await browser.newContext({
@@ -213,7 +213,7 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
       installApiStub,
       stubOptions({ fixture, storageKey: contract.storageKey, appearance: appearanceSeed(variant) }),
     );
-    await page.addInitScript(installV01Hidden, { settingsPages: V01_SETTINGS_PAGES, slashCommands: V01_SLASH_COMMANDS });
+    await page.addInitScript(installV01Hidden, hiddenOptionsForMilestone(milestone));
     // A fixture's `now` (epoch ms) fixes `Date` for the story, as the Rust golden fixes its clock
     // (relative times, Recent view groups). Timers keep running.
     if (typeof fixture.now === "number") await page.clock.setFixedTime(fixture.now);
@@ -301,18 +301,21 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
 }
 
 export async function runStoryShard(args) {
+  const milestone = args.milestone ?? "v0.2";
+  hiddenOptionsForMilestone(milestone);
   const contract = readContract();
   const manifests = readManifests(args.shard, args.story);
   const selected = storyVariants(contract).filter((v) => !args.variant || v.name === args.variant);
   if (manifests.length === 0 || selected.length === 0) {
     throw new Error(`nothing to capture for shard=${args.shard} story=${args.story ?? "*"} variant=${args.variant ?? "*"}`);
   }
-  if (!chromium.executablePath()) throw new Error("Playwright Chromium is not installed; this tool never downloads browsers.");
+  const executable = chromium.executablePath();
+  if (!executable) throw new Error("Playwright Chromium is not installed; this tool never downloads browsers.");
   const server = await createServer(referenceShotsConfig(repoRoot));
   await server.listen();
   const origin = server.resolvedUrls?.local.find((url) => url.includes("127.0.0.1"));
   if (!origin) throw new Error("Vite did not bind 127.0.0.1");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch(chromiumLaunchOptions(executable));
   const blocked = [];
   const consoleLog = [];
   const failures = [];
@@ -323,7 +326,7 @@ export async function runStoryShard(args) {
       for (const size of sizes) {
         for (const variant of selected) {
           try {
-            const name = await captureStory({ browser, origin, contract, shard: args.shard, manifest, variant, size, blocked, consoleLog });
+            const name = await captureStory({ browser, origin, contract, shard: args.shard, manifest, variant, size, milestone, blocked, consoleLog });
             written += 1;
             console.log(`reference-shots: ${args.shard}/${manifest.story}/${name}`);
           } catch (error) {

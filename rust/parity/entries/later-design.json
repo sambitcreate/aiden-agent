@@ -61,7 +61,15 @@
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "policy",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/xtask/tests/aiden_rules.rs"
+    ],
+    "reason": "cargo xtask aiden-rules (rust/xtask/src/aiden_rules/) runs the same 13 rules over the repo; the Rust run matches the TS checker (115 allowlist entries, 11 inline allowances, 0 problems)",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "4c94713fef3bc8b480acd27f7f953fa2f2ae2ba18d763af6456726dafd59d46a"
+    }
   },
   {
     "ts": "tests/e2e/design-live-styles.spec.ts",

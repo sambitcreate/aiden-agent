@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use aiden_theme::generated::RADII;
 use aiden_theme::{
-    AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, PRESETS, PresetId, Scheme, ThemeSelection,
-    WorkDetails, effective_scheme, preset_variant, resolve_theme_tokens,
+    AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, LinuxTitleBar, PRESETS, PresetId, Scheme,
+    ThemeSelection, WorkDetails, effective_scheme, preset_variant, resolve_theme_tokens,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
@@ -66,6 +66,11 @@ pub mod copy {
         "Chooses how the sidebar lists chats. The sidebar\u{2019}s Organize menu switches the same setting.";
     pub const BY_WORKSPACE: &str = "By workspace";
     pub const RECENT_ONLY: &str = "Recent only";
+    pub const WINDOW: &str = "Window";
+    pub const USE_SYSTEM_TITLE_BAR: &str = "Use system title bar";
+    pub const USE_SYSTEM_TITLE_BAR_DESCRIPTION: &str =
+        "Show your desktop's own title bar and menu bar instead of Aiden's window buttons.";
+    pub const RESTART_HINT: &str = "Takes effect the next time you open Aiden.";
 
     /// `Current theme: <label>`.
     pub fn current_theme(label: &str) -> String {
@@ -86,6 +91,8 @@ pub const CONTEXT_USAGE_KEY: &str = "appearance-context-usage";
 pub const WORK_DETAILS_KEY: &str = "appearance-work-details";
 pub const COLLAPSE_KEY: &str = "appearance-collapse";
 pub const BUSY_SEND_KEY: &str = "appearance-busy-send";
+pub const WINDOW_GROUP_KEY: &str = "appearance-window";
+pub const SYSTEM_TITLE_BAR_KEY: &str = "appearance-system-title-bar";
 
 /// The swatch key of a theme tile, carrying the scheme it previews (`data-preview-scheme`).
 pub fn tile_swatch_key(preset: PresetId, scheme: Scheme) -> String {
@@ -315,11 +322,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if let Some(error) = &host.settings_ui().appearance.save_error {
         page = page.child(banner::<H>(error, look));
     }
-    page = page
-        .child(theme_section(host, &config, look))
-        .child(chat_group(host, &config, look))
-        .child(chat_width_section(host, &config, look))
-        .child(sidebar_section(host, look));
+    page = page.child(theme_section(host, &config, look)).child(chat_group(host, &config, look));
+    if host.platform() == aiden_core::Platform::Linux {
+        page = page.child(window_group(host, &config, look));
+    }
+    page = page.child(chat_width_section(host, &config, look)).child(sidebar_section(host, look));
     if !hydrated {
         page = page.busy(true).inert().opacity(0.72);
     }
@@ -706,6 +713,54 @@ fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, lo
                 look,
             ),
         ],
+        look,
+    )
+}
+
+/// Whether the "Use system title bar" switch is checked (`usesSystemTitleBar` in
+/// `appearance-settings.tsx`): `"auto"` follows what this window resolved to.
+fn uses_system_title_bar(preference: LinuxTitleBar, current_system: bool) -> bool {
+    match preference {
+        LinuxTitleBar::Auto => current_system,
+        LinuxTitleBar::System => true,
+        LinuxTitleBar::Aiden => false,
+    }
+}
+
+fn system_title_bar_description(preference: LinuxTitleBar, current_system: bool) -> String {
+    if uses_system_title_bar(preference, current_system) == current_system {
+        copy::USE_SYSTEM_TITLE_BAR_DESCRIPTION.to_owned()
+    } else {
+        format!("{} {}", copy::USE_SYSTEM_TITLE_BAR_DESCRIPTION, copy::RESTART_HINT)
+    }
+}
+
+fn window_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
+    let p = &look.p;
+    let current_system = host.uses_system_title_bar_chrome();
+    let checked = uses_system_title_bar(config.linux_title_bar, current_system);
+    let description = system_title_bar_description(config.linux_title_bar, current_system);
+    crate::widgets::settings_group(
+        WINDOW_GROUP_KEY,
+        copy::WINDOW,
+        None,
+        vec![crate::widgets::field(
+            "appearance-system-title-bar-row",
+            copy::USE_SYSTEM_TITLE_BAR,
+            Some(description.as_str()),
+            controls::switch(
+                SYSTEM_TITLE_BAR_KEY,
+                copy::USE_SYSTEM_TITLE_BAR,
+                checked,
+                move |s: &mut H| {
+                    let next = if checked { LinuxTitleBar::Aiden } else { LinuxTitleBar::System };
+                    update(s, |c| c.linux_title_bar = next);
+                },
+                p,
+            ),
+            FieldLayout::Trailing,
+            look,
+        )],
         look,
     )
 }

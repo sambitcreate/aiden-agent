@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod artwork;
 pub mod catalog;
 pub mod catalog_service;
 pub mod discovery;
@@ -17,6 +18,7 @@ pub mod legacy_migration;
 pub mod model_info;
 pub mod models_dev;
 pub mod onboarding;
+pub mod pi_auth;
 pub mod pi_catalog_refresh;
 pub mod pi_metadata;
 pub mod pi_models_store;

@@ -36,13 +36,6 @@
     "rust": [
       "rust/features/composer/tests/parity/ask_user_question_composer_keys.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "Enter that confirms an IME composition leaves the custom answer unsent",
-        "reason": "the Rune harness cannot script an IME composition yet; the ask-user-question composer lands fully in v0.2",
-        "milestone": "v0.2"
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "5482718c0953a2cdb8e568ee56552f3463e9636ef6601fa92eed1f1c1ba52977"
@@ -217,11 +210,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "mounted Composer fills in an argument command when picked and runs it from Send",
-        "reason": "argument commands run from Send arrive with the full slash catalog (v0.2); v0.1 picks fill in the token only",
-        "milestone": "v0.2"
-      },
-      {
         "title": "mounted Composer sets a /until goal only for a chat with folder access, and clears the command once it is set",
         "reason": "goals arrive in v0.3",
         "milestone": "v0.3"
@@ -325,14 +313,7 @@
     "portedAgainst": {
       "commit": "e018159fa",
       "sha256": "b6dd0e615bb3c56ffab708d5233cbae0f26e1dd9aab8541275b31223497c3312"
-    },
-    "excludedCases": [
-      {
-        "title": "Enter commits recalled prompt without sending; Alt+Enter forks settled turns unless session-blocked",
-        "reason": "Edit in fork (Alt+Enter) is deferred to v0.2 per plan 8.2 chat fork; plain Enter commit without sending is covered by composer_edit_last::enter_commits_recalled_prompt_without_sending",
-        "milestone": "v0.2"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/composer-restore-unsent.test.tsx",
@@ -360,11 +341,6 @@
       "rust/features/composer/tests/parity/composer.rs"
     ],
     "excludedCases": [
-      {
-        "title": "custom provider artwork keeps its original pixels instead of becoming a mask",
-        "reason": "ProviderIcon custom artwork belongs to the provider marks work (v0.2)",
-        "milestone": "v0.2"
-      },
       {
         "title": "composer focus tints the whole shell, not only the textarea",
         "reason": "reads composer.tsx source text; the Rune composer has no JSX to grep. The focus-within tint it guards is checked by a Harness test.",
@@ -462,33 +438,6 @@
     "rust": [
       "rust/features/composer/tests/parity/context_meter.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "context details aggregate durable turn totals once without inventing unavailable usage",
-        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "cumulative usage past a billion tokens reads in billions",
-        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a chat that read nothing from its cache shows 0% and names the last miss, but a provider with no cache shows no figure",
-        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a chat whose provider never reported usage says so once instead of a column of Unavailable",
-        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "the Session panel's provider chip wears the provider's mark and its model chip the model's own",
-        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
-        "milestone": "v0.2"
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "031fdcd70b2044f07b6801d07d800cba892100d647f7660753d8fe06647611f3"
@@ -533,68 +482,6 @@
     "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/workspace_picker.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "a typed path offers Open for a folder and moves the draft to the registered workspace",
-        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a missing folder offers Create folder and open, which asks main to create it",
-        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a path that is already a workspace selects it without registering anything",
-        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an invalid path shows main's reason as a message, not a choice",
-        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a slow answer for an older path never replaces the newer one",
-        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "Clone shows progress for its own clone only, then a failure inline with the URL kept",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an edited destination is sent, and a finished clone moves the draft there",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "Esc during a clone cancels it, then steps back to the list",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "the invalid-URL reason describes the URL field",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a finished clone stays busy until the draft has moved, so it can't start twice",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a clone that finishes after Cancel is added to the list but does not move the draft",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "closing the menu mid-clone cancels the clone",
-        "reason": "Clone repository… is hidden in v0.1 (D10)",
-        "milestone": "v0.2"
-      }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

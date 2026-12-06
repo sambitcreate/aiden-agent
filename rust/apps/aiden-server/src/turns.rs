@@ -4,36 +4,24 @@
 //! generation identity is the hashed `remote:<device>:<stream>` document id, never the device id.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use aiden_chat_orchestration::generation::initialization_terminal::{
-    GenerationInitializationTerminalState, InitializationTerminalChatStore, InitializationTerminalStatus,
-    PersistInitializationTerminalOptions, chat_store_initialization_terminal_append,
-    persist_generation_initialization_terminal,
-};
-use aiden_chat_orchestration::generation::start::{
-    ChatGenerationStartDependencies, ChatGenerationStartParams, ChatTitleStartInput, start_generation_and_maybe_title,
-};
-use aiden_chat_orchestration::owner::{RemoteGenerationOwnerController, create_remote_chat_generation_owner};
+use aiden_chat_orchestration::owner::RemoteGenerationOwnerController;
 use aiden_chat_orchestration::{
-    ChatTurnAdmission, ChatTurnAdmissionOptions, ChatTurnLease, CommandSender, GenerationService, GenerationSink,
-    HandoffFailure,
+    ChatTurnAdmission, ChatTurnAdmissionOptions, CommandSender, GenerationService, GenerationSink,
 };
 use aiden_chats::store::ChatStore;
 use aiden_core::{Clock, IdSource};
 use aiden_generation_core::contracts::{
-    AgentCommand, AgentCommandError, ApprovalDecision as RunDecision, CancelOrigin, GenerationEnd, GenerationEvent,
-    GenerationEventBody, GenerationOwner, GenerationOwnerKind, StartTurnParams,
+    AgentCommand, ApprovalDecision as RunDecision, CancelOrigin, GenerationEnd, GenerationEvent, GenerationEventBody,
+    GenerationOwner, GenerationOwnerKind,
 };
-use aiden_json::{JsString, Object, Value};
-use aiden_remote_host::streams::StreamOwner;
+use aiden_json::Value;
 use aiden_remote_host::streams::project::notification_of;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 use aiden_remote_server::chats::{TurnRefusal, TurnRunner, TurnStart};
+use aiden_remote_server::turn_start::{RemoteTurnEngine, RemoteTurnRoutes, start_remote_turn};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 
 use crate::catalog::Workspaces;
@@ -41,7 +29,7 @@ use crate::runtime::{Folders, Sessions};
 
 struct Route {
     /// The run's remote owner; it publishes into the stream until invalidated.
-    controller: RemoteGenerationOwnerController,
+    controller: Arc<RemoteGenerationOwnerController>,
     chat_id: String,
     turn_id: String,
     /// The model the turn ran on, saved with the reply.
@@ -56,6 +44,15 @@ pub struct TurnBook {
     store: Arc<ChatStore>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
+    /// Run-state listeners (`hostRunRegistry.onChange`), e.g. the triage early wake.
+    attention: Arc<Mutex<Vec<(u64, aiden_chats::triage::AttentionListener)>>>,
+    next_attention: std::sync::atomic::AtomicU64,
+    /// The chats' Pi journals, so a saved reply records its `aiden.chat-message.v1` marker
+    /// (TS `turnLease.commit(persisted.messageId)`). Set once by [`Turns::new`].
+    sessions: OnceLock<Arc<Sessions>>,
+    /// The started generation service, for each turn's visible-turn lease. Set once by
+    /// [`Turns::attach`].
+    service: OnceLock<GenerationService>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -65,7 +62,36 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl TurnBook {
     /// A book over the chat store.
     pub fn new(store: Arc<ChatStore>, clock: Arc<dyn Clock>, ids: Arc<dyn IdSource>) -> Arc<Self> {
-        Arc::new(Self { routes: Mutex::default(), owners: Mutex::default(), store, clock, ids })
+        Arc::new(Self {
+            routes: Mutex::default(),
+            owners: Mutex::default(),
+            store,
+            clock,
+            ids,
+            attention: Arc::default(),
+            next_attention: std::sync::atomic::AtomicU64::new(0),
+            sessions: OnceLock::new(),
+            service: OnceLock::new(),
+        })
+    }
+
+    /// Tells run-state listeners a phone run settled: `failed` for an error, `done` otherwise,
+    /// then that the run is gone (`HostRunRegistry` publishes the terminal state, then removes it).
+    fn publish_settled(&self, stream_id: &str, chat_id: &str, failed: bool) {
+        let listeners: Vec<_> = lock(&self.attention).iter().map(|(_, listener)| listener.clone()).collect();
+        let run = aiden_chats::triage::AttentionRun {
+            run_id: stream_id.to_owned(),
+            chat_id: chat_id.to_owned(),
+            state: if failed { "failed" } else { "done" }.to_owned(),
+            pending_approval_ids: Vec::new(),
+            pending_question_ids: Vec::new(),
+        };
+        for listener in &listeners {
+            listener(&run, false);
+        }
+        for listener in &listeners {
+            listener(&run, true);
+        }
     }
 
     /// Drops a finished (or refused) stream's route and its owner entry, so the book holds only
@@ -80,8 +106,12 @@ impl TurnBook {
 
     /// Saves the settled reply (`persistAssistant`) and returns the saved chat; `Ok(None)` when
     /// the run left nothing to save.
-    fn save_reply(&self, route: &Route, end: &GenerationEnd) -> Result<Option<Value>, String> {
+    fn save_reply(&self, stream_id: &str, route: &Route, end: &GenerationEnd) -> Result<Option<Value>, String> {
+        let service = self.service.get();
         if !aiden_chat_orchestration::reply::should_save_reply(end) {
+            if let Some(service) = service {
+                service.rollback_visible_turn(stream_id, false);
+            }
             return Ok(None);
         }
         let id = format!("message_{}", self.ids.uuid());
@@ -93,10 +123,26 @@ impl TurnBook {
         );
         let meta = aiden_chats::store::AppendMeta { auto_title: false, ..Default::default() };
         let _turn = &route.turn_id;
-        self.store
-            .append_message(&route.chat_id, &message, meta)
-            .map(|chat| Some(Value::Object(chat)))
-            .map_err(|e| e.to_string())
+        let chat = match self.store.append_message(&route.chat_id, &message, meta) {
+            Ok(chat) => chat,
+            Err(error) => {
+                if let Some(service) = service {
+                    service.rollback_visible_turn(stream_id, true);
+                }
+                return Err(error.to_string());
+            }
+        };
+        // `turnLease.commit(persisted.messageId)`: the saved assistant is marked in the chat's
+        // journal after the chat write (or reconciled after a journal batch failure), so
+        // `syncChatMessagesToPiSession` keeps it once.
+        let marked = self
+            .sessions
+            .get()
+            .is_some_and(|sessions| sessions.mark_visible_message(&route.chat_id, &id).unwrap_or(false));
+        if let Some(service) = service {
+            service.commit_visible_turn(stream_id, &id, marked);
+        }
+        Ok(Some(Value::Object(chat)))
     }
 }
 
@@ -109,7 +155,7 @@ impl GenerationSink for TurnBook {
         // reasoning, failed timeline and `providerFailure` (TS `chat:error` carries `chat`).
         let saved = match &mut event.body {
             GenerationEventBody::Done(end) | GenerationEventBody::Error { end, .. } if end.chat.is_none() => {
-                match self.save_reply(route, end) {
+                match self.save_reply(&event.stream_id, route, end) {
                     Ok(chat) => {
                         end.chat = chat;
                         Ok(())
@@ -129,128 +175,26 @@ impl GenerationSink for TurnBook {
         if let Some((channel, payload)) = notification_of(&event) {
             route.controller.owner.send(channel, &Value::Object(payload)).ok();
         }
+        let chat_id = route.chat_id.clone();
         drop(routes);
         if terminal {
             self.forget(&event.stream_id);
+            let failed = matches!(event.body, GenerationEventBody::Error { .. });
+            self.publish_settled(&event.stream_id, &chat_id, failed);
         }
     }
 }
 
-/// `startGenerationAndMaybeTitle` around `llmClient.start` for a phone turn: the admission lease
-/// is handed to the generation registration (the `StartTurn` command) and released there, the
-/// start receipt is awaited, and a failed start is reported to the caller.
-struct RemoteGenerationStart {
-    admission: ChatTurnAdmission,
-    /// The lease while registration has not happened yet (a failed registration keeps it).
-    lease: Mutex<Option<ChatTurnLease>>,
-    commands: CommandSender,
-    generation_owner: GenerationOwner,
-    params: Mutex<Option<StartTurnParams>>,
-    chat_id: String,
-    turn_id: String,
-    owner_id: String,
-    /// Whether `handoff` succeeded and submitted `StartTurn` (only post-handoff failures write a
-    /// terminal initialization assistant message, as TS `llm-client.ts` does).
-    handed_off: AtomicBool,
-    /// The start's error, for the caller's refusal.
-    refusal: Mutex<Option<AgentCommandError>>,
-}
-
-impl RemoteGenerationStart {
-    fn take_lease(&self) -> Option<ChatTurnLease> {
-        lock(&self.lease).take()
-    }
-
-    fn take_refusal(&self) -> Option<AgentCommandError> {
-        lock(&self.refusal).take()
-    }
-
-    fn was_handed_off(&self) -> bool {
-        self.handed_off.load(Ordering::Acquire)
-    }
-
-    /// `turn.release()` + `turn.settleAsyncWork()`: a registration that never happened leaves
-    /// nothing holding the chat.
-    fn release_lease(&self) {
-        if let Some(lease) = self.take_lease() {
-            drop(lease.release());
-            drop(lease.settle_async_work(false));
-        }
-    }
-}
-
-impl Drop for RemoteGenerationStart {
-    fn drop(&mut self) {
-        self.release_lease();
-    }
-}
-
-impl ChatGenerationStartDependencies for RemoteGenerationStart {
-    fn start<'a>(
-        &'a self,
-        stream_id: &'a str,
-        _params: &'a ChatGenerationStartParams,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        Box::pin(async move {
-            let Some(params) = lock(&self.params).take() else { return false };
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            // `chatTurnAdmission.handoff`: register the generation and release the append lease
-            // as one synchronous operation.
-            let registered =
-                self.admission.handoff(&self.chat_id, &self.turn_id, &self.owner_id, |_skill, _release| {
-                    let sent = self.commands.send(AgentCommand::StartTurn {
-                        stream_id: stream_id.to_owned(),
-                        owner: self.generation_owner.clone(),
-                        params: Box::new(params),
-                        reply: Box::new(move |result| {
-                            tx.send(result).ok();
-                        }),
-                    });
-                    if sent {
-                        Ok(())
-                    } else {
-                        Err(AgentCommandError::Failed("The background service is not running.".to_owned()))
-                    }
-                });
-            match registered {
-                Ok(true) => {
-                    self.handed_off.store(true, Ordering::Release);
-                    drop(self.take_lease());
-                }
-                Ok(false) => {
-                    self.release_lease();
-                    return false;
-                }
-                Err(HandoffFailure::Turn(error)) => {
-                    *lock(&self.refusal) = Some(AgentCommandError::Failed(error.to_string()));
-                    self.release_lease();
-                    return false;
-                }
-                Err(HandoffFailure::Registration(error)) => {
-                    *lock(&self.refusal) = Some(error);
-                    self.release_lease();
-                    return false;
-                }
-            }
-            match rx.await {
-                Ok(Ok(_)) => true,
-                Ok(Err(error)) => {
-                    *lock(&self.refusal) = Some(error);
-                    false
-                }
-                Err(_) => {
-                    *lock(&self.refusal) =
-                        Some(AgentCommandError::Failed("Aiden could not start this turn.".to_owned()));
-                    false
-                }
+impl aiden_chats::triage::AttentionRunSource for TurnBook {
+    fn on_change(&self, listener: aiden_chats::triage::AttentionListener) -> aiden_chats::store::Subscription {
+        let key = self.next_attention.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        lock(&self.attention).push((key, listener));
+        let listeners = Arc::downgrade(&self.attention);
+        aiden_chats::store::Subscription::new(move || {
+            if let Some(listeners) = listeners.upgrade() {
+                lock(&listeners).retain(|(k, _)| *k != key);
             }
         })
-    }
-
-    fn start_title(&self, _input: ChatTitleStartInput) {
-        // Model-generated chat titles are not ported for the server: the user message's
-        // `auto_title` append seeds the title from its text, the state
-        // `chatTitleService.startForFirstTurn` starts from.
     }
 }
 
@@ -263,11 +207,14 @@ pub struct Turns {
     workspaces: Arc<Workspaces>,
     /// TS `chatTurnAdmission`: one per host, shared by every chat's turn admission.
     admission: ChatTurnAdmission,
+    /// Per-turn extensions (`ask_user_question` over the Remote stream); set once by the host.
+    extensions: OnceLock<Arc<crate::extensions::ServerExtensions>>,
 }
 
 impl Turns {
     /// A runner; [`Self::attach`] connects the service once it exists.
     pub fn new(book: Arc<TurnBook>, sessions: Arc<Sessions>, folders: Folders, workspaces: Arc<Workspaces>) -> Self {
+        book.sessions.set(sessions.clone()).ok();
         Self {
             book,
             service: OnceLock::new(),
@@ -275,7 +222,13 @@ impl Turns {
             folders,
             workspaces,
             admission: ChatTurnAdmission::new(ChatTurnAdmissionOptions::default()),
+            extensions: OnceLock::new(),
         }
+    }
+
+    /// Wires the per-turn extensions the host's prompt source supplies.
+    pub fn set_extensions(&self, extensions: Arc<crate::extensions::ServerExtensions>) {
+        self.extensions.set(extensions).ok();
     }
 
     /// The host's admission, for lifecycle paths that must release a chat's lease.
@@ -283,8 +236,14 @@ impl Turns {
         &self.admission
     }
 
+    /// The started generation service, once attached (a phone's steer/follow-up admission).
+    pub fn service(&self) -> Option<GenerationService> {
+        self.service.get().map(|(service, _)| service.clone())
+    }
+
     /// Connects the started service.
     pub fn attach(&self, service: GenerationService, commands: CommandSender) {
+        self.book.service.set(service.clone()).ok();
         self.service.set((service, commands)).ok();
     }
 
@@ -305,58 +264,28 @@ impl Turns {
         if self.sessions.is_open(chat_id) {
             return workspace_id;
         }
-        let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-        // The newest message is the user's turn the run adds itself.
-        let history = &messages[..messages.len().saturating_sub(1)];
-        // Hook-blocked prompts never reach the model (D11 seeds from the saved chat).
-        let seed = aiden_chat_orchestration::history::history_seed(history);
-        lock(&self.sessions.seeds).insert(chat_id.to_owned(), seed);
+        // A fresh journal starts empty: the turn's prompt-time `syncChatMessagesToPiSession`
+        // journals the saved history (with its visible markers) before the first request, so no
+        // separate seed is installed here.
         workspace_id
-    }
-
-    /// TS `persistGenerationInitializationTerminal` for a phone turn whose start failed after the
-    /// user message was saved: the empty failed assistant message and its timeline, once. A
-    /// cancellation cannot interleave with the start here: the service handles `StartTurn` to
-    /// completion before it reads a following `Cancel`.
-    async fn persist_initialization_failure(&self, chat_id: &str, stream_id: &str, provider_id: &str, model: &str) {
-        let Ok(Some(chat)) = self.book.store.get(chat_id) else { return };
-        let workspace_id = chat.get("workspaceId").and_then(Value::as_str).map(str::to_owned);
-        let store: Arc<dyn InitializationTerminalChatStore> = self.book.store.clone();
-        let clock = self.book.clock.clone();
-        let mut state = GenerationInitializationTerminalState::default();
-        persist_generation_initialization_terminal(PersistInitializationTerminalOptions {
-            state: &mut state,
-            has_authoritative_chat: true,
-            workspace_id,
-            stream_id: stream_id.to_owned(),
-            provider_id: provider_id.to_owned(),
-            model: model.to_owned(),
-            status: InitializationTerminalStatus::Failed,
-            cancellation_origin: None,
-            // The refused run is the only one this chat can have: the start receipt just failed
-            // before any generation registered.
-            is_current: Arc::new(|| true),
-            append: chat_store_initialization_terminal_append(store, chat_id, None),
-            on_unknown_outcome: Box::new(|error| {
-                eprintln!("aiden-server: could not persist the initialization outcome: {error}");
-            }),
-            now_ms: Arc::new(move || clock.now_ms() as f64),
-        })
-        .await;
     }
 }
 
 /// `createRemoteChatGenerationOwner({ deviceId, streamId, publish })` over the stream's owner:
 /// both name the same `remote:<device>:<stream>` document, and events reach the stream journal.
+/// (Production starts go through `aiden_remote_server::turn_start`, which creates the same owner.)
+#[cfg(test)]
 fn remote_owner(
     device_id: &str,
     stream_id: &str,
-    stream: StreamOwner,
+    stream: aiden_remote_host::streams::StreamOwner,
 ) -> Result<RemoteGenerationOwnerController, aiden_chat_orchestration::owner::InvalidRemoteIdentity> {
     let document_id = stream.document_id.clone();
-    let controller = create_remote_chat_generation_owner(device_id, stream_id, move |channel, payload| {
-        stream.send(channel, payload).map_err(|e| e.to_string())
-    })?;
+    let controller = aiden_chat_orchestration::owner::create_remote_chat_generation_owner(
+        device_id,
+        stream_id,
+        move |channel, payload| stream.send(channel, payload).map_err(|e| e.to_string()),
+    )?;
     debug_assert_eq!(controller.owner.document_id(), document_id, "one remote owner identity");
     Ok(controller)
 }
@@ -366,6 +295,30 @@ fn run_scope(scope: Option<ApprovalScope>) -> ToolApprovalScope {
         Some(ApprovalScope::Chat) => ToolApprovalScope::Chat,
         Some(ApprovalScope::Always) => ToolApprovalScope::Always,
         _ => ToolApprovalScope::Once,
+    }
+}
+
+/// `aiden serve`'s half of the shared phone-turn start: the route its [`TurnBook`] sink reads.
+impl RemoteTurnRoutes for Turns {
+    fn prepare(&self, chat_id: &str) -> String {
+        Turns::prepare(self, chat_id)
+    }
+
+    fn register(&self, start: &TurnStart, controller: Arc<RemoteGenerationOwnerController>) {
+        lock(&self.book.owners).insert(controller.owner.document_id().to_owned(), start.device_id.clone());
+        lock(&self.book.routes).insert(
+            start.stream_id.clone(),
+            Route {
+                controller,
+                chat_id: start.chat_id.clone(),
+                turn_id: start.turn_id.clone(),
+                model: start.model_id.clone(),
+            },
+        );
+    }
+
+    fn forget(&self, stream_id: &str) {
+        self.book.forget(stream_id);
     }
 }
 
@@ -380,101 +333,16 @@ impl TurnRunner for Turns {
             let Some((service, commands)) = self.service.get() else {
                 return Err(TurnRefusal::Failed("Aiden could not start this turn.".to_owned()));
             };
-            let controller = remote_owner(&start.device_id, &start.stream_id, start.owner)
-                .map_err(|_| TurnRefusal::Failed("Aiden could not start this turn.".to_owned()))?;
-            let generation_owner = controller.owner.as_generation_owner();
-            let owner_document_id = generation_owner.id.clone();
-            let provider_id = start.provider_id.clone();
-            let model_id = start.model_id.clone();
-            // `beginChatTurn(chatId, turnId, ownerId)`: one lease per chat and none while the
-            // chat already generates; a refusal is the phone's 409 `turn_already_active`.
-            let Some(lease) = self.admission.try_begin(
-                &start.chat_id,
-                &start.turn_id,
-                &owner_document_id,
-                service.is_busy(&start.chat_id),
-            ) else {
-                controller.invalidate();
-                return Err(TurnRefusal::Busy);
+            let engine = RemoteTurnEngine {
+                admission: &self.admission,
+                service,
+                commands,
+                store: &self.book.store,
+                clock: &self.book.clock,
+                extensions: self.extensions.get(),
+                log: Arc::new(|error| eprintln!("aiden-server: could not persist the initialization outcome: {error}")),
             };
-            // `turn.onReleased(owner.owner.onInvalidated(turn.release))`: revoking the remote
-            // owner while the lease is held revokes the lease too.
-            let lease_for_invalidation = lease.clone();
-            let unsubscribe = controller.owner.on_invalidated(move || {
-                drop(lease_for_invalidation.release());
-            });
-            if let Err(error) = lease.on_released(move || {
-                unsubscribe();
-                Ok(())
-            }) {
-                controller.invalidate();
-                drop(lease.release());
-                drop(lease.settle_async_work(false));
-                return Err(TurnRefusal::Failed(error.to_string()));
-            }
-            let workspace_id = self.prepare(&start.chat_id);
-            // The chat service saved the user message before this call, so the lease's async
-            // work is settled, as TS `turn.settleAsyncWork()` does before `chat:start`.
-            if let Err(error) = lease.settle_async_work(false) {
-                controller.invalidate();
-                drop(lease.release());
-                return Err(TurnRefusal::Failed(error.to_string()));
-            }
-            lock(&self.book.owners).insert(generation_owner.id.clone(), start.device_id.clone());
-            lock(&self.book.routes).insert(
-                start.stream_id.clone(),
-                Route {
-                    controller,
-                    chat_id: start.chat_id.clone(),
-                    turn_id: start.turn_id.clone(),
-                    model: start.model_id.clone(),
-                },
-            );
-            let params = StartTurnParams {
-                chat_id: start.chat_id.clone(),
-                provider_id: start.provider_id.clone(),
-                model: start.model_id.clone(),
-                thinking_level: start.thinking_level.clone(),
-                content: JsString::from(start.text.clone()),
-                attachments: Vec::new(),
-                turn_id: Some(start.turn_id.clone()),
-                extra: Object::new(),
-            };
-            let deps = RemoteGenerationStart {
-                admission: self.admission.clone(),
-                lease: Mutex::new(Some(lease)),
-                commands: commands.clone(),
-                generation_owner,
-                params: Mutex::new(Some(params)),
-                chat_id: start.chat_id.clone(),
-                turn_id: start.turn_id.clone(),
-                owner_id: owner_document_id,
-                handed_off: AtomicBool::new(false),
-                refusal: Mutex::default(),
-            };
-            let start_params = ChatGenerationStartParams {
-                chat_id: start.chat_id.clone(),
-                workspace_id,
-                provider_id: provider_id.clone(),
-                model: model_id.clone(),
-            };
-            // `startGenerationAndMaybeTitle`: only a started turn gets a title.
-            let started = start_generation_and_maybe_title(&deps, &start.stream_id, &start_params).await;
-            if started {
-                return Ok(());
-            }
-            let refusal = deps.take_refusal();
-            deps.release_lease();
-            self.book.forget(&start.stream_id);
-            // A start that failed after handoff (when the user message was already saved) writes
-            // the terminal assistant message TS's initialization failure writes.
-            if deps.was_handed_off() && matches!(refusal, Some(AgentCommandError::Failed(_))) {
-                self.persist_initialization_failure(&start.chat_id, &start.stream_id, &provider_id, &model_id).await;
-            }
-            Err(match refusal {
-                Some(AgentCommandError::Busy) => TurnRefusal::Busy,
-                _ => TurnRefusal::Failed("Aiden could not start this turn.".to_owned()),
-            })
+            start_remote_turn(engine, self, start).await
         })
     }
 
@@ -518,6 +386,7 @@ mod tests {
     use super::*;
     use aiden_chats::store::ChatStoreOptions;
     use aiden_core::{FakeClock, SequentialIds};
+    use aiden_json::JsString;
     use aiden_remote_host::streams::{StreamOptions, StreamService};
 
     /// A finished stream leaves neither its route nor its owner entry behind, so the book does
@@ -541,7 +410,7 @@ mod tests {
             lock(&book.routes).insert(
                 stream.to_owned(),
                 Route {
-                    controller: remote_owner("device-1", stream, owner).unwrap(),
+                    controller: Arc::new(remote_owner("device-1", stream, owner).unwrap()),
                     chat_id: "chat-1".to_owned(),
                     turn_id: "turn-1".to_owned(),
                     model: "model-1".to_owned(),
@@ -605,7 +474,7 @@ mod tests {
         lock(&book.routes).insert(
             "stream-1".to_owned(),
             Route {
-                controller: remote_owner("device-1", "stream-1", owner).unwrap(),
+                controller: Arc::new(remote_owner("device-1", "stream-1", owner).unwrap()),
                 chat_id: "chat-1".to_owned(),
                 turn_id: "turn-1".to_owned(),
                 model: "model-1".to_owned(),
@@ -620,6 +489,36 @@ mod tests {
             stream_id: "stream-1".to_owned(),
             body,
         });
+    }
+
+    /// `wakeTriageOnAttention(hostRunRegistry, chatTriage)`: a phone run that fails wakes its
+    /// snoozed chat; one that completes leaves the snooze.
+    #[test]
+    fn a_failed_phone_run_wakes_its_snoozed_chat_and_a_completed_one_does_not() {
+        let snooze = aiden_chats::triage::TriagePatch { snooze_until: Some(Some(50_000.0)), ..Default::default() };
+        for (failed, woken) in [(false, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (book, _streams, _store) = book_with_stream(dir.path(), true);
+            let triage = Arc::new(aiden_chats::ChatTriageStore::new(
+                dir.path(),
+                Some(Arc::new(FakeClock::new(1_000)) as Arc<dyn Clock>),
+                None,
+            ));
+            triage.set("chat-1", &snooze, None).unwrap();
+            let _wake = aiden_chats::triage::wake_triage_on_attention(
+                book.clone() as Arc<dyn aiden_chats::triage::AttentionRunSource>,
+                triage.clone(),
+            );
+            let end = GenerationEnd { content: Some(JsString::from("Reply")), ..GenerationEnd::default() };
+            let body = if failed {
+                GenerationEventBody::Error { message: "The model could not complete this response.".to_owned(), end }
+            } else {
+                GenerationEventBody::Done(end)
+            };
+            emit(&book, body);
+            let snoozed = triage.get("chat-1").unwrap().and_then(|entry| entry.snoozed_until);
+            assert_eq!(snoozed.is_none(), woken, "failed: {failed}");
+        }
     }
 
     /// TS `chat:error` after `persistAssistant`: a failed phone turn keeps its partial text,
@@ -701,6 +600,13 @@ mod tests {
             folders: Arc::clone(&folders),
             env: Vec::new(),
             clock: clock.clone(),
+            skills: None,
+            chat_workspace: None,
+            background_jobs: Some(Arc::new(aiden_chat_orchestration::background_jobs::BackgroundJobs::new(
+                user_data.clone(),
+            ))),
+            stores: Arc::clone(&stores),
+            mcp: None,
         });
         let prompt = crate::runtime::Prompt {
             folders: Arc::clone(&folders),
@@ -708,6 +614,11 @@ mod tests {
             workspaces,
             memory: None,
             stable_heads: runtime.stable_heads(),
+            skills: None,
+            extensions: None,
+            user_data: user_data.clone(),
+            config_dir: config_dir.clone(),
+            clock: clock.clone(),
         };
         let limits = crate::runtime::Limits::open(&user_data, stores, clock.clone(), ids.clone());
         let service = GenerationService::new(aiden_chat_orchestration::ServiceDeps {
@@ -744,11 +655,15 @@ mod tests {
                 stream_id: "stream-fail".to_owned(),
                 turn_id: "turn-fail".to_owned(),
                 text: "Hello".to_owned(),
+                message_id: "message-1".to_owned(),
                 // Unconfigured provider makes `GenerationService::start_turn` fail post-handoff.
                 provider_id: "missing-provider".to_owned(),
                 model_id: "missing-model".to_owned(),
                 thinking_level: None,
                 owner,
+                attachments: Vec::new(),
+                skill: None,
+                question_prompts_unavailable: false,
             })
             .await;
         assert!(matches!(result, Err(TurnRefusal::Failed(_))));

@@ -213,3 +213,63 @@ fn mounted_established_composer_blocks_attachment_intake_until_failed_send_resto
         assert_eq!(h.state().state.attachments.len(), expected_count);
     }
 }
+
+/// ts: mounted Composer fills in an argument command when picked and runs it from Send
+#[test]
+fn mounted_composer_fills_in_an_argument_command_when_picked_and_runs_it_from_send() {
+    let mut host = FakeComposerHost::new();
+    host.snap.chat_id = "slash-chat".into();
+    host.snap.has_messages = true;
+    host.supports_argument_slash_commands = true;
+    let mut h = mount(host);
+    h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+
+    // Picking Visualize from a partial token fills in the command and waits for the prompt.
+    h.type_text("/visua");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().draft(), "/visualize ");
+    assert!(h.state().sent.is_empty());
+    assert!(h.state().toasts.is_empty());
+
+    // Send with nothing after the command explains what is missing, once.
+    h.press("Enter");
+    h.settle();
+    assert!(h.state().sent.is_empty());
+    assert_eq!(h.state().toasts, ["Add what to visualize after /visualize, then send."]);
+    h.update(|s, _| s.toasts.clear());
+
+    // Send with a prompt runs the command instead of sending "/visualize …" as chat text.
+    h.type_text("chart sales by month");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1, "draft was {:?}, toasts {:?}", h.state().draft(), h.state().toasts);
+    assert_eq!(h.state().sent[0].0.text, "chart sales by month");
+    assert_eq!(h.state().sent_visualize, [true]);
+    assert_eq!(h.state().draft(), "");
+
+    // Text that only looks like a command is still an ordinary message.
+    h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+    h.type_text("/visualizer is a word I made up");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 2);
+    assert_eq!(h.state().sent[1].0.text, "/visualizer is a word I made up");
+    // `options === undefined`: only the command's send carried the visualize option.
+    assert_eq!(h.state().sent_visualize, [true], "an ordinary message carries no options");
+
+    // A remote host's chat has no Aiden slash commands, so the text goes to that host as written.
+    h.update(|s, _| s.slash_commands_enabled = false);
+    h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+    h.type_text("/btw what changed?");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 3);
+    assert_eq!(h.state().sent[2].0.text, "/btw what changed?");
+    assert_eq!(h.state().sent_visualize, [true], "the remote host's text carries no options either");
+    assert_eq!(h.state().sent[2].1, h.state().sent[1].1, "sent the same way as an ordinary message, not as /btw");
+}

@@ -4,13 +4,16 @@
 
 use std::rc::Rc;
 
-use aiden_approvals::approval_mode::{APPROVAL_MODES, ApprovalMode, approval_mode_help, effective_approval_mode};
+use aiden_approvals::approval_mode::{
+    APPROVAL_MODES, ApprovalMode, MAC_GRANT_CLASSES, MacGrantClass, approval_mode_help, effective_approval_mode,
+    parse_approval_model, workspace_approval_policy,
+};
 use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::radio_dot;
 use aiden_ui::components::overlay::info_hint_trigger;
-use aiden_ui::components::settings::FieldSetHead;
+use aiden_ui::components::settings::{FieldLayout, FieldSetHead};
 use aiden_ui::{FocusExt, Pal};
 use rune::{El, Tx, col, icon, row, text};
 
@@ -31,6 +34,15 @@ pub mod copy {
     pub const MODE_GROUP: &str = "Approval mode";
     pub const AUTO_NEEDS_MODEL: &str = "Auto appears once a model is connected in Providers.";
     pub const SECURITY_NOTE: &str = "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.";
+    pub const ADVANCED: &str = "Advanced";
+    pub const APPROVAL_MODEL: &str = "Approval model";
+    pub const APPROVAL_MODEL_DESCRIPTION: &str = "The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out.";
+    pub const CHAT_MODEL_LABEL: &str = "The chat's model";
+    pub const APPROVAL_MODEL_FAILED: &str = "Couldn't change the approval model.";
+    pub const WORKSPACE_APPROVALS: &str = "Approvals";
+    pub const WORKSPACE_APPROVALS_LABEL: &str = "Approvals in this workspace";
+    pub const WORKSPACE_GRANT_DESCRIPTION: &str = "Allowed in this workspace without asking.";
+    pub const REMOVE: &str = "Remove";
 
     /// The What changed list.
     pub fn changes(computer: &str, mode_label: &str) -> [String; 4] {
@@ -49,6 +61,9 @@ pub const NOTE_KEY: &str = "approvals-what-changed";
 pub const GOT_IT_KEY: &str = "approvals-got-it";
 pub const MODE_GROUP_KEY: &str = "approval-mode";
 pub const AUTO_NOTE_KEY: &str = "approvals-auto-note";
+pub const ADVANCED_GROUP_KEY: &str = "approvals-advanced";
+pub const APPROVAL_MODEL_KEY: &str = "approvals-model";
+pub const WORKSPACE_APPROVALS_KEY: &str = "workspace-approvals-mode";
 
 /// The saved settings as the JSON the approval helpers read.
 fn settings_value<H: SettingsHost>(host: &H) -> Option<Value> {
@@ -142,22 +157,219 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let head =
         FieldSetHead { hint: Some(info_hint_trigger("approvals-hint", copy::HINT_TOPIC, false, p)), action: None };
-    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look)).child(
-        // `ApprovalRulesSettings`' lock note: privacy and authority copy stays on the page
-        // (settings.md; the rules list itself is v0.2).
-        row()
-            .key("approvals-security-note")
-            .role("note")
-            .items_start()
-            .gap(12.0)
-            .radius(RADII.card)
-            .fill(p.well)
-            .px(16.0)
-            .py(16.0)
-            .mb(28.0)
-            .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.text2).mt(2.0))
-            .child(text(copy::SECURITY_NOTE).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0)),
-    )
+    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look))
+        .child(
+            // `ApprovalRulesSettings`' lock note: privacy and authority copy stays on the page
+            // (settings.md; the rules list itself is v0.2).
+            row()
+                .key("approvals-security-note")
+                .role("note")
+                .items_start()
+                .gap(12.0)
+                .radius(RADII.card)
+                .fill(p.well)
+                .px(16.0)
+                .py(16.0)
+                .mb(28.0)
+                .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.text2).mt(2.0))
+                .child(text(copy::SECURITY_NOTE).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0)),
+        )
+        .child(advanced_group(host, look))
+}
+
+/// The `Advanced` group (`approval-mode-settings.tsx`): Approval model (Auto judge, v0.2).
+/// Bot messaging (v0.5), child chats (v0.4), and legacy Bot routines (v0.5) remain hidden until
+/// their milestones per plan §10.
+fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let usable = host.usable_model().unwrap_or(false);
+    let choices = host.approval_model_choices();
+    let stored_model =
+        settings_value(host).as_ref().and_then(|v| v.get("approvalModel")).and_then(parse_approval_model);
+    let current_label = match &stored_model {
+        None => copy::CHAT_MODEL_LABEL.to_owned(),
+        Some((provider_id, model)) => choices
+            .iter()
+            .find(|(pid, _, m)| pid == provider_id && m == model)
+            .map(|(_, label, m)| format!("{label} · {m}"))
+            .unwrap_or_else(|| format!("{model} (unavailable)")),
+    };
+    let mut trigger = Button::new(APPROVAL_MODEL_KEY, current_label)
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .disabled(!usable)
+        .on_press(|s: &mut H, _tx: &mut Tx| {
+            let ui = s.settings_ui_mut();
+            ui.approval_model_menu_open = !ui.approval_model_menu_open;
+        })
+        .build(p, t)
+        .role("combobox")
+        .label(copy::APPROVAL_MODEL);
+    if !usable {
+        trigger = trigger.disabled(true);
+    }
+    let approval_model_row = crate::widgets::field(
+        "approvals-model-field",
+        copy::APPROVAL_MODEL,
+        Some(copy::APPROVAL_MODEL_DESCRIPTION),
+        trigger,
+        FieldLayout::Split,
+        look,
+    );
+    crate::widgets::settings_group(ADVANCED_GROUP_KEY, copy::ADVANCED, None, vec![approval_model_row], look)
+}
+
+/// Saves `{ approvalModel: null | { providerId, model } }`.
+pub fn set_approval_model<H: SettingsHost>(host: &mut H, choice: Option<(&str, &str)>) {
+    let value = match choice {
+        None => Value::Null,
+        Some((provider_id, model)) => {
+            let mut o = Object::new();
+            o.insert("providerId".to_owned(), Value::from(provider_id));
+            o.insert("model".to_owned(), Value::from(model));
+            Value::Object(o)
+        }
+    };
+    save(host, "approvalModel", value, copy::APPROVAL_MODEL_FAILED);
+}
+
+/// The key of a workspace Mac-grant Remove button.
+pub fn workspace_grant_remove_key(kind: MacGrantClass) -> String {
+    format!("workspace-grant-remove-{}", kind.as_str())
+}
+
+/// Host seam for `WorkspaceApprovalFields` (`workspace-settings-dialog.tsx:305-368`).
+pub trait WorkspaceApprovalHost: aiden_kernel::AppEnv {
+    /// Stored workspace JSON (`permission`, `approvalMode`, `macGrants`).
+    fn workspace_value(&self) -> Value;
+    /// Global app settings JSON (`approvalMode`, `approvalModeOrigin`).
+    fn global_settings_value(&self) -> Option<Value>;
+    /// Whether any connected provider has a usable model.
+    fn usable_model(&self) -> bool;
+    /// Called when the user changes the workspace approval mode or removes a Mac grant.
+    fn patch_workspace(&mut self, patch: Value);
+    /// The mode chooser is open (`Select`'s popup).
+    fn approvals_choice_open(&self) -> bool {
+        false
+    }
+    /// Opens or closes the mode chooser.
+    fn set_approvals_choice_open(&mut self, _open: bool) {}
+}
+
+/// `WorkspaceApprovalFields` (`workspace-settings-dialog.tsx:305-368`): follows Settings →
+/// Approvals until customized, and lists active Mac grants with Remove buttons.
+pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let computer = computer_noun(host);
+    let global_mode = effective_approval_mode(host.global_settings_value().as_ref(), host.usable_model());
+    let ws = host.workspace_value();
+    let policy = workspace_approval_policy(Some(&ws), global_mode);
+    let help = approval_mode_help(policy.mode, computer);
+    let description = if policy.customized { help } else { format!("Follows Settings → Approvals. {help}") };
+    let choice_label = if policy.customized {
+        policy.mode.label().to_owned()
+    } else {
+        format!("Use Settings ({})", global_mode.label())
+    };
+    let trigger = Button::<H>::new(WORKSPACE_APPROVALS_KEY, choice_label)
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .build(p, t)
+        .role("combobox")
+        .label(copy::WORKSPACE_APPROVALS_LABEL)
+        .expanded(host.approvals_choice_open())
+        .on_press(|s: &mut H| {
+            let open = !s.approvals_choice_open();
+            s.set_approvals_choice_open(open);
+        });
+    let mut rows = vec![crate::widgets::field(
+        "workspace-approvals-field",
+        copy::WORKSPACE_APPROVALS,
+        Some(&description),
+        trigger,
+        FieldLayout::Split,
+        look,
+    )];
+    if host.approvals_choice_open() {
+        // `SelectContent`: the global choice, then the mode the mode group offers. Auto only with
+        // a usable model (or while it is the workspace's stored choice).
+        let mut choices: Vec<(String, String)> =
+            vec![(String::new(), format!("Use Settings ({})", global_mode.label()))];
+        for offered in APPROVAL_MODES {
+            if offered == ApprovalMode::Auto && !host.usable_model() && policy.mode != ApprovalMode::Auto {
+                continue;
+            }
+            choices.push((offered.as_str().to_owned(), offered.label().to_owned()));
+        }
+        let mut options = col()
+            .key("workspace-approvals-options")
+            .role("listbox")
+            .label(copy::WORKSPACE_APPROVALS_LABEL)
+            .gap(2.0)
+            .padding(4.0)
+            .mt(6.0)
+            .radius(RADII.menu)
+            .fill(p.popover);
+        for (value, label) in choices {
+            let key = if value.is_empty() {
+                "workspace-approval-option-global".to_owned()
+            } else {
+                format!("workspace-approval-option-{value}")
+            };
+            let patch = Value::Object({
+                let mut o = aiden_json::Object::new();
+                o.insert(
+                    "approvalMode".to_owned(),
+                    if value.is_empty() { Value::Null } else { Value::from(value.as_str()) },
+                );
+                o
+            });
+            options = options.child(
+                row()
+                    .key(key)
+                    .role("option")
+                    .label(label.clone())
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(RADII.control)
+                    .hover_fill(p.control)
+                    .on_press(move |s: &mut H| {
+                        s.set_approvals_choice_open(false);
+                        s.patch_workspace(patch.clone());
+                    })
+                    .child(text(label).font(t.small).color(p.text)),
+            );
+        }
+        rows.push(options);
+    }
+    for kind in MAC_GRANT_CLASSES {
+        if !policy.mac_grants.contains(&kind) {
+            continue;
+        }
+        let remove = Button::new(workspace_grant_remove_key(kind), copy::REMOVE)
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .on_press(move |s: &mut H, _tx: &mut Tx| {
+                let mut patch = Object::new();
+                patch.insert("revokeMacGrant".to_owned(), Value::from(kind.as_str()));
+                s.patch_workspace(Value::Object(patch));
+            })
+            .build(p, t)
+            .label(format!("Remove: {}", kind.label()));
+        rows.push(crate::widgets::field(
+            &format!("workspace-grant-{}", kind.as_str()),
+            kind.label(),
+            Some(copy::WORKSPACE_GRANT_DESCRIPTION),
+            remove,
+            FieldLayout::Trailing,
+            look,
+        ));
+    }
+    let mut container = col().key("workspace-approval-fields").w_full();
+    for r in rows {
+        container = container.child(r);
+    }
+    container
 }
 
 /// The vertical Approval mode radio group (`RadioChoiceCard`s named by their label, the help

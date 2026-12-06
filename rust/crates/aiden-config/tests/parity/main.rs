@@ -5,6 +5,10 @@
 mod config_store_core;
 mod portable_config_core;
 mod portable_config_core_roundtrip;
+mod portable_config_migration;
 mod portable_config_watch_core;
+mod portable_credential_snapshot;
+mod portable_protect_cache;
 mod profile;
+mod provider_config_migration_core;
 mod support;

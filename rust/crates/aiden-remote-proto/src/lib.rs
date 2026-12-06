@@ -22,11 +22,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_slider;
 pub mod contract;
 pub mod dto;
 pub mod endpoint;
 mod error;
+pub mod fixture;
 pub mod limits;
+pub mod private_fields;
 pub mod routes;
 pub mod sse;
 pub mod strict_json;

@@ -475,14 +475,11 @@ fn resolve_network_credential(
         if signal.is_aborted() {
             return Ok(None);
         }
-        let rotated = credentials.modify(provider.id(), &|current| match current {
-            Some(current) if credential_expires(current).is_some_and(|expires| now_ms() < expires) => {
-                Ok(current.clone())
-            }
-            Some(current) => (oauth.refresh)(current),
-            None => (oauth.refresh)(credential),
-        })?;
-        return Ok(Some(rotated));
+        // Pi's `resolveRefreshCredential`: the expiry is re-checked under the store lock, and a
+        // provider logged out meanwhile has no network credential.
+        let needs_refresh =
+            |current: &Credential| credential_expires(current).is_none_or(|expires| now_ms() >= expires);
+        return crate::pi_auth::refresh_stored_oauth_credential(credentials, provider.id(), &oauth, &needs_refresh);
     }
     let Some(api_key) = auth.api_key else { return Ok(None) };
     Ok((api_key.resolve)(auth_context)?.map(|(_key, credential)| credential))

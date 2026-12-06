@@ -256,7 +256,15 @@ fn composer_slash_palette() {
 
 #[test]
 fn composer_picker_open() {
-    golden("composer-picker-open", |h| h.update(aiden_feature_composer::open_picker), base);
+    golden(
+        "composer-picker-open",
+        |h| h.update(aiden_feature_composer::open_picker),
+        || {
+            let mut host = base();
+            host.open_folder_shortcut = Some("⌘⇧O".to_owned());
+            host
+        },
+    );
 }
 
 #[test]

@@ -6,4 +6,5 @@
 mod bounded_shell_command;
 mod coding_tools;
 mod side_by_side_tools;
+mod tool_output_store;
 mod web_fetch;

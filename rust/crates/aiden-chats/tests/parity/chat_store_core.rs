@@ -4,9 +4,10 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
-use aiden_chats::{AppendMeta, ChatStoreError, NewChat};
+use aiden_chats::{AppendMeta, ChatStore, ChatStoreError, ChatStoreOptions, NewChat};
 use aiden_json::{Object, Value, json};
 
 use crate::support::{Hooks, Scratch, contents, id, messages, no_sync, parse_file, store, store_with, str_of};
@@ -1017,6 +1018,11 @@ fn an_appended_message_keeps_only_known_fields() {
             AppendMeta::default(),
         )
         .unwrap();
+    // The stored shape is appendMessage's `full`.
+    let stored = parse_file(&dir.join(&format!("{chat_id}.json")));
+    let stored_message = stored.get("messages").and_then(Value::as_array).unwrap()[0].as_object().unwrap().clone();
+    let keys: Vec<_> = stored_message.keys().cloned().collect();
+    assert_eq!(keys, ["id", "role", "content", "inputSource", "fromLeadChat", "createdAt"]);
     store
         .append_message(
             &chat_id,
@@ -1028,9 +1034,11 @@ fn an_appended_message_keeps_only_known_fields() {
     let bytes = dir.read(&format!("{chat_id}.json"));
     assert!(!bytes.contains("botId") && !bytes.contains("followUp") && !bytes.contains("PRIVATE"));
     assert!(!bytes.contains("bogus"));
+    // A read (and the next append's read-modify-write) rebuilds it in readChat's order, still
+    // with only the known fields.
     let updated = store.get(&chat_id).unwrap().unwrap();
     let keys: Vec<_> = messages(&updated)[0].as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["id", "role", "content", "inputSource", "fromLeadChat", "createdAt"]);
+    assert_eq!(keys, ["id", "role", "content", "createdAt", "inputSource", "fromLeadChat"]);
 }
 
 /// rust: an image whose base64 does not decode is never stored as an empty file; the
@@ -1125,4 +1133,1338 @@ fn rejects_a_traversal_shaped_chat_id_before_removing_any_payload() {
     let store = store(dir.path());
     let err = store.remove("../outside").unwrap_err();
     assert!(err.to_string().contains("Invalid chat id"), "got {err}");
+}
+
+/// ts: moves an empty chat between workspace lists
+#[test]
+fn moves_an_empty_chat_between_workspace_lists() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chat = store.create(NewChat { workspace_id: Some("first".into()), ..Default::default() }).unwrap();
+    let chat_id = id(&chat);
+
+    let moved = store.move_empty_chat_to_workspace(&chat_id, "second").unwrap();
+
+    assert_eq!(str_of(&moved, "workspaceId"), Some("second"));
+    assert!(store.list(Some("first")).unwrap().is_empty());
+    assert_eq!(store.list(Some("second")).unwrap().iter().map(id).collect::<Vec<_>>(), [chat_id]);
+}
+
+/// ts: assistant persistence fails closed when its generation workspace is stale
+#[test]
+fn assistant_persistence_fails_closed_when_its_generation_workspace_is_stale() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chat = store.create(NewChat { workspace_id: Some("first".into()), ..Default::default() }).unwrap();
+    let chat_id = id(&chat);
+    store.move_empty_chat_to_workspace(&chat_id, "second").unwrap();
+
+    let error = store
+        .append_message(
+            &chat_id,
+            &assistant("stale workspace result"),
+            AppendMeta { expected_workspace_id: Some("first".into()), ..Default::default() },
+        )
+        .unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("workspace changed"), "{error}");
+
+    let current = store.get(&chat_id).unwrap().unwrap();
+    assert_eq!(str_of(&current, "workspaceId"), Some("second"));
+    assert!(messages(&current).is_empty());
+}
+
+/// ts: does not move a chat after its conversation has started
+#[test]
+fn does_not_move_a_chat_after_its_conversation_has_started() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chat = store.create(NewChat { workspace_id: Some("first".into()), ..Default::default() }).unwrap();
+    let chat_id = id(&chat);
+    store.append_message(&chat_id, &user("Keep this chat here"), AppendMeta::default()).unwrap();
+
+    let error = store.move_empty_chat_to_workspace(&chat_id, "second").unwrap_err();
+    assert!(error.to_string().contains("Only a new chat can change workspaces"), "{error}");
+    assert_eq!(str_of(&store.get(&chat_id).unwrap().unwrap(), "workspaceId"), Some("first"));
+}
+
+/// ts: persists a per-chat Computer Use grant without reordering the chat index
+#[test]
+fn persists_a_per_chat_computer_use_grant_without_reordering_the_chat_index() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let older = store.create(NewChat { title: Some("Older".into()), ..Default::default() }).unwrap();
+    let newer = store.create(NewChat { title: Some("Newer".into()), ..Default::default() }).unwrap();
+    let (older_id, newer_id) = (id(&older), id(&newer));
+
+    let allowed = store.set_computer_use_allowed(&older_id, true).unwrap();
+    assert_eq!(allowed.get("computerUseAllowed"), Some(&Value::Bool(true)));
+    assert_eq!(store.get(&older_id).unwrap().unwrap().get("computerUseAllowed"), Some(&Value::Bool(true)));
+    assert_eq!(store.get(&newer_id).unwrap().unwrap().get("computerUseAllowed"), None);
+    assert_eq!(store.list(None).unwrap().iter().map(id).collect::<Vec<_>>(), [newer_id.clone(), older_id.clone()]);
+
+    store.set_computer_use_allowed(&older_id, false).unwrap();
+    assert_eq!(store.get(&older_id).unwrap().unwrap().get("computerUseAllowed"), None);
+}
+
+/// ts: a Computer Use continue marker survives reopening the store until cleared
+#[test]
+fn a_computer_use_continue_marker_survives_reopening_the_store_until_cleared() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let first = store(dir.path());
+    let chat_id = id(&first.create(NewChat { title: Some("Waiting on setup".into()), ..Default::default() }).unwrap());
+    first.append_message(&chat_id, &user("Open Notes"), AppendMeta::default()).unwrap();
+
+    let marked = first.set_computer_use_pending_continue(&chat_id, true).unwrap();
+    assert_eq!(marked.get("computerUsePendingContinue"), Some(&Value::Bool(true)));
+
+    // A fresh store over the same directory stands in for relaunching Aiden.
+    let reopened = crate::support::store(dir.path());
+    let restored = reopened.get(&chat_id).unwrap().unwrap();
+    assert_eq!(restored.get("computerUsePendingContinue"), Some(&Value::Bool(true)));
+    assert_eq!(messages(&restored).len(), 1);
+
+    let cleared = reopened.set_computer_use_pending_continue(&chat_id, false).unwrap();
+    assert_eq!(cleared.get("computerUsePendingContinue"), None);
+    assert_eq!(
+        crate::support::store(dir.path()).get(&chat_id).unwrap().unwrap().get("computerUsePendingContinue"),
+        None
+    );
+}
+
+/// ts: Computer Use access setters reject a missing chat
+#[test]
+fn computer_use_access_setters_reject_a_missing_chat() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let error = store.set_computer_use_pending_continue("missing-chat", false).unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("not found"), "{error}");
+    let error = store.set_computer_use_allowed("missing-chat", true).unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("not found"), "{error}");
+}
+
+/// ts: Bot model authority changes durably without changing history or activity time
+#[test]
+fn bot_model_authority_changes_durably_without_changing_history_or_activity_time() {
+    let dir = Scratch::new("aiden-bot-model-store-");
+    let first = store(dir.path());
+    let chat = first
+        .create(NewChat {
+            bot_id: Some("bot:model-owner".into()),
+            provider_id: Some("provider:old".into()),
+            model: Some("model:old".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let chat_id = id(&chat);
+    first.append_message(&chat_id, &assistant("Welcome"), AppendMeta::default()).unwrap();
+    let before = first.append_message(&chat_id, &user("Keep this conversation"), AppendMeta::default()).unwrap();
+
+    let check = |current: &Object| {
+        assert_eq!(str_of(current, "botId"), Some("bot:model-owner"));
+        Ok(())
+    };
+    let changed = first.set_bot_model_selection(&chat_id, "provider:new", "model:new", &check).unwrap();
+    assert_eq!(changed.get("updatedAt"), before.get("updatedAt"));
+    assert_eq!(messages(&changed), messages(&before));
+
+    let restarted = crate::support::store(dir.path());
+    let restored = restarted.get(&chat_id).unwrap().unwrap();
+    assert_eq!(str_of(&restored, "providerId"), Some("provider:new"));
+    assert_eq!(str_of(&restored, "model"), Some("model:new"));
+    assert_eq!(messages(&restored), messages(&before));
+}
+
+/// ts: design mode persists per chat across a restart without reordering it
+#[test]
+fn design_mode_persists_per_chat_across_a_restart_without_reordering_it() {
+    let dir = Scratch::new("aiden-design-mode-store-");
+    let first = store(dir.path());
+    let chat = first
+        .create(NewChat {
+            workspace_id: Some("workspace-1".into()),
+            title: Some("Landing hero".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let other = first
+        .create(NewChat {
+            workspace_id: Some("workspace-1".into()),
+            title: Some("Pricing".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let (chat_id, other_id) = (id(&chat), id(&other));
+
+    let on = first.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap();
+    assert_eq!(on.get("designMode"), Some(&Value::Bool(true)));
+    assert_eq!(on.get("updatedAt"), chat.get("updatedAt"));
+
+    let restarted = crate::support::store(dir.path());
+    assert_eq!(restarted.get(&chat_id).unwrap().unwrap().get("designMode"), Some(&Value::Bool(true)));
+    let metas = restarted.list(None).unwrap();
+    assert_eq!(
+        metas.iter().find(|m| str_of(m, "id") == Some(&chat_id)).unwrap().get("designMode"),
+        Some(&Value::Bool(true))
+    );
+    assert!(!metas.iter().find(|m| str_of(m, "id") == Some(&other_id)).unwrap().contains_key("designMode"));
+    assert!(!restarted.get(&other_id).unwrap().unwrap().contains_key("designMode"));
+
+    let off = restarted.set_design_mode(&chat_id, false, &|_| Ok(())).unwrap();
+    assert!(!off.contains_key("designMode"));
+    let again = crate::support::store(dir.path());
+    assert!(!again.get(&chat_id).unwrap().unwrap().contains_key("designMode"));
+    assert!(
+        !again
+            .list(None)
+            .unwrap()
+            .iter()
+            .find(|m| str_of(m, "id") == Some(&chat_id))
+            .unwrap()
+            .contains_key("designMode")
+    );
+}
+
+/// ts: repeating a design mode change leaves the chat untouched
+#[test]
+fn repeating_a_design_mode_change_leaves_the_chat_untouched() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chat_id =
+        id(&store.create(NewChat { workspace_id: Some("workspace-1".into()), ..Default::default() }).unwrap());
+    let first = store.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap();
+    let revision = store.list(None).unwrap()[0].get("summaryRevision").cloned();
+    let second = store.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap();
+    assert_eq!(second.get("updatedAt"), first.get("updatedAt"));
+    assert_eq!(store.list(None).unwrap()[0].get("summaryRevision").cloned(), revision);
+    let cleared = store.set_design_mode(&chat_id, false, &|_| Ok(())).unwrap();
+    let cleared_again = store.set_design_mode(&chat_id, false, &|_| Ok(())).unwrap();
+    assert_eq!(cleared_again.get("updatedAt"), cleared.get("updatedAt"));
+}
+
+/// ts: a fork or copy of a design-mode chat starts in the normal layout
+#[test]
+fn a_fork_or_copy_of_a_design_mode_chat_starts_in_the_normal_layout() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chat_id =
+        id(&store.create(NewChat { workspace_id: Some("workspace-1".into()), ..Default::default() }).unwrap());
+    store.append_message(&chat_id, &user("Make a pricing page"), AppendMeta::default()).unwrap();
+    let saved = store.append_message(&chat_id, &assistant("Here are three."), AppendMeta::default()).unwrap();
+    store.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap();
+    let assistant_id = messages(&saved)[1].get("id").and_then(Value::as_str).unwrap().to_owned();
+    let forked = store.copy_visible_history(&chat_id, "workspace-1", Some((&assistant_id, "after"))).unwrap();
+    assert!(!forked.contains_key("designMode"));
+    assert!(!store.get(&id(&forked)).unwrap().unwrap().contains_key("designMode"));
+    assert_eq!(store.get(&chat_id).unwrap().unwrap().get("designMode"), Some(&Value::Bool(true)));
+}
+
+/// ts: design mode is refused for Bot, Assistant and feature-owned chats
+#[test]
+fn design_mode_is_refused_for_bot_assistant_and_feature_owned_chats() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let bot = id(&store.create(NewChat { bot_id: Some("bot:designer".into()), ..Default::default() }).unwrap());
+    let assistant_id =
+        id(&store.create(NewChat { workspace_id: Some("assistant".into()), ..Default::default() }).unwrap());
+    let owner = json!({ "kind": "design-project", "projectId": "project-1" });
+    let owned = id(&store.create(NewChat { owner: Some(owner), ..Default::default() }).unwrap());
+    for chat_id in [bot, assistant_id, owned] {
+        let error = store.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap_err();
+        assert!(error.to_string().contains("Design mode is available in project chats only"), "{error}");
+        assert!(!store.get(&chat_id).unwrap().unwrap().contains_key("designMode"));
+    }
+    let error = store.set_design_mode("missing-chat", true, &|_| Ok(())).unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("not found"), "{error}");
+}
+
+/// ts: a design mode change and a rename on the same chat both survive
+#[test]
+fn a_design_mode_change_and_a_rename_on_the_same_chat_both_survive() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chat_id = id(&store
+        .create(NewChat { workspace_id: Some("workspace-1".into()), title: Some("Draft".into()), ..Default::default() })
+        .unwrap());
+    std::thread::scope(|s| {
+        s.spawn(|| store.rename(&chat_id, "Landing hero", None).unwrap());
+        s.spawn(|| store.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap());
+    });
+    let saved = store.get(&chat_id).unwrap().unwrap();
+    assert_eq!(str_of(&saved, "title"), Some("Landing hero"));
+    assert_eq!(saved.get("designMode"), Some(&Value::Bool(true)));
+}
+
+/// ts: a stored design mode value other than true reads as off
+#[test]
+fn a_stored_design_mode_value_other_than_true_reads_as_off() {
+    let dir = Scratch::new("aiden-design-mode-garbled-");
+    let store = store(dir.path());
+    let chat_id =
+        id(&store.create(NewChat { workspace_id: Some("workspace-1".into()), ..Default::default() }).unwrap());
+    let file = dir.join(&format!("{chat_id}.json"));
+    let mut payload = parse_file(&file);
+    payload.as_object_mut().unwrap().insert("designMode", "yes".into());
+    fs::write(&file, aiden_json::to_string(&payload)).unwrap();
+    let restarted = crate::support::store(dir.path());
+    let restored = restarted.get(&chat_id).unwrap().unwrap();
+    assert!(!restored.contains_key("designMode"));
+}
+
+/// ts: loads legacy Azure chat identities through the renamed native provider
+#[test]
+fn loads_legacy_azure_chat_identities_through_the_renamed_native_provider() {
+    let dir = Scratch::new("aiden-chat-google-migration-");
+    let chat = json!({
+        "id": "legacy-chat", "title": "Legacy Gemini", "workspaceId": "default",
+        "providerId": "azure-openai-responses", "model": "deployment", "createdAt": 10, "updatedAt": 20,
+        "messages": []
+    });
+    dir.write("index.json", &aiden_json::to_string(&json!([chat.clone()])));
+    dir.write("legacy-chat.json", &aiden_json::to_string(&chat));
+    let store = store(dir.path());
+    assert_eq!(str_of(&store.list(None).unwrap()[0], "providerId"), Some("azure"));
+    assert_eq!(store.get("legacy-chat").unwrap().as_ref().and_then(|c| str_of(c, "providerId")), Some("azure"));
+}
+
+/// ts: persists a protected custom alias for historical chats
+#[test]
+fn persists_a_protected_custom_alias_for_historical_chats() {
+    let dir = Scratch::new("aiden-chat-provider-alias-");
+    let chat = json!({
+        "id": "legacy-openai-chat", "title": "Work gateway", "workspaceId": "default",
+        "providerId": "openai", "model": "work-model", "createdAt": 10, "updatedAt": 20, "messages": []
+    });
+    dir.write("index.json", &aiden_json::to_string(&json!([chat.clone()])));
+    dir.write("legacy-openai-chat.json", &aiden_json::to_string(&chat));
+    let store = Arc::new(ChatStore::new(
+        dir.path(),
+        ChatStoreOptions {
+            resolve_provider_id: Some(Arc::new(|provider: Option<&str>| {
+                Some(
+                    if provider == Some("openai") { "custom:openai-legacy" } else { provider.unwrap_or_default() }
+                        .to_owned(),
+                )
+            })),
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(str_of(&store.list(None).unwrap()[0], "providerId"), Some("custom:openai-legacy"));
+    assert_eq!(
+        store.get("legacy-openai-chat").unwrap().unwrap().get("providerId").and_then(Value::as_str),
+        Some("custom:openai-legacy")
+    );
+    let index = parse_file(&dir.join("index.json"));
+    assert_eq!(index.as_array().unwrap()[0].get("providerId").and_then(Value::as_str), Some("custom:openai-legacy"));
+    let stored = parse_file(&dir.join("legacy-openai-chat.json"));
+    assert_eq!(stored.get("providerId").and_then(Value::as_str), Some("custom:openai-legacy"));
+}
+
+/// ts: feature-owned chats leave regular listings but stay in the full index across a restart
+#[test]
+fn feature_owned_chats_leave_regular_listings_but_stay_in_the_full_index_across_a_restart() {
+    let dir = Scratch::new("aiden-chat-store-owner-");
+    let owner = json!({ "kind": "design-project", "projectId": "project-1" });
+    let store = store(dir.path());
+    let regular = store.create(NewChat { workspace_id: Some("default".into()), ..Default::default() }).unwrap();
+    let assistant_chat =
+        store.create(NewChat { workspace_id: Some("assistant".into()), ..Default::default() }).unwrap();
+    // No workspace: an owned chat lands in "default", which is exactly where a leak would show.
+    let owned = store.create(NewChat { owner: Some(owner.clone()), ..Default::default() }).unwrap();
+    let (regular_id, assistant_id, owned_id) = (id(&regular), id(&assistant_chat), id(&owned));
+
+    let mut listed: Vec<String> = store.list_regular(None).unwrap().iter().map(id).collect();
+    listed.sort();
+    let mut expected = vec![regular_id.clone(), assistant_id.clone()];
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert_eq!(store.list_regular(Some("default")).unwrap().iter().map(id).collect::<Vec<_>>(), [regular_id.as_str()]);
+
+    let restarted = crate::support::store(dir.path());
+    let mut all: Vec<String> = restarted.list(None).unwrap().iter().map(id).collect();
+    all.sort();
+    let mut expected_all = vec![regular_id.clone(), assistant_id, owned_id.clone()];
+    expected_all.sort();
+    assert_eq!(all, expected_all);
+    assert_eq!(
+        restarted
+            .list_summary_metadata()
+            .unwrap()
+            .into_iter()
+            .find(|m| str_of(m, "id") == Some(&owned_id))
+            .unwrap()
+            .get("owner"),
+        Some(&owner)
+    );
+    assert_eq!(restarted.get(&owned_id).unwrap().unwrap().get("owner"), Some(&owner));
+    assert_eq!(restarted.list_regular(Some("default")).unwrap().iter().map(id).collect::<Vec<_>>(), [regular_id]);
+}
+
+/// ts: an owner is main-only, exclusive with Bots, and never copied
+#[test]
+fn an_owner_is_main_only_exclusive_with_bots_and_never_copied() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let owner = json!({ "kind": "design-project", "projectId": "project-1" });
+    let error = store
+        .create(NewChat { bot_id: Some("bot-1".into()), owner: Some(owner.clone()), ..Default::default() })
+        .unwrap_err();
+    assert!(error.to_string().contains("Invalid chat owner"), "{error}");
+    let error = store
+        .create(NewChat {
+            owner: Some(json!({ "kind": "design-project", "projectId": "../escape" })),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("Invalid chat owner"), "{error}");
+    let owned = store.create(NewChat { owner: Some(owner), ..Default::default() }).unwrap();
+    store.append_message(&id(&owned), &user("A pricing page"), AppendMeta::default()).unwrap();
+    let error = store.copy_visible_history(&id(&owned), "default", None).unwrap_err();
+    assert!(error.to_string().contains("belongs to another Aiden feature"), "{error}");
+    assert_eq!(store.list(None).unwrap().len(), 1);
+}
+
+/// ts: renderer-authored appends cannot write into a feature-owned conversation
+#[test]
+fn renderer_authored_appends_cannot_write_into_a_feature_owned_conversation() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let owned = id(&store
+        .create(NewChat {
+            owner: Some(json!({ "kind": "design-project", "projectId": "project-1" })),
+            ..Default::default()
+        })
+        .unwrap());
+    let regular = id(&store.create(NewChat { workspace_id: Some("default".into()), ..Default::default() }).unwrap());
+    let error = store
+        .append_message(
+            &owned,
+            &user("steer the design"),
+            AppendMeta { reject_feature_owned: true, ..Default::default() },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("belongs to another Aiden feature"), "{error}");
+    assert!(messages(&store.get(&owned).unwrap().unwrap()).is_empty());
+    // The main-owned design run still writes its own turns.
+    store.append_message(&owned, &user("Explore a pricing page"), AppendMeta::default()).unwrap();
+    assert_eq!(messages(&store.get(&owned).unwrap().unwrap()).len(), 1);
+    store
+        .append_message(&regular, &user("hello"), AppendMeta { reject_feature_owned: true, ..Default::default() })
+        .unwrap();
+    assert_eq!(messages(&store.get(&regular).unwrap().unwrap()).len(), 1);
+}
+
+/// ts: assistant turn stats survive restart and reach the renderer; malformed or misplaced stats do not
+#[test]
+fn assistant_turn_stats_survive_restart_and_reach_the_renderer_malformed_or_misplaced_stats_do_not() {
+    let dir = Scratch::new("aiden-chat-store-turn-stats-");
+    let store = store(dir.path());
+    let chat_id = id(&store.create(NewChat::default()).unwrap());
+    let turn_stats = json!({
+        "version": 1, "startedAt": 10_000, "finishedAt": 22_400,
+        "usage": { "input": 1_200, "output": 830, "cacheRead": 11_200, "cacheWrite": 0, "total": 13_230, "requests": 2 }
+    });
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "assistant", "content": "Answer.", "turnStats": turn_stats.clone() }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    let mut skewed = turn_stats.clone();
+    skewed.as_object_mut().unwrap().insert("finishedAt", 5.into());
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "assistant", "content": "Clock skew.", "turnStats": skewed }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "Spoofed.", "turnStats": turn_stats.clone() }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+
+    let restarted = crate::support::store(dir.path());
+    let loaded = restarted.get(&chat_id).unwrap().unwrap();
+    let messages = messages(&loaded);
+    assert_eq!(messages[0].get("turnStats"), Some(&turn_stats));
+    assert_eq!(messages[1].get("turnStats"), None);
+    assert_eq!(messages[2].get("turnStats"), None);
+    assert_eq!(
+        aiden_chats::chat_for_renderer(&loaded).get("messages").unwrap().as_array().unwrap()[0].get("turnStats"),
+        Some(&turn_stats)
+    );
+}
+
+/// ts: follow-up notices survive a restart on user messages only, in their exact shape
+#[test]
+fn follow_up_notices_survive_a_restart_on_user_messages_only_in_their_exact_shape() {
+    let dir = Scratch::new("aiden-chat-notice-");
+    let store = store(dir.path());
+    let chat_id = id(&store.create(NewChat::default()).unwrap());
+    let notice = json!({ "version": 1, "source": "background_job", "tone": "failure", "title": "Background job ended", "summary": "npm run dev · exit code 1" });
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "[Aiden follow-up: background job]\n…", "notice": notice.clone() }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "assistant", "content": "Looking.", "notice": notice.clone() }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    let mut spoofed = notice.clone();
+    spoofed.as_object_mut().unwrap().insert("onClick", "run".into());
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "Spoofed card.", "notice": spoofed }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+
+    let loaded = crate::support::store(dir.path()).get(&chat_id).unwrap().unwrap();
+    let messages = messages(&loaded);
+    assert_eq!(messages[0].get("notice"), Some(&notice));
+    assert_eq!(messages[1].get("notice"), None, "assistant messages never carry a notice");
+    assert_eq!(messages[2].get("notice"), None, "an unknown shape is dropped");
+    assert_eq!(
+        aiden_chats::chat_for_renderer(&loaded).get("messages").unwrap().as_array().unwrap()[0].get("notice"),
+        Some(&notice)
+    );
+}
+
+/// ts: the By voice marker survives a restart on user messages only
+#[test]
+fn the_by_voice_marker_survives_a_restart_on_user_messages_only() {
+    let dir = Scratch::new("aiden-chat-voice-");
+    let store = store(dir.path());
+    let chat_id = id(&store.create(NewChat::default()).unwrap());
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "Check the reset page too.", "inputSource": "voice" }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "assistant", "content": "On it.", "inputSource": "voice" }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "Thanks.", "inputSource": "dictation" }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+
+    let loaded = crate::support::store(dir.path()).get(&chat_id).unwrap().unwrap();
+    let loaded_messages = messages(&loaded);
+    let sources: Vec<Option<&str>> =
+        loaded_messages.iter().map(|m| m.get("inputSource").and_then(Value::as_str)).collect();
+    assert_eq!(sources, [Some("voice"), None, None], "only a user message keeps the marker, and only the known value");
+    assert_eq!(
+        aiden_chats::chat_for_renderer(&loaded).get("messages").unwrap().as_array().unwrap()[0]
+            .get("inputSource")
+            .and_then(Value::as_str),
+        Some("voice")
+    );
+}
+
+/// ts: the From-the-lead-chat marker survives a restart on plain user messages only
+#[test]
+fn the_from_the_lead_chat_marker_survives_a_restart_on_plain_user_messages_only() {
+    let dir = Scratch::new("aiden-chat-lead-");
+    let store = store(dir.path());
+    let chat_id = id(&store.create(NewChat::default()).unwrap());
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "Run the tests.", "fromLeadChat": true }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "assistant", "content": "On it.", "fromLeadChat": true }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &chat_id,
+            &json!({ "role": "user", "content": "Also lint.", "fromLeadChat": "yes" }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(&chat_id, &json!({ "role": "user", "content": "Typed by the person." }), AppendMeta::default())
+        .unwrap();
+
+    let loaded = crate::support::store(dir.path()).get(&chat_id).unwrap().unwrap();
+    let loaded_messages = messages(&loaded);
+    let markers: Vec<Option<bool>> =
+        loaded_messages.iter().map(|m| m.get("fromLeadChat").and_then(Value::as_bool)).collect();
+    assert_eq!(
+        markers,
+        [Some(true), None, None, None],
+        "only a user message keeps the marker, and only the exact value"
+    );
+    assert_eq!(
+        aiden_chats::chat_for_renderer(&loaded).get("messages").unwrap().as_array().unwrap()[0].get("fromLeadChat"),
+        Some(&Value::Bool(true))
+    );
+}
+
+/// ts: getMeta answers from the index without reading the chat's transcript
+#[test]
+fn get_meta_answers_from_the_index_without_reading_the_chats_transcript() {
+    let dir = Scratch::new("aiden-chat-meta-");
+    let seeding = store(dir.path());
+    let chat = seeding
+        .create(NewChat {
+            workspace_id: Some("workspace-1".into()),
+            title: Some("Landing hero".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let chat_id = id(&chat);
+    seeding.set_design_mode(&chat_id, true, &|_| Ok(())).unwrap();
+
+    let transcript_reads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let reads = transcript_reads.clone();
+    let watched = format!("{chat_id}.json");
+    let store = Arc::new(ChatStore::new(
+        dir.path(),
+        ChatStoreOptions {
+            io: Some(Arc::new(crate::support::Hooks {
+                on_read: Some(Box::new(move |target| {
+                    if target.file_name().is_some_and(|name| name == watched.as_str()) {
+                        reads.lock().unwrap().push(target.display().to_string());
+                    }
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+    ));
+    // Opening the store verifies the index against its payloads once; per-chat reads come after.
+    store.list(None).unwrap();
+    transcript_reads.lock().unwrap().clear();
+    let meta = store.get_meta(&chat_id).unwrap().unwrap();
+    assert_eq!(str_of(&meta, "id"), Some(chat_id.as_str()));
+    assert_eq!(str_of(&meta, "workspaceId"), Some("workspace-1"));
+    assert_eq!(meta.get("designMode"), Some(&Value::Bool(true)));
+    assert_eq!(str_of(&meta, "title"), Some("Landing hero"));
+    assert!(transcript_reads.lock().unwrap().is_empty());
+    store.get(&chat_id).unwrap();
+    assert!(!transcript_reads.lock().unwrap().is_empty(), "a full read does open the transcript");
+
+    assert_eq!(store.get_meta("no-such-chat").unwrap(), None);
+    store.set_design_mode(&chat_id, false, &|_| Ok(())).unwrap();
+    assert!(!store.get_meta(&chat_id).unwrap().unwrap().contains_key("designMode"));
+}
+
+/// ts: an in-chat task run on another model leaves the chat's own model unchanged
+#[test]
+fn an_in_chat_task_run_on_another_model_leaves_the_chats_own_model_unchanged() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let chosen = id(&store
+        .create(NewChat {
+            workspace_id: Some("workspace".into()),
+            provider_id: Some("person-provider".into()),
+            model: Some("person-model".into()),
+            ..Default::default()
+        })
+        .unwrap());
+    let unset = id(&store.create(NewChat { workspace_id: Some("workspace".into()), ..Default::default() }).unwrap());
+    for chat_id in [&chosen, &unset] {
+        // What a scheduled run saves in the chat it was made in: its notice prompt,
+        // guidance the person queued while it ran, and the answer.
+        store
+            .append_message(
+                chat_id,
+                &user("Scheduled task prompt"),
+                AppendMeta { expected_workspace_id: Some("workspace".into()), ..Default::default() },
+            )
+            .unwrap();
+        store
+            .append_message(
+                chat_id,
+                &json!({ "role": "user", "content": "Queued guidance", "model": "task-model" }),
+                AppendMeta { expected_workspace_id: Some("workspace".into()), ..Default::default() },
+            )
+            .unwrap();
+        store
+            .append_message(
+                chat_id,
+                &json!({ "role": "assistant", "content": "Task answer", "model": "task-model" }),
+                AppendMeta { expected_workspace_id: Some("workspace".into()), ..Default::default() },
+            )
+            .unwrap();
+    }
+    let after_chosen = store.get(&chosen).unwrap().unwrap();
+    assert_eq!(str_of(&after_chosen, "providerId"), Some("person-provider"));
+    assert_eq!(str_of(&after_chosen, "model"), Some("person-model"));
+    let after_unset = store.get(&unset).unwrap().unwrap();
+    assert_eq!(after_unset.get("providerId"), None);
+    assert_eq!(after_unset.get("model"), None);
+    // The answer still says which model wrote it.
+    assert_eq!(messages(&after_chosen).last().unwrap().get("model").and_then(Value::as_str), Some("task-model"));
+
+    // An ordinary turn keeps the chat on the model it answered with.
+    store
+        .append_message(
+            &chosen,
+            &assistant("Chat answer"),
+            AppendMeta {
+                provider_id: Some("other-provider".into()),
+                model: Some("other-model".into()),
+                expected_workspace_id: Some("workspace".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(str_of(&store.get(&chosen).unwrap().unwrap(), "model"), Some("other-model"));
+}
+
+/// ts: persists canonical Pi assistant provenance across restart without crossing the visible-copy boundary
+#[test]
+fn persists_canonical_pi_assistant_provenance_across_restart_without_crossing_the_visible_copy_boundary() {
+    let dir = Scratch::new("aiden-chat-pi-provenance-");
+    let first = store(dir.path());
+    let chat = first
+        .create(NewChat { provider_id: Some("google".into()), model: Some("new-model".into()), ..Default::default() })
+        .unwrap();
+    let chat_id = id(&chat);
+    first.append_message(&chat_id, &user("Remember provider history"), AppendMeta::default()).unwrap();
+    let saved = first
+        .append_message(
+            &chat_id,
+            &json!({
+                "role": "assistant", "content": "Historical answer", "model": "claude-old",
+                "reasoning": "Historical reasoning",
+                "pi": {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "Historical reasoning" },
+                        { "type": "text", "text": "Historical answer" }
+                    ],
+                    "api": "anthropic-messages", "provider": "anthropic", "model": "claude-old",
+                    "responseId": "response-old",
+                    "usage": { "input": 8, "output": 4, "cacheRead": 1, "cacheWrite": 2, "cacheWrite1h": 1,
+                               "totalTokens": 15,
+                               "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+                    "stopReason": "stop", "timestamp": 20
+                }
+            }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    let assistant_id = messages(&saved)[1].get("id").and_then(Value::as_str).unwrap().to_owned();
+
+    let restarted = crate::support::store(dir.path());
+    let restored = restarted.get(&chat_id).unwrap().unwrap();
+    let restored_messages = messages(&restored);
+    let pi = restored_messages[1].get("pi").unwrap();
+    assert_eq!(pi.get("provider").and_then(Value::as_str), Some("anthropic"));
+    assert_eq!(pi.get("api").and_then(Value::as_str), Some("anthropic-messages"));
+    assert_eq!(pi.get("responseId").and_then(Value::as_str), Some("response-old"));
+    let copied = restarted.copy_visible_history(&chat_id, "default", Some((&assistant_id, "after"))).unwrap();
+    assert_eq!(messages(&copied)[1].get("pi"), None);
+    assert_eq!(messages(&copied)[1].get("reasoning"), None);
+}
+
+/// ts: canonicalizes privacy-safe provider failure metadata across restart and IPC projection
+#[test]
+fn canonicalizes_privacy_safe_provider_failure_metadata_across_restart_and_ipc_projection() {
+    let dir = Scratch::new("aiden-chat-provider-failure-");
+    let first = store(dir.path());
+    let chat_id = id(&first.create(NewChat::default()).unwrap());
+    let private_canary = "PRIVATE_PROVIDER_FAILURE_b830";
+    first
+        .append_message(
+            &chat_id,
+            &json!({
+                "role": "assistant", "content": "Saved partial",
+                "providerFailure": { "version": 1, "category": "network", "attempts": 2, "retryExhausted": true,
+                                     "rawError": private_canary }
+            }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+
+    let restarted = crate::support::store(dir.path());
+    let restored = restarted.get(&chat_id).unwrap().unwrap();
+    let expected = json!({ "version": 1, "category": "network", "attempts": 2, "retryExhausted": true });
+    assert_eq!(messages(&restored)[0].get("providerFailure"), Some(&expected));
+    let projected = aiden_chats::chat_for_renderer(&restored);
+    assert!(!aiden_json::to_string(&Value::Object(projected.clone())).contains(private_canary));
+    assert_eq!(projected.get("messages").unwrap().as_array().unwrap()[0].get("providerFailure"), Some(&expected));
+    let mut injected_message = messages(&restored)[0].clone();
+    let mut failure = injected_message.get("providerFailure").unwrap().as_object().unwrap().clone();
+    failure.insert("rawError", private_canary.into());
+    injected_message.as_object_mut().unwrap().insert("providerFailure", Value::Object(failure));
+    let mut injected = restored.clone();
+    injected.insert("messages", json!([injected_message]));
+    let injected_projection = aiden_chats::chat_for_renderer(&injected);
+    assert!(!aiden_json::to_string(&Value::Object(injected_projection)).contains(private_canary));
+}
+
+/// ts: index observers see each committed summary change and stop after unsubscribing
+#[test]
+fn index_observers_see_each_committed_summary_change_and_stop_after_unsubscribing() {
+    let dir = Scratch::new("aiden-chat-store-");
+    let store = store(dir.path());
+    let observed: Arc<Mutex<Vec<Vec<Option<String>>>>> = Arc::default();
+    let sink = observed.clone();
+    let listener_store = Arc::downgrade(&store);
+    let subscription = store.on_index_changed(move || {
+        if let Some(store) = listener_store.upgrade() {
+            let titles = store
+                .list_summary_metadata()
+                .unwrap()
+                .iter()
+                .map(|m| str_of(m, "title").map(str::to_owned))
+                .collect::<Vec<_>>();
+            sink.lock().unwrap().push(titles);
+        }
+    });
+
+    let chat_id = id(&store.create(NewChat::default()).unwrap());
+    store.rename(&chat_id, "Remote feed title", None).unwrap();
+    let after_rename = observed.lock().unwrap().len();
+    assert!(after_rename >= 2, "create and rename each notify");
+    assert_eq!(observed.lock().unwrap()[after_rename - 1], [Some("Remote feed title".to_owned())]);
+
+    store.remove(&chat_id).unwrap();
+    let after_remove = observed.lock().unwrap().len();
+    assert!(after_remove > after_rename, "delete notifies");
+    assert!(observed.lock().unwrap()[after_remove - 1].is_empty());
+
+    subscription.unsubscribe();
+    let before_quiet = observed.lock().unwrap().len();
+    store.create(NewChat::default()).unwrap();
+    assert_eq!(observed.lock().unwrap().len(), before_quiet);
+}
+
+/// ts: appending to one chat reads only that chat's payload once the index is verified
+#[test]
+fn appending_to_one_chat_reads_only_that_chats_payload_once_the_index_is_verified() {
+    let dir = Scratch::new("aiden-chat-read-amplification-");
+    let reads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = reads.clone();
+    let store = Arc::new(ChatStore::new(
+        dir.path(),
+        ChatStoreOptions {
+            io: Some(Arc::new(crate::support::Hooks {
+                on_read: Some(Box::new(move |target| {
+                    sink.lock().unwrap().push(target.file_name().unwrap().to_string_lossy().into_owned());
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+    ));
+    let mut chats = Vec::new();
+    for index in 0..6 {
+        chats.push(id(&store.create(NewChat { title: Some(format!("Chat {index}")), ..Default::default() }).unwrap()));
+    }
+    store.list(None).unwrap();
+
+    reads.lock().unwrap().clear();
+    store.append_message(&chats[2], &user("only me"), AppendMeta::default()).unwrap();
+    let listed = store.list(None).unwrap();
+
+    assert_eq!(*reads.lock().unwrap(), [format!("{}.json", chats[2])]);
+    assert_eq!(str_of(&listed[0], "id"), Some(chats[2].as_str()));
+    assert_eq!(str_of(&listed[0], "preview"), Some("only me"));
+    assert_eq!(listed.len(), 6);
+}
+
+/// ts: drops a timeline injected into a stored non-assistant message
+#[test]
+fn drops_a_timeline_injected_into_a_stored_non_assistant_message() {
+    let dir = Scratch::new("aiden-chat-store-tampered-");
+    let store = store(dir.path());
+    let chat = store.create(NewChat::default()).unwrap();
+    let timeline = json!({
+        "version": 3,
+        "generationId": "generation-1",
+        "status": "completed",
+        "startedAt": 10,
+        "finishedAt": 20,
+        "steps": [],
+    });
+    let mut tampered = chat.clone();
+    tampered.insert(
+        "messages",
+        json!([{
+            "id": "tampered-user",
+            "role": "user",
+            "content": "Hello",
+            "createdAt": 10,
+            "timeline": timeline,
+            "instructions": "PRIVATE INSTRUCTIONS",
+            "path": "/private/SKILL.md",
+            "skill": { "version": 1, "name": "Review", "source": "workspace", "invocationId": "private" },
+            "attachments": [{
+                "id": "attachment-1",
+                "name": "note.txt",
+                "mimeType": "text/plain",
+                "kind": "text",
+                "size": 4,
+                "text": "note",
+                "path": "/private/note.txt",
+                "instructions": "PRIVATE ATTACHMENT FIELD",
+            }],
+        }]),
+    );
+    dir.write(&format!("{}.json", id(&chat)), &aiden_json::to_string(&Value::Object(tampered)));
+
+    let loaded = store.get(&id(&chat)).unwrap().unwrap();
+    let loaded = messages(&loaded)[0].as_object().unwrap().clone();
+    assert_eq!(loaded.get("timeline"), None);
+    assert_eq!(loaded.get("skill"), None);
+    assert!(!loaded.contains_key("instructions"));
+    assert!(!loaded.contains_key("path"));
+    assert_eq!(
+        loaded.get("attachments"),
+        Some(&json!([{
+            "id": "attachment-1",
+            "name": "note.txt",
+            "mimeType": "text/plain",
+            "kind": "text",
+            "size": 4,
+            "text": "note",
+        }]))
+    );
+}
+
+/// ts: a slow write to one chat does not block writes to another chat
+#[test]
+fn a_slow_write_to_one_chat_does_not_block_writes_to_another_chat() {
+    let dir = Scratch::new("aiden-chat-per-chat-queue-");
+    let blocked_id: Arc<Mutex<Option<String>>> = Arc::default();
+    let (entered, entered_rx) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let blocked = blocked_id.clone();
+    let store = store_with(
+        dir.path(),
+        Hooks {
+            sync_file: Some(Box::new(move |target| {
+                let name = target.file_name().unwrap().to_string_lossy().into_owned();
+                let hold = blocked.lock().unwrap().as_ref().is_some_and(|id| name.starts_with(&format!(".{id}.json.")));
+                if hold {
+                    entered.send(()).unwrap();
+                    released.lock().unwrap().recv().unwrap();
+                }
+                Ok(())
+            })),
+            sync_directory: Some(Box::new(|_| Ok(()))),
+            on_read: None,
+        },
+    );
+    let slow = id(&store.create(NewChat { title: Some("Slow".into()), ..Default::default() }).unwrap());
+    let fast = id(&store.create(NewChat { title: Some("Fast".into()), ..Default::default() }).unwrap());
+    *blocked_id.lock().unwrap() = Some(slow.clone());
+
+    std::thread::scope(|s| {
+        let slow_append = s.spawn(|| store.append_message(&slow, &user("large"), AppendMeta::default()));
+        // The slow append is now inside its staged payload's sync.
+        entered_rx.recv().unwrap();
+        let same_chat_follow_up = s.spawn(|| store.rename(&slow, "Renamed after append", None));
+        let (done, fast_done) = mpsc::channel();
+        let (writer, fast_id) = (&store, &fast);
+        s.spawn(move || done.send(writer.append_message(fast_id, &user("quick"), AppendMeta::default())).unwrap());
+        let fast_result = fast_done.recv_timeout(Duration::from_secs(20));
+        if fast_result.is_err() {
+            // Unblock the slow write so the scope can end, then fail.
+            *blocked_id.lock().unwrap() = None;
+            release.send(()).unwrap();
+        }
+        fast_result.expect("a write to another chat waited for the slow write").unwrap();
+
+        assert_eq!(contents(&store.get(&fast).unwrap().unwrap()), ["quick"]);
+        // The slow append has not committed yet; its payload is still the old one.
+        let pending = parse_file(&dir.join(&format!("{slow}.json")));
+        assert_eq!(pending.get("messages").and_then(Value::as_array).map(Vec::len), Some(0));
+
+        *blocked_id.lock().unwrap() = None;
+        release.send(()).unwrap();
+        slow_append.join().unwrap().unwrap();
+        let renamed = same_chat_follow_up.join().unwrap().unwrap();
+        // Same-chat operations stay ordered: the rename saw the appended message.
+        assert_eq!(contents(&renamed), ["large"]);
+    });
+    let listed = store.list(None).unwrap();
+    let mut rows: Vec<(String, String)> = listed
+        .iter()
+        .map(|chat| (str_of(chat, "title").unwrap().to_owned(), str_of(chat, "preview").unwrap().to_owned()))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [("Fast".to_owned(), "quick".to_owned()), ("Renamed after append".to_owned(), "large".to_owned())]
+    );
+}
+
+/// ts: same-chat calls commit in call order even when index checks finish out of order
+#[test]
+fn same_chat_calls_commit_in_call_order_even_when_index_checks_finish_out_of_order() {
+    let dir = Scratch::new("aiden-chat-admission-order-");
+    // Hold the first call inside its check of the chat so a later call on the same chat is made
+    // while it is still in flight (TS delays the first call's index check instead).
+    let delay_next_lookup = Arc::new(AtomicBool::new(false));
+    let (entered, entered_rx) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let delay = delay_next_lookup.clone();
+    let store = store_with(
+        dir.path(),
+        Hooks {
+            on_read: Some(Box::new(move |target| {
+                let chat_payload = target.file_name().is_some_and(|n| n != "index.json");
+                if chat_payload && delay.swap(false, Ordering::SeqCst) {
+                    entered.send(()).unwrap();
+                    released.lock().unwrap().recv().unwrap();
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    let chat = id(&store.create(NewChat { title: Some("Ordered".into()), ..Default::default() }).unwrap());
+    store.list(None).unwrap();
+
+    delay_next_lookup.store(true, Ordering::SeqCst);
+    std::thread::scope(|s| {
+        let appended = s.spawn(|| store.append_message(&chat, &user("first"), AppendMeta::default()));
+        entered_rx.recv().unwrap();
+        let (done, renamed) = mpsc::channel();
+        let (writer, chat_id) = (&store, &chat);
+        s.spawn(move || done.send(writer.rename(chat_id, "Renamed second", None)).unwrap());
+        // The later call waits for the earlier one on the same chat.
+        assert!(renamed.recv_timeout(Duration::from_millis(300)).is_err());
+        release.send(()).unwrap();
+
+        appended.join().unwrap().unwrap();
+        let renamed = renamed.recv().unwrap().unwrap();
+        assert_eq!(contents(&renamed), ["first"]);
+    });
+}
+
+/// ts: removes an indexed chat even when its payload is corrupt
+#[test]
+fn removes_an_indexed_chat_even_when_its_payload_is_corrupt() {
+    let dir = Scratch::new("aiden-chat-corrupt-remove-");
+    let store = store(dir.path());
+    let chat_id = id(&store.create(NewChat { title: Some("Corrupt payload".into()), ..Default::default() }).unwrap());
+    let payload = dir.join(&format!("{chat_id}.json"));
+    fs::write(&payload, "{not-json").unwrap();
+
+    assert_eq!(store.get(&chat_id).unwrap(), None);
+    store.remove(&chat_id).unwrap();
+
+    assert!(!payload.exists());
+    assert!(!store.list(None).unwrap().iter().any(|entry| str_of(entry, "id") == Some(chat_id.as_str())));
+}
+
+/// ts: transaction intent preserves assistant subagent references and index time
+#[test]
+fn transaction_intent_preserves_assistant_subagent_references_and_index_time() {
+    let dir = Scratch::new("aiden-chat-reference-recovery-");
+    let fail = Arc::new(AtomicBool::new(false));
+    let flag = fail.clone();
+    let interrupted = store_with(
+        dir.path(),
+        Hooks {
+            sync_directory: Some(Box::new(|_| Ok(()))),
+            sync_file: Some(Box::new(move |target| {
+                if flag.load(Ordering::SeqCst) && target.to_string_lossy().ends_with(".index-write.tmp") {
+                    return Err(io::Error::other("injected reference index failure"));
+                }
+                Ok(())
+            })),
+            on_read: None,
+        },
+    );
+    let chat_id =
+        id(&interrupted.create(NewChat { title: Some("Reference recovery".into()), ..Default::default() }).unwrap());
+    let subagents = json!({ "version": 1, "generationId": "generation-recovery", "runIds": ["run-recovery"],
+                            "total": 1, "completed": 1, "failed": 0, "timedOut": 0, "interrupted": 0 });
+    fail.store(true, Ordering::SeqCst);
+    let error = interrupted
+        .append_message(
+            &chat_id,
+            &json!({ "role": "assistant", "content": "Recovered assistant", "subagents": subagents.clone() }),
+            AppendMeta::default(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("injected reference index failure"), "{error}");
+
+    let restarted = crate::support::store(dir.path());
+    let persisted = restarted.get(&chat_id).unwrap().unwrap();
+    let listed = restarted.list(None).unwrap();
+    assert_eq!(messages(&persisted)[0].get("subagents"), Some(&subagents));
+    assert_eq!(
+        listed.iter().find(|entry| str_of(entry, "id") == Some(chat_id.as_str())).unwrap().get("updatedAt"),
+        persisted.get("updatedAt")
+    );
+    assert!(!dir.names().iter().any(|name| name.ends_with(".pending")));
+}
+
+/// ts: transaction intent removes same-id metadata for a mismatched payload before clearing
+#[test]
+fn transaction_intent_removes_same_id_metadata_for_a_mismatched_payload_before_clearing() {
+    let dir = Scratch::new("aiden-chat-transaction-mismatch-");
+    let store = store(dir.path());
+    let chat =
+        store.create(NewChat { title: Some("Mismatched pending payload".into()), ..Default::default() }).unwrap();
+    let chat_id = id(&chat);
+    let transaction = dir.join(&format!(".chat-transaction.{chat_id}.pending"));
+    let mut mismatched = chat.clone();
+    mismatched.insert("id", "different-chat-id".into());
+    dir.write(&format!("{chat_id}.json"), &aiden_json::to_string(&Value::Object(mismatched)));
+    fs::write(&transaction, "1\n").unwrap();
+
+    let restarted = crate::support::store(dir.path());
+    assert!(restarted.list(None).unwrap().is_empty());
+    assert_eq!(parse_file(&dir.join("index.json")), json!([]));
+    assert!(!transaction.exists());
+}
+
+/// ts: transaction reconciliation preserves its marker and index on operational payload reads
+#[test]
+fn transaction_reconciliation_preserves_its_marker_and_index_on_operational_payload_reads() {
+    struct FailingRead {
+        watched: std::path::PathBuf,
+        fail: AtomicBool,
+    }
+    impl aiden_chats::ChatStoreIo for FailingRead {
+        fn read_file(&self, target: &std::path::Path) -> io::Result<String> {
+            if self.fail.load(Ordering::SeqCst) && target == self.watched {
+                return Err(io::Error::other("injected transaction payload read failure"));
+            }
+            fs::read(target).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        }
+    }
+    let dir = Scratch::new("aiden-chat-transaction-io-");
+    let initial = store(dir.path());
+    let chat_id = id(&initial
+        .create(NewChat { title: Some("Retry pending payload read".into()), ..Default::default() })
+        .unwrap());
+    let payload = dir.join(&format!("{chat_id}.json"));
+    let transaction = dir.join(&format!(".chat-transaction.{chat_id}.pending"));
+    fs::write(&transaction, "1\n").unwrap();
+    let index_before = dir.read("index.json");
+    let io = Arc::new(FailingRead { watched: payload, fail: AtomicBool::new(true) });
+    let restarted =
+        Arc::new(ChatStore::new(dir.path(), ChatStoreOptions { io: Some(io.clone()), ..Default::default() }));
+
+    let error = restarted.list(None).unwrap_err();
+    assert!(error.to_string().contains("injected transaction payload read failure"), "{error}");
+    assert_eq!(dir.read("index.json"), index_before);
+    assert!(transaction.exists());
+
+    io.fail.store(false, Ordering::SeqCst);
+    assert_eq!(restarted.list(None).unwrap().iter().map(id).collect::<Vec<_>>(), [chat_id]);
+    assert!(!transaction.exists());
+}
+
+/// An I/O seam whose payload reads can be rejected (`readFile` throwing).
+struct RejectRead {
+    watched: std::path::PathBuf,
+    fail: AtomicBool,
+}
+
+impl aiden_chats::ChatStoreIo for RejectRead {
+    fn read_file(&self, target: &std::path::Path) -> io::Result<String> {
+        if self.fail.load(Ordering::SeqCst) && target == self.watched {
+            return Err(io::Error::other("injected payload I/O failure"));
+        }
+        fs::read(target).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+fn corrupt_index_names(dir: &Scratch) -> bool {
+    dir.names().iter().any(|name| name.starts_with(".index.json.") && name.ends_with(".corrupt"))
+}
+
+/// ts: corrupt-index recovery aborts on operational payload reads without publishing an empty index
+#[test]
+fn corrupt_index_recovery_aborts_on_operational_payload_reads_without_publishing_an_empty_index() {
+    let dir = Scratch::new("aiden-chat-recovery-io-");
+    let chat_id = {
+        let store = store(dir.path());
+        id(&store.create(NewChat { title: Some("Survives transient I/O".into()), ..Default::default() }).unwrap())
+    };
+    let payload = dir.join(&format!("{chat_id}.json"));
+    dir.write("index.json", "[{\"id\":\"truncated\"");
+    let io = Arc::new(RejectRead { watched: payload, fail: AtomicBool::new(true) });
+    let store = Arc::new(ChatStore::new(dir.path(), ChatStoreOptions { io: Some(io.clone()), ..Default::default() }));
+
+    assert!(store.list(None).is_err());
+    assert_eq!(dir.read("index.json"), "[{\"id\":\"truncated\"");
+    assert!(!corrupt_index_names(&dir));
+
+    io.fail.store(false, Ordering::SeqCst);
+    assert_eq!(store.list(None).unwrap().iter().map(id).collect::<Vec<_>>(), [chat_id]);
+}
+
+/// ts: a valid index remains intact when canonical payload validation hits transient I/O
+#[test]
+fn a_valid_index_remains_intact_when_canonical_payload_validation_hits_transient_io() {
+    let dir = Scratch::new("aiden-chat-valid-index-io-");
+    let (chat_id, index_before) = {
+        let initial = store(dir.path());
+        let chat =
+            initial.create(NewChat { title: Some("Retry valid index payload".into()), ..Default::default() }).unwrap();
+        (id(&chat), dir.read("index.json"))
+    };
+    let payload = dir.join(&format!("{chat_id}.json"));
+    let io = Arc::new(RejectRead { watched: payload, fail: AtomicBool::new(true) });
+    let restarted =
+        Arc::new(ChatStore::new(dir.path(), ChatStoreOptions { io: Some(io.clone()), ..Default::default() }));
+
+    assert!(restarted.list(None).is_err());
+    assert_eq!(dir.read("index.json"), index_before);
+    assert!(!corrupt_index_names(&dir));
+
+    io.fail.store(false, Ordering::SeqCst);
+    let listed = restarted.list(None).unwrap();
+    assert_eq!(listed.iter().map(id).collect::<Vec<_>>(), [chat_id.as_str()]);
+    let chat = restarted.get(&chat_id).unwrap().unwrap();
+    assert_eq!(str_of(&listed[0], "title"), str_of(&chat, "title"));
+    assert_eq!(str_of(&listed[0], "workspaceId"), str_of(&chat, "workspaceId"));
+    assert_eq!(listed[0].get("providerId"), chat.get("providerId"));
+    assert_eq!(listed[0].get("model"), chat.get("model"));
+}
+
+/// ts: mixed-index recovery reconstructs only successfully validated same-id payloads
+#[test]
+fn mixed_index_recovery_reconstructs_only_successfully_validated_same_id_payloads() {
+    let dir = Scratch::new("aiden-chat-mixed-index-");
+    let store = store(dir.path());
+    let missing = store.create(NewChat { title: Some("Missing payload ghost".into()), ..Default::default() }).unwrap();
+    let mismatched =
+        store.create(NewChat { title: Some("Mismatched payload ghost".into()), ..Default::default() }).unwrap();
+    let survivor = store.create(NewChat { title: Some("Validated survivor".into()), ..Default::default() }).unwrap();
+    let (missing_id, mismatched_id, survivor_id) = (id(&missing), id(&mismatched), id(&survivor));
+    fs::remove_file(dir.join(&format!("{missing_id}.json"))).unwrap();
+    let mut foreign = mismatched.clone();
+    foreign.insert("id", "different-chat-id".into());
+    dir.write(&format!("{mismatched_id}.json"), &aiden_json::to_string(&Value::Object(foreign)));
+    let mut invalid = Object::new();
+    invalid.insert("id", Value::Bool(false));
+    invalid.insert("title", "invalid entry".into());
+    dir.write(
+        "index.json",
+        &aiden_json::to_string(&json!([
+            without_messages(&missing),
+            without_messages(&mismatched),
+            without_messages(&survivor),
+            Value::Object(invalid)
+        ])),
+    );
+
+    assert_eq!(store.list(None).unwrap().iter().map(id).collect::<Vec<_>>(), [survivor_id.as_str()]);
+    let index = parse_file(&dir.join("index.json"));
+    assert_eq!(
+        index.as_array().unwrap().iter().map(|entry| entry.get("id").and_then(Value::as_str)).collect::<Vec<_>>(),
+        [Some(survivor_id.as_str())]
+    );
+}
+
+/// ts: create reconciles a newly installed payload after a transient index installation failure
+#[test]
+fn create_reconciles_a_newly_installed_payload_after_a_transient_index_installation_failure() {
+    let dir = Scratch::new("aiden-chat-create-recovery-");
+    let failures = Arc::new(AtomicUsize::new(1));
+    let remaining = failures.clone();
+    let interrupted = store_with(
+        dir.path(),
+        Hooks {
+            sync_directory: Some(Box::new(|_| Ok(()))),
+            sync_file: Some(Box::new(move |target| {
+                if remaining.load(Ordering::SeqCst) > 0 && target.to_string_lossy().ends_with(".index-write.tmp") {
+                    remaining.fetch_sub(1, Ordering::SeqCst);
+                    return Err(io::Error::other("injected index installation failure"));
+                }
+                Ok(())
+            })),
+            on_read: None,
+        },
+    );
+    let created = interrupted.create(NewChat { title: Some("Recovered create".into()), ..Default::default() }).unwrap();
+    let listed = interrupted.list(None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(str_of(&listed[0], "id"), Some(id(&created).as_str()));
+    assert_eq!(str_of(&listed[0], "title"), Some("Recovered create"));
+    assert!(!dir.names().iter().any(|name| name.ends_with(".pending")));
+}
+
+/// ts: create reconciles a payload installed before a transient directory-sync failure
+#[test]
+fn create_reconciles_a_payload_installed_before_a_transient_directory_sync_failure() {
+    let dir = Scratch::new("aiden-chat-create-payload-recovery-");
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let reject_at = Arc::new(AtomicUsize::new(2));
+    let (count, at) = (syncs.clone(), reject_at.clone());
+    let store = store_with(
+        dir.path(),
+        Hooks {
+            sync_file: Some(Box::new(|_| Ok(()))),
+            sync_directory: Some(Box::new(move |_| {
+                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == at.load(Ordering::SeqCst) {
+                    at.store(usize::MAX, Ordering::SeqCst);
+                    return Err(io::Error::other("injected payload directory sync failure"));
+                }
+                Ok(())
+            })),
+            on_read: None,
+        },
+    );
+    let created =
+        store.create(NewChat { title: Some("Recovered payload create".into()), ..Default::default() }).unwrap();
+    assert_eq!(str_of(&store.get(&id(&created)).unwrap().unwrap(), "id"), Some(id(&created).as_str()));
+    assert_eq!(store.list(None).unwrap()[0].get("id").and_then(Value::as_str), Some(id(&created).as_str()));
+    assert!(!dir.names().iter().any(|name| name.ends_with(".pending")));
+}
+
+/// ts: create reports a private reconciliation error when installed metadata cannot be repaired
+#[test]
+fn create_reports_a_private_reconciliation_error_when_installed_metadata_cannot_be_repaired() {
+    let dir = Scratch::new("aiden-chat-create-indeterminate-");
+    let store = store_with(
+        dir.path(),
+        Hooks {
+            sync_directory: Some(Box::new(|_| Ok(()))),
+            sync_file: Some(Box::new(|target| {
+                if target.to_string_lossy().ends_with(".index-write.tmp") {
+                    return Err(io::Error::other("persistent index installation failure"));
+                }
+                Ok(())
+            })),
+            on_read: None,
+        },
+    );
+    let error = store.create(NewChat { title: Some("Indeterminate create".into()), ..Default::default() }).unwrap_err();
+    assert!(matches!(error, ChatStoreError::ReconciliationRequired { .. }), "{error}");
+    assert!(dir.names().iter().any(|name| name.ends_with(".pending")));
 }

@@ -1,20 +1,22 @@
-//! Settings → Keyboard shortcuts (`shortcut-settings.tsx`), read-only in v0.1: the search,
-//! the Global and In-app groups with each command's runtime and source badges and its chord,
-//! and the read-only Built-in keys group (`BUILT_IN_KEYS`). Recording, resetting and enabling
-//! bindings are v0.2.
+//! Settings → Keyboard shortcuts (`shortcut-settings.tsx`): the search, the Global and In-app
+//! groups with each command's runtime and source badges, its chord recorder, Reset and
+//! enable switch, the "Shortcut not changed" callout (with "Replace existing shortcut" for a
+//! conflict), and the read-only Built-in keys group (`BUILT_IN_KEYS`).
 
 use aiden_core::Platform;
 use aiden_keymap::{
     BUILT_IN_KEYS, BuiltInKey, COMMANDS, CommandCategory, CommandDefinition, CommandId, KeyboardPlatform,
     aria_key_shortcut_for_platform, pretty_accelerator_for_platform,
 };
+use aiden_ui::FocusExt;
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch};
-
 use aiden_ui::components::text::{BadgeColor, badge, kbd};
-use rune::{El, col, icon, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, icon, row, text};
 
 use crate::Look;
-use crate::host::{GlobalShortcutState, SettingsHost};
+use crate::host::{GlobalShortcutState, SettingsHost, ShortcutMutation};
 
 /// The page's copy, verbatim.
 pub mod copy {
@@ -34,6 +36,18 @@ pub mod copy {
     pub const BUILT_IN_KEYS: &str = "Built-in keys";
     pub const BUILT_IN_INTRO: &str = "These can’t be changed.";
     pub const BUILT_IN_OR: &str = "or";
+    pub const RESET: &str = "Reset";
+    pub const PRESS_KEYS: &str = "Press keys…";
+    pub const RECORDING_HINT: &str = "Press a modifier and key. Escape cancels; Tab moves on.";
+    pub const NOT_CHANGED: &str = "Shortcut not changed";
+    pub const REPLACE: &str = "Replace existing shortcut";
+    pub const UPDATED: &str = "Shortcut updated";
+    pub const UPDATE_FAILED: &str = "The shortcut could not be updated.";
+
+    /// The success toast for a new chord.
+    pub fn set_to(title: &str, pretty: &str) -> String {
+        format!("{title} set to {pretty}")
+    }
 
     /// The second sentence of the Built-in keys intro when `shortcuts.show` has a binding.
     pub fn built_in_sheet_note(binding: &str) -> String {
@@ -55,6 +69,81 @@ pub const BUILT_IN_GROUP_KEY: &str = "shortcuts-built-in";
 pub fn row_key(command: &CommandDefinition) -> String {
     format!("shortcut-{}", command.id.as_str())
 }
+
+/// A command row's recorder button key.
+pub fn record_key(id: CommandId) -> String {
+    format!("shortcut-{}-record", id.as_str())
+}
+
+/// A command row's enable/disable switch key.
+pub fn switch_key(id: CommandId) -> String {
+    format!("shortcut-{}-switch", id.as_str())
+}
+
+/// Finishes an in-flight shortcut save (`shortcut:set` resolved or rejected): the toast, and on
+/// a refusal the "Shortcut not changed" callout, offering the replacement for a conflict.
+pub fn finish_mutation<H: SettingsHost>(host: &mut H, result: Result<(), String>) {
+    let kp = keyboard_platform(host.platform());
+    let editor = &mut host.settings_ui_mut().shortcut_editor;
+    editor.saving = false;
+    editor.recording = None;
+    let mutation = editor.in_flight.take();
+    let wanted = match &mutation {
+        Some(ShortcutMutation::SetBinding { command_id, binding: Some(binding) })
+        | Some(ShortcutMutation::Replace { command_id, binding }) => Some((*command_id, binding.clone())),
+        _ => None,
+    };
+    match result {
+        Ok(()) => {
+            editor.error = None;
+            let message = match &wanted {
+                Some((id, binding)) => {
+                    copy::set_to(aiden_keymap::command(*id).title, &pretty_accelerator_for_platform(Some(binding), kp))
+                }
+                None => copy::UPDATED.to_owned(),
+            };
+            host.toast_success(&message, None);
+        }
+        Err(message) => {
+            let message = if message.is_empty() { copy::UPDATE_FAILED.to_owned() } else { message };
+            editor.pending_replacement = wanted.filter(|_| message.contains("already used by"));
+            editor.error = Some(message.clone());
+            host.toast_error(&message, None);
+        }
+    }
+}
+
+/// `apply`: one save at a time; a change made while one is saving is ignored, not queued.
+fn dispatch_mutation<H: SettingsHost>(host: &mut H, mutation: ShortcutMutation) {
+    if host.settings_ui().shortcut_editor.saving {
+        return;
+    }
+    let editor = &mut host.settings_ui_mut().shortcut_editor;
+    editor.saving = true;
+    editor.error = None;
+    editor.pending_replacement = None;
+    editor.recording = None;
+    editor.in_flight = Some(mutation.clone());
+    if let Some(res) = host.start_shortcut_mutation(mutation) {
+        finish_mutation(host, res);
+    }
+}
+
+/// `acceleratorFromKeyboardEvent` for a Rune key press, through the one Rune→DOM key adapter.
+fn recorded_accelerator(ev: &KeyEvent, tx: &Tx, platform: Platform) -> Option<String> {
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, platform);
+    aiden_keymap::accelerator_from_keyboard_event(&dom.event, keyboard_platform(platform))
+}
+
+/// A command row's Reset button key.
+pub fn reset_key(id: CommandId) -> String {
+    format!("shortcut-{}-reset", id.as_str())
+}
+
+/// The "Replace existing shortcut" button key.
+pub const REPLACE_KEY: &str = "shortcuts-replace";
+/// The "Shortcut not changed" callout key.
+pub const ERROR_KEY: &str = "shortcuts-error";
 
 /// A built-in key row's key.
 pub fn built_in_row_key(entry: &BuiltInKey) -> String {
@@ -171,7 +260,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .mx(4.0)
         .mb(26.0)
         .child(text(copy::TITLE).role("heading").level(1).label(copy::TITLE).font(t.settings_h1).color(p.text))
-        .child(text(copy::DESCRIPTION).font(t.regular).color(p.text2).mt(4.0).max_w(672.0).wrap());
+        .child(text(copy::DESCRIPTION).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mt(6.0).max_w(672.0).wrap());
 
     let search = ListSearch {
         key: SEARCH_KEY,
@@ -188,11 +277,40 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     .build(p, t);
 
     let mut page = col().key(PAGE_KEY).w_full().child(heading).child(col().w_full().mb(28.0).child(search));
+    if let Some(err) = &ui.shortcut_editor.error {
+        let red = p.status(aiden_ui::pal::Tone::Red);
+        let mut callout = col()
+            .key(ERROR_KEY)
+            .role("alert")
+            .mb(28.0)
+            .gap(4.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(red.surface)
+            .padding(12.0)
+            .child(text(copy::NOT_CHANGED).font(t.small_strong).color(red.ink))
+            .child(text(err.clone()).font(t.small).color(p.text2).wrap());
+        if let Some((command_id, binding)) = ui.shortcut_editor.pending_replacement.clone() {
+            callout = callout.child(
+                row().mt(8.0).child(
+                    Button::new(REPLACE_KEY, copy::REPLACE)
+                        .variant(Variant::Filled)
+                        .size(Size::Small)
+                        .disabled(ui.shortcut_editor.saving)
+                        .on_press(move |s: &mut H, _tx: &mut Tx| {
+                            dispatch_mutation(s, ShortcutMutation::Replace { command_id, binding: binding.clone() });
+                        })
+                        .build(p, t),
+                ),
+            );
+        }
+        page = page.child(callout);
+    }
     for (key, title, global) in [("shortcuts-global", copy::GLOBAL, true), ("shortcuts-in-app", copy::IN_APP, false)] {
-        let rows: Vec<El> =
-            visible.iter().filter(|c| c.global == global).map(|c| shortcut_row(host, c, look)).collect();
+        let commands: Vec<_> = visible.iter().filter(|c| c.global == global).collect();
+        let last = commands.len().saturating_sub(1);
+        let rows: Vec<El> = commands.iter().enumerate().map(|(i, c)| shortcut_row(host, c, i < last, look)).collect();
         if !rows.is_empty() {
-            page = page.child(crate::widgets::settings_group(key, title, None, rows, look));
+            page = page.child(crate::widgets::settings_group_flow(key, title, rows, look));
         }
     }
     if !built_in.is_empty() {
@@ -207,12 +325,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .pt(14.0)
             .pb(4.0)
             .child(text(intro_text).font(t.small).color(p.text2).wrap());
-        let mut rows: Vec<El> = built_in.iter().map(|entry| built_in_row(entry, kp, look)).collect();
-        // Keep the intro above the first row inside one wrapper so `settings_group` pins the
-        // first row separator beneath row 0 rather than under the intro paragraph.
+        let last = built_in.len() - 1;
+        let mut rows: Vec<El> =
+            built_in.iter().enumerate().map(|(i, entry)| built_in_row(entry, kp, i < last, look)).collect();
+        // The intro is the card's first child, above the first row.
         let first = rows.remove(0);
         rows.insert(0, col().w_full().child(intro).child(first));
-        page = page.child(crate::widgets::settings_group(BUILT_IN_GROUP_KEY, copy::BUILT_IN_KEYS, None, rows, look));
+        page = page.child(crate::widgets::settings_group_flow(BUILT_IN_GROUP_KEY, copy::BUILT_IN_KEYS, rows, look));
     }
     if visible.is_empty() && built_in.is_empty() {
         page = page.child(
@@ -241,12 +360,17 @@ fn runtime_badge<H: SettingsHost>(host: &H, command: &CommandDefinition, look: &
     }
 }
 
-/// `ShortcutRow`, read-only: title, badges, description and the chord.
-fn shortcut_row<H: SettingsHost>(host: &H, command: &CommandDefinition, look: &Look) -> El {
+/// `ShortcutRow`: title, badges, description, recorder button, and enable/disable switch.
+fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition, separated: bool, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let binding = host.effective_binding(command.id);
+    let enabled = binding.is_some();
+    let can_enable = enabled || host.retained_binding(command.id).is_some() || command.default_binding.is_some();
+    let overridden = host.binding_overridden(command.id);
     let kp = keyboard_platform(host.platform());
     let pretty = pretty_accelerator_for_platform(binding.as_deref(), kp);
+    let recording = host.settings_ui().shortcut_editor.recording == Some(command.id);
+    let id = command.id;
     let title = row()
         .items_center()
         .gap(8.0)
@@ -256,32 +380,97 @@ fn shortcut_row<H: SettingsHost>(host: &H, command: &CommandDefinition, look: &L
         .child(badge(source_label(host, command), BadgeColor::Gray, false, p, t));
     let copy_col = col()
         .min_w(192.0)
-        .grow(1.0)
+        .grow(1000.0)
         .child(title)
         .child(text(command.description).font(t.small).color(p.text2).mt(2.0).max_w(608.0).wrap());
-    let chord = row()
-        .key(format!("{}-binding", row_key(command)))
-        .role("code")
-        .label(pretty.clone())
+    let record_label = if recording {
+        format!("Recording shortcut for {}", command.title)
+    } else {
+        format!("Change shortcut for {}", command.title)
+    };
+    let recorder = row()
+        .key(record_key(id))
+        .role("button")
+        .label(record_label)
+        .focusable(true)
+        .focus_default(p)
         .items_center()
         .gap(8.0)
         .min_w(112.0)
         .h(28.0)
         .px(10.0)
         .radius(aiden_theme::generated::RADII.button)
-        .fill(p.control)
+        .fill(if recording { p.list_selection } else { p.control })
+        .hover_fill(p.list_hover)
         .child(icon(&aiden_icons::lucide::KEYBOARD, 16.0).color(p.text2))
-        .child(text(pretty).font(t.button).color(p.text));
-    row()
-        .key(row_key(command))
+        .child(text(if recording { copy::PRESS_KEYS.to_owned() } else { pretty }).font(t.button).color(p.text))
+        .on_press(move |s: &mut H| {
+            if s.settings_ui().shortcut_editor.saving {
+                return;
+            }
+            let cur = s.settings_ui().shortcut_editor.recording;
+            s.settings_ui_mut().shortcut_editor.recording = if cur == Some(id) { None } else { Some(id) };
+        })
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            if s.settings_ui().shortcut_editor.recording != Some(id) {
+                return false;
+            }
+            if ev.key == Key::Escape {
+                s.settings_ui_mut().shortcut_editor.recording = None;
+                return true;
+            }
+            // Tab cancels and lets focus move on.
+            if ev.key == Key::Tab {
+                s.settings_ui_mut().shortcut_editor.recording = None;
+                return false;
+            }
+            if let Some(accel) = recorded_accelerator(ev, tx, s.platform()) {
+                dispatch_mutation(s, ShortcutMutation::SetBinding { command_id: id, binding: Some(accel) });
+            }
+            // `preventDefault` for every other key while recording.
+            true
+        });
+    let switch_label = if enabled { format!("Disable {}", command.title) } else { format!("Enable {}", command.title) };
+    let mut toggle = switch(
+        &switch_key(id),
+        &switch_label,
+        enabled,
+        move |s: &mut H| {
+            dispatch_mutation(s, ShortcutMutation::SetDisabled { command_id: id, disabled: enabled });
+        },
+        p,
+    );
+    if !can_enable {
+        toggle = toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+    }
+    let mut controls = row().grow(1.0).justify_end().items_center().gap(8.0);
+    if overridden {
+        controls = controls.child(
+            Button::new(reset_key(id), copy::RESET)
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&aiden_icons::lucide::ROTATE_CCW)
+                .on_press(move |s: &mut H, _tx: &mut Tx| {
+                    dispatch_mutation(s, ShortcutMutation::Reset { command_id: id });
+                })
+                .build(p, t),
+        );
+    }
+    let line = row()
         .w_full()
         .items_center()
         .flex_wrap()
         .gap(12.0)
-        .px(16.0)
-        .py(14.0)
         .child(copy_col)
-        .child(row().items_center().gap(8.0).child(chord))
+        .child(controls.child(recorder).child(toggle));
+    let mut body = col().key(row_key(command)).w_full().px(16.0).py(14.0).child(line);
+    if recording {
+        body = body.child(text(copy::RECORDING_HINT).role("status").font(t.small).color(p.text2).mt(8.0).wrap());
+    }
+    if separated {
+        body = body.child(crate::widgets::flow_separator(look));
+    }
+    body
 }
 
 /// Display-only accelerator chips for a `BuiltInKey` (`KeyCombo`).
@@ -317,20 +506,19 @@ fn key_combo(entry: &BuiltInKey, kp: KeyboardPlatform, look: &Look) -> El {
 }
 
 /// `BuiltInKeyRow`: title, description, and display-only `KeyCombo` chips.
-fn built_in_row(entry: &BuiltInKey, kp: KeyboardPlatform, look: &Look) -> El {
+fn built_in_row(entry: &BuiltInKey, kp: KeyboardPlatform, separated: bool, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let copy_col = col()
         .min_w(0.0)
         .grow(1.0)
-        .child(text(entry.title).font(t.strong).color(p.text))
+        // `<Text variant="strong">` is an inline `<span>`, so its line box inherits the body's
+        // 1.5 line-height (21 at 14 pt) rather than `--text-strong--line-height` (20).
+        .child(text(entry.title).font(t.strong.lh(t.strong.size * 1.5)).color(p.text))
         .child(text(entry.description).font(t.small).color(p.text2).mt(2.0).max_w(608.0).wrap());
-    row()
-        .key(built_in_row_key(entry))
-        .w_full()
-        .items_start()
-        .gap(12.0)
-        .px(16.0)
-        .py(14.0)
-        .child(copy_col)
-        .child(key_combo(entry, kp, look))
+    let line = row().w_full().items_start().gap(12.0).child(copy_col).child(key_combo(entry, kp, look));
+    let mut body = col().key(built_in_row_key(entry)).w_full().px(16.0).py(14.0).child(line);
+    if separated {
+        body = body.child(crate::widgets::flow_separator(look));
+    }
+    body
 }

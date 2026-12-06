@@ -1,6 +1,8 @@
 //! The composer's Rune views.
 
 pub mod approvals;
+pub mod btw_card;
+pub mod context_panel;
 pub mod headline;
 pub mod history;
 pub mod mentions;

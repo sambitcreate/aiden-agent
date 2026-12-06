@@ -45,6 +45,7 @@ pub mod effects;
 pub mod harness;
 pub mod harness_context;
 pub mod harness_contributions;
+pub mod journal;
 pub mod ports;
 pub mod retry;
 pub mod session;
@@ -58,11 +59,22 @@ pub use harness::{
     QueueRejection, RetryEvent, RunCallbacks, RunExtras, RunInput, RunOptions, RuntimeHarness, SteeringReceiptEvent,
     SteeringReceiptObserver, StopEvent, TerminalOutcome, UndeliveredQueuedMessages, explicit_host_fault_error,
 };
+pub use harness_contributions::{
+    ExtensionContribution, PiAgentRuntimeExtensionRegistry, PromptTemplateResource, RegistryDisposer,
+    RuntimeContributionSnapshot, RuntimeResourceSnapshot, SkillResource, apply_custom_model_tool_policy,
+    apply_provider_request_patch, compose_entry_projectors, compose_system_prompt, extension_contribution,
+    is_private_provider_header, public_provider_response_headers, resolve_extension_contribution_snapshot,
+    resolve_runtime_contribution_snapshot, snapshot_extension, snapshot_tool,
+};
 pub use ports::{
-    CompactionCheck, CompactionFailure, CompactionPort, CompletionRequest, ModelRuntimePort, RuntimeExtension,
+    CompactionCheck, CompactionFailure, CompactionPort, CompletionRequest, ModelRuntimePort, ProviderHookStream,
+    ProviderPayloadCallback, ProviderPayloadContext, ProviderRequestContext, ProviderRequestOptions,
+    ProviderRequestPatch, ProviderResponseCallback, ProviderResponseContext, ProviderResponseSnapshot,
+    RuntimeExtension,
 };
 pub use session::{
-    CompactionAppend, EFFECT_RECOVERY_MARKER, EffectRecoveryDescriber, EntryKind, MemorySession, SessionContext,
-    SessionEntry, SessionError, SessionPort, record_effect_recovery_boundary,
+    CompactionAppend, ContextEntryProjector, ContextEntryProjectors, EFFECT_RECOVERY_MARKER, EffectRecoveryDescriber,
+    EntryKind, MemorySession, ProjectedSession, SessionContext, SessionEntry, SessionError, SessionPort,
+    record_effect_recovery_boundary,
 };
 pub use session::{PI_TRANSACTION_MARKER, append_transaction, recover_uncommitted_transaction};

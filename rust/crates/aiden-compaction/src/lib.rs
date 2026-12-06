@@ -32,19 +32,32 @@
 //!   one accounting record per summary request (success, error, abort or transport failure) before
 //!   the reply is published. [`apply_summary_cache_breakpoints`] gives a summary payload the chat
 //!   turn's split system blocks.
-//! - **D11 persistence**: [`CompactionSessionStore`] opens `<userData>/rust-runs/<chat>.json`
-//!   journals and deletes a chat's journal and every sidecar (rescue, staging, held copies) without
-//!   parsing it, so corrupt headers never block deletion.
+//! - **Persistence (D11)**: [`PersistentSessions`] is the desktop and server session factory. It
+//!   opens the profile's [`PiCompactionSessionStore`] under
+//!   `<userData>/rust-runs/pi-compaction-sessions/`, promotes a legacy Pi v3 journal with
+//!   [`migrate_pi_session_journal`] (owner-only `.v3-backup` plus content-free
+//!   `.migration-v1.json` receipt, staged context validation), turns a v0.1
+//!   `<userData>/rust-runs/<chat>.json` journal into the chat's empty Pi journal once (kept as
+//!   `<chat>.json.migrated-to-pi`), rolls uncommitted transactions back on open, seeds an empty
+//!   journal from the chat's saved history, deletes a chat's journals with it, reconciles orphans,
+//!   and records a persisted visible assistant's `aiden.chat-message.v1` marker
+//!   ([`PersistentSessions::mark_visible_message`]). The legacy [`CompactionSessionStore`] still
+//!   deletes v0.1 journals and every sidecar without parsing them.
+//! - **Chat synchronization**: [`chat_sync`] appends visible chat messages once against their
+//!   markers, holds a generation suffix open until its visible assistant is durable (the
+//!   `aiden.pi-transaction.v1` envelope), and records an idempotent marker for a persisted
+//!   assistant. `aiden-chat-orchestration`'s `GenerationService` is the single caller for every
+//!   host (desktop, `aiden serve`, and a paired phone's turn on either): it runs
+//!   [`chat_sync::sync_chat_messages_to_pi_session`] over the saved prior messages before each
+//!   prompt, opens [`chat_sync::begin_pi_visible_turn_lease`] through the harness's
+//!   `beforeDurableTurn`, and commits the lease after the host saved the visible assistant or
+//!   rolls it back when the save failed or the turn left nothing to save. The prompt-time sync is
+//!   what re-adds the person's prompt after a rollback.
 //!
 //! ## Not wired yet (wave 2)
 //!
-//! - `aiden-chat-orchestration` passes `on_event: None`, so the UI gets no compaction events, and
-//!   uses the default transport, so summary usage is not accounted.
 //! - `CompletionRequest` has no request identity or payload hook, so the default transport drops
 //!   [`SummaryRequestMeta`] and summary requests carry no prompt-cache breakpoints.
-//! - The desktop and server session factories use in-memory journals, not
-//!   [`CompactionSessionStore`], and chat deletion does not call
-//!   [`CompactionSessionStore::delete_chat`].
 //! - The usage-limit wait wrapper (`withUsageLimitWait`) is not ported, so nothing calls
 //!   [`mark_usage_limit_failure`] on a give-up reply yet.
 //!
@@ -52,14 +65,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod chat_sync;
 pub mod classify;
 pub mod coordinator;
 pub mod diagnostics;
 pub mod engine;
 pub mod facts;
+pub mod legacy_session;
+pub mod migration;
+pub mod pi_sessions;
 pub mod prompts;
+pub mod session_migration;
+pub mod session_store;
 pub mod store;
 pub mod summary_runtime;
+pub mod visible_projection;
 
 pub use classify::{is_context_overflow, is_retryable_assistant_error, is_usage_limit_error, mark_usage_limit_failure};
 pub use coordinator::{
@@ -80,6 +100,18 @@ pub use facts::{
     WithoutForgottenFactsSession, memory_fact_lines_in_branch, without_memory_facts, without_memory_facts_branch,
     without_stated_memory_facts,
 };
+pub use legacy_session::{
+    LegacyPiContext, LegacyPiMigrationProjection, LegacyPiMigrationVerification, LegacyPiSession, LegacySessionHeader,
+    build_legacy_pi_context_state, build_projected_pi_v4_context, decode_legacy_pi_session, legacy_pi_active_branch,
+    project_legacy_pi_migration, verify_legacy_pi_migration,
+};
+pub use migration::{INVALID_RECEIPT, PI_SESSION_MIGRATION_RECEIPT_VERSION, parse_pi_session_migration_receipt};
+pub use session_migration::{
+    JOURNAL_HEADER_SCAN_BYTES, MIGRATION_RECEIPT_SUFFIX, PI084_BACKUP_SUFFIX, PiSessionMigrationResult,
+    V3_BACKUP_SUFFIX, is_completed_empty_migration, is_disposable_pi084_backup, migrate_pi_session_journal,
+};
+
+pub use pi_sessions::{PI_COMPACTION_SESSIONS_DIR, PersistentSessions, RUST_RUNS_MIGRATED_SUFFIX};
 pub use store::CompactionSessionStore;
 pub use summary_runtime::{
     AccountedSummaryRuntime, CacheRetention, ModelRuntimeSummary, SharedSummaryCall, SummaryAccounting, SummaryRefusal,

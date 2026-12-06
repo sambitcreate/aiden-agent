@@ -1,0 +1,209 @@
+//! `projectVisibleHistoryWithoutSkills` (`main/services/pi-compaction-session-store.ts`).
+//!
+//! With skills disabled, old journal messages may still contain expanded skill inputs, tool
+//! results, or summaries of those values. They stay durable but must not enter inference,
+//! compaction, or history recall. The projection rebuilds the branch from the visible chat
+//! messages and only appends the durable entries written after the projection was created, so new
+//! messages (including normal tool pairs) land in the real journal and are seen by the next turn.
+//!
+//! The design-canvas notes (`withJournaledCanvasStatusNote`, `withDesignInspectNote`), workspace
+//! attached notes and fork summaries that the TS projection also replays are later milestones
+//! (design mode v0.6, workspace moves v0.3, fork summaries v0.4); this port carries visible
+//! messages and the on-demand declaration record, which is what the v0.2 skills cases need.
+
+use std::sync::Arc;
+
+use aiden_agent_runtime::session::{
+    EntryKind, ProjectedSession, SessionContext, SessionEntry, SessionError, SessionPort, build_context_entries,
+};
+use aiden_generation_core::messages::{NoGrabbedElements, PiModelRef, chat_message_to_pi_message};
+use aiden_json::Value;
+use aiden_protocol::ChatMessage;
+use async_trait::async_trait;
+
+use crate::chat_sync::AIDEN_CHAT_MESSAGE_MARKER;
+
+/// `ON_DEMAND_DECLARED_ENTRY` (`main/services/on-demand-tools.ts`). The chat-orchestration crate
+/// defines the same wire constant; compaction sits below it, so the string is repeated here.
+pub const ON_DEMAND_DECLARED_ENTRY: &str = "aiden.on-demand-declared.v1";
+
+/// The synthetic id prefixes the projection gives its entries.
+pub const VISIBLE_MESSAGE_PREFIX: &str = "visible-skill-free-";
+/// The synthetic id prefix of a message's chat-marker.
+pub const VISIBLE_MARKER_PREFIX: &str = "visible-skill-free-marker-";
+/// The synthetic id of the carried-forward on-demand declaration.
+pub const VISIBLE_ON_DEMAND_ID: &str = "visible-skill-free-on-demand-declared";
+
+/// `onDemandDeclaredOfBranch`: the on-demand list the latest run on `branch` recorded, or none.
+pub fn on_demand_declared_of_branch(branch: &[SessionEntry]) -> Vec<String> {
+    for entry in branch.iter().rev() {
+        let EntryKind::Custom { custom_type, data } = &entry.kind else { continue };
+        if custom_type != ON_DEMAND_DECLARED_ENTRY {
+            continue;
+        }
+        let Some(names) = data.get("names").and_then(Value::as_array) else { return Vec::new() };
+        return names.iter().filter_map(Value::as_str).take(200).map(str::to_owned).collect();
+    }
+    Vec::new()
+}
+
+/// The projection over one durable session.
+struct VisibleWithoutSkills {
+    inner: Arc<dyn SessionPort>,
+    visible: Vec<SessionEntry>,
+    original_leaf: Option<String>,
+}
+
+impl VisibleWithoutSkills {
+    async fn combined(&self) -> Result<Vec<SessionEntry>, SessionError> {
+        let durable = self.inner.branch().await?;
+        let suffix = match &self.original_leaf {
+            None => Vec::new(),
+            Some(leaf) => match durable.iter().position(|entry| &entry.id == leaf) {
+                Some(index) => durable[index + 1..].to_vec(),
+                // The journal moved away from the projection's leaf: never resurrect unrelated
+                // history, only the visible turn.
+                None => Vec::new(),
+            },
+        };
+        let mut combined = self.visible.clone();
+        combined.extend(suffix);
+        Ok(combined)
+    }
+}
+
+#[async_trait]
+impl SessionPort for VisibleWithoutSkills {
+    fn session_id(&self) -> String {
+        self.inner.session_id()
+    }
+
+    async fn append_message(&self, message: &aiden_agent_core::AgentMessage) -> Result<String, SessionError> {
+        self.inner.append_message(message).await
+    }
+
+    async fn append_compaction(
+        &self,
+        compaction: aiden_agent_runtime::session::CompactionAppend,
+    ) -> Result<String, SessionError> {
+        self.inner.append_compaction(compaction).await
+    }
+
+    async fn append_branch_summary(&self, _from_id: &str, _summary: &str) -> Result<String, SessionError> {
+        Err(SessionError("A projected Pi session cannot append a branch summary.".to_owned()))
+    }
+
+    async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
+        self.inner.append_custom_entry(custom_type, data).await
+    }
+
+    async fn build_context(&self) -> Result<SessionContext, SessionError> {
+        Ok(SessionContext { messages: build_context_entries(&self.combined().await?) })
+    }
+
+    async fn branch(&self) -> Result<Vec<SessionEntry>, SessionError> {
+        self.combined().await
+    }
+
+    async fn entries(&self) -> Result<Vec<SessionEntry>, SessionError> {
+        self.combined().await
+    }
+
+    async fn leaf_id(&self) -> Result<Option<String>, SessionError> {
+        self.inner.leaf_id().await
+    }
+
+    async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError> {
+        self.inner.move_to(id).await
+    }
+}
+
+/// `projectVisibleHistoryWithoutSkills`: execute from visible history while skills are disabled.
+pub async fn project_visible_history_without_skills(
+    session: Arc<dyn SessionPort>,
+    visible_messages: &[ChatMessage],
+    model: &PiModelRef,
+) -> Result<ProjectedSession, SessionError> {
+    let original_leaf = session.leaf_id().await?;
+    let durable_branch = session.branch().await?;
+    let messages: Vec<&ChatMessage> =
+        visible_messages.iter().filter(|message| message.hook_blocked.is_none()).collect();
+    let mut visible: Vec<SessionEntry> = Vec::with_capacity(messages.len() * 2 + 1);
+    for message in messages {
+        let marker = SessionEntry {
+            id: format!("{VISIBLE_MARKER_PREFIX}{}", message.id),
+            parent_id: None,
+            timestamp: message.created_at,
+            kind: EntryKind::Custom {
+                custom_type: AIDEN_CHAT_MESSAGE_MARKER.to_owned(),
+                data: aiden_json::json!({ "chatMessageId": message.id }),
+            },
+        };
+        let desired = chat_message_to_pi_message(message, model, true, None, &NoGrabbedElements);
+        let desired: aiden_agent_core::AgentMessage =
+            aiden_json::from_value(desired).map_err(|error| SessionError(format!("Invalid Pi message: {error}")))?;
+        visible.push(SessionEntry {
+            id: format!("{VISIBLE_MESSAGE_PREFIX}{}", message.id),
+            parent_id: None,
+            timestamp: message.created_at,
+            kind: EntryKind::Message { message: desired },
+        });
+        visible.push(marker);
+    }
+    // A run's declaration holds only tool names. Carried forward, the next run declares them in
+    // the same place, so its cached tool prefix holds; a newer record appended later wins.
+    if durable_branch.iter().any(
+        |entry| matches!(&entry.kind, EntryKind::Custom { custom_type, .. } if custom_type == ON_DEMAND_DECLARED_ENTRY),
+    ) {
+        let names = on_demand_declared_of_branch(&durable_branch);
+        visible.push(SessionEntry {
+            id: VISIBLE_ON_DEMAND_ID.to_owned(),
+            parent_id: None,
+            timestamp: 0.0,
+            kind: EntryKind::Custom {
+                custom_type: ON_DEMAND_DECLARED_ENTRY.to_owned(),
+                data: aiden_json::json!({ "names": names }),
+            },
+        });
+    }
+    // Compaction fences writes against the real durable leaf. Keep that identity as an inert
+    // boundary after the synthetic prefix, without exposing its data.
+    if let Some(leaf) = &original_leaf {
+        visible.push(SessionEntry {
+            id: leaf.clone(),
+            parent_id: None,
+            timestamp: 0.0,
+            kind: EntryKind::Custom {
+                custom_type: "aiden.skills-hidden-context-boundary.v1".to_owned(),
+                data: Value::Null,
+            },
+        });
+    }
+    let ids: Vec<String> = visible.iter().map(|entry| entry.id.clone()).collect();
+    for (index, entry) in visible.iter_mut().enumerate() {
+        entry.parent_id = index.checked_sub(1).map(|previous| ids[previous].clone());
+    }
+    let view = Arc::new(VisibleWithoutSkills { inner: session, visible, original_leaf });
+    Ok(ProjectedSession::new(view))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_demand_declaration_reads_the_latest_record() {
+        let entry = |id: &str, names: Value| SessionEntry {
+            id: id.to_owned(),
+            parent_id: None,
+            timestamp: 0.0,
+            kind: EntryKind::Custom {
+                custom_type: ON_DEMAND_DECLARED_ENTRY.to_owned(),
+                data: aiden_json::json!({ "names": names }),
+            },
+        };
+        let branch = vec![entry("one", aiden_json::json!(["read_file"])), entry("two", aiden_json::json!(["glob"]))];
+        assert_eq!(on_demand_declared_of_branch(&branch), vec!["glob"]);
+        assert_eq!(on_demand_declared_of_branch(&[]), Vec::<String>::new());
+    }
+}

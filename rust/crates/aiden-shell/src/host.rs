@@ -92,6 +92,9 @@ impl NavCapabilities {
     /// v0.1: New Agent and New chat in… only; Scheduled, Bots, Images, Inbox and Profile hidden.
     pub const V0_1: Self =
         Self { scheduled: false, bots: false, create_images: false, inbox: false, profile: false, new_chat_in: true };
+    /// v0.2: adds Inbox view in the Organize menu.
+    pub const V0_2: Self =
+        Self { scheduled: false, bots: false, create_images: false, inbox: true, profile: false, new_chat_in: true };
     /// Everything, for component tests that port the full React surface.
     pub const FULL: Self =
         Self { scheduled: true, bots: true, create_images: true, inbox: true, profile: true, new_chat_in: true };
@@ -195,6 +198,70 @@ pub struct TopBarData {
     pub workspace: Option<ChipData>,
 }
 
+/// Extra metadata for an interactive workspace chip menu (v0.2 `WorkspaceChip`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceChipMenuInfo {
+    pub github_url: Option<String>,
+    pub can_open_terminal: bool,
+    pub has_own_settings: bool,
+}
+
+/// Action selected from the workspace chip dropdown menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceChipAction {
+    OpenFolder,
+    OpenInTerminal,
+    OpenOnGitHub,
+    CopyFolderPath,
+    CopyBranchName,
+    OpenWorkspaceSettings,
+}
+
+/// One tool tab offered by the chat top bar's workspace tool buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopBarToolTab {
+    Review,
+    Browser,
+    Files,
+    Context,
+}
+
+impl TopBarToolTab {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::Browser => "browser",
+            Self::Files => "files",
+            Self::Context => "context",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Review => "Changes",
+            Self::Browser => "Browser",
+            Self::Files => "Files",
+            Self::Context => "Context",
+        }
+    }
+}
+
+/// Data for the chat top bar's trailing workspace tool buttons (`WorkspaceToolButtons`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopBarTools {
+    pub has_workspace: bool,
+    pub has_folder: bool,
+    pub has_folder_access: bool,
+    pub is_repo: bool,
+    pub quick_view_open: bool,
+    pub environment_open: bool,
+    /// True when the Environment tools surface is open and visible (not covered/inert under Quick View).
+    pub tools_presented: bool,
+    pub active_tab: Option<TopBarToolTab>,
+    pub terminal_open: bool,
+    pub git_busy: bool,
+}
+
 /// Which menu is open (one at a time, as Radix's modal menus behave).
 #[derive(Clone, Debug, PartialEq)]
 pub enum OpenMenu {
@@ -209,6 +276,10 @@ pub enum OpenMenu {
     },
     /// The chat title menu in the header.
     Title,
+    /// The workspace chip menu in the header.
+    WorkspaceChip,
+    /// The "More workspace tools" overflow menu in the header.
+    WorkspaceTools,
 }
 
 /// Which dialog is open.
@@ -274,6 +345,28 @@ pub struct ShellUi {
     pub hovered_row: Option<String>,
     /// The chat row focus is inside (`group-focus-within/chat-row`).
     pub focused_row: Option<String>,
+    /// Resolved window chrome for this window (`Mac`, `Aiden` Linux title bar, or `System`).
+    pub window_chrome: aiden_shared::window_chrome::WindowChrome,
+    /// Whether the window is currently full screen (hides Aiden-drawn window controls).
+    pub window_full_screen: bool,
+    /// Whether a docked right-edge Environment panel occupies the top-right corner instead of the
+    /// chat header.
+    pub docked_right_panel: bool,
+    /// Whether the Inbox list order is frozen while the pointer is over it (`data-inbox-frozen`).
+    pub inbox_frozen: bool,
+    /// Frozen Inbox section snapshot `(section_id, section_label, ordered_chat_ids)`.
+    pub inbox_frozen_sections: Option<Vec<(String, String, Vec<String>)>>,
+    /// Chat id last seen by the top-bar workspace tool strip (`ToolbarPresence resetKey`).
+    pub top_bar_tools_chat: Option<String>,
+    /// The workspace tool button that holds keyboard focus (Terminal, Review or Files), so a
+    /// control that loses its availability can hand focus to its neighbour (`handOffFocus`).
+    pub top_bar_focused_tool: Option<String>,
+    /// The tool availability the strip last presented (workspace, folder, access, repository):
+    /// a mid-chat change slides, a chat switch lands at once.
+    pub top_bar_tools_signature: Option<(bool, bool, bool, bool)>,
+    /// Whether mid-chat workspace tool additions/removals should animate (`false` on first render
+    /// and on chat switches).
+    pub top_bar_animate_tools: bool,
 }
 
 impl ShellUi {
@@ -315,6 +408,31 @@ impl ShellUi {
             appearance: None,
             hovered_row: None,
             focused_row: None,
+            window_chrome: if host == Host::MacOs {
+                aiden_shared::window_chrome::WindowChrome::Mac
+            } else {
+                aiden_shared::window_chrome::WindowChrome::System
+            },
+            window_full_screen: false,
+            docked_right_panel: false,
+            inbox_frozen: false,
+            inbox_frozen_sections: None,
+            top_bar_tools_chat: None,
+            top_bar_focused_tool: None,
+            top_bar_tools_signature: None,
+            top_bar_animate_tools: false,
+        }
+    }
+
+    /// Updates the top-bar tool strip's chat reset key: mid-chat updates animate, while the first
+    /// render and chat switches land immediately with no slide.
+    pub fn sync_top_bar_chat(&mut self, chat_id: Option<&str>) {
+        let next = chat_id.map(str::to_owned);
+        if self.top_bar_tools_chat.is_some() && self.top_bar_tools_chat == next {
+            self.top_bar_animate_tools = true;
+        } else {
+            self.top_bar_tools_chat = next;
+            self.top_bar_animate_tools = false;
         }
     }
 
@@ -411,6 +529,8 @@ pub trait SidebarHost: ShellUiAccess {
     fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
         None
     }
+    /// Opens the Linux Aiden-drawn main menu popup (`Main menu` button in the leading cluster).
+    fn open_main_menu(&mut self, _tx: &mut Tx) {}
 }
 
 /// The open chat's header data and actions.
@@ -441,6 +561,34 @@ pub trait ChatTopBarHost: ShellUiAccess {
     fn open_preferred_editor(&mut self, _tx: &mut Tx) {}
     /// `Choose editor`: show the editor menu. Wave 2 draws it from the same editor list.
     fn open_editor_menu(&mut self, _tx: &mut Tx) {}
+    /// Whether the chat title menu offers "Duplicate chat" (false by default so v0.1 goldens keep 2 items).
+    fn can_duplicate_chat(&self) -> bool {
+        false
+    }
+    /// Duplicates the open chat (`Duplicate chat`).
+    fn duplicate_chat(&mut self, _tx: &mut Tx) {}
+    /// Fork lineage of the open chat: `(source_chat_id, source_title)`.
+    fn forked_from(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Navigates back to the fork's source chat.
+    fn open_fork_source(&mut self, _source_chat_id: &str, _tx: &mut Tx) {}
+    /// When `Some`, the workspace chip with a folder becomes an interactive menu button.
+    fn workspace_chip_menu_info(&self) -> Option<WorkspaceChipMenuInfo> {
+        None
+    }
+    /// Runs an item picked from the workspace chip dropdown menu.
+    fn workspace_chip_action(&mut self, _action: WorkspaceChipAction, _tx: &mut Tx) {}
+    /// When `Some`, the chat top bar renders the trailing workspace tool buttons (Quick View,
+    /// Terminal, Changes/Browser/Files, More workspace tools, Environment).
+    fn top_bar_tools(&self) -> Option<TopBarTools> {
+        None
+    }
+    fn toggle_quick_view(&mut self, _tx: &mut Tx) {}
+    fn toggle_terminal(&mut self, _tx: &mut Tx) {}
+    fn toggle_environment(&mut self, _tx: &mut Tx) {}
+    fn activate_workspace_tool(&mut self, _tab: TopBarToolTab, _tx: &mut Tx) {}
+    fn open_workspace_tool_from_menu(&mut self, _tab: TopBarToolTab, _tx: &mut Tx) {}
 }
 
 /// Both halves of the chat shell.

@@ -99,13 +99,20 @@ impl Profile {
                     "baseUrl": base_url,
                     "needsKey": false,
                     "deployment": "local",
-                    "models": [E2E_MODEL_ID],
                     "defaultModel": E2E_MODEL_ID,
+                    "isPreset": false,
+                    "isBuiltin": false,
                 }],
                 "providerIdAliases": {},
                 "mcpServers": [],
                 "skills": [],
             }),
+        );
+        // The split layout the config store writes: portable intent above, this machine's
+        // discovered models in the local cache (a portable `models` field is never trusted).
+        write_json(
+            &user_data.join("provider-model-cache.json"),
+            &json!({ "byProvider": { LM_STUDIO_PROVIDER_ID: { "models": [E2E_MODEL_ID] } } }),
         );
         write_json(
             &user_data.join("config.json"),

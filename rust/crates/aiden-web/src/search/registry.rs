@@ -1,10 +1,11 @@
-//! The Web Search provider inventory's settings model (port of the settings half of
-//! `main/services/web-search-provider-registry-core.ts`).
+//! The Web Search provider inventory (port of `main/services/web-search-provider-registry-core.ts`).
 //!
-//! v0.1 carries the 28-provider identity, credential kinds and release states (what settings
-//! validation needs); labels, URLs and renderer projections arrive with the provider zoo (v0.2).
+//! The 28-provider Pi inventory with its labels, reviewed HTTPS origins, capabilities, cost
+//! classes and release states; the redacted renderer projection; and the settings model with its
+//! normalization, migration and routability rules.
 
 use aiden_json::{Object, Value};
+use url::Url;
 
 /// The 28 provider ids in registry order.
 pub const WEB_SEARCH_PROVIDER_IDS: [&str; 28] = [
@@ -57,6 +58,21 @@ pub enum CredentialKind {
     ApiKeyAndZone,
 }
 
+impl CredentialKind {
+    /// The TS string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::OptionalApiKey => "optional-api-key",
+            Self::ApiKey => "api-key",
+            Self::ExistingProviderAuth => "existing-provider-auth",
+            Self::Endpoint => "endpoint",
+            Self::EndpointAndApiKey => "endpoint-and-api-key",
+            Self::ApiKeyAndZone => "api-key-and-zone",
+        }
+    }
+}
+
 /// `WebSearchReleaseState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseState {
@@ -68,20 +84,537 @@ pub enum ReleaseState {
     Blocked,
 }
 
-/// The settings-relevant part of a provider definition.
+impl ReleaseState {
+    /// The TS string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shipped => "shipped",
+            Self::Experimental => "experimental",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+/// `WebSearchCostClass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostClass {
+    /// Anonymous route Aiden ships.
+    BuiltInFree,
+    /// Free from the provider.
+    ProviderFree,
+    /// Counted against a plan or quota.
+    Quota,
+    /// Paid per call.
+    Paid,
+    /// Runs on the person's endpoint.
+    SelfHosted,
+}
+
+impl CostClass {
+    /// The TS string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BuiltInFree => "built-in-free",
+            Self::ProviderFree => "provider-free",
+            Self::Quota => "quota",
+            Self::Paid => "paid",
+            Self::SelfHosted => "self-hosted",
+        }
+    }
+}
+
+/// `WebSearchCapability`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    /// Search.
+    Search,
+    /// Search with page content.
+    SearchWithContent,
+    /// Domain filters.
+    DomainFilters,
+    /// No credential needed.
+    Anonymous,
+    /// Reuses an existing model-provider sign-in.
+    ExistingProviderAuth,
+    /// The person's own endpoint.
+    SelfHosted,
+}
+
+impl Capability {
+    /// The TS string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::SearchWithContent => "search-with-content",
+            Self::DomainFilters => "domain-filters",
+            Self::Anonymous => "anonymous",
+            Self::ExistingProviderAuth => "existing-provider-auth",
+            Self::SelfHosted => "self-hosted",
+        }
+    }
+}
+
+/// A provider definition (`WebSearchProviderDefinition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderDefinition {
     /// Id.
     pub id: &'static str,
+    /// Display name.
+    pub label: &'static str,
+    /// One-line description.
+    pub description: &'static str,
     /// Credential kind.
     pub credential_kind: CredentialKind,
+    /// Cost class.
+    pub cost_class: CostClass,
+    /// Fixed, reviewed origins; empty for endpoint-driven providers.
+    pub fixed_origins: &'static [&'static str],
+    /// Capabilities.
+    pub capabilities: &'static [Capability],
+    /// Privacy policy URL.
+    pub privacy_url: &'static str,
+    /// Terms URL.
+    pub terms_url: &'static str,
+    /// Adapter version.
+    pub adapter_version: u32,
     /// Release state.
     pub release_state: ReleaseState,
-    /// Accepts existing model-provider auth.
-    pub existing_provider_auth: bool,
+    /// Selectable, but never an implicit route member.
+    pub explicit_only: bool,
     /// Selected automatically by default.
     pub automatic_by_default: bool,
 }
+
+#[allow(clippy::too_many_arguments, reason = "one registry row mirrors the TS definition's fields")]
+const fn provider(
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    credential_kind: CredentialKind,
+    cost_class: CostClass,
+    fixed_origins: &'static [&'static str],
+    capabilities: &'static [Capability],
+    privacy_url: &'static str,
+    terms_url: &'static str,
+    release_state: ReleaseState,
+    explicit_only: bool,
+    automatic_by_default: bool,
+) -> ProviderDefinition {
+    ProviderDefinition {
+        id,
+        label,
+        description,
+        credential_kind,
+        cost_class,
+        fixed_origins,
+        capabilities,
+        privacy_url,
+        terms_url,
+        adapter_version: 1,
+        release_state,
+        explicit_only,
+        automatic_by_default,
+    }
+}
+
+use Capability::{Anonymous, DomainFilters, ExistingProviderAuth, Search, SearchWithContent, SelfHosted};
+use CostClass::{BuiltInFree, Paid, ProviderFree, Quota, SelfHosted as SelfHostedCost};
+
+/// `WEB_SEARCH_PROVIDER_REGISTRY` in Pi's registry order.
+pub const WEB_SEARCH_PROVIDER_REGISTRY: [ProviderDefinition; 28] = [
+    provider(
+        "openai",
+        "OpenAI",
+        "Search through OpenAI's hosted web-search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.openai.com"],
+        &[Search, SearchWithContent, DomainFilters, ExistingProviderAuth],
+        "https://openai.com/policies/privacy-policy",
+        "https://openai.com/policies/terms-of-use",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "brave",
+        "Brave Search",
+        "Search the web through Brave Search's API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.search.brave.com"],
+        &[Search, SearchWithContent, DomainFilters],
+        "https://api-dashboard.search.brave.com/privacy-policy",
+        "https://api-dashboard.search.brave.com/terms-of-service",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "parallel",
+        "Parallel",
+        "Search through Parallel's hosted search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.parallel.ai"],
+        &[Search, SearchWithContent, DomainFilters],
+        "https://parallel.ai/privacy",
+        "https://parallel.ai/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "parallel-mcp",
+        "Parallel MCP",
+        "Search through Parallel's hosted MCP service.",
+        CredentialKind::OptionalApiKey,
+        ProviderFree,
+        &["https://search.parallel.ai"],
+        &[Search, SearchWithContent, Anonymous],
+        "https://parallel.ai/privacy",
+        "https://parallel.ai/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "tinyfish",
+        "TinyFish",
+        "Search through TinyFish's hosted web agent service.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.search.tinyfish.ai"],
+        &[Search, SearchWithContent],
+        "https://tinyfish.ai/privacy",
+        "https://tinyfish.ai/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "search1api",
+        "Search1API",
+        "Search through Search1API's hosted search service.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.search1api.com"],
+        &[Search, SearchWithContent],
+        "https://search1api.com/privacy-policy",
+        "https://search1api.com/terms-of-service",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "searchinfinity",
+        "Searchinfinity",
+        "Search through BytePlus Search Infinity.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://torchlight.byteintlapi.com"],
+        &[Search, SearchWithContent],
+        "https://www.byteplus.com/en/privacy",
+        "https://www.byteplus.com/en/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "querit",
+        "Querit",
+        "Search through Querit's hosted search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.querit.ai"],
+        &[Search, SearchWithContent],
+        "https://www.querit.ai/en/privacy",
+        "https://www.querit.ai/en/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "tavily",
+        "Tavily",
+        "Search through Tavily's AI-search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.tavily.com"],
+        &[Search, SearchWithContent, DomainFilters],
+        "https://tavily.com/privacy",
+        "https://tavily.com/terms-of-service",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "firecrawl",
+        "Firecrawl",
+        "Search through a reviewed Firecrawl hosted or self-hosted endpoint.",
+        CredentialKind::EndpointAndApiKey,
+        SelfHostedCost,
+        &[],
+        &[Search, SearchWithContent, SelfHosted],
+        "https://www.firecrawl.dev/privacy",
+        "https://www.firecrawl.dev/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "jina",
+        "Jina",
+        "Search through Jina AI's hosted reader/search service.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://s.jina.ai"],
+        &[Search, SearchWithContent],
+        "https://jina.ai/legal/privacy-policy",
+        "https://jina.ai/legal/terms-of-service",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "searxng",
+        "SearXNG",
+        "Search through an endpoint the user explicitly hosts or selects.",
+        CredentialKind::Endpoint,
+        SelfHostedCost,
+        &[],
+        &[Search, DomainFilters, SelfHosted],
+        "https://docs.searxng.org/",
+        "https://docs.searxng.org/",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "duckduckgo",
+        "DuckDuckGo",
+        "Search through DuckDuckGo's explicit experimental HTML route.",
+        CredentialKind::None,
+        ProviderFree,
+        &["https://html.duckduckgo.com"],
+        &[Search, Anonymous],
+        "https://duckduckgo.com/privacy",
+        "https://duckduckgo.com/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "perplexity",
+        "Perplexity",
+        "Search through Perplexity's hosted API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.perplexity.ai"],
+        &[Search, SearchWithContent],
+        "https://www.perplexity.ai/privacy",
+        "https://www.perplexity.ai/terms-of-service",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "gemini",
+        "Gemini",
+        "Search through Google's Gemini API web-search capability.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://generativelanguage.googleapis.com"],
+        &[Search, SearchWithContent],
+        "https://policies.google.com/privacy",
+        "https://policies.google.com/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "kimi",
+        "Kimi",
+        "Search through Kimi Code Plan's explicitly bound session.",
+        CredentialKind::ExistingProviderAuth,
+        Quota,
+        &["https://api.kimi.com"],
+        &[Search, SearchWithContent, ExistingProviderAuth],
+        "https://www.kimi.com/privacy",
+        "https://www.kimi.com/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "exa",
+        "Exa",
+        "Search through Exa's built-in anonymous MCP route or your API key.",
+        CredentialKind::OptionalApiKey,
+        BuiltInFree,
+        &["https://mcp.exa.ai", "https://api.exa.ai"],
+        &[Search, SearchWithContent, Anonymous],
+        "https://exa.ai/privacy-policy",
+        "https://exa.ai/terms",
+        ReleaseState::Shipped,
+        false,
+        true,
+    ),
+    provider(
+        "serpdive",
+        "SERPdive",
+        "Search through SERPdive's hosted retrieval API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.serpdive.com"],
+        &[Search, SearchWithContent, DomainFilters],
+        "https://serpdive.com/privacy",
+        "https://serpdive.com/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "kagi",
+        "Kagi",
+        "Search through Kagi's hosted search API.",
+        CredentialKind::ApiKey,
+        Paid,
+        &["https://kagi.com"],
+        &[Search, SearchWithContent],
+        "https://kagi.com/privacy",
+        "https://kagi.com/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "ollama",
+        "Ollama Cloud",
+        "Search through Ollama Cloud's hosted web-search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://ollama.com"],
+        &[Search, SearchWithContent],
+        "https://ollama.com/privacy",
+        "https://ollama.com/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "anysearch",
+        "AnySearch",
+        "Search through AnySearch's explicit hosted route.",
+        CredentialKind::OptionalApiKey,
+        ProviderFree,
+        &["https://api.anysearch.com"],
+        &[Search, Anonymous],
+        "https://anysearch.com/privacy",
+        "https://anysearch.com/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "xai",
+        "xAI",
+        "Search through xAI's hosted Responses web-search capability.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.x.ai"],
+        &[Search, SearchWithContent, ExistingProviderAuth],
+        "https://x.ai/legal/privacy-policy",
+        "https://x.ai/legal/terms-of-service",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "brightdata",
+        "Bright Data",
+        "Search through Bright Data's explicit SERP route.",
+        CredentialKind::ApiKeyAndZone,
+        Paid,
+        &["https://api.brightdata.com"],
+        &[Search, SearchWithContent],
+        "https://brightdata.com/legal/privacy-policy",
+        "https://brightdata.com/legal/terms-of-service",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "serpbase",
+        "SerpBase",
+        "SerpBase requires a reviewed no-secret-in-URL contract before release.",
+        CredentialKind::ApiKey,
+        Paid,
+        &["https://api.serpbase.dev"],
+        &[Search, SearchWithContent],
+        "https://serpbase.dev/privacy",
+        "https://serpbase.dev/terms",
+        ReleaseState::Blocked,
+        true,
+        false,
+    ),
+    provider(
+        "serper",
+        "Serper",
+        "Search through Serper's explicit Google Search API route.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://google.serper.dev"],
+        &[Search, SearchWithContent, DomainFilters],
+        "https://serper.dev/privacy-policy",
+        "https://serper.dev/terms-of-service",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "valyu",
+        "Valyu",
+        "Search through Valyu's hosted search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.valyu.ai"],
+        &[Search, SearchWithContent],
+        "https://www.valyu.ai/privacy",
+        "https://www.valyu.ai/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+    provider(
+        "bocha",
+        "Bocha",
+        "Search through Bocha AI's hosted web-search API.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://api.bochaai.com"],
+        &[Search, SearchWithContent],
+        "https://bochaai.com/privacy",
+        "https://bochaai.com/terms",
+        ReleaseState::Experimental,
+        true,
+        false,
+    ),
+    provider(
+        "xcrawl",
+        "XCrawl",
+        "Search through XCrawl's explicit hosted SERP route.",
+        CredentialKind::ApiKey,
+        Quota,
+        &["https://run.xcrawl.com"],
+        &[Search, SearchWithContent],
+        "https://xcrawl.com/privacy",
+        "https://xcrawl.com/terms",
+        ReleaseState::Shipped,
+        true,
+        false,
+    ),
+];
 
 /// `isWebSearchProviderId`.
 pub fn is_web_search_provider_id(value: &str) -> bool {
@@ -90,29 +623,7 @@ pub fn is_web_search_provider_id(value: &str) -> bool {
 
 /// `webSearchProviderDefinition`.
 pub fn web_search_provider_definition(id: &str) -> Option<ProviderDefinition> {
-    let id: &'static str = WEB_SEARCH_PROVIDER_IDS.iter().copied().find(|p| *p == id)?;
-    let credential_kind = match id {
-        "parallel-mcp" | "exa" | "anysearch" => CredentialKind::OptionalApiKey,
-        "firecrawl" => CredentialKind::EndpointAndApiKey,
-        "searxng" => CredentialKind::Endpoint,
-        "duckduckgo" => CredentialKind::None,
-        "kimi" => CredentialKind::ExistingProviderAuth,
-        "brightdata" => CredentialKind::ApiKeyAndZone,
-        _ => CredentialKind::ApiKey,
-    };
-    let release_state = match id {
-        "searchinfinity" | "querit" | "firecrawl" | "searxng" | "duckduckgo" | "kimi" | "anysearch" | "xai"
-        | "brightdata" | "bocha" => ReleaseState::Experimental,
-        "serpbase" => ReleaseState::Blocked,
-        _ => ReleaseState::Shipped,
-    };
-    Some(ProviderDefinition {
-        id,
-        credential_kind,
-        release_state,
-        existing_provider_auth: matches!(id, "openai" | "kimi" | "xai"),
-        automatic_by_default: id == "exa",
-    })
+    WEB_SEARCH_PROVIDER_REGISTRY.iter().copied().find(|p| p.id == id)
 }
 
 /// `WebSearchCredentialMode`.
@@ -156,6 +667,169 @@ pub const WEB_SEARCH_FALLBACK_KINDS: [&str; 5] = ["transient", "quota", "network
 pub const DEFAULT_WEB_SEARCH_FALLBACK_ON: [&str; 5] = WEB_SEARCH_FALLBACK_KINDS;
 const MAX_ENDPOINT_CHARS: usize = 2_048;
 const MAX_ZONE_CHARS: usize = 256;
+
+/// `WebSearchProviderConfigurationStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigurationStatus {
+    /// This provider needs no credential.
+    NotRequired,
+    /// A credential or endpoint is still needed.
+    NeedsSetup,
+    /// Set up.
+    Configured,
+    /// Present but unusable.
+    Invalid,
+}
+
+impl ConfigurationStatus {
+    /// The TS string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRequired => "not-required",
+            Self::NeedsSetup => "needs-setup",
+            Self::Configured => "configured",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+/// `WebSearchProviderStatus` from main-owned credential/config resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderStatus {
+    /// Categorical configuration state.
+    pub configuration_status: ConfigurationStatus,
+    /// Usable for the selected mode right now.
+    pub ready: bool,
+    /// A stored API key exists for this exact binding.
+    pub has_credential: bool,
+    /// Existing model-provider auth is explicitly bound.
+    pub has_existing_provider_auth: bool,
+}
+
+impl Default for ProviderStatus {
+    fn default() -> Self {
+        Self {
+            configuration_status: ConfigurationStatus::NeedsSetup,
+            ready: false,
+            has_credential: false,
+            has_existing_provider_auth: false,
+        }
+    }
+}
+
+fn valid_status(definition: &ProviderDefinition, status: Option<&ProviderStatus>) -> ProviderStatus {
+    let unsafe_status = match status {
+        Some(status) => ProviderStatus {
+            configuration_status: status.configuration_status,
+            ready: status.ready,
+            has_credential: status.has_credential,
+            has_existing_provider_auth: status.has_existing_provider_auth,
+        },
+        None if definition.id == "exa" => ProviderStatus {
+            configuration_status: ConfigurationStatus::NotRequired,
+            ready: true,
+            ..ProviderStatus::default()
+        },
+        None if definition.credential_kind == CredentialKind::None => {
+            ProviderStatus { configuration_status: ConfigurationStatus::NotRequired, ..ProviderStatus::default() }
+        }
+        None => ProviderStatus::default(),
+    };
+    if definition.release_state == ReleaseState::Blocked {
+        return ProviderStatus { configuration_status: ConfigurationStatus::Invalid, ..ProviderStatus::default() };
+    }
+    unsafe_status
+}
+
+/// `projectWebSearchProviderForRenderer`: renderer-safe metadata, never origins, keys or errors.
+pub fn project_web_search_provider_for_renderer(
+    definition: &ProviderDefinition,
+    status: Option<&ProviderStatus>,
+) -> Value {
+    let safe_status = valid_status(definition, status);
+    let mut modes: Vec<Value> = Vec::new();
+    if safe_status.has_credential {
+        modes.push(Value::from("api-key"));
+    }
+    if safe_status.has_existing_provider_auth {
+        modes.push(Value::from("existing-provider-auth"));
+    }
+    let mut o = Object::new();
+    o.insert("id", Value::from(definition.id));
+    o.insert("label", Value::from(definition.label));
+    o.insert("description", Value::from(definition.description));
+    o.insert("credentialKind", Value::from(definition.credential_kind.as_str()));
+    o.insert("costClass", Value::from(definition.cost_class.as_str()));
+    o.insert("capabilities", Value::Array(definition.capabilities.iter().map(|c| Value::from(c.as_str())).collect()));
+    o.insert("privacyUrl", Value::from(definition.privacy_url));
+    o.insert("termsUrl", Value::from(definition.terms_url));
+    o.insert("adapterVersion", Value::Number(f64::from(definition.adapter_version)));
+    o.insert("releaseState", Value::from(definition.release_state.as_str()));
+    o.insert("explicitOnly", Value::Bool(definition.explicit_only));
+    o.insert("automaticByDefault", Value::Bool(definition.automatic_by_default));
+    o.insert("configurationStatus", Value::from(safe_status.configuration_status.as_str()));
+    o.insert("ready", Value::Bool(safe_status.ready));
+    o.insert("configuredCredentialModes", Value::Array(modes));
+    Value::Object(o)
+}
+
+/// `webSearchProviderRegistryForRenderer` over per-provider statuses.
+pub fn web_search_provider_registry_for_renderer(statuses: &[(&str, ProviderStatus)]) -> Vec<Value> {
+    WEB_SEARCH_PROVIDER_REGISTRY
+        .iter()
+        .map(|definition| {
+            let status = statuses.iter().find(|(id, _)| *id == definition.id).map(|(_, s)| s);
+            project_web_search_provider_for_renderer(definition, status)
+        })
+        .collect()
+}
+
+fn assert_safe_url(value: &str, label: &str) -> Result<(), String> {
+    let parsed = Url::parse(value).map_err(|_| format!("Web Search {label} must be an absolute URL."))?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(format!("Web Search {label} must be an HTTPS URL without credentials or query data."));
+    }
+    Ok(())
+}
+
+/// `assertWebSearchProviderRegistry`: every id once, safe reviewed URLs, adapter version ≥ 1.
+pub fn assert_web_search_provider_registry() -> Result<(), String> {
+    let mut seen: Vec<&str> = WEB_SEARCH_PROVIDER_REGISTRY.iter().map(|d| d.id).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    if seen.len() != WEB_SEARCH_PROVIDER_IDS.len() {
+        return Err("Web Search provider registry contains duplicate or missing provider ids.".to_owned());
+    }
+    for provider_id in WEB_SEARCH_PROVIDER_IDS {
+        let definition = web_search_provider_definition(provider_id)
+            .ok_or_else(|| format!("Web Search provider registry is missing {provider_id}."))?;
+        if definition.id != provider_id || definition.adapter_version < 1 {
+            return Err(format!("Web Search provider registry is missing {provider_id}."));
+        }
+        for origin in definition.fixed_origins {
+            let parsed = Url::parse(origin)
+                .map_err(|_| format!("Web Search provider {provider_id} has an unsafe fixed origin."))?;
+            let serialized = parsed.origin().ascii_serialization();
+            if parsed.scheme() != "https"
+                || serialized != *origin
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(format!("Web Search provider {provider_id} has an unsafe fixed origin."));
+            }
+        }
+        assert_safe_url(definition.privacy_url, &format!("{provider_id} privacy URL"))?;
+        assert_safe_url(definition.terms_url, &format!("{provider_id} terms URL"))?;
+    }
+    Ok(())
+}
 
 /// `WebSearchRouteEntry`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,7 +1010,10 @@ fn mode_allowed(d: &ProviderDefinition, mode: CredentialMode) -> bool {
     match d.credential_kind {
         CredentialKind::None => mode == M::Anonymous,
         CredentialKind::OptionalApiKey => matches!(mode, M::Anonymous | M::ApiKey),
-        CredentialKind::ApiKey => mode == M::ApiKey || (mode == M::ExistingProviderAuth && d.existing_provider_auth),
+        CredentialKind::ApiKey => {
+            mode == M::ApiKey
+                || (mode == M::ExistingProviderAuth && d.capabilities.contains(&Capability::ExistingProviderAuth))
+        }
         CredentialKind::ExistingProviderAuth => mode == M::ExistingProviderAuth,
         CredentialKind::Endpoint => mode == M::Endpoint,
         CredentialKind::EndpointAndApiKey | CredentialKind::ApiKeyAndZone => mode == M::ApiKey,

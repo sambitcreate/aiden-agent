@@ -277,8 +277,8 @@ pub fn core_error(provider_id: &str, label: &str, category: CoreErrorCategory) -
     }
 }
 
-/// `classifyWebSearchHttpStatus`.
-pub fn classify_http_status(status: Option<f64>) -> CoreErrorCategory {
+/// `classifyWebSearchHttpStatus` with provider-specific quota statuses.
+pub fn classify_http_status_with_quota(status: Option<f64>, quota_statuses: &[u16]) -> CoreErrorCategory {
     use CoreErrorCategory as C;
     let Some(s) = status.filter(|s| s.fract() == 0.0 && (100.0..=599.0).contains(s)) else {
         return C::InvalidResponse;
@@ -292,7 +292,7 @@ pub fn classify_http_status(status: Option<f64>) -> CoreErrorCategory {
     if s == 408.0 {
         return C::Timeout;
     }
-    if s == 429.0 {
+    if s == 429.0 || quota_statuses.iter().any(|code| f64::from(*code) == s) {
         return C::RateLimit;
     }
     if (400.0..500.0).contains(&s) {
@@ -302,6 +302,11 @@ pub fn classify_http_status(status: Option<f64>) -> CoreErrorCategory {
         return C::Upstream;
     }
     C::InvalidResponse
+}
+
+/// `classifyWebSearchHttpStatus`.
+pub fn classify_http_status(status: Option<f64>) -> CoreErrorCategory {
+    classify_http_status_with_quota(status, &[])
 }
 
 /// `classifyWebSearchTransportFailure`.

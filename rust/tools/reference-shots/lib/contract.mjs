@@ -4,8 +4,26 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const repoRoot = process.cwd();
+
+/**
+ * Chromium launch options for reference captures. On macOS, `-AppleShowScrollBars Always` forces
+ * classic (always-visible) scrollbars with the 11px gutter regardless of the host's System Settings.
+ * Playwright rejects non-flag tokens ("Always") in `args`, so on macOS we launch through a tiny
+ * exec wrapper that prepends `-AppleShowScrollBars Always` before Chromium's flags.
+ */
+export function chromiumLaunchOptions(executablePath) {
+  if (process.platform === "darwin") {
+    return {
+      headless: true,
+      executablePath: path.join(path.dirname(fileURLToPath(import.meta.url)), "chromium-classic-scrollbars.sh"),
+      env: { ...process.env, AIDEN_CHROMIUM_EXECUTABLE: executablePath },
+    };
+  }
+  return { headless: true };
+}
 
 export function readContract() {
   const file = path.join(repoRoot, "rust/parity/reference/RENDER_CONTRACT.json");

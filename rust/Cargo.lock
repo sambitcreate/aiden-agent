@@ -237,10 +237,12 @@ dependencies = [
  "aiden-json",
  "aiden-net-trust",
  "aiden-testkit",
+ "flate2",
  "indexmap",
  "pretty_assertions",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -255,6 +257,7 @@ dependencies = [
  "aiden-protocol",
  "aiden-shared",
  "aiden-testkit",
+ "aiden-tools",
  "indexmap",
  "pretty_assertions",
  "serde",
@@ -276,15 +279,20 @@ dependencies = [
  "aiden-compaction",
  "aiden-composer-core",
  "aiden-core",
+ "aiden-extensions",
  "aiden-fs",
  "aiden-generation-core",
  "aiden-json",
+ "aiden-mcp",
+ "aiden-mcp-oauth",
+ "aiden-memory",
  "aiden-pi-ai",
  "aiden-protocol",
  "aiden-shared",
  "aiden-testkit",
  "aiden-tools",
  "async-trait",
+ "base64 0.23.1",
  "futures-util",
  "indexmap",
  "pretty_assertions",
@@ -307,6 +315,7 @@ dependencies = [
  "aiden-protocol",
  "aiden-shared",
  "aiden-testkit",
+ "aiden-web",
  "base64 0.23.1",
  "indexmap",
  "pretty_assertions",
@@ -338,6 +347,8 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -368,6 +379,8 @@ dependencies = [
  "aiden-fs",
  "aiden-json",
  "aiden-protocol",
+ "aiden-provider-prefs",
+ "aiden-providers",
  "aiden-shared",
  "aiden-testkit",
  "icu_normalizer",
@@ -376,6 +389,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "url",
@@ -407,6 +421,7 @@ dependencies = [
  "aiden-config",
  "aiden-core",
  "aiden-e2e",
+ "aiden-extensions",
  "aiden-fake-provider",
  "aiden-feature-approvals",
  "aiden-feature-composer",
@@ -414,21 +429,30 @@ dependencies = [
  "aiden-feature-onboarding",
  "aiden-feature-providers",
  "aiden-feature-settings",
+ "aiden-feature-terminal",
  "aiden-feature-transcript",
  "aiden-fs",
  "aiden-generation-core",
+ "aiden-git",
  "aiden-icons",
  "aiden-json",
  "aiden-kernel",
  "aiden-keymap",
  "aiden-limits",
  "aiden-markdown",
+ "aiden-mcp",
+ "aiden-mcp-oauth",
  "aiden-memory",
  "aiden-pi-ai",
  "aiden-profile",
  "aiden-protocol",
  "aiden-provider-prefs",
  "aiden-providers",
+ "aiden-remote-crypto",
+ "aiden-remote-host",
+ "aiden-remote-proto",
+ "aiden-remote-server",
+ "aiden-remote-tls",
  "aiden-rune-test",
  "aiden-secrets",
  "aiden-settings-core",
@@ -436,7 +460,9 @@ dependencies = [
  "aiden-shared",
  "aiden-shell",
  "aiden-shell-core",
+ "aiden-skills",
  "aiden-slash",
+ "aiden-terminal",
  "aiden-testkit",
  "aiden-theme",
  "aiden-tools",
@@ -444,6 +470,7 @@ dependencies = [
  "aiden-ui",
  "aiden-updater",
  "aiden-web",
+ "async-trait",
  "base64 0.23.1",
  "futures-util",
  "image",
@@ -479,6 +506,34 @@ dependencies = [
  "rune-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aiden-extensions"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-agent-runtime",
+ "aiden-agent-testkit",
+ "aiden-chats",
+ "aiden-composer-core",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-generation-core",
+ "aiden-json",
+ "aiden-pi-ai",
+ "aiden-shared",
+ "aiden-tools",
+ "async-trait",
+ "base64 0.23.1",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -519,6 +574,7 @@ dependencies = [
  "aiden-approvals",
  "aiden-composer-core",
  "aiden-core",
+ "aiden-extensions",
  "aiden-feature-approvals",
  "aiden-icons",
  "aiden-json",
@@ -563,9 +619,11 @@ dependencies = [
 name = "aiden-feature-onboarding"
 version = "0.1.0"
 dependencies = [
+ "aiden-analytics",
  "aiden-core",
  "aiden-feature-providers",
  "aiden-icons",
+ "aiden-json",
  "aiden-kernel",
  "aiden-provider-prefs",
  "aiden-rune-test",
@@ -603,12 +661,14 @@ dependencies = [
 name = "aiden-feature-settings"
 version = "0.1.0"
 dependencies = [
+ "aiden-analytics",
  "aiden-approvals",
  "aiden-core",
  "aiden-icons",
  "aiden-json",
  "aiden-kernel",
  "aiden-keymap",
+ "aiden-mcp",
  "aiden-rune-test",
  "aiden-settings-core",
  "aiden-shell",
@@ -616,10 +676,26 @@ dependencies = [
  "aiden-theme",
  "aiden-ui",
  "aiden-updater",
+ "aiden-web",
  "image",
  "pretty_assertions",
+ "qrcode",
  "rune",
  "serde_json",
+]
+
+[[package]]
+name = "aiden-feature-terminal"
+version = "0.1.0"
+dependencies = [
+ "aiden-icons",
+ "aiden-rune-test",
+ "aiden-shell",
+ "aiden-terminal",
+ "aiden-theme",
+ "aiden-ui",
+ "pretty_assertions",
+ "rune",
 ]
 
 [[package]]
@@ -652,6 +728,7 @@ dependencies = [
  "aiden-json",
  "aiden-testkit",
  "pretty_assertions",
+ "rusqlite",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -784,20 +861,79 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-mcp"
+version = "0.1.0"
+dependencies = [
+ "aiden-analytics",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-net-trust",
+ "aiden-testkit",
+ "aiden-tools",
+ "aiden-web",
+ "async-trait",
+ "base64 0.23.1",
+ "futures-util",
+ "indexmap",
+ "jsonschema",
+ "pretty_assertions",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-mcp-oauth"
+version = "0.1.0"
+dependencies = [
+ "aiden-config",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-mcp",
+ "aiden-secrets",
+ "aiden-testkit",
+ "async-trait",
+ "base64 0.23.1",
+ "pretty_assertions",
+ "regex",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "aiden-memory"
 version = "0.1.0"
 dependencies = [
+ "aiden-agent-core",
  "aiden-core",
+ "aiden-fs",
  "aiden-json",
+ "aiden-pi-ai",
  "aiden-testkit",
+ "aiden-tools",
+ "async-trait",
  "icu_normalizer",
  "pretty_assertions",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -884,6 +1020,7 @@ dependencies = [
  "aiden-net-trust",
  "aiden-pi-ai",
  "aiden-provider-prefs",
+ "aiden-secrets",
  "aiden-shared",
  "aiden-testkit",
  "indexmap",
@@ -918,6 +1055,7 @@ name = "aiden-remote-host"
 version = "0.1.0"
 dependencies = [
  "aiden-chats",
+ "aiden-composer-core",
  "aiden-config",
  "aiden-core",
  "aiden-fs",
@@ -929,6 +1067,7 @@ dependencies = [
  "aiden-remote-proto",
  "aiden-shared",
  "aiden-testkit",
+ "aiden-tools",
  "base64 0.23.1",
  "indexmap",
  "pretty_assertions",
@@ -944,14 +1083,20 @@ dependencies = [
 name = "aiden-remote-proto"
 version = "0.1.0"
 dependencies = [
+ "aiden-composer-core",
  "aiden-core",
+ "aiden-generation-core",
  "aiden-json",
  "aiden-protocol",
  "aiden-remote-crypto",
+ "aiden-shared",
  "aiden-testkit",
+ "aiden-tools",
  "fancy-regex 0.21.0",
+ "jsonschema",
  "pretty_assertions",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -959,17 +1104,29 @@ dependencies = [
 name = "aiden-remote-server"
 version = "0.1.0"
 dependencies = [
+ "aiden-agent-runtime",
+ "aiden-approvals",
+ "aiden-chat-orchestration",
  "aiden-chats",
+ "aiden-composer-core",
  "aiden-config",
  "aiden-core",
+ "aiden-extensions",
  "aiden-generation-core",
  "aiden-json",
+ "aiden-memory",
+ "aiden-protocol",
+ "aiden-provider-prefs",
+ "aiden-providers",
  "aiden-remote-crypto",
  "aiden-remote-host",
  "aiden-remote-proto",
  "aiden-remote-tls",
  "aiden-shared",
+ "aiden-skills",
+ "aiden-slash",
  "aiden-testkit",
+ "async-trait",
  "base64 0.23.1",
  "flate2",
  "futures-util",
@@ -978,6 +1135,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mdns-sd",
  "pretty_assertions",
  "rustls",
  "serde",
@@ -1063,12 +1221,15 @@ dependencies = [
  "aiden-chat-orchestration",
  "aiden-chats",
  "aiden-compaction",
+ "aiden-composer-core",
  "aiden-config",
  "aiden-core",
+ "aiden-extensions",
  "aiden-fake-provider",
  "aiden-generation-core",
  "aiden-json",
  "aiden-limits",
+ "aiden-mcp",
  "aiden-memory",
  "aiden-pi-ai",
  "aiden-profile",
@@ -1079,7 +1240,9 @@ dependencies = [
  "aiden-remote-proto",
  "aiden-remote-server",
  "aiden-remote-tls",
+ "aiden-settings-service",
  "aiden-shared",
+ "aiden-skills",
  "aiden-testkit",
  "aiden-tools",
  "base64 0.23.1",
@@ -1121,14 +1284,23 @@ dependencies = [
 name = "aiden-settings-service"
 version = "0.1.0"
 dependencies = [
+ "aiden-analytics",
+ "aiden-approvals",
+ "aiden-composer-core",
  "aiden-config",
  "aiden-core",
  "aiden-fs",
+ "aiden-generation-core",
  "aiden-json",
+ "aiden-limits",
+ "aiden-provider-prefs",
+ "aiden-providers",
+ "aiden-secrets",
  "aiden-settings-core",
  "aiden-shared",
  "aiden-testkit",
  "aiden-theme",
+ "aiden-web",
  "pretty_assertions",
  "tempfile",
  "thiserror 2.0.21",
@@ -1209,6 +1381,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-skills"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-agent-runtime",
+ "aiden-agent-testkit",
+ "aiden-chat-orchestration",
+ "aiden-chats",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-generation-core",
+ "aiden-json",
+ "aiden-protocol",
+ "aiden-shared",
+ "aiden-testkit",
+ "aiden-tools",
+ "async-trait",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "hmac",
+ "icu_normalizer",
+ "indexmap",
+ "pretty_assertions",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "aiden-slash"
 version = "0.1.0"
 dependencies = [
@@ -1223,6 +1428,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aiden-terminal"
+version = "0.1.0"
+dependencies = [
+ "aiden-core",
+ "aiden-fs",
+ "pretty_assertions",
+ "tempfile",
 ]
 
 [[package]]
@@ -1254,13 +1469,22 @@ dependencies = [
 name = "aiden-tools"
 version = "0.1.0"
 dependencies = [
+ "aiden-agent-core",
  "aiden-approvals",
+ "aiden-chat-orchestration",
+ "aiden-chats",
  "aiden-core",
+ "aiden-fs",
+ "aiden-git",
  "aiden-json",
+ "aiden-pi-ai",
  "aiden-web",
+ "base64 0.23.1",
  "fancy-regex 0.21.0",
+ "icu_normalizer",
  "regex",
  "rustix 1.1.6",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "url",
@@ -1335,12 +1559,17 @@ dependencies = [
 name = "aiden-xtask"
 version = "0.1.0"
 dependencies = [
+ "aiden-json",
+ "aiden-net-trust",
+ "aiden-providers",
  "jsonschema",
  "pretty_assertions",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "ureq",
  "walkdir",
 ]
 
@@ -2512,6 +2741,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flume"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
+dependencies = [
+ "spin",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3135,6 +3373,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3471,6 +3719,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mdns-sd"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce8fbcff05ecc0559801370d5813fb22a1ea673631c8198b6d9eee45216303d1"
+dependencies = [
+ "fastrand",
+ "flume",
+ "if-addrs",
+ "mio",
+ "socket-pktinfo",
+ "socket2",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3533,6 +3795,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -5601,6 +5864,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket-pktinfo"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebed71a43801aa9e62b6d9a28c5b22802537920532af04b57138973e82961d26"
+dependencies = [
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5618,6 +5892,15 @@ checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
 dependencies = [
  "foldhash 0.2.0",
  "hashbrown 0.17.2",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]

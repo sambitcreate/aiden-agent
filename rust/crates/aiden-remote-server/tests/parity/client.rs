@@ -106,10 +106,22 @@ impl Client {
 
     /// Opens an event stream and reads frames until `done` returns true for the text so far.
     pub async fn sse_until(&self, path: &str, credential: &str, done: impl Fn(&str) -> bool) -> (u16, String) {
+        self.sse_until_with(path, credential, &[], done).await
+    }
+
+    /// [`sse_until`](Self::sse_until) with extra request headers (a resume cursor, accepts).
+    pub async fn sse_until_with(
+        &self,
+        path: &str,
+        credential: &str,
+        extra: &[(&str, &str)],
+        done: impl Fn(&str) -> bool,
+    ) -> (u16, String) {
         let mut stream = self.connect().await;
         let auth = format!("Bearer {credential}");
-        let headers =
-            [("authorization", auth.as_str()), ("aiden-protocol-version", "1"), ("accept", "text/event-stream")];
+        let mut headers =
+            vec![("authorization", auth.as_str()), ("aiden-protocol-version", "1"), ("accept", "text/event-stream")];
+        headers.extend_from_slice(extra);
         write_request(&mut stream, &self.host, "GET", path, &headers, None).await;
         let mut reader = BufReader::new(stream);
         let (status, response_headers) = read_head(&mut reader).await;

@@ -55,9 +55,10 @@ pub use on_demand::{
 pub use sections::{
     AGENTS_INSTRUCTION_BYTES, AgentsInstructionRefresher, CONNECTORS_WITHHELD_TURN_NOTE, ChatMcpServersSection,
     DiscoverableTool, MAX_JOURNALED_SECTION_BYTES, MCP_SERVERS_SECTION, MCP_SERVERS_SECTION_ENTRY,
-    McpServersSectionOptions, McpServersSectionRefresher, PROMPT_SECTION_KEY_FILE, ToolDiscoveryMetadata,
-    agents_instruction_nonce, chat_prompt_secret, forget_prompt_section_device_keys, journaled_mcp_servers_section,
-    mcp_servers_section_limits, prompt_section_device_key, render_mcp_servers_section, truncate_agents_instructions,
+    McpServerInstructionSnapshot, McpServersSectionOptions, McpServersSectionRefresher, PROMPT_SECTION_KEY_FILE,
+    ToolDiscoveryMetadata, agents_instruction_nonce, chat_prompt_secret, forget_prompt_section_device_keys,
+    journaled_mcp_servers_section, mcp_instruction_limits, mcp_servers_section_limits, prompt_section_device_key,
+    render_mcp_servers_section, snapshot_mcp_server_instructions, truncate_agents_instructions,
     without_mcp_servers_section,
 };
 pub use system::{

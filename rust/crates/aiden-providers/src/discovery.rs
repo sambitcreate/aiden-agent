@@ -16,6 +16,8 @@ use crate::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
 pub const MODEL_DISCOVERY_TIMEOUT_MS: u64 = 10_000;
 /// Largest catalog body.
 pub const MAX_MODEL_DISCOVERY_RESPONSE_BYTES: usize = 1_048_576;
+/// Most Google catalog pages read.
+pub const MAX_GOOGLE_MODEL_PAGES: usize = 10;
 /// Most models kept.
 pub const MAX_DISCOVERED_MODELS: usize = 2_000;
 /// Longest model id kept.
@@ -526,6 +528,7 @@ impl ModelDiscovery {
                     body: Some(aiden_json::to_string(&Value::Object(body))),
                     timeout_ms: remaining(),
                     max_bytes: MAX_MODEL_DISCOVERY_RESPONSE_BYTES,
+                    redirect: None,
                 };
                 match self.fetch_json(&request) {
                     Ok(Value::Object(o)) => detail = o,
@@ -562,6 +565,87 @@ impl ModelDiscovery {
         Ok(Some(DiscoveredModels { models, model_metadata: list, recommended_model: None }))
     }
 
+    /// `discoverGoogle`: paged native Google catalog intersected with Pi's bundled Google catalog,
+    /// with Pi's model metadata (reasoning/vision/thinking) for the survivors.
+    fn discover_google(
+        &self,
+        provider: &DiscoveryProvider,
+        api_key: Option<&str>,
+    ) -> Result<DiscoveredModels, DiscoveryError> {
+        let key = aiden_shared::js::trim(api_key.unwrap_or("")).to_owned();
+        if key.is_empty() {
+            return Err(fail("Enter a Gemini API key before discovering models."));
+        }
+        let mut available = std::collections::BTreeSet::new();
+        let mut seen_page_tokens = std::collections::BTreeSet::new();
+        let mut page_token: Option<String> = None;
+        let mut page_count = 0usize;
+        loop {
+            page_count += 1;
+            if page_count > MAX_GOOGLE_MODEL_PAGES {
+                return Err(fail("Google's model endpoint returned too many pages."));
+            }
+            let mut url = url::Url::parse(&provider.base_url).map_err(|_| fail("Enter a valid HTTP(S) base URL."))?;
+            url.set_path("/v1beta/models");
+            url.set_fragment(None);
+            url.query_pairs_mut().clear().append_pair("pageSize", "1000");
+            if let Some(token) = &page_token {
+                url.query_pairs_mut().append_pair("pageToken", token);
+            }
+            let request = FetchRequest {
+                method: "GET",
+                url: url.to_string(),
+                headers: vec![("x-goog-api-key".to_owned(), key.clone())],
+                body: None,
+                timeout_ms: MODEL_DISCOVERY_TIMEOUT_MS,
+                max_bytes: MAX_MODEL_DISCOVERY_RESPONSE_BYTES,
+                redirect: Some("error"),
+            };
+            let value = self.fetch_json(&request)?;
+            let Some(response) = value.as_object() else {
+                return Err(fail("Google's model endpoint returned an unexpected response."));
+            };
+            let Some(models) = response.get("models").and_then(Value::as_array) else {
+                return Err(fail("Google's model endpoint returned an unexpected response."));
+            };
+            for model in models {
+                let Some(model) = model.as_object() else { continue };
+                if let Some(methods) = model.get("supportedGenerationMethods").and_then(Value::as_array)
+                    && !methods.iter().any(|method| method.as_str() == Some("generateContent"))
+                {
+                    continue;
+                }
+                if let Some(name) = model.get("name").and_then(Value::as_str)
+                    && let Some(id) = name.strip_prefix("models/").filter(|id| !id.is_empty())
+                {
+                    available.insert(id.to_owned());
+                }
+            }
+            let next = response.get("nextPageToken").and_then(Value::as_str).map(aiden_shared::js::trim);
+            let next = next.filter(|token| !token.is_empty());
+            match next {
+                Some(token) => {
+                    if !seen_page_tokens.insert(token.to_owned()) {
+                        return Err(fail("Google's model endpoint repeated a pagination token."));
+                    }
+                    page_token = Some(token.to_owned());
+                }
+                None => break,
+            }
+        }
+        let models: Vec<String> = crate::pi_remote_catalog::google_provider_models()
+            .into_iter()
+            .map(|model| model.id)
+            .filter(|id| available.contains(id))
+            .collect();
+        let metadata = crate::pi_metadata::google_provider_model_metadata();
+        let model_metadata = models
+            .iter()
+            .filter_map(|id| metadata.iter().find(|(key, _)| key == id).map(|(_, value)| (id.clone(), value.clone())))
+            .collect();
+        Ok(DiscoveredModels { models, model_metadata, recommended_model: None })
+    }
+
     /// `discoverModels`.
     pub fn discover_models(
         &self,
@@ -569,7 +653,7 @@ impl ModelDiscovery {
         api_key: Option<&str>,
     ) -> Result<DiscoveredModels, DiscoveryError> {
         if provider.id == aiden_shared::google_provider::GOOGLE_PROVIDER_ID {
-            return Err(fail("Google model discovery needs Pi's Google catalog."));
+            return self.discover_google(provider, api_key);
         }
         let headers = discovery_headers(provider, api_key);
         let falls_back = |e: &DiscoveryError| matches!(e.status, Some(404 | 405));

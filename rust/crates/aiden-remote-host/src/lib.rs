@@ -4,12 +4,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attachments;
+pub mod chats;
 pub mod error;
 pub mod lan_hostname;
 pub mod lan_ports;
 pub mod operations;
 pub mod pairing;
 pub mod ports;
+pub mod recaps;
 pub mod revocation;
 pub mod state;
 pub mod streams;

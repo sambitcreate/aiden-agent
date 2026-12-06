@@ -14,6 +14,7 @@ use aiden_keymap::{CommandCapability, CommandId};
 use aiden_settings_core::section::SettingsLocation;
 use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsSection};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
+use aiden_ui::components::overlay::DialogState;
 use aiden_ui::components::shell::{SidebarLimits, SplitView};
 use aiden_ui::layers::LayerStack;
 use aiden_updater::{
@@ -42,6 +43,62 @@ impl UsageDataStatus {
     pub const fn shown_enabled(self) -> bool {
         self.enabled && !self.env_disabled
     }
+}
+
+/// The bounded local diagnostics the About page reports (`DiagnosticSupportStatusView`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsStatusView {
+    pub retained_bytes: u64,
+    pub file_count: usize,
+    pub oldest_at: Option<String>,
+    pub sink_failed: bool,
+    pub dropped_writes: u64,
+}
+
+/// Which diagnostics action is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticsAction {
+    Reveal,
+    Export,
+    Delete,
+}
+
+/// A keybinding mutation started by the Keyboard shortcuts editor (`KeybindingMutation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShortcutMutation {
+    SetBinding {
+        command_id: CommandId,
+        binding: Option<String>,
+    },
+    SetDisabled {
+        command_id: CommandId,
+        disabled: bool,
+    },
+    /// `{ commandId, binding, replace: true }`: take the chord from the command that owns it.
+    Replace {
+        command_id: CommandId,
+        binding: String,
+    },
+    /// `{ commandId, reset: true }`.
+    Reset {
+        command_id: CommandId,
+    },
+}
+
+/// The Keyboard shortcuts editor's transient UI state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShortcutEditorUi {
+    /// Command currently recording a new shortcut.
+    pub recording: Option<CommandId>,
+    /// Whether a shortcut save is currently in flight (subsequent presses are ignored).
+    pub saving: bool,
+    /// Last save error shown inline.
+    pub error: Option<String>,
+    /// The chord a refused save wanted, while its error names the command that owns it
+    /// (`pendingReplacement`, offered as "Replace existing shortcut").
+    pub pending_replacement: Option<(CommandId, String)>,
+    /// The mutation being saved, for its toast and a refused chord's replacement offer.
+    pub in_flight: Option<ShortcutMutation>,
 }
 
 /// A global shortcut's registration (`snapshot.global[].state`).
@@ -106,6 +163,64 @@ pub struct AboutUi {
     pub showing_onboarding: bool,
     /// `updateActionBusy`.
     pub update_busy: bool,
+    /// The last diagnostics status the host read (`None` while checking or unsupported).
+    pub diagnostics_status: Option<DiagnosticsStatusView>,
+    /// The status read failed.
+    pub diagnostics_load_failed: bool,
+    /// The diagnostics action in flight.
+    pub diagnostics_action: Option<DiagnosticsAction>,
+    /// The delete confirmation (`AlertDialog`).
+    pub diagnostics_delete: DialogState,
+    /// The "What’s sent" sheet (`UsageDataSheet`).
+    pub usage_sheet_open: bool,
+}
+
+/// A workspace the Memory page can list facts for (`workspaceChoices` + the No workspace home).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryWorkspaceView {
+    /// Workspace id.
+    pub id: String,
+    /// The name shown in the page.
+    pub name: String,
+}
+
+/// One row of the Memory page's Workspaces group (`workspaces:list` + `memoryEnabled`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryWorkspaceSwitchView {
+    /// Workspace id.
+    pub id: String,
+    /// The workspace's name.
+    pub name: String,
+    /// `workspace.memoryEnabled !== false`.
+    pub memory_enabled: bool,
+}
+
+/// One fact the Memory page lists (`WorkspaceMemoryFactView`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryFactView {
+    /// Fact id.
+    pub id: String,
+    /// The fact text.
+    pub text: String,
+    /// `you` or `aiden`.
+    pub saved_by: String,
+    /// Last change (epoch ms).
+    pub updated_at: i64,
+    /// Always included in the workspace's chats.
+    pub always_on: bool,
+    /// Expiry (epoch ms).
+    pub expires_at: Option<i64>,
+}
+
+/// A fact awaiting the permanent-delete confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryDeleteTarget {
+    /// The workspace whose scope holds the fact.
+    pub workspace_id: String,
+    /// The fact id.
+    pub fact_id: String,
+    /// The fact text shown in the confirmation.
+    pub text: String,
 }
 
 /// Every Settings surface's UI state, kept in the host.
@@ -126,8 +241,26 @@ pub struct SettingsUi {
     /// The Keyboard shortcuts search.
     pub shortcut_search: TextEdit,
     pub shortcut_search_focused: bool,
+    /// The Keyboard shortcuts keybinding editor state.
+    pub shortcut_editor: ShortcutEditorUi,
     pub open_select: Option<OpenSelect>,
     pub select_highlight: Option<usize>,
+    /// The Memory page's selected workspace.
+    pub memory_workspace: Option<String>,
+    /// The Memory page's pending permanent delete.
+    pub memory_pending_delete: Option<MemoryDeleteTarget>,
+    /// The Memory page's workspace `Select` is open.
+    pub memory_workspace_menu_open: bool,
+    /// The Approvals page's Approval model `Select` is open.
+    pub approval_model_menu_open: bool,
+    /// Settings → Connections → Remote Access UI state.
+    pub remote: crate::remote_access::RemoteAccessUi,
+    /// Settings → Skills UI state.
+    pub skills: crate::skills::SkillsUi,
+    /// Settings → Connectors (MCP) UI state.
+    pub mcp: crate::mcp::McpSettingsUi,
+    /// Settings → Web Search UI state.
+    pub web_search: crate::web_search::WebSearchUi,
 }
 
 impl SettingsUi {
@@ -149,8 +282,17 @@ impl SettingsUi {
             about: AboutUi::default(),
             shortcut_search: TextEdit::new(""),
             shortcut_search_focused: false,
+            shortcut_editor: ShortcutEditorUi::default(),
             open_select: None,
             select_highlight: None,
+            memory_workspace: None,
+            memory_pending_delete: None,
+            memory_workspace_menu_open: false,
+            approval_model_menu_open: false,
+            remote: crate::remote_access::RemoteAccessUi::default(),
+            skills: crate::skills::SkillsUi::default(),
+            mcp: crate::mcp::McpSettingsUi::default(),
+            web_search: crate::web_search::WebSearchUi::default(),
         }
     }
 }
@@ -192,6 +334,26 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     /// `aiden-agent.sidebar-collapsed`), sharing the chat shell's storage keys so resizing
     /// either route updates both.
     fn persist_sidebar(&mut self, _key: &str, _value: String) {}
+    /// The workspaces the Memory page can show facts for.
+    fn memory_workspaces(&self) -> Vec<MemoryWorkspaceView> {
+        Vec::new()
+    }
+    /// The active, unexpired facts a chat in `workspace_id` can recall (`workspaces:memoryFacts`).
+    fn memory_facts(&self, _workspace_id: &str) -> Result<Vec<MemoryFactView>, String> {
+        Ok(Vec::new())
+    }
+    /// Every workspace with its memory switch (`MemorySettings`' Workspaces group).
+    fn memory_workspace_switches(&self) -> Vec<MemoryWorkspaceSwitchView> {
+        Vec::new()
+    }
+    /// Saves one workspace's `memoryEnabled` (`workspacesApi.update(id, { memoryEnabled })`).
+    fn set_workspace_memory_enabled(&mut self, _workspace_id: &str, _enabled: bool) -> Result<(), String> {
+        Err("Couldn't update workspace memory.".to_owned())
+    }
+    /// Deletes one fact for good (`workspaces:deleteMemoryFact`).
+    fn delete_memory_fact(&mut self, _workspace_id: &str, _fact_id: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Pages other features draw (Providers), mounted by the app.
     fn page_registry(&self) -> Option<&PageRegistry<Self>>
     where
@@ -229,6 +391,10 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     // Approvals.
     /// Some connected model can chat (`providers.filter(isUsable)`); `None` while providers load.
     fn usable_model(&self) -> Option<bool>;
+    /// Usable `(provider_id, provider_label, model_id)` choices for Settings → Approvals → Approval model.
+    fn approval_model_choices(&self) -> Vec<(String, String, String)> {
+        Vec::new()
+    }
 
     // Keyboard shortcuts.
     /// The effective chord for a command (`snapshot.effective[id]`).
@@ -239,6 +405,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn binding_overridden(&self, _id: CommandId) -> bool {
         false
     }
+    /// The chord an override keeps while the command is disabled
+    /// (`snapshot.overrides.commands[id].binding`).
+    fn retained_binding(&self, _id: CommandId) -> Option<String> {
+        None
+    }
     /// A global shortcut's registration.
     fn global_shortcut_state(&self, _id: CommandId) -> GlobalShortcutState {
         GlobalShortcutState::Off
@@ -246,6 +417,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     /// An app capability a command can require.
     fn command_capability(&self, _capability: CommandCapability) -> bool {
         false
+    }
+    /// Starts a keybinding mutation (`shortcut:set`). Return `None` when the save is in flight
+    /// (finish later with `shortcuts::finish_mutation`), or `Some(result)` when synchronous.
+    fn start_shortcut_mutation(&mut self, _mutation: ShortcutMutation) -> Option<Result<(), String>> {
+        Some(Ok(()))
     }
 
     // About.
@@ -270,6 +446,419 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn usage_data_status(&self) -> Option<UsageDataStatus>;
     /// `analytics:setEnabled`.
     fn set_usage_data_enabled(&mut self, enabled: bool) -> Result<(), String>;
+
+    /// Whether this host has a bounded local diagnostics journal (Settings → About Diagnostics).
+    fn diagnostics_supported(&self) -> bool {
+        false
+    }
+
+    /// The last diagnostics status the host read.
+    fn diagnostics_status(&self) -> Option<DiagnosticsStatusView> {
+        None
+    }
+
+    /// The status read failed.
+    fn diagnostics_load_failed(&self) -> bool {
+        false
+    }
+
+    /// Re-read the diagnostics status after loading or an action.
+    fn refresh_diagnostics(&mut self) {}
+
+    /// Reveal the diagnostics folder.
+    fn reveal_diagnostics(&mut self) -> Result<(), String> {
+        Err("Diagnostics are unavailable.".to_owned())
+    }
+
+    /// Build the privacy-safe export at `destination`.
+    fn export_diagnostics(&mut self, _destination: &std::path::Path) -> Result<(), String> {
+        Err("Diagnostics are unavailable.".to_owned())
+    }
+
+    /// Delete local diagnostic data only.
+    fn delete_diagnostics(&mut self) -> Result<(), String> {
+        Err("Diagnostics are unavailable.".to_owned())
+    }
+
+    /// The window height for the About page's dialogs.
+    fn settings_viewport_height(&self) -> f32 {
+        800.0
+    }
+
+    /// Whether this window launched with the desktop's own system title bar (`windowChrome === "system"`).
+    /// Used by Appearance → Window on Linux to decide the initial switch state and restart hint.
+    fn uses_system_title_bar_chrome(&self) -> bool {
+        self.platform() != Platform::MacOs
+    }
+
+    // ---- Remote Access (Settings → Connections) ----
+
+    /// Latest `remote:get` snapshot, or an error if the load failed.
+    fn remote_access_snapshot(&self) -> Option<Result<crate::remote_access::RemoteSettingsSnapshot, String>> {
+        None
+    }
+    /// Re-reads `remote:get` so the next [`Self::remote_access_snapshot`] is current (the live
+    /// poll calls it). Hosts without Remote Access keep the default no-op.
+    fn remote_refresh(&mut self) {}
+    /// Whether the initial `remote:get` snapshot is still loading.
+    fn remote_access_loading(&self) -> bool {
+        false
+    }
+    /// Whether the host supports Bots (`capabilities.bots`, affects Phone setup copy).
+    fn remote_access_bots_enabled(&self) -> bool {
+        false
+    }
+    /// Current wall clock in epoch milliseconds for pairing countdowns & device active window.
+    fn remote_now_ms(&self) -> i64 {
+        self.now_ms()
+    }
+    /// `remote:beginPairing`.
+    fn remote_begin_pairing(
+        &mut self,
+        _transport: crate::remote_access::RemotePairingTransport,
+    ) -> Result<crate::remote_access::RemoteBeginPairingResult, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:setupPairing`.
+    fn remote_setup_pairing(
+        &mut self,
+        _transport: crate::remote_access::RemotePairingTransport,
+        _review: &crate::remote_access::RemoteSetupReview,
+    ) -> Result<crate::remote_access::RemoteBeginPairingResult, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:closePairing`.
+    fn remote_close_pairing(&mut self, _session_id: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+    /// `remote:setEnabled`.
+    fn remote_set_enabled(&mut self, _enabled: bool) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:setDisplayName`.
+    fn remote_set_display_name(&mut self, _name: &str) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:setConnectionMode`.
+    fn remote_set_connection_mode(
+        &mut self,
+        _mode: crate::remote_access::RemoteConnectionMode,
+    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:setAcceptPairingRequests`.
+    fn remote_set_accept_pairing_requests(
+        &mut self,
+        _accept: bool,
+    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:revokeDevice`.
+    fn remote_revoke_device(
+        &mut self,
+        _device_id: &str,
+    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:addApprovedRoot`.
+    fn remote_add_approved_root(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:removeApprovedRoot`.
+    fn remote_remove_approved_root(
+        &mut self,
+        _root_id: &str,
+    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:moveToAvailablePort`.
+    fn remote_move_to_available_port(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:tailscaleConnect`.
+    fn remote_connect_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:tailscaleDisconnect`.
+    fn remote_disconnect_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:tailscaleReviewTakeover`.
+    fn remote_review_tailscale_takeover(&mut self) -> Result<crate::remote_access::RemoteTakeoverReview, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:tailscaleTakeOver`.
+    fn remote_take_over_tailscale(
+        &mut self,
+        _token: &str,
+    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// `remote:tailscaleReconcile`.
+    fn remote_reconcile_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// Copies text to the clipboard (setup code / computer address).
+    fn remote_copy_to_clipboard(&mut self, text: &str, tx: &mut rune::Tx) -> Result<(), String> {
+        let _ = (text, tx);
+        Ok(())
+    }
+    /// Configured skills (`skills:list`).
+    fn configured_skills(&self) -> Vec<crate::skills::ConfiguredSkillView> {
+        Vec::new()
+    }
+    /// Discovered/built-in skills (`skills:catalog`).
+    fn discovered_skills(&self) -> Vec<crate::skills::DiscoveredSkillView> {
+        Vec::new()
+    }
+    /// Saves a configured skill (`skills:save`).
+    fn save_skill(&mut self, _skill: &crate::skills::ConfiguredSkillView) -> Result<(), String> {
+        Err("Skills are unavailable.".to_owned())
+    }
+    /// Removes a configured skill (`skills:remove`).
+    fn remove_skill(&mut self, _id: &str) -> Result<(), String> {
+        Err("Skills are unavailable.".to_owned())
+    }
+    /// Configured MCP servers (`mcp:list`).
+    fn mcp_servers(&self) -> Result<Vec<aiden_mcp::server::McpServer>, String> {
+        Ok(Vec::new())
+    }
+    /// Catalog preset states (`mcp:presets`).
+    fn mcp_presets(&self) -> Result<Vec<aiden_mcp::handlers::McpPresetStateRecord>, String> {
+        Ok(Vec::new())
+    }
+    /// Live MCP connection statuses (`mcp:liveStatus`).
+    fn mcp_live_status(&self) -> Vec<aiden_mcp::status_events::McpLiveStatus> {
+        Vec::new()
+    }
+    /// Pending stdio launch approvals (`mcp:launchApprovals`).
+    fn mcp_launch_approvals(&self) -> Vec<crate::mcp::McpPendingLaunchApproval> {
+        Vec::new()
+    }
+    /// Schedules and Bots depending on `server_id` (`mcp:dependents`).
+    fn mcp_dependents(&self, _server_id: &str) -> aiden_mcp::dependents::McpServerDependents {
+        aiden_mcp::dependents::McpServerDependents::default()
+    }
+    /// Cached tool list for `server_id` (`mcp:toolList`).
+    fn mcp_tool_list(&self, _server_id: &str) -> Option<Vec<aiden_mcp::status_events::McpToolSummary>> {
+        None
+    }
+    /// Stored OAuth / provider-auth status for `server_id` (`mcp:oauthStatus`).
+    fn mcp_oauth_status(&self, _server_id: &str) -> crate::mcp::McpOAuthStatusView {
+        crate::mcp::McpOAuthStatusView::default()
+    }
+    /// Mac app connector status (`mcp:macAppStatus`).
+    fn mcp_mac_app_status(&self, _preset_id: &str) -> crate::mcp::McpMacAppStatusView {
+        crate::mcp::McpMacAppStatusView::default()
+    }
+    /// Launches a Mac app connector's app (`mcp:openMacApp`).
+    fn mcp_open_mac_app(&mut self, _preset_id: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Providers available for custom-connector API key sharing (`providers:list`).
+    fn mcp_shareable_providers(&self) -> Vec<crate::mcp::McpShareableProviderView> {
+        Vec::new()
+    }
+    /// Saves a configured MCP server (`mcp:save`).
+    fn mcp_save(
+        &mut self,
+        _server: &aiden_mcp::server::McpServer,
+        _options: crate::mcp::McpSaveOptions,
+    ) -> crate::mcp::McpHostCall<aiden_mcp::server::McpServer> {
+        crate::mcp::McpHostCall::Ready(Err("Connectors are unavailable.".to_owned()))
+    }
+    /// Removes a configured MCP server (`mcp:remove`).
+    fn mcp_remove(&mut self, _server_id: &str) -> Result<(), String> {
+        Err("Connectors are unavailable.".to_owned())
+    }
+    /// Resets all live MCP connections (`mcp:reconnect`).
+    fn mcp_reconnect(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Inspects one configured MCP server's live status (`mcp:status`).
+    fn mcp_status(&mut self, _server_id: &str) -> Result<aiden_mcp::status::McpStatusView, String> {
+        Err("Connectors are unavailable.".to_owned())
+    }
+    /// Tests a draft MCP server without saving it (`mcp:testDraft`).
+    fn mcp_test_draft(
+        &mut self,
+        _draft: &aiden_mcp::server::McpServer,
+        _api_key: Option<&str>,
+    ) -> Result<aiden_mcp::status::McpStatusView, String> {
+        Err("Connectors are unavailable.".to_owned())
+    }
+    /// Approves a pending stdio launch (`mcp:approveLaunch`).
+    fn mcp_approve_launch(&mut self, _server_id: &str, _fingerprint: &str) -> Result<bool, String> {
+        Err("Connectors are unavailable.".to_owned())
+    }
+    /// Starts OAuth sign-in for a saved server (`mcp:authorize`).
+    fn mcp_authorize(
+        &mut self,
+        _server: &aiden_mcp::server::McpServer,
+    ) -> crate::mcp::McpHostCall<crate::mcp::McpAuthorizeResult> {
+        crate::mcp::McpHostCall::Ready(Err("OAuth sign-in is unavailable.".to_owned()))
+    }
+    /// Cancels an in-flight OAuth sign-in (`mcp:cancelAuthorize`).
+    fn mcp_cancel_authorize(&mut self, _server_id: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+    /// Signs out of an OAuth MCP server (`mcp:signOut`).
+    fn mcp_sign_out(&mut self, _server_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Stores or clears a preset API key (`mcp:setPresetKey`).
+    fn mcp_set_preset_key(&mut self, _server_id: &str, _key: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Grants or revokes provider API key sharing for a custom server (`mcp:providerAuth`).
+    fn mcp_provider_auth(&mut self, _server: &aiden_mcp::server::McpServer, _allowed: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// Inspects Composio watch support (`mcp:composioWatch:inspect`).
+    fn mcp_inspect_composio_watch(
+        &mut self,
+        _calendar_read: bool,
+    ) -> crate::mcp::McpHostCall<crate::mcp::McpWatchInspectResult> {
+        crate::mcp::McpHostCall::Ready(Err("Composio watch inspection is unavailable.".to_owned()))
+    }
+    /// Retries a failed initial load (`"servers"` or `"presets"`).
+    fn mcp_retry_load(&mut self, _kind: &str) {}
+    /// Whether this host offers Mac app connectors (iMCP).
+    fn mcp_mac_app_connectors_supported(&self) -> bool {
+        self.platform() == Platform::MacOs
+    }
+    /// Redacted Web Search settings snapshot (`webSearch:get`).
+    fn web_search_snapshot(&self) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:setEnabled`.
+    fn web_search_set_enabled(&mut self, _enabled: bool) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:setSelection`.
+    fn web_search_set_selection(
+        &mut self,
+        _selection: &aiden_web::search::registry::Selection,
+    ) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:setAutomaticRoute`.
+    fn web_search_set_automatic_route(
+        &mut self,
+        _route: &[aiden_web::search::registry::RouteEntry],
+    ) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:setProviderConfig`.
+    fn web_search_set_provider_config(
+        &mut self,
+        _provider_id: &str,
+        _config: &aiden_web::search::registry::ProviderConfig,
+    ) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:setCredential` (write-only; never echoed).
+    fn web_search_set_credential(
+        &mut self,
+        _provider_id: &str,
+        _key: &str,
+    ) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:removeCredential`.
+    fn web_search_remove_credential(
+        &mut self,
+        _provider_id: &str,
+    ) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:existingAuth:consent`.
+    fn web_search_consent_existing_auth(
+        &mut self,
+        _source_provider_id: &str,
+        _model_id: &str,
+    ) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:existingAuth:revoke`.
+    fn web_search_revoke_existing_auth(&mut self) -> Result<crate::web_search::WebSearchSnapshot, String> {
+        Err("Web Search settings are unavailable.".to_owned())
+    }
+    /// `webSearch:keyPool:get`.
+    fn web_search_key_pool_get(
+        &self,
+        _provider_id: &str,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        Err("Key pool is unavailable.".to_owned())
+    }
+    /// `webSearch:keyPool:add`.
+    fn web_search_key_pool_add(
+        &mut self,
+        _provider_id: &str,
+        _key: &str,
+        _label: Option<&str>,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        Err("Key pool is unavailable.".to_owned())
+    }
+    /// `webSearch:keyPool:remove`.
+    fn web_search_key_pool_remove(
+        &mut self,
+        _provider_id: &str,
+        _entry_id: &str,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        Err("Key pool is unavailable.".to_owned())
+    }
+    /// `webSearch:keyPool:reorder`.
+    fn web_search_key_pool_reorder(
+        &mut self,
+        _provider_id: &str,
+        _ordered_ids: &[String],
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        Err("Key pool is unavailable.".to_owned())
+    }
+    /// `webSearch:keyPool:setStrategy`.
+    fn web_search_key_pool_set_strategy(
+        &mut self,
+        _provider_id: &str,
+        _strategy: aiden_web::search::key_pool::KeyPoolStrategy,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        Err("Key pool is unavailable.".to_owned())
+    }
+    /// `webSearch:keyPool:resetCooldown`.
+    fn web_search_key_pool_reset_cooldown(
+        &mut self,
+        _provider_id: &str,
+        _entry_id: &str,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        Err("Key pool is unavailable.".to_owned())
+    }
+    /// `webSearch:pages:get`.
+    fn web_fetch_snapshot(&self) -> Option<crate::web_search::WebFetchSnapshot> {
+        None
+    }
+    /// `webSearch:pages:setEnabled`.
+    fn web_fetch_set_enabled(&mut self, _enabled: bool) -> Result<crate::web_search::WebFetchSnapshot, String> {
+        Err("Web pages settings are unavailable.".to_owned())
+    }
+    /// `webSearch:pages:setExtractEnabled`.
+    fn web_fetch_set_extract_enabled(&mut self, _enabled: bool) -> Result<crate::web_search::WebFetchSnapshot, String> {
+        Err("Web pages settings are unavailable.".to_owned())
+    }
+    /// `webSearch:pages:setExtractAccountId`.
+    fn web_fetch_set_extract_account_id(
+        &mut self,
+        _account_id: Option<&str>,
+    ) -> Result<crate::web_search::WebFetchSnapshot, String> {
+        Err("Web pages settings are unavailable.".to_owned())
+    }
+    /// Whether this host exposes Bots (`capabilities.bots`, affects Privacy & access copy).
+    fn web_search_bots_enabled(&self) -> bool {
+        false
+    }
+    /// Navigates to `/bots` or `/scheduled` from the Privacy & access card.
+    fn web_search_navigate_grants(&mut self, _target: &str, _tx: &mut rune::Tx) {}
+    /// Opens an external policy or documentation URL.
+    fn web_search_open_url(&mut self, _url: &str) {}
 }
 
 /// The local computer's noun for this host (`localComputerNoun`).

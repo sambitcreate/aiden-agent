@@ -15,6 +15,7 @@ aiden-provider-prefs.workspace = true
 aiden-shared.workspace = true
 aiden-net-trust.workspace = true
 aiden-pi-ai.workspace = true
+aiden-secrets = { path = "../aiden-secrets" }
 indexmap.workspace = true
 ureq.workspace = true
 url.workspace = true

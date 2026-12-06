@@ -3,8 +3,8 @@
 //!
 //! The spending ledger is `userData/spending.json`, usage is `userData/usage.json`, and provider
 //! usage-limit waits are `userData/usage-limits.json`, all on `aiden-limits`' stores with the TS
-//! options. Admission checks spending limits first, then provider usage-limit waits
-//! (`LimitsAdmission`, D18, plan 8.1(4)).
+//! options. Admission refuses only at a spending limit (D18); a provider usage limit makes the
+//! turn's request wait on the gate (`usage-limit-stream.ts`) instead of refusing up front.
 //! Bot months read local time; Bots are outside v0.1, so the zone is UTC.
 
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ use aiden_fs::DataStore;
 use aiden_generation_core::contracts::{LimitNotice, LimitsPort, PortError, TurnUsageRecord, UsageOwner, UsagePort};
 use aiden_json::{Object, Value};
 use aiden_limits::persistence::{DataStoreSpendingPersistence, StoreSeams, spending_store};
-use aiden_limits::ports::{DataStoreUsagePersistence, LimitsAdmission, usage_limits_store_file, usage_store_file};
+use aiden_limits::ports::{DataStoreUsagePersistence, usage_limits_store_file, usage_store_file};
 use aiden_limits::spending_service::{SpendingService, SpendingServiceDependencies};
 use aiden_limits::usage_accounting::{AccountingProvider, is_local_model_provider};
 use aiden_limits::usage_limit_core::{UsageLimitEntry, parse_usage_limit_entries};
@@ -281,7 +281,7 @@ impl Limits {
         Arc::new(NoopTurnUsagePort)
     }
 
-    fn provider_label_for(&self, provider_id: &str) -> String {
+    pub fn provider_label_for(&self, provider_id: &str) -> String {
         self.providers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -290,6 +290,26 @@ impl Limits {
             .map(|p| p.label)
             .filter(|l| !aiden_shared::js::trim(l).is_empty())
             .unwrap_or_else(|| provider_id.to_owned())
+    }
+
+    /// Checks only spending limits (never usage-limit gate) before sending a retried request.
+    pub fn check_spending_refusal(
+        &self,
+        owner: &UsageOwner,
+    ) -> Option<aiden_generation_core::contracts::SpendingStatusView> {
+        let (kind, id) = aiden_limits::spending_service::scope_of(owner);
+        let view = self.spending.status(kind, id).ok()??;
+        aiden_limits::spending_service::is_reached(&view).then_some(view)
+    }
+
+    /// Default longest wait (6 hours in ms), matching TS `DEFAULT_USAGE_LIMIT_WAIT_HOURS`.
+    pub fn max_wait_ms(&self) -> f64 {
+        aiden_limits::usage_limit_core::usage_limit_max_wait_ms(Some(6.0))
+    }
+
+    /// Triggers an immediate retry on the usage-limit gate for `owner`.
+    pub fn retry_now_for(&self, owner: &UsageOwner) -> bool {
+        self.gate.retry_now(owner)
     }
 }
 
@@ -365,14 +385,11 @@ impl UsageRecorder for LimitsUsageRecorder {
 }
 
 impl LimitsPort for Limits {
-    fn check_admission(&self, owner: &UsageOwner, provider_id: &str, model: &str) -> Option<LimitNotice> {
-        let limits = self.clone();
-        let admission = LimitsAdmission {
-            spending: Arc::clone(&self.spending),
-            gate: self.gate.clone(),
-            provider_label: Arc::new(move |id| limits.provider_label_for(id)),
-        };
-        admission.check_admission(owner, provider_id, model)
+    /// Spending limits refuse at admission; a held provider usage limit does not. The turn starts
+    /// and its provider request waits on the gate (`withUsageLimitWait` in
+    /// [`PiRuntime`](crate::turns::generation::PiRuntime)), showing "Waiting for …" with Retry now.
+    fn check_admission(&self, owner: &UsageOwner, _provider_id: &str, _model: &str) -> Option<LimitNotice> {
+        self.check_spending_refusal(owner).map(LimitNotice::Spending)
     }
 }
 
@@ -452,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn admission_enforces_persisted_usage_limits_alongside_spending() {
+    fn persisted_usage_limits_reload_into_the_gate_and_wait_instead_of_refusing_admission() {
         let temp = TempDir::new().unwrap();
         let clock = Arc::new(FakeClock::new(1_767_225_600_000));
         let (limits, _) = open_test_limits(temp.path(), clock.clone());
@@ -478,15 +495,10 @@ mod tests {
             ..Default::default()
         }]);
         reloaded.set_providers(book);
-        let notice = reloaded
-            .check_admission(&UsageOwner::Chat("c1".to_owned()), "anthropic", "claude-sonnet")
-            .expect("usage limit enforced after reload");
-        match notice {
-            LimitNotice::UsageLimit(wait) => {
-                assert_eq!(wait.provider_label, "Claude");
-                assert_eq!(wait.model_id, "claude-sonnet");
-            }
-            LimitNotice::Spending(_) => panic!("expected UsageLimit notice"),
-        }
+        let (account_key, _) = usage_limit_keys("anthropic", "claude-sonnet");
+        let held = reloaded.gate.entry(&account_key).expect("usage limit reloaded into the gate");
+        assert_eq!(held.next_try_at, (clock.now_ms() + 60_000) as f64);
+        // TS waits for the reset inside the provider request; admission never refuses up front.
+        assert!(reloaded.check_admission(&UsageOwner::Chat("c1".to_owned()), "anthropic", "claude-sonnet").is_none());
     }
 }

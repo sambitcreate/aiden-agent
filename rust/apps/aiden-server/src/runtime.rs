@@ -10,7 +10,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_agent_core::{AgentError, AgentMessage, AgentTool, AssistantEventStream, SpecTool, StreamFn, StreamRequest};
-use aiden_agent_runtime::session::{MemorySession, recover_uncommitted_transaction};
 use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort, SessionPort};
 use aiden_approvals::rules::{SCOPED_APPROVAL_OFFER, ToolApprovalRuleTarget, WorkspaceApprovalIdentity};
 use aiden_chat_orchestration::projection::Deployment;
@@ -21,6 +20,7 @@ use aiden_chat_orchestration::{
     ApprovalAsk, ApprovalNeed, ApprovalPolicy, ModelCatalog, PromptSource, ResponseCostStatus, ResponseUsage,
     ResponseUsageStatus, SessionFactory, ToolCatalog, UsageRecorder,
 };
+use aiden_compaction::PersistentSessions;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
 use aiden_generation_core::contracts::{
@@ -288,6 +288,9 @@ impl ModelRuntimePort for PiRuntime {
 /// Chat id → (workspace id, folder) for chats whose workspace has a folder.
 pub type Folders = Arc<Mutex<HashMap<String, (String, PathBuf)>>>;
 
+/// The workspace a chat belongs to, read from the chat store whether or not it has a folder.
+pub type ChatWorkspaceLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// The v0.1 coding tools for a chat's workspace folder.
 pub struct WorkspaceTools {
     /// Chat folders.
@@ -296,17 +299,84 @@ pub struct WorkspaceTools {
     pub env: Vec<(String, String)>,
     /// Clock.
     pub clock: Arc<dyn Clock>,
+    /// Agent Skills: the one `skill` tool for a workspace whose snapshot the registry published.
+    pub skills: Option<Arc<aiden_skills::HostSkills>>,
+    /// The chat's workspace when no folder is bound: its global and configured skills still apply,
+    /// as on the desktop.
+    pub chat_workspace: Option<ChatWorkspaceLookup>,
+    /// The chat's background-job registry: `run_command` hands it what a command left running.
+    pub background_jobs: Option<Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>>,
+    /// Portable/local config stores: `web_search` reads `<agentDir>/web-search.json` from its root.
+    pub stores: Arc<aiden_config::PortableConfigStores>,
+    /// Lazy MCP client manager (direct & auto exposure; never starts servers at launch or listing).
+    pub mcp: Option<Arc<aiden_chat_orchestration::mcp::McpManager>>,
+}
+
+impl WorkspaceTools {
+    /// The workspace of a chat with no bound folder (`None` when unknown).
+    pub fn unbound_workspace(&self, chat_id: &str) -> Option<String> {
+        self.chat_workspace.as_ref().and_then(|lookup| lookup(chat_id)).filter(|id| !id.is_empty())
+    }
 }
 
 impl ToolCatalog for WorkspaceTools {
     fn tools(&self, chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
-        let folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(_, f)| f.clone());
-        let Some(folder) = folder else { return Vec::new() };
-        let options = aiden_tools::coding::CodingToolsOptions::new(self.env.clone(), self.clock.clone());
-        aiden_tools::coding::build_coding_tools(folder, options)
+        let bound = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
+        let Some((workspace_id, folder)) = bound else {
+            // No folder, so no coding tools; the workspace's global and configured skills remain.
+            return match (&self.skills, self.unbound_workspace(chat_id)) {
+                (Some(skills), Some(workspace_id)) => skills.tools(&workspace_id, true),
+                _ => Vec::new(),
+            };
+        };
+        let mut options = aiden_tools::coding::CodingToolsOptions::new(self.env.clone(), self.clock.clone());
+        // `runCommandLeftovers`: a command's leftovers become this chat's background jobs.
+        if let Some(jobs) = &self.background_jobs {
+            options.leftovers = Some(aiden_chat_orchestration::background_jobs::run_command_leftovers(
+                Arc::clone(jobs),
+                chat_id,
+                workspace_id.clone(),
+            ));
+        }
+        let mut tools: Vec<Arc<dyn AgentTool>> = aiden_tools::coding::build_coding_tools(folder.clone(), options)
             .into_iter()
             .map(|spec| Arc::new(SpecTool(spec)) as Arc<dyn AgentTool>)
-            .collect()
+            .collect();
+        // `createBackgroundJobTool`: the same registry `run_command` hands leftovers to.
+        if let Some(jobs) = &self.background_jobs {
+            let mut job_options = aiden_chat_orchestration::background_job_tool::BackgroundJobToolOptions::new(
+                chat_id.to_owned(),
+                workspace_id.clone(),
+                folder,
+                Arc::clone(jobs),
+            );
+            job_options.env = self.env.clone();
+            tools.push(Arc::new(SpecTool(aiden_chat_orchestration::background_job_tool::background_job_tool(
+                job_options,
+            ))) as Arc<dyn AgentTool>);
+        }
+        if let Some(skills) = &self.skills {
+            tools.extend(skills.tools(&workspace_id, true));
+        }
+        // `createWebSearchInlineExtension`: `aiden serve` offers `web_search` to a workspace chat
+        // from its own `<agentDir>/web-search.json`. It assembles neither `web_fetch` nor extract
+        // mode (packages/cli registers no page-reading tool), so neither is offered here.
+        if let Some(search) =
+            aiden_tools::web::serve_web_search_tool(&self.stores.roots().portable.join("web-search.json"), &self.env)
+        {
+            tools.push(Arc::new(SpecTool(search)) as Arc<dyn AgentTool>);
+        }
+        tools
+    }
+
+    fn mcp_turn(
+        &self,
+        _chat_id: &str,
+        _turn: &aiden_chat_orchestration::TurnToolContext<'_>,
+    ) -> aiden_chat_orchestration::mcp::McpTurnTools {
+        // `createMcpExtension`: every enabled server in `aiden-mcp.json` (serve has no
+        // per-workspace connector switches).
+        self.mcp.as_ref().map(|mcp| mcp.turn_tools(None, None, false)).unwrap_or_default()
     }
 }
 
@@ -377,6 +447,16 @@ pub struct Prompt {
     pub memory: Option<Arc<dyn MemoryFactsPort>>,
     /// Stable heads for the Anthropic/Bedrock cache breakpoint (shared with [`PiRuntime`]).
     pub stable_heads: Arc<Mutex<StableHeadRegistry>>,
+    /// Agent Skills (`buildSystemPrompt`'s skill snapshot).
+    pub skills: Option<Arc<aiden_skills::HostSkills>>,
+    /// Per-turn extensions and tool policy (`ask_user_question`, `chatTurnToolRefusal`).
+    pub extensions: Option<Arc<crate::extensions::ServerExtensions>>,
+    /// Profile `userData` folder (per-device `prompt-section-key` for `AGENTS.md` framing).
+    pub user_data: PathBuf,
+    /// Portable config folder (`~/.aiden`) for global `AGENTS.md`.
+    pub config_dir: PathBuf,
+    /// Host clock for `AGENTS.md` section patch timestamps.
+    pub clock: Arc<dyn Clock>,
 }
 
 impl Prompt {
@@ -398,11 +478,18 @@ impl Prompt {
         let tools: Vec<AdmittedTool> = self.tools.tools(chat_id).into_iter().map(AdmittedTool::new).collect();
         let tool_names: Vec<String> = tools.iter().map(|t| t.name().to_owned()).collect();
         let no_workspace = folder.as_ref().is_some_and(|(workspace, _)| self.workspaces.is_no_workspace(workspace));
+        let skill_snapshot = match (&self.skills, folder.as_ref()) {
+            (Some(skills), Some((workspace, _))) => skills.prompt_snapshot(workspace, true),
+            (Some(skills), None) => {
+                self.tools.unbound_workspace(chat_id).and_then(|workspace| skills.prompt_snapshot(&workspace, true))
+            }
+            _ => None,
+        };
         let base = WorkspaceChatBasePromptInput {
             folder_path: folder.as_ref().map(|(_, path)| path.to_string_lossy().into_owned()),
             branch: None,
             permission: Some(ChatSystemPromptPermission::Ask),
-            skill_snapshot: None,
+            skill_snapshot,
             tool_names: Vec::new(),
             no_workspace,
         };
@@ -455,6 +542,31 @@ impl PromptSource for Prompt {
     ) -> (String, Option<Object>) {
         // The server's own `memory` port is used: an `Arc` the memory extension can keep.
         self.assemble(chat_id)
+    }
+
+    fn agents_instruction_refresher(
+        &self,
+        chat_id: &str,
+    ) -> Option<aiden_chat_orchestration::prompt::AgentsInstructionRefresher> {
+        let workspace_root =
+            self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(_, path)| path.clone());
+        let clock = Arc::clone(&self.clock);
+        aiden_chat_orchestration::prompt::AgentsInstructionRefresher::new(
+            &self.user_data,
+            chat_id,
+            &self.config_dir,
+            workspace_root.as_deref(),
+            Arc::new(move || clock.now_ms() as f64),
+        )
+        .ok()
+    }
+
+    fn turn_extensions(&self, chat_id: &str) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        self.extensions.as_ref().map(|extensions| extensions.turn_extensions(chat_id)).unwrap_or_default()
+    }
+
+    fn turn_tool_refusal(&self, chat_id: &str) -> Option<aiden_chat_orchestration::service::TurnToolRefusalFn> {
+        self.extensions.as_ref().and_then(|extensions| extensions.turn_tool_refusal(chat_id))
     }
 }
 
@@ -514,25 +626,39 @@ impl ApprovalPolicy for AskPolicy {
     }
 }
 
-/// Persistent `rust-runs/<id>.json` journals seeded from the chat's saved messages.
+/// Persistent Pi journals under `<userData>/rust-runs/pi-compaction-sessions`, seeded from the
+/// chat's saved messages, with the v0.1 `rust-runs/<id>.json` journals migrated on first open.
+/// The same factory the desktop uses ([`aiden_compaction::PersistentSessions`]).
 pub struct Sessions {
-    open: Mutex<HashMap<String, Arc<MemorySession>>>,
+    persistent: PersistentSessions,
     /// Chat id → the saved history a fresh journal starts from.
     pub seeds: Arc<Mutex<HashMap<String, Vec<AgentMessage>>>>,
-    user_data: PathBuf,
-    clock: Arc<dyn Clock>,
-    ids: Arc<dyn IdSource>,
 }
 
 impl Sessions {
     /// Journals under `user_data/rust-runs/`, stamped with `clock` and `ids`.
     pub fn new(user_data: PathBuf, clock: Arc<dyn Clock>, ids: Arc<dyn IdSource>) -> Self {
-        Self { open: Mutex::new(HashMap::new()), seeds: Arc::default(), user_data, clock, ids }
+        Self { persistent: PersistentSessions::new(user_data, clock, ids), seeds: Arc::default() }
     }
 
     /// Whether `chat_id` already has a journal.
     pub fn is_open(&self, chat_id: &str) -> bool {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner).contains_key(chat_id)
+        self.persistent.is_open(chat_id)
+    }
+
+    /// Records `aiden.chat-message.v1` for a visible chat message already journaled.
+    pub fn mark_visible_message(&self, chat_id: &str, visible_chat_message_id: &str) -> Result<bool, String> {
+        self.persistent.mark_visible_message(chat_id, visible_chat_message_id)
+    }
+
+    /// Removes a deleted chat's journals and v0.1 sidecars.
+    pub fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
+        self.persistent.delete_chat(chat_id)
+    }
+
+    /// Prunes journals of chats the chat index no longer holds.
+    pub fn reconcile_chats(&self, valid: &std::collections::BTreeSet<String>) -> Result<(), String> {
+        self.persistent.reconcile_chats(valid)
     }
 }
 
@@ -540,30 +666,8 @@ pub use aiden_chat_orchestration::history::seed_message;
 
 impl SessionFactory for Sessions {
     fn open(&self, chat_id: &str) -> Result<Arc<dyn SessionPort>, String> {
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(session) = open.get(chat_id) {
-            return Ok(session.clone());
-        }
-        let session = Arc::new(
-            MemorySession::open_file(&self.user_data, chat_id, self.clock.clone(), self.ids.clone())
-                .map_err(|e| e.to_string())?,
-        );
         let seed = self.seeds.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id).unwrap_or_default();
-        let handle = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
-        let journal = session.clone();
-        tokio::task::block_in_place(|| {
-            handle.block_on(async move {
-                recover_uncommitted_transaction(journal.as_ref()).await.map_err(|e| format!("{e:?}"))?;
-                if !seed.is_empty() && journal.branch().await.map_err(|e| format!("{e:?}"))?.is_empty() {
-                    for message in &seed {
-                        journal.append_message(message).await.map_err(|e| format!("{e:?}"))?;
-                    }
-                }
-                Ok::<(), String>(())
-            })
-        })?;
-        open.insert(chat_id.to_owned(), session.clone());
-        Ok(session)
+        self.persistent.open(chat_id, seed)
     }
 }
 
@@ -673,7 +777,7 @@ impl UsageRecorder for ServerUsageRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aiden_agent_runtime::session::{EntryKind, PI_TRANSACTION_MARKER};
+    use aiden_agent_runtime::session::{EntryKind, MemorySession, PI_TRANSACTION_MARKER};
     use aiden_core::{RandomIds, SystemClock};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -708,6 +812,26 @@ mod tests {
             })
             .collect();
         assert_eq!(messages.len(), 1, "uncommitted tx rolled back and seed not duplicated: {messages:?}");
-        assert!(dir.path().join("rust-runs/chat-durability.json").exists());
+        assert!(
+            dir.path().join("rust-runs/chat-durability.json.migrated-to-pi").exists(),
+            "the v0.1 journal is kept as a sidecar"
+        );
+        let pi_root = dir.path().join("rust-runs").join(aiden_compaction::PI_COMPACTION_SESSIONS_DIR);
+        let mut journals = Vec::new();
+        let mut dirs = vec![pi_root];
+        while let Some(next) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&next) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "jsonl") {
+                    journals.push(path);
+                }
+            }
+        }
+        assert_eq!(journals.len(), 1, "the server journals as Pi v4 JSONL");
+        let header = std::fs::read_to_string(&journals[0]).unwrap();
+        assert!(header.starts_with(r#"{"v":4,"kind":"header","id":"chat-durability","storageVersion":1,"#));
     }
 }

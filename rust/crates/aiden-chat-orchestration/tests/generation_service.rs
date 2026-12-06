@@ -165,6 +165,7 @@ impl Rig {
             content: JsString::from(text),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         };
         assert!(self.commands.send(AgentCommand::StartTurn {
@@ -457,6 +458,7 @@ async fn usage_recorder_is_called_once_per_provider_response() {
             content: JsString::from("read a.txt"),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -518,6 +520,7 @@ async fn oversized_active_request_triggers_context_fallback_and_emergency_error(
             content: JsString::from("x".repeat(100_000).as_str()),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -611,6 +614,7 @@ async fn memory_facts_port_feeds_prompt_source_hook() {
             content: JsString::from("hi"),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -696,6 +700,7 @@ async fn prompt_sections_stay_in_context_meter_while_system_sections_accept_only
             content: JsString::from("hi"),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -793,6 +798,7 @@ async fn a_threshold_compaction_records_its_summary_usage_and_shows_a_timeline_s
             content: JsString::from("next"),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -876,6 +882,7 @@ async fn effect_store_and_live_timeline_emit_during_tool_turn() {
             content: JsString::from("read notes"),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -968,6 +975,7 @@ async fn admit_run_input_commits_message_and_delivers_with_visible_id() {
             content: JsString::from("first"),
             attachments: Vec::new(),
             turn_id: None,
+            visible_message_id: None,
             extra: Object::new(),
         }),
         reply: Box::new(move |res| {
@@ -1000,4 +1008,64 @@ async fn admit_run_input_commits_message_and_delivers_with_visible_id() {
     }
     assert!(model.requests().len() >= 3, "follow-up was delivered on the same run");
     assert!(owed_host.plans.lock().unwrap().is_empty());
+}
+
+/// A paired device's `skill` turn (`RemoteGenerationStart`, both hosts' path) refunds the skill
+/// charge it handed to the generation: with room for one prepared skill, a second skill turn is
+/// still admitted after the first one started.
+#[tokio::test(start_paused = true)]
+async fn a_remote_skill_turn_refunds_its_skill_reservation_once_the_generation_starts() {
+    use aiden_chat_orchestration::generation::remote_start::RemoteGenerationStart;
+    use aiden_chat_orchestration::generation::start::{ChatGenerationStartParams, start_generation_and_maybe_title};
+    use aiden_chat_orchestration::{ChatTurnAdmission, ChatTurnAdmissionOptions, PreparedSkillInvocation};
+
+    let mut rig = rig(vec![text("First."), text("Second.")], Vec::new());
+    let admission = ChatTurnAdmission::new(ChatTurnAdmissionOptions {
+        max_prepared_turns: 1.0,
+        ..ChatTurnAdmissionOptions::default()
+    });
+    for (chat, stream) in [("chat-a", "stream-a"), ("chat-b", "stream-b")] {
+        let lease = admission.try_begin(chat, "turn-1", "device-doc", false).expect("lease");
+        lease.reserve_skill_preparation().expect("a skill slot is free");
+        lease
+            .prepare_skill_invocation(PreparedSkillInvocation {
+                formatted_prompt: "SKILL: follow the checklist\n\nRun it".to_owned(),
+                provenance: aiden_shared::skill_provenance::SkillProvenanceV1 {
+                    name: "Checklist".to_owned(),
+                    source: "configured",
+                },
+                workspace_id: "default".to_owned(),
+                user_message_id: "msg-1".to_owned(),
+            })
+            .expect("prepared");
+        lease.settle_async_work(false).expect("settled");
+        let deps = RemoteGenerationStart::new(
+            admission.clone(),
+            lease,
+            rig.commands.clone(),
+            owner("remote:device"),
+            StartTurnParams {
+                chat_id: chat.to_owned(),
+                provider_id: "faux".to_owned(),
+                model: "faux".to_owned(),
+                thinking_level: None,
+                content: JsString::from("SKILL: follow the checklist\n\nRun it"),
+                attachments: Vec::new(),
+                turn_id: Some("turn-1".to_owned()),
+                visible_message_id: None,
+                extra: Object::new(),
+            },
+            chat.to_owned(),
+            "turn-1".to_owned(),
+            "device-doc".to_owned(),
+        );
+        let params = ChatGenerationStartParams {
+            chat_id: chat.to_owned(),
+            workspace_id: "default".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+        };
+        assert!(start_generation_and_maybe_title(&deps, stream, &params).await, "{chat} starts");
+        rig.until_end().await;
+    }
 }

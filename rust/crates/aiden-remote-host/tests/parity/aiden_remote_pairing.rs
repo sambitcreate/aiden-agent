@@ -522,3 +522,237 @@ async fn invalid_expired_and_consumed_proofs_remain_rate_limited_normally() {
     }
     assert_eq!(code(malformed.service.exchange(&input, "malformed-source").await), ErrorCode::RateLimited);
 }
+
+/// ts: manual bootstrap follows pairing expiry, replacement, consumption, and exact code grammar
+#[tokio::test]
+async fn manual_bootstrap_follows_pairing_expiry_replacement_consumption_and_exact_code_grammar() {
+    assert_eq!(
+        aiden_remote_crypto::normalize_manual_pairing_code("0123-4567-89AB-CDEF-GHJK").unwrap(),
+        "0123456789ABCDEFGHJK"
+    );
+    for invalid in ["0123-4567-89AB-CDEF-GHJI", "0123-4567-89AB-CDEF-GHJＫ", "0123-4567-89AB-CDEF"] {
+        assert_eq!(aiden_remote_crypto::normalize_manual_pairing_code(invalid), Err(CryptoError::InvalidManualCode));
+    }
+
+    let pairing = fixture(Options::default());
+    assert_eq!(code(pairing.service.manual_bootstrap()), ErrorCode::PairingClosed);
+    let first = pairing.begin();
+    pairing.service.seal_manual_payload(&first.session_id, "first").unwrap();
+    let first_ciphertext = pairing.service.manual_bootstrap().unwrap().get("ciphertext").cloned().unwrap();
+    let second = pairing.begin();
+    pairing.service.seal_manual_payload(&second.session_id, "second").unwrap();
+    assert_ne!(pairing.service.manual_bootstrap().unwrap().get("ciphertext"), Some(&first_ciphertext));
+    pairing.service.exchange(&exchange(&secret(&second), true, false, false), "phone").await.unwrap();
+    assert_eq!(code(pairing.service.manual_bootstrap()), ErrorCode::PairingAlreadyUsed);
+
+    let expiring = fixture(Options::default());
+    let window = expiring.begin();
+    expiring.service.seal_manual_payload(&window.session_id, "payload").unwrap();
+    expiring.advance(5 * 60_000);
+    assert_eq!(code(expiring.service.manual_bootstrap()), ErrorCode::PairingExpired);
+}
+
+/// Issues one deferred credential behind caller-held channels, honoring the commit fence.
+struct DeferredDevices {
+    started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    committed: AtomicUsize,
+}
+
+impl PairingDevices for DeferredDevices {
+    fn issue_device(&self, input: IssueDeviceInput) -> BoxFut<'_, HostResult<IssuedCredential>> {
+        let started = self.started.lock().unwrap().take();
+        let release = self.release.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(started) = started {
+                let _ignored = started.send(());
+            }
+            if let Some(release) = release {
+                let _ignored = release.await;
+            }
+            let authorize = input.authorize_commit.expect("the service always fences the commit");
+            if !authorize() {
+                return Err(HostError::service(
+                    ErrorCode::PairingClosed,
+                    "This pairing window was closed before the device was created.",
+                    403,
+                ));
+            }
+            self.committed.fetch_add(1, Ordering::SeqCst);
+            Ok(IssuedCredential {
+                credential: encode_base64url(&[8; 32]),
+                device: DeviceProjection {
+                    id: "device-race".into(),
+                    name: input.name,
+                    device_type: input.device_type.unwrap(),
+                    client_version: input.client_version,
+                    capabilities: input.capabilities.unwrap_or_default(),
+                    created_at: 1_000,
+                    last_seen_at: 0,
+                    revoked_at: None,
+                },
+            })
+        })
+    }
+
+    fn revoke_device<'a>(&'a self, _device_id: &'a str) -> BoxFut<'a, HostResult<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// ts: closing or replacing a consumed window fences deferred credential issuance
+#[tokio::test]
+async fn closing_or_replacing_a_consumed_window_fences_deferred_credential_issuance() {
+    for replace in [false, true] {
+        let (started_tx, started) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        let devices = Arc::new(DeferredDevices {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release)),
+            committed: AtomicUsize::new(0),
+        });
+        let service = Arc::new(PairingService::new(
+            "instance-1",
+            devices.clone(),
+            PairingDependencies { now: Arc::new(|| 1_000), random: Arc::new(CountingRandom(AtomicU8::new(0))) },
+            PairingHooks::default(),
+        ));
+        let opened = service.begin(ENDPOINT, &fingerprint(), PairingTransport::Lan).unwrap();
+        let pending = tokio::spawn({
+            let service = service.clone();
+            let input = exchange(&secret(&opened), true, false, false);
+            async move { service.exchange(&input, "phone").await }
+        });
+        started.await.unwrap();
+        assert_eq!(service.status().unwrap().state, PairingState::Finishing);
+        if replace {
+            service.begin(ENDPOINT, &fingerprint(), PairingTransport::Lan).unwrap();
+        } else {
+            assert!(service.close(Some(&opened.session_id)));
+        }
+        release_tx.send(()).unwrap();
+        assert_eq!(code(pending.await.unwrap()), ErrorCode::PairingClosed);
+        assert_eq!(devices.committed.load(Ordering::SeqCst), 0);
+        if replace {
+            assert_ne!(service.status().unwrap().session_id, opened.session_id);
+        } else {
+            assert!(service.status().is_none());
+        }
+    }
+}
+
+/// Commits the device record, then runs the host's close/replace hook before returning it.
+struct CommitDevices {
+    on_committed: Arc<dyn Fn() + Send + Sync>,
+    revoked: Arc<Mutex<Vec<String>>>,
+    revoke_fails: bool,
+}
+
+impl PairingDevices for CommitDevices {
+    fn issue_device(&self, input: IssueDeviceInput) -> BoxFut<'_, HostResult<IssuedCredential>> {
+        Box::pin(async move {
+            assert!(input.authorize_commit.expect("the service always fences the commit")());
+            (self.on_committed)();
+            Ok(IssuedCredential {
+                credential: encode_base64url(&[8; 32]),
+                device: DeviceProjection {
+                    id: "device-late".into(),
+                    name: input.name,
+                    device_type: input.device_type.unwrap(),
+                    client_version: input.client_version,
+                    capabilities: input.capabilities.unwrap_or_default(),
+                    created_at: 1_000,
+                    last_seen_at: 0,
+                    revoked_at: None,
+                },
+            })
+        })
+    }
+
+    fn revoke_device<'a>(&'a self, device_id: &'a str) -> BoxFut<'a, HostResult<bool>> {
+        self.revoked.lock().unwrap().push(device_id.to_owned());
+        let fails = self.revoke_fails;
+        Box::pin(async move {
+            if fails {
+                return Err(HostError::msg("disk failed"));
+            }
+            Ok(true)
+        })
+    }
+}
+
+/// ts: a window closed while the device record is being written leaves no working device
+#[tokio::test]
+async fn a_window_closed_while_the_device_record_is_being_written_leaves_no_working_device() {
+    for replace in [false, true] {
+        let revoked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let cell: Arc<std::sync::OnceLock<Arc<PairingService>>> = Arc::default();
+        let service = Arc::new(PairingService::new(
+            "instance-1",
+            Arc::new(CommitDevices {
+                on_committed: {
+                    let cell = cell.clone();
+                    Arc::new(move || {
+                        let service = cell.get().expect("service set before exchange");
+                        if replace {
+                            drop(service.begin(ENDPOINT, &fingerprint(), PairingTransport::Lan));
+                        } else {
+                            let session = service.status().unwrap().session_id;
+                            assert!(service.close(Some(&session)));
+                        }
+                    })
+                },
+                revoked: revoked.clone(),
+                revoke_fails: false,
+            }),
+            PairingDependencies { now: Arc::new(|| 1_000), random: Arc::new(CountingRandom(AtomicU8::new(0))) },
+            PairingHooks::default(),
+        ));
+        cell.set(service.clone()).map_err(|_| ()).unwrap();
+        let opened = service.begin(ENDPOINT, &fingerprint(), PairingTransport::Lan).unwrap();
+        let input = exchange(&secret(&opened), true, false, false);
+        assert_eq!(code(service.exchange(&input, "phone").await), ErrorCode::PairingClosed);
+        assert_eq!(revoked.lock().unwrap().as_slice(), ["device-late"]);
+    }
+}
+
+/// ts: a revocation that fails after a closed window still reports the window as closed
+#[tokio::test]
+async fn a_revocation_that_fails_after_a_closed_window_still_reports_the_window_as_closed() {
+    let cell: Arc<std::sync::OnceLock<Arc<PairingService>>> = Arc::default();
+    let service = Arc::new(PairingService::new(
+        "instance-1",
+        Arc::new(CommitDevices {
+            on_committed: {
+                let cell = cell.clone();
+                Arc::new(move || {
+                    let service = cell.get().expect("service set before exchange");
+                    let session = service.status().unwrap().session_id;
+                    assert!(service.close(Some(&session)));
+                })
+            },
+            revoked: Arc::default(),
+            revoke_fails: true,
+        }),
+        PairingDependencies { now: Arc::new(|| 1_000), random: Arc::new(CountingRandom(AtomicU8::new(0))) },
+        PairingHooks::default(),
+    ));
+    cell.set(service.clone()).map_err(|_| ()).unwrap();
+    let opened = service.begin(ENDPOINT, &fingerprint(), PairingTransport::Lan).unwrap();
+    let input = exchange(&secret(&opened), true, false, false);
+    assert_eq!(code(service.exchange(&input, "phone").await), ErrorCode::PairingClosed);
+}
+
+/// ts: a credential issued before bootstrap expiry remains finishing after the scan deadline
+#[tokio::test]
+async fn a_credential_issued_before_bootstrap_expiry_remains_finishing_after_the_scan_deadline() {
+    let pairing = fixture(Options::default());
+    let opened = pairing.begin();
+    pairing.advance(5 * 60_000 - 1);
+    pairing.service.exchange(&exchange(&secret(&opened), true, false, false), "source").await.unwrap();
+    pairing.advance(2);
+    let status = pairing.service.status().unwrap();
+    assert_eq!(status.session_id, opened.session_id);
+    assert_eq!(status.state, PairingState::Finishing);
+    assert_eq!(status.device_id.as_deref(), Some("device-1"));
+}

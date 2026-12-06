@@ -3,6 +3,7 @@
 //!
 //! The home folder is injected (TS reads `os.homedir()`), so headless callers and tests decide it.
 
+use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -11,6 +12,72 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{Mode, OFlags};
 
 use crate::error::StoreError;
+
+/// The filesystem and user lookups private storage performs. Production uses [`RealStorageIo`];
+/// tests wrap it to fake the uid, count syscalls and interleave a hard link with a check.
+pub trait StorageIo: Send + Sync {
+    /// `process.getuid()`.
+    fn uid(&self) -> u32 {
+        rustix::process::getuid().as_raw()
+    }
+
+    /// `lstat`.
+    fn lstat(&self, path: &Path) -> io::Result<Metadata> {
+        fs::symlink_metadata(path)
+    }
+
+    /// `stat`.
+    fn stat(&self, path: &Path) -> io::Result<Metadata> {
+        fs::metadata(path)
+    }
+
+    /// `realpath`.
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
+    }
+
+    /// `readlink`.
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::read_link(path)
+    }
+
+    /// `readdir`: entry names in directory order.
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name())).collect()
+    }
+
+    /// `open(dir, O_RDONLY | O_NOFOLLOW | O_DIRECTORY)`.
+    fn open_dir(&self, path: &Path) -> io::Result<File> {
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        Ok(File::from(fd))
+    }
+
+    /// `open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`.
+    fn open_file(&self, path: &Path) -> io::Result<File> {
+        crate::read::open_no_follow(path)
+    }
+
+    /// A candidate owned publication alias is about to be inspected. A test adds a third link
+    /// here so the scan itself sees the raised link count.
+    fn before_owned_alias_lstat(&self, _alias: &Path) {}
+
+    /// An owned publication alias matched `target` with two links. The inode is re-checked next;
+    /// a test adds a third link or performs a link-count-preserving swap here.
+    fn before_owned_alias_restat(&self, _alias: &Path, _target: &Path) {}
+
+    /// The re-check confirmed two links. The matched alias is inspected again next.
+    fn before_owned_alias_recheck(&self, _alias: &Path, _target: &Path) {}
+}
+
+/// The real filesystem and this process's uid.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealStorageIo;
+
+impl StorageIo for RealStorageIo {}
 
 /// One symlink met while resolving a private directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,19 +119,15 @@ fn unsafe_storage(target: &Path) -> StoreError {
     StoreError::UnsafeStorage(target.display().to_string())
 }
 
-fn current_uid() -> u32 {
-    rustix::process::getuid().as_raw()
-}
-
-fn verify_owner(info: &Metadata, target: &Path) -> Result<(), StoreError> {
-    if info.uid() != current_uid() {
+fn verify_owner(io: &dyn StorageIo, info: &Metadata, target: &Path) -> Result<(), StoreError> {
+    if info.uid() != io.uid() {
         return Err(unsafe_storage(target));
     }
     Ok(())
 }
 
-fn lstat(path: &Path) -> Result<Metadata, StoreError> {
-    fs::symlink_metadata(path).map_err(|e| StoreError::io(&e, "lstat", path))
+fn lstat(io: &dyn StorageIo, path: &Path) -> Result<Metadata, StoreError> {
+    io.lstat(path).map_err(|e| StoreError::io(&e, "lstat", path))
 }
 
 /// `path.resolve` for an absolute or relative path, without touching the filesystem.
@@ -89,12 +152,12 @@ fn dirname(path: &Path) -> PathBuf {
 
 /// Check `directory` and every ancestor: a directory, owned by root or this user, and not
 /// group/other-writable unless sticky.
-fn verify_directory_chain(directory: &Path, visited: &mut Vec<PathBuf>) -> Result<(), StoreError> {
+fn verify_directory_chain(io: &dyn StorageIo, directory: &Path, visited: &mut Vec<PathBuf>) -> Result<(), StoreError> {
     let mut parent = directory.to_path_buf();
     loop {
-        let info = lstat(&parent)?;
+        let info = lstat(io, &parent)?;
         let uid = info.uid();
-        let foreign = uid != 0 && uid != current_uid();
+        let foreign = uid != 0 && uid != io.uid();
         let mode = info.mode();
         if !info.is_dir() || foreign || ((mode & 0o022) != 0 && (mode & 0o1000) == 0) {
             return Err(unsafe_storage(&parent));
@@ -122,6 +185,7 @@ fn parts(value: &Path) -> Vec<String> {
 }
 
 fn verify_lexical_aliases(
+    io: &dyn StorageIo,
     requested: &Path,
     ancestors: &mut Vec<PathBuf>,
     hops: &mut Vec<SymlinkHop>,
@@ -139,7 +203,7 @@ fn verify_lexical_aliases(
             continue;
         }
         let candidate = resolved.join(&part);
-        let info = match fs::symlink_metadata(&candidate) {
+        let info = match io.lstat(&candidate) {
             Ok(info) => info,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(StoreError::io(&e, "lstat", &candidate)),
@@ -155,11 +219,11 @@ fn verify_lexical_aliases(
         if links > 40 {
             return Err(unsafe_storage(requested));
         }
-        if info.uid() != 0 && info.uid() != current_uid() {
+        if info.uid() != 0 && info.uid() != io.uid() {
             return Err(unsafe_storage(&candidate));
         }
-        verify_directory_chain(&resolved, ancestors)?;
-        let target = fs::read_link(&candidate).map_err(|e| StoreError::io(&e, "readlink", &candidate))?;
+        verify_directory_chain(io, &resolved, ancestors)?;
+        let target = io.read_link(&candidate).map_err(|e| StoreError::io(&e, "readlink", &candidate))?;
         match hops.iter_mut().find(|h| h.path == candidate) {
             Some(hop) => {
                 hop.target.clone_from(&target);
@@ -189,6 +253,17 @@ pub fn ensure_private_directory(
     home: &Path,
     cwd: &Path,
 ) -> Result<PrivateDirectoryResolution, StoreError> {
+    ensure_private_directory_with(&RealStorageIo, target, existing, home, cwd)
+}
+
+/// [`ensure_private_directory`] over an injectable filesystem (tests: uid, syscall counts).
+pub fn ensure_private_directory_with(
+    io: &dyn StorageIo,
+    target: &Path,
+    existing: Existing,
+    home: &Path,
+    cwd: &Path,
+) -> Result<PrivateDirectoryResolution, StoreError> {
     let requested = resolve_lexically(target, cwd);
     if requested == dirname(&requested) || requested == resolve_lexically(home, cwd) {
         return Err(unsafe_storage(target));
@@ -204,24 +279,24 @@ pub fn ensure_private_directory(
     let mut ancestors = Vec::new();
     let mut hops = Vec::new();
     let mut traversed = Vec::new();
-    verify_lexical_aliases(&requested, &mut ancestors, &mut hops, &mut traversed)?;
-    let link = lstat(&requested)?;
+    verify_lexical_aliases(io, &requested, &mut ancestors, &mut hops, &mut traversed)?;
+    let link = lstat(io, &requested)?;
     let mut absolute = requested.clone();
     if link.file_type().is_symlink() {
-        verify_owner(&link, target)?;
-        absolute = fs::canonicalize(&requested).map_err(|e| StoreError::io(&e, "realpath", &requested))?;
+        verify_owner(io, &link, target)?;
+        absolute = io.canonicalize(&requested).map_err(|e| StoreError::io(&e, "realpath", &requested))?;
         if absolute == dirname(&absolute) {
             return Err(unsafe_storage(target));
         }
     }
-    let before = lstat(&absolute)?;
+    let before = lstat(io, &absolute)?;
     if !before.is_dir() || before.file_type().is_symlink() {
         return Err(unsafe_storage(target));
     }
-    verify_owner(&before, target)?;
-    let home_info = fs::metadata(home).map_err(|e| StoreError::io(&e, "stat", home))?;
-    let canonical = fs::canonicalize(&absolute).map_err(|e| StoreError::io(&e, "realpath", &absolute))?;
-    let canonical_home = fs::canonicalize(home).map_err(|e| StoreError::io(&e, "realpath", home))?;
+    verify_owner(io, &before, target)?;
+    let home_info = io.stat(home).map_err(|e| StoreError::io(&e, "stat", home))?;
+    let canonical = io.canonicalize(&absolute).map_err(|e| StoreError::io(&e, "realpath", &absolute))?;
+    let canonical_home = io.canonicalize(home).map_err(|e| StoreError::io(&e, "realpath", home))?;
     if canonical == canonical_home
         || (before.ino() != 0
             && home_info.ino() != 0
@@ -230,16 +305,10 @@ pub fn ensure_private_directory(
     {
         return Err(unsafe_storage(target));
     }
-    verify_directory_chain(&dirname(&canonical), &mut ancestors)?;
-    let fd = rustix::fs::open(
-        &absolute,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|e| StoreError::io(&io::Error::from(e), "open", &absolute))?;
-    let handle = File::from(fd);
+    verify_directory_chain(io, &dirname(&canonical), &mut ancestors)?;
+    let handle = io.open_dir(&absolute).map_err(|e| StoreError::io(&e, "open", &absolute))?;
     let opened = handle.metadata()?;
-    verify_owner(&opened, target)?;
+    verify_owner(io, &opened, target)?;
     if !opened.is_dir() || opened.dev() != before.dev() || opened.ino() != before.ino() {
         return Err(unsafe_storage(target));
     }
@@ -249,12 +318,12 @@ pub fn ensure_private_directory(
     if (opened.mode() & 0o7777) != 0o700 {
         handle.set_permissions(fs::Permissions::from_mode(0o700))?;
     }
-    let after = lstat(&absolute)?;
+    let after = lstat(io, &absolute)?;
     if after.file_type().is_symlink() || after.dev() != opened.dev() || after.ino() != opened.ino() {
         return Err(unsafe_storage(target));
     }
     if absolute != requested {
-        let again = fs::canonicalize(&requested).map_err(|e| StoreError::io(&e, "realpath", &requested))?;
+        let again = io.canonicalize(&requested).map_err(|e| StoreError::io(&e, "realpath", &requested))?;
         if again != absolute {
             return Err(unsafe_storage(target));
         }
@@ -270,8 +339,8 @@ enum LinkCheck {
     Mismatch,
 }
 
-fn lstat_or_none(path: &Path) -> Result<Option<Metadata>, StoreError> {
-    match fs::symlink_metadata(path) {
+fn lstat_or_none(io: &dyn StorageIo, path: &Path) -> Result<Option<Metadata>, StoreError> {
+    match io.lstat(path) {
         Ok(info) => Ok(Some(info)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(StoreError::io(&e, "lstat", path)),
@@ -290,6 +359,15 @@ fn is_plain_file(info: &Metadata) -> bool {
 /// hard link that is not this store's own in-flight publication (`owned_publication_paths`) is
 /// refused. A healthy file is tightened to 0600.
 pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -> Result<(), StoreError> {
+    harden_private_file_with(&RealStorageIo, target, owned_publication_paths)
+}
+
+/// [`harden_private_file`] over an injectable filesystem (tests: uid, link races, syscall counts).
+pub fn harden_private_file_with(
+    io: &dyn StorageIo,
+    target: &Path,
+    owned_publication_paths: &[PathBuf],
+) -> Result<(), StoreError> {
     let resolved_target = resolve_lexically(target, Path::new("/"));
     let owned_others = || -> Vec<PathBuf> {
         let mut seen: Vec<PathBuf> = Vec::new();
@@ -309,11 +387,12 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
             }
             let mut matched: Option<PathBuf> = None;
             for other in others {
-                if let Some(alias) = lstat_or_none(&other)?
+                io.before_owned_alias_lstat(&other);
+                if let Some(alias) = lstat_or_none(io, &other)?
                     && is_plain_file(&alias)
                     && same_inode(&alias, info)
                 {
-                    verify_owner(&alias, &other)?;
+                    verify_owner(io, &alias, &other)?;
                     if alias.nlink() <= 1 {
                         return Ok(LinkCheck::Retry);
                     }
@@ -325,11 +404,12 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
                 }
             }
             let Some(matched) = matched else { return Ok(LinkCheck::Mismatch) };
+            io.before_owned_alias_restat(&matched, target);
             let Some(confirmed) = restat()? else { return Ok(LinkCheck::Retry) };
             if !is_plain_file(&confirmed) {
                 return Ok(LinkCheck::Unsafe);
             }
-            verify_owner(&confirmed, target)?;
+            verify_owner(io, &confirmed, target)?;
             if !same_inode(&confirmed, info) {
                 return Ok(LinkCheck::Retry);
             }
@@ -339,11 +419,12 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
                 2 => {}
                 _ => return Ok(LinkCheck::Unsafe),
             }
-            if let Some(rechecked) = lstat_or_none(&matched)?
+            io.before_owned_alias_recheck(&matched, target);
+            if let Some(rechecked) = lstat_or_none(io, &matched)?
                 && is_plain_file(&rechecked)
                 && same_inode(&rechecked, info)
             {
-                verify_owner(&rechecked, &matched)?;
+                verify_owner(io, &rechecked, &matched)?;
                 return Ok(match rechecked.nlink() {
                     2 => LinkCheck::Valid,
                     0 | 1 => LinkCheck::Retry,
@@ -354,7 +435,7 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
             if !is_plain_file(&after) {
                 return Ok(LinkCheck::Unsafe);
             }
-            verify_owner(&after, target)?;
+            verify_owner(io, &after, target)?;
             if !same_inode(&after, info) {
                 return Ok(LinkCheck::Retry);
             }
@@ -382,7 +463,7 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
             if !is_plain_file(&refreshed) {
                 return Ok(LinkCheck::Unsafe);
             }
-            verify_owner(&refreshed, target)?;
+            verify_owner(io, &refreshed, target)?;
             if !same_inode(&refreshed, info) {
                 return Ok(LinkCheck::Retry);
             }
@@ -401,17 +482,17 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
         };
 
     for _attempt in 0..8 {
-        let Some(before) = lstat_or_none(target)? else { return Ok(()) };
+        let Some(before) = lstat_or_none(io, target)? else { return Ok(()) };
         if !is_plain_file(&before) {
             return Err(unsafe_storage(target));
         }
-        verify_owner(&before, target)?;
-        match check_links(&before, &|| lstat_or_none(target))? {
+        verify_owner(io, &before, target)?;
+        match check_links(&before, &|| lstat_or_none(io, target))? {
             LinkCheck::Unsafe | LinkCheck::Mismatch => return Err(unsafe_storage(target)),
             LinkCheck::Retry => continue,
             LinkCheck::Valid => {}
         }
-        let handle = match crate::read::open_no_follow(target) {
+        let handle = match io.open_file(target) {
             Ok(h) => h,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => {
@@ -423,7 +504,7 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
             }
         };
         let opened = handle.metadata()?;
-        verify_owner(&opened, target)?;
+        verify_owner(io, &opened, target)?;
         if !opened.is_file() {
             return Err(unsafe_storage(target));
         }
@@ -434,7 +515,7 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
         match check_links(&opened, &handle_stat)? {
             LinkCheck::Unsafe | LinkCheck::Mismatch => return Err(unsafe_storage(target)),
             LinkCheck::Retry => {
-                if lstat_or_none(target)?.is_none() {
+                if lstat_or_none(io, target)?.is_none() {
                     return Ok(());
                 }
                 continue;
@@ -444,15 +525,15 @@ pub fn harden_private_file(target: &Path, owned_publication_paths: &[PathBuf]) -
         if (opened.mode() & 0o7777) != 0o600 {
             handle.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        let Some(after) = lstat_or_none(target)? else { return Ok(()) };
+        let Some(after) = lstat_or_none(io, target)? else { return Ok(()) };
         if !is_plain_file(&after) {
             return Err(unsafe_storage(target));
         }
-        verify_owner(&after, target)?;
+        verify_owner(io, &after, target)?;
         if !same_inode(&after, &opened) {
             continue;
         }
-        match check_links(&after, &|| lstat_or_none(target))? {
+        match check_links(&after, &|| lstat_or_none(io, target))? {
             LinkCheck::Unsafe | LinkCheck::Mismatch => return Err(unsafe_storage(target)),
             LinkCheck::Retry => continue,
             LinkCheck::Valid => return Ok(()),

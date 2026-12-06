@@ -243,20 +243,109 @@ pub fn assert_durable_result(value: &Value) -> Result<(), ContractCode> {
     Ok(())
 }
 
-#[derive(Debug, Clone)]
-enum Phase {
+/// `AidenOperationPhase`: the lifecycle of one idempotent Remote operation.
+///
+/// `Executing` is the only phase with a live owner in this process. `Unknown` has none: the effect
+/// may or may not have committed, so nothing short of an authoritative reconciliation may leave it,
+/// and neither time nor a repeated request reopens execution. Both serialize as the wire-stable
+/// `in_flight`, so a restart turns `executing` into `unknown` without changing the stored shape.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OperationPhase {
+    /// The action runs in this process.
     Executing,
+    /// The effect may have committed; only reconciliation settles it.
     Unknown,
-    Fulfilled { value: Value, expires_at: i64 },
-    Rejected { code: ContractCode, expires_at: i64 },
+    /// The settled result, replayable until `expires_at`.
+    Fulfilled {
+        /// Stored result.
+        value: Value,
+        /// Expiry.
+        expires_at: i64,
+    },
+    /// The settled rejection, replayable until `expires_at`.
+    Rejected {
+        /// Durable contract code.
+        code: ContractCode,
+        /// Expiry.
+        expires_at: i64,
+    },
 }
 
-impl Phase {
-    fn expiry(&self) -> Option<i64> {
+impl OperationPhase {
+    /// Only a terminal outcome expires; unresolved work is kept indefinitely.
+    pub fn expiry(&self) -> Option<i64> {
         match self {
             Self::Fulfilled { expires_at, .. } | Self::Rejected { expires_at, .. } => Some(*expires_at),
             _ => None,
         }
+    }
+}
+
+/// `AidenOperationEvent`: one lifecycle event for [`advance_operation`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum OperationEvent {
+    /// The action fulfilled.
+    ActionFulfilled {
+        /// Stored result.
+        value: Value,
+        /// Expiry.
+        expires_at: i64,
+    },
+    /// The action rejected.
+    ActionRejected {
+        /// Durable contract code.
+        code: ContractCode,
+        /// Expiry.
+        expires_at: i64,
+    },
+    /// The result could not be durably represented.
+    OutcomeLost,
+    /// The outcome write failed after the in-memory phase settled.
+    OutcomeUnrecorded,
+    /// Reconciliation settled an unknown operation as fulfilled.
+    ReconciledFulfilled {
+        /// Stored result.
+        value: Value,
+        /// Expiry.
+        expires_at: i64,
+    },
+    /// Reconciliation settled an unknown operation as rejected.
+    ReconciledRejected {
+        /// Durable contract code.
+        code: ContractCode,
+        /// Expiry.
+        expires_at: i64,
+    },
+}
+
+/// `advanceAidenOperation(phase, event)`: an event the phase does not accept changes nothing, so a
+/// late or duplicate completion can never reopen or rewrite a settled outcome.
+pub fn advance_operation(phase: OperationPhase, event: OperationEvent) -> OperationPhase {
+    match event {
+        OperationEvent::ActionFulfilled { value, expires_at } => match phase {
+            OperationPhase::Executing => OperationPhase::Fulfilled { value, expires_at },
+            other => other,
+        },
+        OperationEvent::ActionRejected { code, expires_at } => match phase {
+            OperationPhase::Executing => OperationPhase::Rejected { code, expires_at },
+            other => other,
+        },
+        OperationEvent::OutcomeLost => match phase {
+            OperationPhase::Executing => OperationPhase::Unknown,
+            other => other,
+        },
+        OperationEvent::OutcomeUnrecorded => match phase {
+            OperationPhase::Fulfilled { .. } | OperationPhase::Rejected { .. } => OperationPhase::Unknown,
+            other => other,
+        },
+        OperationEvent::ReconciledFulfilled { value, expires_at } => match phase {
+            OperationPhase::Unknown => OperationPhase::Fulfilled { value, expires_at },
+            other => other,
+        },
+        OperationEvent::ReconciledRejected { code, expires_at } => match phase {
+            OperationPhase::Unknown => OperationPhase::Rejected { code, expires_at },
+            other => other,
+        },
     }
 }
 
@@ -267,7 +356,7 @@ struct Entry {
     request_digest: String,
     operation_id: String,
     created_at: i64,
-    phase: Phase,
+    phase: OperationPhase,
     waiters: Option<watch::Receiver<Option<Outcome>>>,
     being_recorded: bool,
 }
@@ -337,7 +426,7 @@ struct RestoredEntry {
     scope_digest: String,
     request_digest: String,
     operation_id: String,
-    phase: Phase,
+    phase: OperationPhase,
     created_at: i64,
 }
 
@@ -363,7 +452,7 @@ fn parse_entry(value: &Value) -> Result<RestoredEntry, ContractCode> {
         if !expires.is_null() {
             return Err(internal());
         }
-        Phase::Unknown
+        OperationPhase::Unknown
     } else {
         let expires_at = finite(Some(expires))?;
         if created_at > expires_at {
@@ -372,11 +461,11 @@ fn parse_entry(value: &Value) -> Result<RestoredEntry, ContractCode> {
         if state == "fulfilled" {
             let result = record.get("result").ok_or_else(internal)?;
             assert_durable_result(result)?;
-            Phase::Fulfilled { value: result.clone(), expires_at }
+            OperationPhase::Fulfilled { value: result.clone(), expires_at }
         } else {
             let code =
                 record.get("errorCode").and_then(Value::as_str).and_then(ContractCode::parse).ok_or_else(internal)?;
-            Phase::Rejected { code, expires_at }
+            OperationPhase::Rejected { code, expires_at }
         }
     };
     Ok(RestoredEntry { scope_digest, request_digest, operation_id: operation_id.to_owned(), phase, created_at })
@@ -429,7 +518,9 @@ impl IdempotencyLedger {
             let retained: Vec<RestoredEntry> = parsed
                 .into_iter()
                 .filter(|e| {
-                    matches!(e.phase, Phase::Unknown) || inner.rollback || e.phase.expiry().is_some_and(|x| x > now)
+                    matches!(e.phase, OperationPhase::Unknown)
+                        || inner.rollback
+                        || e.phase.expiry().is_some_and(|x| x > now)
                 })
                 .collect();
             if retained.len() > options.max_entries {
@@ -491,16 +582,16 @@ impl IdempotencyLedger {
                 o.insert("requestDigest", entry.request_digest.as_str().into());
                 o.insert("operationId", entry.operation_id.as_str().into());
                 let state = match entry.phase {
-                    Phase::Fulfilled { .. } => "fulfilled",
-                    Phase::Rejected { .. } => "rejected",
+                    OperationPhase::Fulfilled { .. } => "fulfilled",
+                    OperationPhase::Rejected { .. } => "rejected",
                     _ => "in_flight",
                 };
                 o.insert("state", state.into());
                 match &entry.phase {
-                    Phase::Rejected { code, .. } => {
+                    OperationPhase::Rejected { code, .. } => {
                         o.insert("errorCode", code.as_str().into());
                     }
-                    Phase::Fulfilled { value, .. } => {
+                    OperationPhase::Fulfilled { value, .. } => {
                         o.insert("result", value.clone());
                     }
                     _ => {}
@@ -572,10 +663,10 @@ impl IdempotencyLedger {
                 return Err(LedgerError::Contract(ContractCode::IdempotencyConflict));
             }
             return match &existing.phase {
-                Phase::Rejected { code, .. } => Err(LedgerError::Replayed(*code)),
-                Phase::Unknown => Err(LedgerError::Contract(ContractCode::IdempotencyInFlight)),
-                Phase::Fulfilled { value, .. } => Ok(Begin::Replay(value.clone())),
-                Phase::Executing => existing
+                OperationPhase::Rejected { code, .. } => Err(LedgerError::Replayed(*code)),
+                OperationPhase::Unknown => Err(LedgerError::Contract(ContractCode::IdempotencyInFlight)),
+                OperationPhase::Fulfilled { value, .. } => Ok(Begin::Replay(value.clone())),
+                OperationPhase::Executing => existing
                     .waiters
                     .clone()
                     .map(Begin::Wait)
@@ -606,7 +697,7 @@ impl IdempotencyLedger {
                 request_digest: request,
                 operation_id,
                 created_at,
-                phase: Phase::Unknown,
+                phase: OperationPhase::Unknown,
                 waiters: Some(receiver),
                 being_recorded: recording,
             },
@@ -617,7 +708,7 @@ impl IdempotencyLedger {
             return Err(LedgerError::Contract(code));
         }
         if let Some(entry) = inner.entries.get_mut(&key) {
-            entry.phase = Phase::Executing;
+            entry.phase = OperationPhase::Executing;
         }
         Ok(Begin::Admitted { key, serial, sender })
     }
@@ -627,18 +718,27 @@ impl IdempotencyLedger {
         if inner.entries.get(key).is_some_and(|e| e.serial == serial) { Some(f(&mut inner, key)) } else { None }
     }
 
-    fn settle(&self, key: &str, serial: u64, phase_for: impl FnOnce(i64) -> Phase) -> Result<(), ContractCode> {
+    fn settle(
+        &self,
+        key: &str,
+        serial: u64,
+        event_for: impl FnOnce(&OperationPhase, i64) -> OperationEvent,
+    ) -> Result<(), ContractCode> {
         self.with_entry(key, serial, |inner, key| {
             let now = self.observe(inner);
             let expires = now.max(inner.last_observed_at) + self.options.ttl_ms;
             let previous = inner.entries.get(key).map(|e| e.phase.clone());
-            if let Some(entry) = inner.entries.get_mut(key) {
-                entry.phase = phase_for(expires);
+            if let Some(previous) = previous.clone()
+                && let Some(entry) = inner.entries.get_mut(key)
+            {
+                let event = event_for(&previous, expires);
+                entry.phase = advance_operation(previous, event);
             }
             let snapshot = self.build_snapshot(inner);
             if let Err(code) = self.assert_budget(&snapshot) {
-                if let (Some(entry), Some(_)) = (inner.entries.get_mut(key), previous) {
-                    entry.phase = Phase::Unknown;
+                if let (Some(entry), Some(previous)) = (inner.entries.get_mut(key), previous) {
+                    // The outcome could not be recorded, so it is not a settled phase either.
+                    entry.phase = advance_operation(previous, OperationEvent::OutcomeLost);
                 }
                 return Err(code);
             }
@@ -649,10 +749,8 @@ impl IdempotencyLedger {
 
     fn lose(&self, key: &str, serial: u64) {
         self.with_entry(key, serial, |inner, key| {
-            if let Some(entry) = inner.entries.get_mut(key)
-                && matches!(entry.phase, Phase::Executing)
-            {
-                entry.phase = Phase::Unknown;
+            if let Some(entry) = inner.entries.get_mut(key) {
+                entry.phase = advance_operation(entry.phase.clone(), OperationEvent::OutcomeLost);
             }
         });
     }
@@ -674,7 +772,10 @@ impl IdempotencyLedger {
                     return Err(LedgerError::Contract(code));
                 }
                 let stored = value.clone();
-                match self.settle(key, serial, move |expires_at| Phase::Fulfilled { value: stored, expires_at }) {
+                match self.settle(key, serial, move |_, expires_at| OperationEvent::ActionFulfilled {
+                    value: stored,
+                    expires_at,
+                }) {
                     Ok(()) => Ok(value),
                     Err(code) => {
                         self.lose(key, serial);
@@ -695,7 +796,10 @@ impl IdempotencyLedger {
                     ActionError::Contract(code) => *code,
                     _ => ContractCode::InternalError,
                 };
-                if self.settle(key, serial, |expires_at| Phase::Rejected { code, expires_at }).is_err() {
+                if self
+                    .settle(key, serial, |_, expires_at| OperationEvent::ActionRejected { code, expires_at })
+                    .is_err()
+                {
                     self.lose(key, serial);
                     return Err(LedgerError::Contract(ContractCode::IdempotencyInFlight));
                 }
@@ -765,7 +869,7 @@ impl IdempotencyLedger {
         };
         let Some((key, serial, phase)) = found else { return Err(ContractCode::IdempotencyInFlight) };
         match (&phase, &outcome) {
-            (Phase::Fulfilled { value, .. }, Ok(result)) => {
+            (OperationPhase::Fulfilled { value, .. }, Ok(result)) => {
                 assert_durable_result(result)?;
                 return if canonical(value) == canonical(result) {
                     Ok(())
@@ -773,21 +877,23 @@ impl IdempotencyLedger {
                     Err(ContractCode::IdempotencyConflict)
                 };
             }
-            (Phase::Rejected { code, .. }, Err(other)) => {
+            (OperationPhase::Rejected { code, .. }, Err(other)) => {
                 return if code == other { Ok(()) } else { Err(ContractCode::IdempotencyConflict) };
             }
-            (Phase::Fulfilled { .. } | Phase::Rejected { .. }, _) => return Err(ContractCode::IdempotencyConflict),
-            (Phase::Executing, _) => return Err(ContractCode::IdempotencyInFlight),
-            (Phase::Unknown, _) => {}
+            (OperationPhase::Fulfilled { .. } | OperationPhase::Rejected { .. }, _) => {
+                return Err(ContractCode::IdempotencyConflict);
+            }
+            (OperationPhase::Executing, _) => return Err(ContractCode::IdempotencyInFlight),
+            (OperationPhase::Unknown, _) => {}
         }
         match outcome {
             Ok(value) => {
                 assert_durable_result(&value)?;
-                self.settle(&key, serial, |expires_at| Phase::Fulfilled { value, expires_at })
+                self.settle(&key, serial, |_, expires_at| OperationEvent::ReconciledFulfilled { value, expires_at })
             }
-            Err(code) => {
-                self.settle(&key, serial, |expires_at| Phase::Rejected { code, expires_at }).map_err(|_| internal())
-            }
+            Err(code) => self
+                .settle(&key, serial, |_, expires_at| OperationEvent::ReconciledRejected { code, expires_at })
+                .map_err(|_| internal()),
         }
     }
 }
@@ -851,9 +957,7 @@ impl Ownership {
         self.ledger.with_entry(&self.key, self.serial, |inner, key| {
             if let Some(entry) = inner.entries.get_mut(key) {
                 entry.being_recorded = false;
-                if matches!(entry.phase, Phase::Fulfilled { .. } | Phase::Rejected { .. }) {
-                    entry.phase = Phase::Unknown;
-                }
+                entry.phase = advance_operation(entry.phase.clone(), OperationEvent::OutcomeUnrecorded);
             }
         });
     }
@@ -861,7 +965,7 @@ impl Ownership {
     pub(crate) fn outcome_unknown(&self) -> bool {
         self.ledger
             .with_entry(&self.key, self.serial, |inner, key| {
-                inner.entries.get(key).is_some_and(|e| matches!(e.phase, Phase::Unknown))
+                inner.entries.get(key).is_some_and(|e| matches!(e.phase, OperationPhase::Unknown))
             })
             .unwrap_or(false)
     }

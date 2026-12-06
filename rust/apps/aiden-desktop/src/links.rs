@@ -46,7 +46,7 @@ impl aiden_core::Opener for SystemOpener {
                 }
             }
         }
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let mut child = aiden_core::spawn_lock::spawn(&mut command).map_err(|e| e.to_string())?;
         // Reap the opener so a link click never leaves a zombie behind.
         std::thread::spawn(move || {
             // The exit status says nothing useful: the opener reports its own errors.

@@ -14,6 +14,7 @@ aiden-generation-core.workspace = true
 aiden-json.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+aiden-web.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

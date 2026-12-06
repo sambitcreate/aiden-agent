@@ -1,5 +1,6 @@
 //! The shell's look: palette, type, motion and the host's chrome rules (D23, D24).
 
+use aiden_shared::window_chrome::WindowChrome;
 use aiden_theme::Scheme;
 use aiden_ui::platform::{self, Host};
 use aiden_ui::{Motion, Pal, Type};
@@ -10,6 +11,10 @@ use rune::El;
 pub const HEADER_BAND: f32 = 52.0;
 /// Room for the leading cluster's buttons (toggle, back, forward).
 pub const LEADING_CLUSTER_WIDTH: f32 = 88.0;
+/// Extra width for the Linux Aiden-drawn main menu button (28 pt button + 2 pt gap).
+pub const MAIN_MENU_WIDTH: f32 = 30.0;
+/// Width reserved at the right edge of the 52 pt header band for Aiden-drawn Linux window controls.
+pub const WINDOW_CONTROLS_RESERVE: f32 = 120.0;
 /// The Linux sidebar's backdrop blur (`.glass-surface`), drawn over an opaque fill.
 pub const SIDEBAR_BLUR: f32 = 12.0;
 
@@ -18,11 +23,27 @@ pub fn leading_cluster_offset(host: Host) -> f32 {
     if host == Host::MacOs { 90.0 } else { 12.0 }
 }
 
+/// Leading cluster offset for a resolved [`WindowChrome`].
+pub fn leading_cluster_offset_for(chrome: WindowChrome) -> f32 {
+    if chrome == WindowChrome::Mac { 90.0 } else { 12.0 }
+}
+
 /// TS `collapsedHeaderInset`: the header's left padding while the sidebar is collapsed, clear of
-/// the traffic lights and the leading cluster. The v0.1 Linux window uses system decorations, so
-/// there is no main-menu button to make room for.
+/// the traffic lights and the leading cluster.
 pub fn collapsed_header_inset(host: Host) -> f32 {
     leading_cluster_offset(host) + LEADING_CLUSTER_WIDTH + 12.0
+}
+
+/// Collapsed header left inset for a resolved [`WindowChrome`], accounting for the Linux `Main menu`
+/// button when `chrome == WindowChrome::Aiden`.
+pub fn collapsed_header_inset_for(chrome: WindowChrome) -> f32 {
+    let extra = if chrome == WindowChrome::Aiden { MAIN_MENU_WIDTH } else { 0.0 };
+    leading_cluster_offset_for(chrome) + LEADING_CLUSTER_WIDTH + extra + 12.0
+}
+
+/// Extra right padding for the top-right header when Aiden draws its own Linux window controls.
+pub fn window_controls_inset(chrome: WindowChrome, full_screen: bool) -> f32 {
+    if chrome == WindowChrome::Aiden && !full_screen { WINDOW_CONTROLS_RESERVE } else { 0.0 }
 }
 
 /// Everything a shell view needs to draw.

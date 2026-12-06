@@ -1,11 +1,21 @@
 //! Runtime contribution snapshots, prompt ordering (cache-stable before volatile memory),
 //! and durable section patch detection (`main/services/pi-agent-runtime-harness.ts`).
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
-use aiden_agent_core::{AgentError, AgentMessage, AgentTool};
+use aiden_agent_core::{
+    AfterToolCallContext, AfterToolCallResult, AgentError, AgentEvent, AgentMessage, AgentTool, AgentToolResult,
+    BeforeToolCallContext, BeforeToolCallResult, CancelSignal, CompletedTurn, ToolFailure, ToolUpdates, TurnAction,
+};
 use aiden_json::{Object, Value};
+use async_trait::async_trait;
+
+use crate::ports::{
+    ProviderPayloadContext, ProviderRequestContext, ProviderRequestOptions, ProviderRequestPatch,
+    ProviderResponseContext, RuntimeExtension,
+};
+use crate::session::ContextEntryProjectors;
 
 /// A skill resource contributed to a runtime snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +87,8 @@ pub struct RuntimeContributionSnapshot {
     pub revision: u64,
     /// Contributions.
     pub contributions: Vec<ExtensionContribution>,
+    /// Snapshotted extensions (when resolved from `RuntimeExtension`s).
+    pub extensions: Vec<Arc<dyn RuntimeExtension>>,
     /// Composed system prompt (base -> extension prompts -> skills -> volatile tail).
     pub system_prompt: String,
     /// Composed tools.
@@ -217,10 +229,519 @@ pub fn resolve_runtime_contribution_snapshot(
     Ok(RuntimeContributionSnapshot {
         revision,
         contributions: contributions.to_vec(),
+        extensions: Vec::new(),
         system_prompt,
-        tools,
+        tools: tools.into_iter().map(snapshot_tool).collect(),
         resources: RuntimeResourceSnapshot { skills, prompt_templates },
     })
+}
+
+/// Captures a tool's name, label, description, and parameters at snapshot time so later mutation
+/// of the underlying tool object cannot change the snapshot.
+struct SnapshottedTool {
+    inner: Arc<dyn AgentTool>,
+    name: String,
+    label: String,
+    description: String,
+    parameters: Value,
+}
+
+/// Freezes a tool's metadata into a snapshot wrapper.
+pub fn snapshot_tool(tool: Arc<dyn AgentTool>) -> Arc<dyn AgentTool> {
+    Arc::new(SnapshottedTool {
+        name: tool.name().to_owned(),
+        label: tool.label().to_owned(),
+        description: tool.description().to_owned(),
+        parameters: tool.parameters().clone(),
+        inner: tool,
+    })
+}
+
+#[async_trait]
+impl AgentTool for SnapshottedTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn label(&self) -> &str {
+        &self.label
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+    fn prepare_arguments(&self, arguments: &Object) -> Option<Object> {
+        self.inner.prepare_arguments(arguments)
+    }
+    async fn execute(
+        &self,
+        tool_call_id: &str,
+        arguments: Object,
+        signal: CancelSignal,
+        updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        self.inner.execute(tool_call_id, arguments, signal, updates).await
+    }
+}
+
+/// Captures an extension's static metadata, tools, resources, and entry projectors at registration
+/// or snapshot time so later mutation of the extension cannot affect an operation snapshot.
+struct SnapshottedExtension {
+    inner: Arc<dyn RuntimeExtension>,
+    id: String,
+    system_prompt: Option<String>,
+    volatile_system_prompt: Option<String>,
+    tools: Vec<Arc<dyn AgentTool>>,
+    resources: RuntimeResourceSnapshot,
+    entry_projectors: ContextEntryProjectors,
+    has_transform_context: bool,
+    has_before_provider_request: bool,
+    has_before_provider_payload: bool,
+    has_after_provider_response: bool,
+    observes_runtime_events: bool,
+    observes_events: bool,
+}
+
+/// Freezes an extension's metadata, tools, resources, and entry projectors into a snapshot.
+pub fn snapshot_extension(extension: Arc<dyn RuntimeExtension>) -> Arc<dyn RuntimeExtension> {
+    let tools = extension.tools().into_iter().map(snapshot_tool).collect();
+    Arc::new(SnapshottedExtension {
+        id: extension.id().to_owned(),
+        system_prompt: extension.system_prompt(),
+        volatile_system_prompt: extension.volatile_system_prompt(),
+        tools,
+        resources: extension.resources(),
+        entry_projectors: extension.entry_projectors(),
+        has_transform_context: extension.has_transform_context(),
+        has_before_provider_request: extension.has_before_provider_request(),
+        has_before_provider_payload: extension.has_before_provider_payload(),
+        has_after_provider_response: extension.has_after_provider_response(),
+        observes_runtime_events: extension.observes_runtime_events(),
+        observes_events: extension.observes_events(),
+        inner: extension,
+    })
+}
+
+#[async_trait]
+impl RuntimeExtension for SnapshottedExtension {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn system_prompt(&self) -> Option<String> {
+        self.system_prompt.clone()
+    }
+    fn volatile_system_prompt(&self) -> Option<String> {
+        self.volatile_system_prompt.clone()
+    }
+    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        self.tools.clone()
+    }
+    fn resources(&self) -> RuntimeResourceSnapshot {
+        self.resources.clone()
+    }
+    fn entry_projectors(&self) -> ContextEntryProjectors {
+        self.entry_projectors.clone()
+    }
+    fn has_transform_context(&self) -> bool {
+        self.has_transform_context
+    }
+    async fn transform_context(
+        &self,
+        messages: Vec<AgentMessage>,
+        signal: &CancelSignal,
+    ) -> Result<Vec<AgentMessage>, AgentError> {
+        self.inner.transform_context(messages, signal).await
+    }
+    async fn finish_turn(&self, turn: &CompletedTurn) -> Result<Option<TurnAction>, AgentError> {
+        self.inner.finish_turn(turn).await
+    }
+    async fn before_tool_call(
+        &self,
+        call: BeforeToolCallContext<'_>,
+    ) -> Result<Option<BeforeToolCallResult>, AgentError> {
+        self.inner.before_tool_call(call).await
+    }
+    async fn after_tool_call(&self, call: AfterToolCallContext<'_>) -> Result<Option<AfterToolCallResult>, AgentError> {
+        self.inner.after_tool_call(call).await
+    }
+    fn has_before_provider_request(&self) -> bool {
+        self.has_before_provider_request
+    }
+    async fn before_provider_request(
+        &self,
+        context: ProviderRequestContext,
+        signal: &CancelSignal,
+    ) -> Result<Option<ProviderRequestPatch>, AgentError> {
+        self.inner.before_provider_request(context, signal).await
+    }
+    fn has_before_provider_payload(&self) -> bool {
+        self.has_before_provider_payload
+    }
+    async fn before_provider_payload(
+        &self,
+        context: ProviderPayloadContext,
+        signal: &CancelSignal,
+    ) -> Result<Option<Value>, AgentError> {
+        self.inner.before_provider_payload(context, signal).await
+    }
+    fn has_after_provider_response(&self) -> bool {
+        self.has_after_provider_response
+    }
+    async fn after_provider_response(
+        &self,
+        context: ProviderResponseContext,
+        signal: CancelSignal,
+    ) -> Result<(), AgentError> {
+        self.inner.after_provider_response(context, signal).await
+    }
+    fn observes_runtime_events(&self) -> bool {
+        self.observes_runtime_events
+    }
+    async fn on_runtime_event(
+        &self,
+        event: aiden_generation_core::runtime_events::PiRuntimeEventEnvelope,
+        signal: CancelSignal,
+    ) -> Result<(), AgentError> {
+        self.inner.on_runtime_event(event, signal).await
+    }
+    fn observes_events(&self) -> bool {
+        self.observes_events
+    }
+    async fn on_event(&self, event: AgentEvent, signal: CancelSignal) -> Result<(), AgentError> {
+        self.inner.on_event(event, signal).await
+    }
+}
+
+/// Converts a [`RuntimeExtension`] into an [`ExtensionContribution`].
+pub fn extension_contribution(extension: &dyn RuntimeExtension) -> ExtensionContribution {
+    ExtensionContribution {
+        id: extension.id().to_owned(),
+        system_prompt: extension.system_prompt(),
+        volatile_system_prompt: extension.volatile_system_prompt(),
+        tools: extension.tools(),
+        resources: extension.resources(),
+    }
+}
+
+/// `resolvePiAgentRuntimeContributionSnapshot` for [`RuntimeExtension`]s.
+pub fn resolve_extension_contribution_snapshot(
+    base_prompt: &str,
+    base_tools: &[Arc<dyn AgentTool>],
+    base_resources: &RuntimeResourceSnapshot,
+    extensions: &[Arc<dyn RuntimeExtension>],
+    revision: u64,
+) -> Result<RuntimeContributionSnapshot, AgentError> {
+    let snapshotted: Vec<Arc<dyn RuntimeExtension>> = extensions.iter().cloned().map(snapshot_extension).collect();
+    let contributions: Vec<ExtensionContribution> =
+        snapshotted.iter().map(|ext| extension_contribution(ext.as_ref())).collect();
+    let mut snapshot =
+        resolve_runtime_contribution_snapshot(base_prompt, base_tools, base_resources, &contributions, revision)?;
+    snapshot.extensions = snapshotted;
+    Ok(snapshot)
+}
+
+/// `applyCustomModelToolPolicy`: returns a new snapshot with all base and extension tools removed
+/// when `tool_call == Some(false)`, leaving the input snapshot untouched.
+pub fn apply_custom_model_tool_policy(
+    snapshot: &RuntimeContributionSnapshot,
+    tool_call: Option<bool>,
+) -> RuntimeContributionSnapshot {
+    let mut next = snapshot.clone();
+    if tool_call == Some(false) {
+        next.tools = Vec::new();
+    }
+    next
+}
+
+/// Disposer handle returned by [`PiAgentRuntimeExtensionRegistry::register`] and
+/// [`PiAgentRuntimeExtensionRegistry::replace`]. Calling `dispose()` removes the extension only if
+/// it is still the exact registration (a stale disposer after `replace` is a no-op).
+pub struct RegistryDisposer {
+    state: Arc<Mutex<RegistryState>>,
+    id: String,
+    token: u64,
+}
+
+impl RegistryDisposer {
+    /// Removes the registered extension if it has not already been replaced or disposed.
+    pub fn dispose(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pos) = guard.entries.iter().position(|e| e.id == self.id && e.token == self.token) {
+            guard.entries.remove(pos);
+            guard.revision += 1;
+        }
+    }
+}
+
+struct RegistryEntry {
+    id: String,
+    token: u64,
+    extension: Arc<dyn RuntimeExtension>,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    entries: Vec<RegistryEntry>,
+    revision: u64,
+    next_token: u64,
+}
+
+/// `PiAgentRuntimeExtensionRegistry`: host-owned registry of trusted runtime extensions.
+#[derive(Clone, Default)]
+pub struct PiAgentRuntimeExtensionRegistry {
+    state: Arc<Mutex<RegistryState>>,
+}
+
+impl PiAgentRuntimeExtensionRegistry {
+    /// Creates an empty registry at revision 0.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn validate_entries(entries: &[&Arc<dyn RuntimeExtension>]) -> Result<(), AgentError> {
+        let mut ids = BTreeSet::new();
+        for ext in entries {
+            let id = ext.id().trim();
+            if !is_valid_extension_id(id) || !ids.insert(id.to_owned()) {
+                return Err(AgentError::new("Pi runtime extension identities must be unique and non-empty."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Registers a new extension snapshot. Rejects invalid or duplicate ids.
+    pub fn register(&self, extension: Arc<dyn RuntimeExtension>) -> Result<RegistryDisposer, AgentError> {
+        let registered = snapshot_extension(extension);
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut check: Vec<&Arc<dyn RuntimeExtension>> = guard.entries.iter().map(|e| &e.extension).collect();
+        check.push(&registered);
+        Self::validate_entries(&check)?;
+        guard.next_token += 1;
+        let token = guard.next_token;
+        let id = registered.id().to_owned();
+        guard.entries.push(RegistryEntry { id: id.clone(), token, extension: registered });
+        guard.revision += 1;
+        Ok(RegistryDisposer { state: self.state.clone(), id, token })
+    }
+
+    /// Atomically replaces an existing extension with the same id (or registers it if absent).
+    /// Stale disposers from earlier registrations cannot remove the replacement.
+    pub fn replace(&self, extension: Arc<dyn RuntimeExtension>) -> Result<RegistryDisposer, AgentError> {
+        let registered = snapshot_extension(extension);
+        let id = registered.id().to_owned();
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut check: Vec<&Arc<dyn RuntimeExtension>> =
+            guard.entries.iter().filter(|e| e.id != id).map(|e| &e.extension).collect();
+        check.push(&registered);
+        Self::validate_entries(&check)?;
+        guard.next_token += 1;
+        let token = guard.next_token;
+        if let Some(existing) = guard.entries.iter_mut().find(|e| e.id == id) {
+            existing.token = token;
+            existing.extension = registered;
+        } else {
+            guard.entries.push(RegistryEntry { id: id.clone(), token, extension: registered });
+        }
+        guard.revision += 1;
+        Ok(RegistryDisposer { state: self.state.clone(), id, token })
+    }
+
+    /// Returns an immutable snapshot of all registered extensions.
+    pub fn snapshot(&self) -> Vec<Arc<dyn RuntimeExtension>> {
+        let guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.entries.iter().map(|e| snapshot_extension(e.extension.clone())).collect()
+    }
+
+    /// Returns `(revision, extensions)`.
+    pub fn snapshot_with_revision(&self) -> (u64, Vec<Arc<dyn RuntimeExtension>>) {
+        let guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let extensions = guard.entries.iter().map(|e| snapshot_extension(e.extension.clone())).collect();
+        (guard.revision, extensions)
+    }
+}
+
+/// Validates and composes custom entry projectors from `extensions`, rejecting empty, duplicate,
+/// or reserved `aiden.*` custom entry types.
+pub fn compose_entry_projectors(
+    extensions: &[Arc<dyn RuntimeExtension>],
+) -> Result<ContextEntryProjectors, AgentError> {
+    let mut projectors = ContextEntryProjectors::new();
+    for ext in extensions {
+        for (custom_type, projector) in ext.entry_projectors() {
+            if custom_type.trim().is_empty()
+                || custom_type.starts_with("aiden.")
+                || projectors.contains_key(&custom_type)
+            {
+                let label = if custom_type.is_empty() { "<empty>" } else { &custom_type };
+                return Err(AgentError::new(format!(
+                    "Pi runtime custom entry projector is reserved, missing, or duplicated: {label}."
+                )));
+            }
+            projectors.insert(custom_type, projector);
+        }
+    }
+    Ok(projectors)
+}
+
+const PRIVATE_PROVIDER_HEADERS: &[&str] = &[
+    "authorization",
+    "authentication-info",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-authentication-info",
+    "set-cookie",
+    "cookie",
+    "api-key",
+    "x-api-key",
+    "x-auth-token",
+    "x-goog-api-key",
+    "x-goog-user-project",
+    "ocp-apim-subscription-key",
+    "cf-access-client-id",
+    "cf-access-client-secret",
+    "cf-aig-authorization",
+];
+
+/// Returns true when `name` is a private/auth provider header that extensions cannot set or see.
+pub fn is_private_provider_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    PRIVATE_PROVIDER_HEADERS.contains(&lower.as_str()) || lower.starts_with("x-amz-")
+}
+
+/// Filters HTTP response headers to the public allowlist visible to `afterProviderResponse`.
+pub fn public_provider_response_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            matches!(
+                lower.as_str(),
+                "content-length"
+                    | "content-type"
+                    | "date"
+                    | "request-id"
+                    | "retry-after"
+                    | "server-timing"
+                    | "traceparent"
+                    | "x-correlation-id"
+                    | "x-request-id"
+            ) || lower.starts_with("ratelimit-")
+                || lower.starts_with("x-ratelimit-")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn is_valid_header_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 128 {
+        return false;
+    }
+    name.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+    })
+}
+
+/// `applyProviderRequestPatch`: validates and merges an extension's provider request patch.
+pub fn apply_provider_request_patch(
+    options: &ProviderRequestOptions,
+    patch: &ProviderRequestPatch,
+) -> Result<ProviderRequestOptions, AgentError> {
+    if let Some(transport) = &patch.transport
+        && !matches!(transport.as_str(), "sse" | "websocket" | "websocket-cached" | "auto")
+    {
+        return Err(AgentError::new("Pi provider request patch transport is invalid."));
+    }
+    if let Some(retention) = &patch.cache_retention
+        && !matches!(retention.as_str(), "none" | "short" | "long")
+    {
+        return Err(AgentError::new("Pi provider request patch cache retention is invalid."));
+    }
+    for (name, value) in [
+        ("timeoutMs", patch.timeout_ms),
+        ("maxRetries", patch.max_retries),
+        ("maxRetryDelayMs", patch.max_retry_delay_ms),
+    ] {
+        if let Some(v) = value
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(AgentError::new(format!(
+                "Pi provider request patch {name} must be a finite non-negative number."
+            )));
+        }
+    }
+    let mut next = options.clone();
+    if let Some(t) = &patch.transport {
+        next.transport = Some(t.clone());
+    }
+    if let Some(r) = &patch.cache_retention {
+        next.cache_retention = Some(r.clone());
+    }
+    if let Some(v) = patch.timeout_ms {
+        next.timeout_ms = Some(v);
+    }
+    if let Some(v) = patch.max_retries {
+        next.max_retries = Some(v);
+    }
+    if let Some(v) = patch.max_retry_delay_ms {
+        next.max_retry_delay_ms = Some(v);
+    }
+    if let Some(header_patch) = &patch.headers {
+        match header_patch {
+            None => next.headers = None,
+            Some(map) => {
+                let mut merged = next.headers.clone().unwrap_or_default();
+                for (name, val) in map {
+                    if !is_valid_header_name(name) {
+                        return Err(AgentError::new("Pi provider request patch header name is invalid."));
+                    }
+                    if let Some(s) = val
+                        && (s.contains('\r') || s.contains('\n'))
+                    {
+                        return Err(AgentError::new("Pi provider request patch header value is invalid."));
+                    }
+                    if is_private_provider_header(name) {
+                        return Err(AgentError::new(
+                            "Pi provider request patch cannot replace host authentication headers.",
+                        ));
+                    }
+                    match val {
+                        None => {
+                            merged.remove(name);
+                        }
+                        Some(s) => {
+                            merged.insert(name.clone(), s.clone());
+                        }
+                    }
+                }
+                next.headers = Some(merged);
+            }
+        }
+    }
+    if let Some(meta_patch) = &patch.metadata {
+        match meta_patch {
+            None => next.metadata = None,
+            Some(map) => {
+                let mut merged = next.metadata.clone().unwrap_or_default();
+                for (name, val) in map {
+                    match val {
+                        None => {
+                            merged.remove(name);
+                        }
+                        Some(v) => {
+                            merged.insert(name.clone(), v.clone());
+                        }
+                    }
+                }
+                next.metadata = Some(merged);
+            }
+        }
+    }
+    Ok(next)
 }
 
 fn durable_sections_fingerprint(message: &AgentMessage, keys: &[String]) -> Option<String> {

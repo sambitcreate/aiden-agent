@@ -436,6 +436,9 @@ pub struct StartTurnParams {
     pub attachments: Vec<Attachment>,
     /// Remote turn id, when a device started it.
     pub turn_id: Option<String>,
+    /// The visible chat message this turn's input was already saved as (the journal's
+    /// `aiden.chat-message.v1` marker).
+    pub visible_message_id: Option<String>,
     /// Start fields this build does not model yet, kept verbatim.
     pub extra: Object,
 }

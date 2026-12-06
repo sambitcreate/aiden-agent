@@ -15,6 +15,27 @@ use crate::support::{FakeProbe, Profile, WORKSPACE_ID, shape, text};
 
 const API: &str = "/api/aiden/v1";
 
+/// The chat's Pi v4 journal under `rust-runs/pi-compaction-sessions/` (header id match).
+fn pi_journal_for(user_data: &std::path::Path, chat_id: &str) -> Option<std::path::PathBuf> {
+    let mut dirs = vec![user_data.join("rust-runs").join("pi-compaction-sessions")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "jsonl") {
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                let header = text.lines().next().and_then(|line| aiden_json::parse(line).ok());
+                if header.as_ref().and_then(|header| header.get("id")).and_then(Value::as_str) == Some(chat_id) {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
 async fn start_metered_openai_provider() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -137,10 +158,31 @@ async fn completed_server_turn_records_usage_and_serves_it_from_get_usage() {
     assert_eq!(text(&models[0], "providerLabel"), "LM Studio (local)");
     assert_eq!(text(&models[0], "modelId"), E2E_MODEL_ID);
     assert_eq!(models[0].get("local").and_then(Value::as_bool), Some(true));
+    let journal = pi_journal_for(&profile.user_data, &chat_id);
     assert!(
-        profile.user_data.join(format!("rust-runs/{chat_id}.json")).exists(),
-        "chat journal persisted under rust-runs/"
+        journal.is_some(),
+        "chat journal persisted as a Pi v4 JSONL journal under rust-runs/pi-compaction-sessions/"
     );
+    // Both visible messages (the phone's prompt and the saved reply) carry their
+    // `aiden.chat-message.v1` marker, so `syncChatMessagesToPiSession` never re-appends them.
+    let chat = client.get(&format!("{API}/chats/{chat_id}"), &cred, &[]).await.json();
+    let visible: Vec<(String, String)> = chat
+        .get("messages")
+        .and_then(Value::as_array)
+        .expect("messages")
+        .iter()
+        .map(|message| (text(message, "role"), text(message, "id")))
+        .collect();
+    assert_eq!(visible.iter().map(|(role, _)| role.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);
+    let journal_text = std::fs::read_to_string(journal.unwrap()).unwrap();
+    for (role, id) in &visible {
+        let marker = aiden_json::to_string(&json!({"chatMessageId": id.as_str()}));
+        assert!(
+            journal_text.contains("aiden.chat-message.v1") && journal_text.contains(&marker),
+            "the {role} message {id} has its chat-message marker in the journal"
+        );
+    }
+    assert!(!profile.user_data.join(format!("rust-runs/{chat_id}.json")).exists(), "no v0.1 journal is written");
 
     host.stop(running, std::time::Duration::from_secs(5)).await;
     provider_task.abort();
@@ -163,13 +205,20 @@ async fn get_models_enforces_the_900_kib_catalog_byte_budget() {
                     "baseUrl": "http://127.0.0.1:1/v1",
                     "needsKey": false,
                     "deployment": "local",
-                    "models": Value::Array(padded),
+                    "isPreset": false,
+                    "isBuiltin": false,
                 }],
                 "providerIdAliases": {},
                 "mcpServers": [],
                 "skills": [],
             }))
         ),
+    )
+    .unwrap();
+    // Discovered models live in this machine's cache, never in the portable intent.
+    std::fs::write(
+        profile.user_data.join("provider-model-cache.json"),
+        aiden_json::to_string(&json!({ "byProvider": { LM_STUDIO_PROVIDER_ID: { "models": Value::Array(padded) } } })),
     )
     .unwrap();
     let probe: Arc<dyn HostProbe> = Arc::new(FakeProbe { alive: Vec::new() });

@@ -84,23 +84,27 @@ where
         return owner.ledger.execute(scope, input, action).await;
     };
     let key = operation_key(scope);
+    let unfinished = || owner.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
     let begun = match owner.ledger.begin_recorded(scope, input) {
         Ok(begun) => begun,
         Err(error) => {
-            let unfinished =
-                owner.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
-            if let (LedgerError::Replayed(_), Some(receiver)) = (&error, unfinished) {
+            if let (LedgerError::Replayed(_), Some(receiver)) = (&error, unfinished()) {
                 return wait(receiver).await;
             }
             return Err(error);
         }
     };
     let ownership = match begun {
-        Recorded::Done(outcome) => return outcome,
+        // A settled phase can still belong to an owner whose outcome write is pending: a replay
+        // learns what the owner learns, never a value whose write may then fail.
+        Recorded::Done(outcome) => {
+            return match unfinished() {
+                Some(receiver) => wait(receiver).await,
+                None => outcome,
+            };
+        }
         Recorded::Wait(receiver) => {
-            let unfinished =
-                owner.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
-            return wait(unfinished.unwrap_or(receiver)).await;
+            return wait(unfinished().unwrap_or(receiver)).await;
         }
         Recorded::Admitted(ownership) => ownership,
     };

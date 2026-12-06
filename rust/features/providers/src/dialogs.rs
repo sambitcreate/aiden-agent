@@ -4,6 +4,7 @@
 
 use aiden_provider_prefs::types::Provider;
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
@@ -33,9 +34,10 @@ pub const EDITOR_AUTH: &str = "provider-editor-auth";
 pub const REMOVE_DIALOG: &str = "provider-remove-dialog";
 const KEY_DESCRIPTION: &str = "Your provider bills API usage. Aiden checks the key without sending a chat message and stores accepted keys encrypted on this device.";
 
-fn open_state() -> DialogState {
+fn open_state(opener: Option<String>) -> DialogState {
     let mut s = DialogState::new();
     s.open = true;
+    s.opener = opener;
     s
 }
 
@@ -57,21 +59,44 @@ fn saved_connection<H: ProvidersHost>(s: &mut H, provider: &Provider) {
 
 /// A built-in provider from the chooser (`chooseConnection`'s builtin route).
 pub fn choose_builtin<H: ProvidersHost>(s: &mut H, provider: &Provider, method: Option<&str>, tx: &mut Tx) {
+    choose_builtin_from(s, provider, method, None, tx);
+}
+
+/// [`choose_builtin`] remembering the control that chose this provider for focus return.
+pub fn choose_builtin_from<H: ProvidersHost>(
+    s: &mut H,
+    provider: &Provider,
+    method: Option<&str>,
+    opener: Option<&str>,
+    tx: &mut Tx,
+) {
     if method == Some("api_key") && (provider.id == "openai" || provider.id == "anthropic") {
+        let focus = s.providers_ui_mut().take_editor_focus(opener);
         s.providers_ui_mut().key_dialog = Some(KeyDialogUi {
             provider_id: provider.id.clone(),
             key: TextEdit::default().secure(),
-            dialog: open_state(),
+            dialog: open_state(focus),
             ..KeyDialogUi::default()
         });
         tx.focus(KEY_INPUT, true);
         return;
     }
-    open_builtin_setup(s, provider, method, tx);
+    open_builtin_setup_from(s, provider, method, opener, tx);
 }
 
 /// `openBuiltinSetup`: Pi's setup for one built-in provider.
 pub fn open_builtin_setup<H: ProvidersHost>(s: &mut H, provider: &Provider, method: Option<&str>, _tx: &mut Tx) {
+    open_builtin_setup_from(s, provider, method, None, _tx);
+}
+
+/// [`open_builtin_setup`] remembering the control that opened it for focus return.
+pub fn open_builtin_setup_from<H: ProvidersHost>(
+    s: &mut H,
+    provider: &Provider,
+    method: Option<&str>,
+    opener: Option<&str>,
+    _tx: &mut Tx,
+) {
     let methods = provider
         .auth_methods
         .as_ref()
@@ -79,19 +104,21 @@ pub fn open_builtin_setup<H: ProvidersHost>(s: &mut H, provider: &Provider, meth
         .map(|a| a.iter().filter_map(|m| m.get("type").and_then(|t| t.as_str()).map(str::to_owned)).collect::<Vec<_>>())
         .unwrap_or_default();
     let method = method.map(str::to_owned).or_else(|| methods.first().cloned()).unwrap_or_else(|| "api_key".into());
+    let focus = s.providers_ui_mut().take_editor_focus(opener);
     s.providers_ui_mut().builtin = Some(BuiltinSetupUi {
         provider: provider.clone(),
         method,
         started: false,
         advanced_open: false,
         key: TextEdit::default().secure(),
-        dialog: open_state(),
+        dialog: open_state(focus),
         ..BuiltinSetupUi::default()
     });
 }
 
 /// `LocalProviderDialog` for a runtime. Opening checks nothing.
 pub fn open_local<H: ProvidersHost>(s: &mut H, runtime: Runtime, _tx: &mut Tx) {
+    let focus = s.providers_ui_mut().take_editor_focus(None);
     s.providers_ui_mut().local_dialog = Some(LocalDialogUi {
         runtime,
         draft: None,
@@ -99,12 +126,21 @@ pub fn open_local<H: ProvidersHost>(s: &mut H, runtime: Runtime, _tx: &mut Tx) {
         save: None,
         error: None,
         advanced_open: false,
-        dialog: open_state(),
+        dialog: open_state(focus),
     });
 }
 
 /// `addCustom("custom")`: the editor for a new endpoint.
 pub fn open_custom_editor<H: ProvidersHost>(s: &mut H, opener: Option<&str>, tx: &mut Tx) {
+    open_custom_editor_with(s, opener, false, tx);
+}
+
+/// `addCustom("custom")` from onboarding (`requireReady = true`).
+pub fn open_custom_editor_requiring_ready<H: ProvidersHost>(s: &mut H, opener: Option<&str>, tx: &mut Tx) {
+    open_custom_editor_with(s, opener, true, tx);
+}
+
+fn open_custom_editor_with<H: ProvidersHost>(s: &mut H, opener: Option<&str>, require_ready: bool, tx: &mut Tx) {
     let id = format!("custom:connection-{}", radix36(s.now_ms().max(0) as u64));
     let provider = Provider {
         id,
@@ -118,6 +154,9 @@ pub fn open_custom_editor<H: ProvidersHost>(s: &mut H, opener: Option<&str>, tx:
         ..Provider::default()
     };
     open_editor(s, provider, opener, tx);
+    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+        e.require_ready = require_ready;
+    }
 }
 
 fn custom_runtime_editor<H: ProvidersHost>(s: &mut H, runtime: Runtime, tx: &mut Tx) {
@@ -161,17 +200,39 @@ pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Opti
         use_key: provider.needs_key,
         api_key: String::new(),
     };
+    let kind = if provider.kind.is_empty() { "openai".to_owned() } else { provider.kind.clone() };
+    let deployment = provider.deployment.clone().unwrap_or_else(|| "local".to_owned());
+    let llama_cpp_classifier_enabled =
+        provider.llama_cpp_classifier_enabled == Some(true) && kind == "openai" && deployment == "local";
+    let model_metadata = provider.model_metadata.clone().unwrap_or_default();
+    let manual_models: Vec<String> = provider
+        .models
+        .iter()
+        .filter(|id| model_metadata.get(*id).is_some_and(|m| m.manually_added == Some(true)))
+        .cloned()
+        .collect();
+    let number_edits = crate::model_options::seed_number_edits(&model_metadata);
+    let default_model = provider.default_model.clone().or_else(|| provider.models.first().cloned());
+    // `provider-editor-focus.ts`: the opener captured by the path that opened this editor is the
+    // one-shot return target; a later open replaces an earlier capture.
+    let focus = s.providers_ui_mut().take_editor_focus(opener);
     let ui = EditorUi {
         name: TextEdit::new(provider.label.clone()),
         base_url: TextEdit::new(provider.base_url.clone()),
         api_key: TextEdit::default().secure(),
         use_key: provider.needs_key,
+        kind,
+        deployment,
+        llama_cpp_classifier_enabled,
+        default_model,
+        manual_models,
+        number_edits,
         models: provider.models.clone(),
-        model_metadata: provider.model_metadata.clone().unwrap_or_default(),
+        model_metadata,
         provider,
         discovered: Some(discovered),
-        dialog: open_state(),
-        return_focus: opener.map(str::to_owned),
+        dialog: open_state(focus.clone()),
+        return_focus: focus,
         ..EditorUi::default()
     };
     s.providers_ui_mut().editor = Some(ui);
@@ -185,12 +246,9 @@ pub fn open_remove<H: ProvidersHost>(s: &mut H, provider: Provider, tx: &mut Tx)
 
 /// The remove confirmation for a custom provider; focus returns to `opener` when it closes.
 pub fn open_remove_at<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Option<&str>, _tx: &mut Tx) {
-    s.providers_ui_mut().remove = Some(RemoveUi {
-        provider,
-        dialog: open_state(),
-        return_focus: opener.map(str::to_owned),
-        ..RemoveUi::default()
-    });
+    let focus = s.providers_ui_mut().take_editor_focus(opener);
+    s.providers_ui_mut().remove =
+        Some(RemoveUi { provider, dialog: open_state(focus.clone()), return_focus: focus, ..RemoveUi::default() });
 }
 
 /// Closes the confirmation and gives focus back to the control that opened it.
@@ -261,14 +319,24 @@ fn save_builtin<H: ProvidersHost>(s: &mut H) {
 
 fn editor_draft(e: &EditorUi) -> Provider {
     let mut p = e.provider.clone();
+    p.kind = if e.kind.is_empty() { p.kind } else { e.kind.clone() };
+    p.deployment = Some(if e.deployment.is_empty() { "local".to_owned() } else { e.deployment.clone() });
+    p.llama_cpp_classifier_enabled =
+        (e.llama_cpp_classifier_enabled && p.kind == "openai" && p.deployment.as_deref() == Some("local"))
+            .then_some(true);
     p.label = e.name.text.trim().to_owned();
     p.base_url = e.base_url.text.trim().to_owned();
     p.needs_key = e.use_key;
     p.models = e.models.clone();
-    p.model_metadata = (!e.model_metadata.is_empty()).then(|| e.model_metadata.clone());
-    if p.default_model.as_ref().is_none_or(|d| !p.models.contains(d)) {
-        p.default_model = p.models.first().cloned();
-    }
+    let mut metadata = e.model_metadata.clone();
+    crate::model_options::sync_number_edits_into_metadata(e, &mut metadata);
+    p.model_metadata = (!metadata.is_empty()).then_some(metadata);
+    p.default_model = e
+        .default_model
+        .clone()
+        .filter(|d| p.models.contains(d))
+        .or_else(|| p.default_model.filter(|d| p.models.contains(d)))
+        .or_else(|| p.models.first().cloned());
     p
 }
 
@@ -293,6 +361,14 @@ fn discover_models<H: ProvidersHost>(s: &mut H) {
 fn save_editor<H: ProvidersHost>(s: &mut H) {
     let Some(e) = s.providers_ui().editor.as_ref() else { return };
     if e.discover.is_some() || e.save.is_some() {
+        return;
+    }
+    if e.require_ready && e.models.is_empty() {
+        let msg = "Discover models and choose an available default before continuing.";
+        if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+            e.notice = Some((msg.to_owned(), true));
+        }
+        s.toast_error(msg, None);
         return;
     }
     if editor_stale(e) {
@@ -325,6 +401,10 @@ fn editor_stale(e: &EditorUi) -> bool {
     e.stale || editor_differs(e)
 }
 
+pub(crate) fn editor_stale_public(e: &EditorUi) -> bool {
+    editor_stale(e)
+}
+
 /// The connection a discovery just answered for.
 fn discovered_connection(e: &EditorUi) -> DiscoveredConnection {
     DiscoveredConnection {
@@ -332,6 +412,10 @@ fn discovered_connection(e: &EditorUi) -> DiscoveredConnection {
         use_key: e.use_key,
         api_key: e.api_key.text.clone(),
     }
+}
+
+pub(crate) fn discovered_connection_public(e: &EditorUi) -> DiscoveredConnection {
+    discovered_connection(e)
 }
 
 fn mark_editor_stale<H: ProvidersHost>(s: &mut H) {
@@ -546,8 +630,26 @@ fn editor_done<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply
                     let n = f.models.len();
                     let notice = format!("{n} model{} found. Save to use them.", if n == 1 { "" } else { "s" });
                     if let Some(e) = s.providers_ui_mut().editor.as_mut() {
-                        e.models = f.models;
-                        e.model_metadata = crate::merge_discovered_model_metadata(f.model_metadata, &e.model_metadata);
+                        let mut previous = e.model_metadata.clone();
+                        crate::model_options::sync_number_edits_into_metadata(e, &mut previous);
+                        let mut models: Vec<String> = Vec::new();
+                        for id in f.models.iter().chain(&e.manual_models) {
+                            if !models.contains(id) {
+                                models.push(id.clone());
+                            }
+                        }
+                        let mut discovered = std::collections::BTreeMap::new();
+                        for id in &e.manual_models {
+                            if let Some(entry) = previous.get(id) {
+                                discovered.insert(id.clone(), entry.clone());
+                            }
+                        }
+                        discovered.extend(f.model_metadata);
+                        e.models = models;
+                        e.model_metadata = crate::merge_discovered_model_metadata(discovered, &previous);
+                        if e.default_model.as_ref().is_none_or(|d| !e.models.contains(d)) {
+                            e.default_model = f.recommended_model.or_else(|| e.models.first().cloned());
+                        }
                         e.stale = false;
                         e.discovered = Some(discovered_connection(e));
                         e.notice = Some((notice, false));
@@ -843,6 +945,45 @@ fn builtin_view<H: ProvidersHost + 'static>(d: &BuiltinSetupUi, viewport: (f32, 
         body = body.child(alert("builtin-provider-error", e, look));
     }
     let count = d.provider.models.len();
+    let shareable = d.provider.is_builtin == Some(true)
+        && d.provider.has_key
+        && d.provider.credential_type.as_deref() == Some("api_key");
+    let mut advanced = col().gap(12.0).px(16.0).py(12.0);
+    if shareable {
+        let checked = d.provider.connector_key_sharing == Some(true);
+        let next = !checked;
+        let provider_id = d.provider.id.clone();
+        let label = format!("Let custom connectors use the {} key", d.provider.label);
+        let mut sw = switch(
+            &format!("provider-connector-key-sharing-{}", d.provider.id),
+            &label,
+            checked,
+            move |s: &mut H| match s.set_connector_key_sharing(&provider_id, next) {
+                Ok(value) => {
+                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
+                        d.provider.connector_key_sharing = Some(value);
+                    }
+                }
+                Err(error) => s.toast_error(&error, None),
+            },
+            p,
+        );
+        if busy {
+            sw = sw.disabled(true);
+        }
+        advanced = advanced.child(field(
+            &format!("provider-connector-key-sharing-field-{}", d.provider.id),
+            "Let custom connectors use this key",
+            Some(
+                "Off by default. Each custom connector still needs your approval in Settings → Connectors on this device.",
+            ),
+            sw,
+            FieldLayout::Trailing,
+            Chrome::Default,
+            p,
+            t,
+        ));
+    }
     body = body
         .child(
             settings_disclosure(
@@ -851,7 +992,7 @@ fn builtin_view<H: ProvidersHost + 'static>(d: &BuiltinSetupUi, viewport: (f32, 
                 Some("Key sharing and model visibility"),
                 None,
                 d.advanced_open,
-                el().px(16.0).py(12.0),
+                advanced,
                 |s: &mut H| {
                     if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
                         d.advanced_open = !d.advanced_open;
@@ -1090,15 +1231,178 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
         p,
         t,
     ));
-    rows.push(el().px(16.0).py(12.0).child(text(models_line).font(t.small).color(p.text2).wrap()));
+    let default_model = e.default_model.as_deref().or_else(|| e.models.first().map(String::as_str));
+    let mut models_col = col().w_full().gap(6.0).child(text(models_line).font(t.small).color(p.text2).wrap());
+    if let Some(def_id) = default_model {
+        let cap_line = if crate::model_options::model_images_enabled(e, def_id) {
+            "Images enabled for this connection · Change capabilities in Model options"
+        } else {
+            "Text only for this connection · Change capabilities in Model options"
+        };
+        models_col = models_col.child(text(cap_line).font(t.small).color(p.text3).wrap());
+    }
+    rows.push(el().px(16.0).py(12.0).child(models_col));
     let connection = field_set("provider-editor-connection", "Connection", None, rows, Chrome::Default, p, t);
+
+    let kind_label = if e.kind == "anthropic" { "Anthropic-compatible" } else { "OpenAI-compatible" };
+    let kind_trigger = aiden_ui::components::field::select_trigger(
+        "provider-editor-kind",
+        "API format",
+        kind_label,
+        e.kind_open,
+        (aiden_ui::components::field::SelectSize::Small, discovering || e.save.is_some()),
+        |s: &mut H| {
+            let e = editor_access(s);
+            e.kind_open = !e.kind_open;
+            if e.kind_open {
+                e.deployment_open = false;
+            }
+        },
+        p,
+        t,
+    );
+    let mut kind_control = col().w_full().gap(6.0).child(kind_trigger);
+    if e.kind_open {
+        let mut options = col()
+            .key("provider-editor-kind-options")
+            .role("listbox")
+            .label("API format")
+            .padding(4.0)
+            .radius(aiden_theme::generated::RADII.popover)
+            .fill(p.popover);
+        for s in aiden_ui::Pal::shadows(p.elevation.popover) {
+            options = options.box_shadow(s);
+        }
+        for (value, label) in [("openai", "OpenAI-compatible"), ("anthropic", "Anthropic-compatible")] {
+            options = options.child(
+                row()
+                    .key(format!("provider-editor-kind-{value}"))
+                    .role("option")
+                    .label(label)
+                    .focus_selected(e.kind == value)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(aiden_theme::generated::RADII.menu)
+                    .hover_fill(p.list_hover)
+                    .child(text(label).font(t.regular).color(p.text))
+                    .on_press(move |s: &mut H| {
+                        let e = editor_access(s);
+                        e.kind = value.to_owned();
+                        e.kind_open = false;
+                        if value != "openai" {
+                            e.llama_cpp_classifier_enabled = false;
+                        }
+                        mark_editor_stale(s);
+                    }),
+            );
+        }
+        kind_control = kind_control.child(options);
+    }
+
+    let deployment_label = if e.deployment == "hosted" { "Hosted" } else { "Local" };
+    let deployment_trigger = aiden_ui::components::field::select_trigger(
+        "provider-editor-deployment",
+        "Deployment",
+        deployment_label,
+        e.deployment_open,
+        (aiden_ui::components::field::SelectSize::Small, discovering || e.save.is_some()),
+        |s: &mut H| {
+            let e = editor_access(s);
+            e.deployment_open = !e.deployment_open;
+            if e.deployment_open {
+                e.kind_open = false;
+            }
+        },
+        p,
+        t,
+    );
+    let mut deployment_control = col().w_full().gap(6.0).child(deployment_trigger);
+    if e.deployment_open {
+        let mut options = col()
+            .key("provider-editor-deployment-options")
+            .role("listbox")
+            .label("Deployment")
+            .padding(4.0)
+            .radius(aiden_theme::generated::RADII.popover)
+            .fill(p.popover);
+        for s in aiden_ui::Pal::shadows(p.elevation.popover) {
+            options = options.box_shadow(s);
+        }
+        for (value, label) in [("local", "Local"), ("hosted", "Hosted")] {
+            options = options.child(
+                row()
+                    .key(format!("provider-editor-deployment-{value}"))
+                    .role("option")
+                    .label(label)
+                    .focus_selected(e.deployment == value)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(aiden_theme::generated::RADII.menu)
+                    .hover_fill(p.list_hover)
+                    .child(text(label).font(t.regular).color(p.text))
+                    .on_press(move |s: &mut H| {
+                        let e = editor_access(s);
+                        e.deployment = value.to_owned();
+                        e.deployment_open = false;
+                        if value != "local" {
+                            e.llama_cpp_classifier_enabled = false;
+                        }
+                    }),
+            );
+        }
+        deployment_control = deployment_control.child(options);
+    }
+    let deployment_desc = if e.deployment == "hosted" {
+        "Hosted cloud APIs skip local model-loading status and may track usage cost when available."
+    } else {
+        "Aiden shows model-loading status and treats usage as on-device when this device (or a marked private host) serves the model."
+    };
+
+    let model_options_btn = Button::new("provider-editor-model-options-toggle", "Model options")
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .on_press(|s: &mut H, _| {
+            let e = editor_access(s);
+            e.more_options_open = !e.more_options_open;
+        })
+        .build(p, t)
+        .expanded(e.more_options_open);
+
+    let mut advanced_body = col()
+        .w_full()
+        .min_w(0.0)
+        .child(field(
+            "provider-editor-kind-field",
+            "API format",
+            None,
+            kind_control,
+            FieldLayout::Split,
+            Chrome::Default,
+            p,
+            t,
+        ))
+        .child(field(
+            "provider-editor-deployment-field",
+            "Deployment",
+            Some(deployment_desc),
+            deployment_control,
+            FieldLayout::Split,
+            Chrome::Default,
+            p,
+            t,
+        ))
+        .child(el().px(16.0).py(12.0).child(model_options_btn));
+    if e.more_options_open {
+        advanced_body = advanced_body.child(crate::model_options::model_options_section::<H>(e, look));
+    }
+
     let advanced = settings_disclosure(
         "provider-editor-advanced",
         "Advanced",
         Some("Connection settings and model options"),
         None,
         e.advanced_open,
-        el().px(16.0).py(12.0),
+        advanced_body,
         |s: &mut H| {
             let e = editor_access(s);
             e.advanced_open = !e.advanced_open;

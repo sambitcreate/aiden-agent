@@ -10,17 +10,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use aiden_json::{JsString, Object, Value};
 use aiden_remote_crypto::RandomSource;
+use aiden_remote_host::attachments::AttachmentStore;
 use aiden_remote_host::operations::{ActionError, IdempotencyLedger, LedgerError, LedgerOptions, OperationScope};
 use aiden_remote_host::ports::ModelsPort;
 use aiden_remote_host::streams::{StreamOwner, StreamService};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, HostResult, ServiceError};
 use aiden_remote_proto::ErrorCode;
+use aiden_shared::skill_provenance::{SkillInvocationError, SkillInvocationErrorCode};
+use aiden_skills::SkillCatalogEntry;
 use base64::Engine as _;
 use hmac::{KeyInit as _, Mac as _};
-use sha2::Digest as _;
 
-use crate::http::{is_safe_id, response_too_large};
+use crate::http::is_safe_id;
+use aiden_remote_host::chats::{
+    RunTimes, SummarySignals, revision_matches, safe_summary_metadata, safe_summary_rows, summarize_safe_rows,
+};
+pub use aiden_remote_host::chats::{
+    bounded_scalar_prefix, chat_revision, iso_time, project_chat, project_chat_with, project_message,
+    project_messages_window, project_messages_window_with,
+};
 
 /// `SUMMARY_CURSOR_TTL_MS`.
 pub const SUMMARY_CURSOR_TTL_MS: i64 = 5 * 60_000;
@@ -30,8 +39,6 @@ pub const MAX_SUMMARY_SNAPSHOTS: usize = 16;
 pub const MESSAGES_WINDOW_DEFAULT_LIMIT: u32 = 50;
 /// `AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_MAX_LIMIT`.
 pub const MESSAGES_WINDOW_MAX_LIMIT: u32 = 200;
-const DEFAULT_WORKSPACE_ID: &str = "default";
-const MAX_JSON: usize = aiden_remote_proto::MAX_JSON_RESPONSE_BYTES;
 
 fn b64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
@@ -55,6 +62,40 @@ pub trait ChatBackend: Send + Sync {
     fn create(&self, workspace_id: &str, provider_id: Option<&str>, model: Option<&str>) -> HostResult<Object>;
     /// Appends a message and records the chat's selection.
     fn append(&self, chat_id: &str, message: &Value, provider_id: &str, model: &str) -> HostResult<Object>;
+    /// Renames the chat only while `revision` still matches (`PATCH /chats/{id}`).
+    fn rename(&self, _chat_id: &str, _title: &str, _revision: &str) -> HostResult<Object> {
+        Err(unavailable_mutation())
+    }
+    /// Removes the chat only while `revision` still matches (`DELETE /chats/{id}`).
+    fn remove(&self, _chat_id: &str, _revision: &str) -> HostResult<()> {
+        Err(unavailable_mutation())
+    }
+    /// An image's stored bytes (`readImage(sha256, size)`), when the store keeps files.
+    fn read_image(&self, _sha256: &str, _size: u64) -> HostResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    /// Appends a message and saves the chat's own thinking level with it (`None` clears it), in
+    /// the message's own write, for an Agent Slider turn. Hosts wire the slider only when their
+    /// store saves `thinkingLevel`, so a backend without it refuses rather than dropping it.
+    fn append_with_thinking_level(
+        &self,
+        _chat_id: &str,
+        _message: &Value,
+        _provider_id: &str,
+        _model: &str,
+        _thinking_level: Option<&str>,
+    ) -> HostResult<Object> {
+        Err(unavailable_mutation())
+    }
+    /// Moves an empty chat to another workspace only while `revision` still matches
+    /// (`moveEmptyToWorkspace`, `POST /chats/{id}/move`).
+    fn move_empty(&self, _chat_id: &str, _workspace_id: &str, _revision: &str) -> HostResult<Object> {
+        Err(unavailable_mutation())
+    }
+}
+
+fn unavailable_mutation() -> HostError {
+    HostError::service(ErrorCode::NotFound, "This Aiden chat cannot be changed.", 404)
 }
 
 fn store_error(error: impl std::fmt::Display) -> HostError {
@@ -75,7 +116,7 @@ impl ChatBackend for aiden_chats::store::ChatStore {
     }
 
     fn get(&self, chat_id: &str) -> HostResult<Option<Object>> {
-        aiden_chats::store::ChatStore::get(self, chat_id).map_err(store_error)
+        self.get_with_image_references(chat_id).map_err(store_error)
     }
 
     fn create(&self, workspace_id: &str, provider_id: Option<&str>, model: Option<&str>) -> HostResult<Object> {
@@ -105,6 +146,86 @@ impl ChatBackend for aiden_chats::store::ChatStore {
         )
         .map_err(store_error)
     }
+
+    fn append_with_thinking_level(
+        &self,
+        chat_id: &str,
+        message: &Value,
+        provider_id: &str,
+        model: &str,
+        thinking_level: Option<&str>,
+    ) -> HostResult<Object> {
+        self.append_message(
+            chat_id,
+            message,
+            aiden_chats::store::AppendMeta {
+                provider_id: Some(provider_id.to_owned()),
+                model: Some(model.to_owned()),
+                auto_title: true,
+                reject_feature_owned: true,
+                thinking_level: Some(thinking_level.map(str::to_owned)),
+                ..Default::default()
+            },
+        )
+        .map_err(store_error)
+    }
+
+    fn rename(&self, chat_id: &str, title: &str, revision: &str) -> HostResult<Object> {
+        const STALE: &str = "stale_revision";
+        let fence = |chat: &Object| -> Result<(), aiden_chats::store::ChatStoreError> {
+            if revision_matches(revision, chat) {
+                Ok(())
+            } else {
+                Err(aiden_chats::store::ChatStoreError::Refused(STALE.to_owned()))
+            }
+        };
+        aiden_chats::store::ChatStore::rename(self, chat_id, title, Some(&fence)).map_err(|error| {
+            if matches!(&error, aiden_chats::store::ChatStoreError::Refused(message) if message == STALE) {
+                stale_revision()
+            } else {
+                store_error(error)
+            }
+        })
+    }
+
+    fn remove(&self, chat_id: &str, revision: &str) -> HostResult<()> {
+        const STALE: &str = "stale_revision";
+        let guard = |chat: Option<&Object>| -> Result<(), aiden_chats::store::ChatStoreError> {
+            match chat {
+                Some(chat) if revision_matches(revision, chat) => Ok(()),
+                Some(_) => Err(aiden_chats::store::ChatStoreError::Refused(STALE.to_owned())),
+                None => Ok(()),
+            }
+        };
+        aiden_chats::store::ChatStore::remove_if(self, chat_id, Some(&guard)).map_err(|error| {
+            if matches!(&error, aiden_chats::store::ChatStoreError::Refused(message) if message == STALE) {
+                stale_revision()
+            } else {
+                store_error(error)
+            }
+        })
+    }
+
+    fn read_image(&self, sha256: &str, size: u64) -> HostResult<Option<Vec<u8>>> {
+        aiden_chats::store::ChatStore::read_image(self, sha256, size).map_err(store_error)
+    }
+
+    fn move_empty(&self, chat_id: &str, workspace_id: &str, revision: &str) -> HostResult<Object> {
+        // The store's move has no revision fence of its own, so the revision is checked just
+        // before it; the store still refuses a chat that has messages by then.
+        let current = self
+            .get_with_image_references(chat_id)
+            .map_err(store_error)?
+            .ok_or_else(|| HostError::service(ErrorCode::NotFound, "This Aiden chat no longer exists.", 404))?;
+        if !revision_matches(revision, &current) {
+            return Err(stale_revision());
+        }
+        self.move_empty_chat_to_workspace(chat_id, workspace_id).map_err(store_error)
+    }
+}
+
+fn stale_revision() -> HostError {
+    ServiceError::new(ErrorCode::RevisionConflict, "The chat changed. Refresh it before trying again.", 409).into()
 }
 
 /// A turn ready to run: the stream exists and the user message is saved.
@@ -119,6 +240,8 @@ pub struct TurnStart {
     pub turn_id: String,
     /// The user's text.
     pub text: String,
+    /// The id the user message was already saved under.
+    pub message_id: String,
     /// Resolved provider.
     pub provider_id: String,
     /// Resolved model.
@@ -127,6 +250,14 @@ pub struct TurnStart {
     pub thinking_level: Option<String>,
     /// The stream's owner, through which the run publishes its events.
     pub owner: StreamOwner,
+    /// The device's uploaded attachments this turn spent (images carry their bytes).
+    pub attachments: Vec<Object>,
+    /// A `skill` turn's prepared invocation: the lease hands its prompt to the generation in place
+    /// of the user's text, while the saved message keeps only the text and the skill marker.
+    pub skill: Option<aiden_skills::invocation::PreparedInvocation>,
+    /// The device cannot show question prompts (`questionPromptsUnavailable`): the chat keeps
+    /// `ask_user_question` declared and the turn refuses its call (`chatTurnToolRefusal`).
+    pub question_prompts_unavailable: bool,
 }
 
 /// Why a runner refused a turn.
@@ -204,6 +335,288 @@ pub struct ChatService {
     /// the chat with `beginSurfaceGeneration` before the user message is appended; this set is
     /// that reservation, so two concurrent turns cannot both save a message.
     claims: Arc<Mutex<HashSet<String>>>,
+    summary: Option<SummarySources>,
+    image_artifacts: Option<ImageArtifactProbe>,
+    attachments: AttachmentStore,
+    forks: Option<ForkDeps>,
+    no_workspace: Option<NoWorkspace>,
+    agent_slider: Option<AgentSlider>,
+    skills: Option<ChatSkills>,
+    /// `deviceSupportsQuestionPrompts`: whether a device negotiated `questions:respond`.
+    question_prompts: Option<SkillGrantLookup>,
+    /// `assigningNoWorkspace`: one phone create or move at a time while No workspace folders are
+    /// in play, so two requests aimed at the same empty hidden folder cannot both see it free.
+    no_workspace_assignments: Arc<Mutex<()>>,
+}
+
+/// The Agent Slider (contract revision 70): `deviceSupportsAgentSlider` and `hostHasAgentSlider`.
+#[derive(Clone)]
+pub struct AgentSlider {
+    /// Whether the device holds the slider: it echoes the chat's saved level, fitted here.
+    pub device_supports: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Whether the host keeps a readable slider (absent: never, so no level is saved).
+    pub host_has: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// `fittedThinkingLevel(providerId, levels, requested)`: the level `requested` runs with on a
+/// model offering `levels`, as the model defaults are fitted. `None` when it offers none.
+pub fn fitted_thinking_level(provider_id: &str, levels: &[String], requested: Option<&str>) -> Option<String> {
+    use aiden_provider_prefs::thinking::{ANTHROPIC, CODEX, GOOGLE, ThinkingFamily, normalize_provider_thinking_level};
+    if levels.is_empty() {
+        return None;
+    }
+    let family = |family: &ThinkingFamily| {
+        let offered: Vec<&'static str> =
+            family.levels.iter().copied().filter(|level| levels.iter().any(|l| l == level)).collect();
+        family.normalize(&offered, requested).to_owned()
+    };
+    Some(match provider_id {
+        "google" => family(&GOOGLE),
+        "openai-codex" => family(&CODEX),
+        "anthropic" => family(&ANTHROPIC),
+        _ => {
+            let offered: Vec<&str> = levels.iter().map(String::as_str).collect();
+            normalize_provider_thinking_level(&offered, requested).to_owned()
+        }
+    })
+}
+
+/// `options.noWorkspace`: No workspace chats keep a hidden folder each. `target` gives the
+/// workspace a new chat that asked for `noWorkspace` goes to, and `release` lets go of a hidden
+/// folder a moved chat left empty. Absent: workspaces are used as requested.
+#[derive(Clone)]
+pub struct NoWorkspace {
+    /// The workspace a `noWorkspace` create lands in.
+    pub target: NoWorkspaceTarget,
+    /// Lets go of a hidden folder a chat left (best effort).
+    pub release: NoWorkspaceRelease,
+}
+
+/// `noWorkspace.target(workspaceId)`.
+pub type NoWorkspaceTarget = Arc<dyn Fn(&str) -> HostResult<String> + Send + Sync>;
+
+/// `noWorkspace.release(workspaceId)`.
+pub type NoWorkspaceRelease = Arc<dyn Fn(&str) -> HostResult<()> + Send + Sync>;
+
+/// `imageArtifactRecoveryPending`/`Unavailable` for one chat.
+pub type ImageArtifactProbe = Arc<dyn Fn(&str) -> ImageArtifactState + Send + Sync>;
+
+/// The live run's times for one chat (revision 51).
+pub type RunTimesProbe = Arc<dyn Fn(&str) -> Option<RunTimes> + Send + Sync>;
+
+/// Whether a chat's title is still being generated.
+pub type TitlePendingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// A set of chat ids, as the summary rows' live state reports them.
+pub type ChatIdSet = Arc<dyn Fn() -> HashSet<String> + Send + Sync>;
+
+/// Whether a chat's image artifacts are still recovering or need storage repair.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImageArtifactState {
+    /// An interrupted image response is still being recovered.
+    pub pending: bool,
+    /// Storage repair is needed before the chat can be read.
+    pub unavailable: bool,
+}
+
+/// Read markers as summary rows read them (a snapshot failure hides unread dots, never the list).
+pub trait SummaryMarkers: Send + Sync {
+    /// `snapshot()`.
+    fn snapshot(&self) -> Result<aiden_shared::chat_row_state::ChatReadMarkersSnapshot, String>;
+    /// `markRead(chatId, throughAt, sequence?)`.
+    fn mark_read(&self, chat_id: &str, through_at: f64, sequence: Option<f64>) -> Result<bool, String>;
+    /// `remove(chatId)`: the shared deletion drops a deleted chat's marker.
+    fn remove(&self, _chat_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl SummaryMarkers for aiden_chats::read_markers::ChatReadMarkerStore {
+    fn snapshot(&self) -> Result<aiden_shared::chat_row_state::ChatReadMarkersSnapshot, String> {
+        aiden_chats::read_markers::ChatReadMarkerStore::snapshot(self).map_err(|error| error.to_string())
+    }
+
+    fn mark_read(&self, chat_id: &str, through_at: f64, sequence: Option<f64>) -> Result<bool, String> {
+        aiden_chats::read_markers::ChatReadMarkerStore::mark_read(self, chat_id, through_at, sequence)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove(&self, chat_id: &str) -> Result<(), String> {
+        aiden_chats::read_markers::ChatReadMarkerStore::remove(self, chat_id).map_err(|error| error.to_string())
+    }
+}
+
+/// Inbox triage as summary rows read it (a snapshot failure leaves its fields out).
+pub trait SummaryTriage: Send + Sync {
+    /// `snapshot()`.
+    fn snapshot(&self) -> Result<aiden_chats::triage::TriageSnapshot, String>;
+    /// `set(chatId, patch, { ifRevision })` (`POST /chats/{id}/triage`). A read-only source
+    /// refuses the write.
+    fn set(
+        &self,
+        _chat_id: &str,
+        _patch: &aiden_chats::triage::TriagePatch,
+        _if_revision: Option<f64>,
+    ) -> Result<aiden_chats::triage::TriageResult, String> {
+        Err("Inbox triage is read-only here.".to_owned())
+    }
+    /// `remove(chatId)`: the shared deletion drops a deleted chat's triage.
+    fn remove(&self, _chat_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// `wake(chatId)`: a turn brings a snoozed chat back (Pin and Done stay).
+    fn wake(&self, _chat_id: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+impl SummaryTriage for aiden_chats::triage::ChatTriageStore {
+    fn snapshot(&self) -> Result<aiden_chats::triage::TriageSnapshot, String> {
+        aiden_chats::triage::ChatTriageStore::snapshot(self).map_err(|error| error.to_string())
+    }
+
+    fn set(
+        &self,
+        chat_id: &str,
+        patch: &aiden_chats::triage::TriagePatch,
+        if_revision: Option<f64>,
+    ) -> Result<aiden_chats::triage::TriageResult, String> {
+        aiden_chats::triage::ChatTriageStore::set(self, chat_id, patch, if_revision).map_err(|error| error.to_string())
+    }
+
+    fn remove(&self, chat_id: &str) -> Result<(), String> {
+        aiden_chats::triage::ChatTriageStore::remove(self, chat_id).map_err(|error| error.to_string())
+    }
+
+    fn wake(&self, chat_id: &str) -> Result<bool, String> {
+        aiden_chats::triage::ChatTriageStore::wake(self, chat_id).map_err(|error| error.to_string())
+    }
+}
+
+/// `projectAidenRemoteChatTriage(chatId, entry)`: the chat's triage after a write, in RFC 3339.
+pub fn project_chat_triage(chat_id: &str, entry: Option<&aiden_chats::triage::TriageEntry>) -> Value {
+    let iso = |at: f64| aiden_remote_host::chats::iso_time(at).unwrap_or_default();
+    let mut out = Object::new();
+    out.insert("chatId", chat_id.into());
+    out.insert("revision", Value::from(entry.map_or(0.0, |e| e.revision)));
+    out.insert("updatedAt", iso(entry.map_or(0.0, |e| e.updated_at)).into());
+    if let Some(at) = entry.and_then(|e| e.pinned_at) {
+        out.insert("pinnedAt", iso(at).into());
+    }
+    if let Some(at) = entry.and_then(|e| e.done_at) {
+        out.insert("doneAt", iso(at).into());
+    }
+    if let Some(at) = entry.and_then(|e| e.snoozed_until) {
+        out.insert("snoozedUntil", iso(at).into());
+    }
+    Value::Object(out)
+}
+
+/// TS `RFC3339_TIME` plus `Date.parse`: a bounded (40) RFC 3339 time with at most nine
+/// fraction digits, as epoch milliseconds.
+fn triage_time(value: &str) -> Option<f64> {
+    if value.len() > 40 {
+        return None;
+    }
+    let parts = aiden_remote_proto::time::parse_rfc3339_parts(value, "time").ok()?;
+    if parts.fraction_digits.len() > 9 {
+        return None;
+    }
+    Some(parts.milliseconds as f64)
+}
+
+/// `parseAidenRemoteChatTriage`: `{pinned?, done?, snoozeUntil?, restoreDoneAt?, ifRevision?}`.
+pub fn parse_chat_triage(input: &Value) -> HostResult<(aiden_chats::triage::TriagePatch, Option<f64>)> {
+    let invalid = || HostError::service(ErrorCode::InvalidRequest, "The chat triage request is invalid.", 400);
+    let record = input.as_object().ok_or_else(invalid)?;
+    const KEYS: [&str; 5] = ["pinned", "done", "snoozeUntil", "restoreDoneAt", "ifRevision"];
+    if record.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(invalid());
+    }
+    let mut patch = aiden_chats::triage::TriagePatch::default();
+    if let Some(value) = record.get("pinned") {
+        patch.pinned = Some(value.as_bool().ok_or_else(invalid)?);
+    }
+    if let Some(value) = record.get("done") {
+        patch.done = Some(value.as_bool().ok_or_else(invalid)?);
+    }
+    if let Some(value) = record.get("restoreDoneAt") {
+        if patch.done != Some(true) || record.get("ifRevision").is_none() {
+            return Err(invalid());
+        }
+        let at = value.as_str().and_then(triage_time).ok_or_else(invalid)?;
+        if at < 0.0 {
+            return Err(invalid());
+        }
+        patch.restore_done_at = Some(at);
+    }
+    if let Some(value) = record.get("snoozeUntil") {
+        if value.is_null() {
+            patch.snooze_until = Some(None);
+        } else {
+            let at = value.as_str().and_then(triage_time).ok_or_else(invalid)?;
+            if at <= 0.0 {
+                return Err(invalid());
+            }
+            patch.snooze_until = Some(Some(at));
+        }
+    }
+    if patch.pinned.is_none() && patch.done.is_none() && patch.snooze_until.is_none() && patch.restore_done_at.is_none()
+    {
+        return Err(invalid());
+    }
+    let Some(if_revision) = record.get("ifRevision") else {
+        return Ok((patch, None));
+    };
+    let revision = if_revision.as_f64().ok_or_else(invalid)?;
+    if !revision.is_finite() || revision.fract() != 0.0 || revision < 0.0 || revision > 9_007_199_254_740_991.0 {
+        return Err(invalid());
+    }
+    Ok((patch, Some(revision)))
+}
+
+/// The parsed triage request as the idempotency ledger fingerprints it.
+fn triage_fingerprint(patch: &aiden_chats::triage::TriagePatch, if_revision: Option<f64>) -> Value {
+    let mut fields = Object::new();
+    if let Some(pinned) = patch.pinned {
+        fields.insert("pinned", pinned.into());
+    }
+    if let Some(done) = patch.done {
+        fields.insert("done", done.into());
+    }
+    if let Some(at) = patch.restore_done_at {
+        fields.insert("restoreDoneAt", Value::from(at));
+    }
+    if let Some(until) = patch.snooze_until {
+        fields.insert("snoozeUntil", until.map_or(Value::Null, Value::from));
+    }
+    let mut out = Object::new();
+    out.insert("patch", Value::Object(fields));
+    if let Some(revision) = if_revision {
+        out.insert("ifRevision", Value::from(revision));
+    }
+    Value::Object(out)
+}
+
+/// Where summary rows' live state, read markers and Inbox triage come from. The app wires the
+/// shared stores once; an unwired service keeps the index-only summary (empty approvals, no
+/// read markers, no triage).
+#[derive(Clone)]
+pub struct SummarySources {
+    /// `isTitlePending(chatId)`.
+    pub title_pending: TitlePendingProbe,
+    /// Chats with a live run.
+    pub active: ChatIdSet,
+    /// Chats with a pending approval.
+    pub approvals: ChatIdSet,
+    /// Chats with a pending question.
+    pub inputs: ChatIdSet,
+    /// The live run's times (revision 51).
+    pub run_times: RunTimesProbe,
+    /// The shared read markers (`chat-read-markers.json`).
+    pub markers: Option<Arc<dyn SummaryMarkers>>,
+    /// The shared Inbox triage (`chat-triage.json`).
+    pub triage: Option<Arc<dyn SummaryTriage>>,
 }
 
 /// Releases a chat's turn-admission claim when admission ends, however it ends.
@@ -245,6 +658,54 @@ fn cursor_expired() -> HostError {
     HostError::service(ErrorCode::InvalidRequest, "The chat summary cursor is invalid or expired.", 400)
 }
 
+/// A stored image the phone may display (`AidenRemoteAttachmentContent`).
+#[derive(Debug)]
+pub struct AttachmentContent {
+    /// The bytes.
+    pub bytes: Vec<u8>,
+    /// `image/png` or `image/jpeg`.
+    pub mime_type: String,
+    /// The stored content hash, when the attachment carries one.
+    pub sha256: Option<String>,
+}
+
+/// `parseTitle`: exactly `{ title }`, 1–200 characters before trimming, non-empty after.
+fn parse_title(input: &Value) -> HostResult<String> {
+    let invalid = || HostError::service(ErrorCode::InvalidRequest, "The chat title is invalid.", 400);
+    let record = input.as_object().ok_or_else(invalid)?;
+    if record.keys().any(|key| key != "title") || record.len() != 1 {
+        return Err(invalid());
+    }
+    let title = record.get("title").and_then(Value::as_str).ok_or_else(invalid)?;
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(invalid());
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(invalid());
+    }
+    Ok(title.to_owned())
+}
+
+/// `imageBytesMatchMime`.
+fn image_bytes_match_mime(bytes: &[u8], mime_type: &str) -> bool {
+    match mime_type {
+        "image/png" => bytes.len() >= 8 && bytes[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+        "image/jpeg" => bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff],
+        _ => false,
+    }
+}
+
+/// `remoteImageHasCompleteTrailer`: a truncated raster is never served.
+fn remote_image_has_complete_trailer(bytes: &[u8], mime_type: &str) -> bool {
+    if mime_type == "image/jpeg" {
+        return bytes.len() >= 2 && bytes[bytes.len() - 2] == 0xff && bytes[bytes.len() - 1] == 0xd9;
+    }
+    const IEND: [u8; 12] = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+    bytes.len() >= IEND.len()
+        && IEND.iter().enumerate().all(|(index, value)| bytes[bytes.len() - IEND.len() + index] == *value)
+}
+
 fn ledger_error(error: LedgerError) -> HostError {
     match error {
         LedgerError::Action(error) => error,
@@ -266,7 +727,86 @@ impl ChatService {
         let idempotency =
             IdempotencyLedger::new(None, LedgerOptions::new(now, Arc::new(move || format!("op_chat_{}", uuid()))))
                 .map_err(|_| HostError::msg("Aiden could not prepare the chat ledger."))?;
-        Ok(Self { deps, cursor_secret, snapshots: Mutex::new(VecDeque::new()), idempotency, claims: Arc::default() })
+        Ok(Self {
+            deps,
+            cursor_secret,
+            snapshots: Mutex::new(VecDeque::new()),
+            idempotency,
+            claims: Arc::default(),
+            summary: None,
+            image_artifacts: None,
+            attachments: AttachmentStore::default(),
+            forks: None,
+            no_workspace: None,
+            agent_slider: None,
+            skills: None,
+            question_prompts: None,
+            no_workspace_assignments: Arc::default(),
+        })
+    }
+
+    /// Wires the summary rows' live state, read markers and triage (the app's shared stores).
+    #[must_use]
+    pub fn with_summary_sources(mut self, sources: SummarySources) -> Self {
+        self.summary = Some(sources);
+        self
+    }
+
+    /// Wires the app's image-artifact recovery state (`imageArtifactRecoveryPending`/`Unavailable`).
+    #[must_use]
+    pub fn with_image_artifacts(mut self, state: Arc<dyn Fn(&str) -> ImageArtifactState + Send + Sync>) -> Self {
+        self.image_artifacts = Some(state);
+        self
+    }
+
+    /// Wires the one-use attachment store (`options.attachments`); a fresh one is used otherwise.
+    #[must_use]
+    pub fn with_attachments(mut self, attachments: AttachmentStore) -> Self {
+        self.attachments = attachments;
+        self
+    }
+
+    /// The one-use attachment store this service spends uploads from.
+    pub fn attachments(&self) -> &AttachmentStore {
+        &self.attachments
+    }
+
+    /// `uploadAttachment(deviceId, chatId, input)`: the chat lookup is fenced, so a device
+    /// revocation or chat deletion that lands while it runs refuses the upload.
+    pub fn upload_attachment(&self, device_id: &str, chat_id: &str, input: &Value) -> HostResult<Value> {
+        let id = safe_id(chat_id, "chat")?;
+        let lease = self.attachments.begin_upload(device_id, &id)?;
+        let result = self
+            .chat(&id)
+            .and_then(|_| lease.assert_current())
+            .and_then(|()| self.attachments.upload(device_id, &id, input));
+        lease.release();
+        result
+    }
+
+    /// `removeAttachment(deviceId, chatId, attachmentId)`.
+    pub fn remove_attachment(&self, device_id: &str, chat_id: &str, attachment_id: &str) -> HostResult<()> {
+        self.chat(chat_id)?;
+        self.attachments.remove(device_id, &safe_id(chat_id, "chat")?, attachment_id)
+    }
+
+    /// `revokeDevice(deviceId)`: the device's uploads and in-flight upload leases go with it.
+    pub fn revoke_device(&self, device_id: &str) {
+        self.attachments.revoke_device(device_id);
+    }
+
+    fn title_pending(&self, chat_id: &str) -> bool {
+        self.summary.as_ref().is_some_and(|sources| (sources.title_pending)(chat_id))
+    }
+
+    /// Whether this host records chat read markers (`chat-read-state-v1`).
+    pub fn supports_read_markers(&self) -> bool {
+        self.summary.as_ref().is_some_and(|sources| sources.markers.is_some())
+    }
+
+    /// Whether this host keeps Inbox triage (`chat-triage-v1`).
+    pub fn supports_triage(&self) -> bool {
+        self.summary.as_ref().is_some_and(|sources| sources.triage.is_some())
     }
 
     fn now(&self) -> i64 {
@@ -275,10 +815,30 @@ impl ChatService {
 
     fn chat(&self, chat_id: &str) -> HostResult<Object> {
         let id = safe_id(chat_id, "chat")?;
-        match self.deps.store.get(&id)? {
-            Some(chat) if chat.get("id").and_then(Value::as_str) == Some(id.as_str()) => Ok(chat),
-            _ => Err(not_found_chat()),
+        let chat = match self.deps.store.get(&id)? {
+            Some(chat) if chat.get("id").and_then(Value::as_str) == Some(id.as_str()) => chat,
+            _ => return Err(not_found_chat()),
+        };
+        let state = self.image_artifacts.as_ref().map(|probe| probe(&id)).unwrap_or_default();
+        if state.unavailable {
+            return Err(ServiceError::new(
+                ErrorCode::OperationInProgress,
+                "This chat is waiting for image-artifact storage repair on your computer.",
+                409,
+            )
+            .retryable()
+            .into());
         }
+        if state.pending {
+            return Err(ServiceError::new(
+                ErrorCode::OperationInProgress,
+                "This chat is still recovering an interrupted image response.",
+                409,
+            )
+            .retryable()
+            .into());
+        }
+        Ok(chat)
     }
 
     /// `classify(chatId)`: the chat's surface, without reading its transcript.
@@ -304,7 +864,8 @@ impl ChatService {
         let mut chats = Vec::new();
         for entry in self.deps.store.list_regular(workspace_id)? {
             let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
-            chats.push(project_chat(&self.chat(id)?)?);
+            let chat = self.chat(id)?;
+            chats.push(project_chat_with(&chat, self.title_pending(id))?);
         }
         let mut out = Object::new();
         out.insert("chats", Value::Array(chats));
@@ -313,12 +874,178 @@ impl ChatService {
 
     /// `get(chatId)`.
     pub fn get(&self, chat_id: &str) -> HostResult<Value> {
-        project_chat(&self.chat(chat_id)?)
+        let chat = self.chat(chat_id)?;
+        project_chat_with(&chat, self.title_pending(chat_id))
     }
 
     /// `messagesWindow(chatId, input)`.
     pub fn messages_window(&self, chat_id: &str, before: Option<&str>, limit: u32) -> HostResult<Value> {
-        project_messages_window(&self.chat(chat_id)?, before, limit)
+        let chat = self.chat(chat_id)?;
+        project_messages_window_with(&chat, before, limit, self.title_pending(chat_id))
+    }
+
+    /// `markRead(chatId, input)`: records that the device displayed the chat up to a message.
+    pub fn mark_read(&self, chat_id: &str, through_message_id: Option<&str>) -> HostResult<()> {
+        let id = safe_id(chat_id, "chat")?;
+        let Some(markers) = self.summary.as_ref().and_then(|sources| sources.markers.as_ref()) else {
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Chat read state is not available on this computer.",
+                404,
+            ));
+        };
+        let Some(chat) =
+            self.deps.store.get(&id)?.filter(|chat| chat.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        else {
+            // An unknown chat is a harmless no-op: markers only move forward.
+            return Ok(());
+        };
+        let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(through_at) = aiden_chats::read_markers::chat_read_through_at(&messages, through_message_id) else {
+            return Ok(());
+        };
+        let visible =
+            |message: &Value| matches!(message.get("role").and_then(Value::as_str), Some("user" | "assistant"));
+        let sequence = match through_message_id {
+            None => messages.iter().rposition(visible).map(|index| index as f64),
+            Some(wanted) => messages
+                .iter()
+                .position(|message| message.get("id").and_then(Value::as_str) == Some(wanted))
+                .map(|index| index as f64),
+        };
+        markers
+            .mark_read(&id, through_at, sequence)
+            .map_err(|_| HostError::msg("Aiden could not save the read state."))?;
+        Ok(())
+    }
+
+    /// `rename(chatId, revision, input)`: only while `revision` still matches.
+    pub fn rename(&self, chat_id: &str, revision: &str, input: &Value) -> HostResult<Value> {
+        let title = parse_title(input)?;
+        let id = safe_id(chat_id, "chat")?;
+        let updated = self.deps.store.rename(&id, &title, revision)?;
+        project_chat_with(&updated, self.title_pending(&id))
+    }
+
+    /// `remove(chatId, revision)`: a Bot's persistent chat is never reachable here. A landed
+    /// delete runs the shared deletion's Inbox cleanup: the chat's read marker and triage go
+    /// with it (best effort, as TS's fire-and-forget `inboxState` removal).
+    pub fn remove(&self, chat_id: &str, revision: &str) -> HostResult<()> {
+        let classification = self.classify(chat_id)?;
+        if classification.bot_id.is_some() {
+            return Err(not_found_chat());
+        }
+        let id = safe_id(chat_id, "chat")?;
+        self.deps.store.remove(&id, revision)?;
+        if let Some(sources) = self.summary.as_ref() {
+            if let Some(markers) = sources.markers.as_ref() {
+                markers.remove(&id).ok();
+            }
+            if let Some(triage) = sources.triage.as_ref() {
+                triage.remove(&id).ok();
+            }
+        }
+        Ok(())
+    }
+
+    /// `setTriage(deviceId, chatId, key, input)`: Pin, Done or Snooze under an idempotency key,
+    /// refusing a stale `ifRevision` with the current one.
+    pub async fn set_triage(&self, device_id: &str, chat_id: &str, key: &str, input: &Value) -> HostResult<Value> {
+        let Some(triage) = self.summary.as_ref().and_then(|sources| sources.triage.clone()) else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        let resource_id = safe_id(chat_id, "chat")?;
+        let (patch, if_revision) = parse_chat_triage(input)?;
+        let classification = self.classify(chat_id)?;
+        if classification.bot_id.is_some() {
+            return Err(not_found_chat());
+        }
+        let scope = OperationScope::new(device_id, "POST /chats/{id}/triage", &resource_id, key);
+        let fingerprint = triage_fingerprint(&patch, if_revision);
+        self.execute(scope, fingerprint, async {
+            let result = triage
+                .set(&resource_id, &patch, if_revision)
+                .map_err(|_| ActionError::Failed(HostError::msg("Aiden could not save the chat triage.")))?;
+            match result {
+                aiden_chats::triage::TriageResult::Ok(entry) => Ok(project_chat_triage(&resource_id, Some(&entry))),
+                aiden_chats::triage::TriageResult::RevisionConflict { current_revision, .. } => {
+                    Err(ActionError::Failed(
+                        ServiceError::new(ErrorCode::RevisionConflict, "The chat changed since this was read.", 409)
+                            .detail("currentRevision", format!("{current_revision}"))
+                            .into(),
+                    ))
+                }
+                aiden_chats::triage::TriageResult::Invalid => Err(ActionError::Failed(HostError::service(
+                    ErrorCode::InvalidRequest,
+                    "The chat triage request is invalid.",
+                    400,
+                ))),
+            }
+        })
+        .await
+    }
+
+    /// `attachmentContent(chatId, attachmentId)`: an authenticated image from a visible message.
+    pub fn attachment_content(&self, chat_id: &str, attachment_id: &str) -> HostResult<AttachmentContent> {
+        safe_id(chat_id, "chat")?;
+        if !(1..=256).contains(&attachment_id.len())
+            || !attachment_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err(HostError::service(ErrorCode::InvalidRequest, "The attachment identifier is invalid.", 400));
+        }
+        let chat = self.chat(chat_id)?;
+        let mut matches = Vec::new();
+        for message in chat.get("messages").and_then(Value::as_array).into_iter().flatten() {
+            if !matches!(message.get("role").and_then(Value::as_str), Some("user" | "assistant")) {
+                continue;
+            }
+            let attachments =
+                aiden_chats::message_fields::safe_stored_attachments(message.get("attachments")).unwrap_or_default();
+            for attachment in attachments.iter().filter_map(Value::as_object) {
+                let id = attachment.get("id").and_then(Value::as_str).unwrap_or_default();
+                if aiden_remote_host::chats::projected_attachment_id(id) == attachment_id {
+                    matches.push(attachment.clone());
+                }
+            }
+        }
+        let unavailable = || HostError::service(ErrorCode::NotFound, "This image is unavailable.", 404);
+        let [attachment] = matches.as_slice() else { return Err(unavailable()) };
+        if attachment.get("kind").and_then(Value::as_str) != Some("image") {
+            return Err(unavailable());
+        }
+        let mime = attachment.get("mimeType").and_then(Value::as_str).unwrap_or_default();
+        if !matches!(mime, "image/png" | "image/jpeg") {
+            return Err(unavailable());
+        }
+        let size = attachment.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+        if !(1.0..=aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES as f64).contains(&size)
+            || size.fract() != 0.0
+        {
+            return Err(unavailable());
+        }
+        let bytes = match attachment.get("data").and_then(Value::as_str) {
+            Some(data) => {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| unavailable())?
+            }
+            None => {
+                let sha256 = attachment.get("sha256").and_then(Value::as_str).unwrap_or_default();
+                self.deps.store.read_image(sha256, size as u64)?.ok_or_else(unavailable)?
+            }
+        };
+        if bytes.is_empty()
+            || bytes.len() as u64 > aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES
+            || bytes.len() as f64 != size
+            || !image_bytes_match_mime(&bytes, mime)
+            || !remote_image_has_complete_trailer(&bytes, mime)
+        {
+            return Err(unavailable());
+        }
+        Ok(AttachmentContent {
+            bytes,
+            mime_type: mime.to_owned(),
+            sha256: attachment.get("sha256").and_then(Value::as_str).map(str::to_owned),
+        })
     }
 
     fn active_chat_ids(&self, ids: &[String]) -> (HashSet<String>, HashSet<String>) {
@@ -331,33 +1058,32 @@ impl ChatService {
     fn freeze(&self, rows: Vec<Object>) -> Vec<Value> {
         let ids: Vec<String> =
             rows.iter().filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
-        let (active, approvals) = self.active_chat_ids(&ids);
-        rows.into_iter()
-            .map(|mut row| {
-                let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                let last_assistant_at = row.remove("lastAssistantAt").and_then(|v| v.as_f64());
-                row.remove("lastAssistantSequence");
-                let failed = row.remove("lastAssistantFailed") == Some(Value::Bool(true));
-                let row_state = if approvals.contains(&id) {
-                    "needs_approval"
-                } else if active.contains(&id) {
-                    "working"
-                } else {
-                    "idle"
-                };
-                if failed {
-                    row.insert("lastRunFailed", true.into());
-                }
-                row.insert("titlePending", false.into());
-                row.insert("activity", if active.contains(&id) { "active" } else { "idle" }.into());
-                row.insert("rowState", row_state.into());
-                row.insert("unread", false.into());
-                if let Some(at) = last_assistant_at.and_then(iso_time) {
-                    row.insert("lastAssistantAt", at.into());
-                }
-                Value::Object(row)
-            })
-            .collect()
+        let (busy, pending_approvals) = self.active_chat_ids(&ids);
+        let sources = self.summary.as_ref();
+        let supplied_active = sources.map(|s| (s.active)()).unwrap_or_default();
+        let supplied_approvals = sources.map(|s| (s.approvals)()).unwrap_or_default();
+        let active = if supplied_active.is_empty() { busy } else { supplied_active };
+        let approvals = if supplied_approvals.is_empty() { pending_approvals } else { supplied_approvals };
+        let inputs = sources.map(|s| (s.inputs)()).unwrap_or_default();
+        let empty = HashSet::new();
+        let title_pending = |id: &str| sources.is_some_and(|s| (s.title_pending)(id));
+        let run_times = |id: &str| sources.and_then(|s| (s.run_times)(id));
+        // A marker or triage read failure leaves those fields out rather than failing the list.
+        let markers = sources.and_then(|s| s.markers.as_ref()).and_then(|store| store.snapshot().ok());
+        let triage = sources.and_then(|s| s.triage.as_ref()).and_then(|store| store.snapshot().ok());
+        summarize_safe_rows(
+            rows,
+            &SummarySignals {
+                title_pending: &title_pending,
+                active: &active,
+                approvals: &approvals,
+                inputs: if inputs.is_empty() { &empty } else { &inputs },
+                run_times: &run_times,
+                triage: triage.as_ref(),
+                markers: markers.as_ref(),
+                now: self.now(),
+            },
+        )
     }
 
     fn prune(&self, snapshots: &mut VecDeque<Snapshot>, now: Option<i64>) {
@@ -548,6 +1274,10 @@ impl ChatService {
         provider_id: Option<&str>,
         model_id: Option<&str>,
     ) -> HostResult<(String, String, Vec<String>)> {
+        self.resolve_selection(provider_id, model_id).map(|s| (s.provider_id, s.model_id, s.thinking_levels))
+    }
+
+    fn resolve_selection(&self, provider_id: Option<&str>, model_id: Option<&str>) -> HostResult<Selection> {
         let unavailable = || {
             HostError::service(
                 ErrorCode::InvalidRequest,
@@ -576,7 +1306,12 @@ impl ChatService {
             .and_then(Value::as_array)
             .map(|l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
-        Ok((wanted_provider.to_owned(), wanted_model.to_owned(), levels))
+        Ok(Selection {
+            provider_id: wanted_provider.to_owned(),
+            model_id: wanted_model.to_owned(),
+            thinking_levels: levels,
+            supports_images: model.get("supportsImages").and_then(Value::as_bool) == Some(true),
+        })
     }
 
     /// `create(deviceId, key, input)`.
@@ -594,13 +1329,27 @@ impl ChatService {
                 None
             };
             let created = self
-                .deps
-                .store
-                .create(
-                    &parsed.workspace_id,
-                    selection.as_ref().map(|s| s.0.as_str()),
-                    selection.as_ref().map(|s| s.1.as_str()),
-                )
+                .assigning_no_workspace(|| {
+                    // Only a phone that knows the Chats group (revision 51) asks for a folder of
+                    // its own; an older phone keeps the workspace it named, as it always has.
+                    let workspace_id = match (&self.no_workspace, parsed.no_workspace) {
+                        (Some(no_workspace), true) => (no_workspace.target)(&parsed.workspace_id)?,
+                        _ => parsed.workspace_id.clone(),
+                    };
+                    let created = self.deps.store.create(
+                        &workspace_id,
+                        selection.as_ref().map(|s| s.0.as_str()),
+                        selection.as_ref().map(|s| s.1.as_str()),
+                    );
+                    if created.is_err()
+                        && workspace_id != parsed.workspace_id
+                        && let Some(no_workspace) = &self.no_workspace
+                    {
+                        // Best effort, as TS's `.catch(() => undefined)`.
+                        (no_workspace.release)(&workspace_id).ok();
+                    }
+                    created
+                })
                 .map_err(|_| {
                     ActionError::Failed(HostError::service(
                         ErrorCode::InternalError,
@@ -608,7 +1357,10 @@ impl ChatService {
                         500,
                     ))
                 })?;
-            project_chat(&created).map_err(ActionError::Failed)
+            let created_id = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let projected =
+                project_chat_with(&created, self.title_pending(&created_id)).map_err(ActionError::Failed)?;
+            Ok(projected)
         })
         .await
     }
@@ -616,6 +1368,10 @@ impl ChatService {
     /// `startTurn(deviceId, chatId, key, input)`.
     pub async fn start_turn(&self, device_id: &str, chat_id: &str, key: &str, input: &Value) -> HostResult<Value> {
         let parsed = parse_turn(input)?;
+        // A `skill` turn needs the device's negotiated `skills:invoke` grant before anything runs.
+        if parsed.skill.is_some() && !self.device_supports_skill_invocation(device_id).await {
+            return Err(crate::devices::capability_denied());
+        }
         let resource = safe_id(chat_id, "chat")?;
         let scope = OperationScope::new(device_id, "POST /chats/{id}/turns", &resource, key);
         self.execute(scope, parsed.canonical(), async {
@@ -623,9 +1379,15 @@ impl ChatService {
             let chat = self.chat(chat_id).map_err(failed)?;
             let requested_provider = parsed.provider_id.clone().or_else(|| str_of(&chat, "providerId"));
             let requested_model = parsed.model_id.clone().or_else(|| str_of(&chat, "model"));
-            let (provider_id, model_id, levels) =
-                self.resolve(requested_provider.as_deref(), requested_model.as_deref()).map_err(failed)?;
-            if let Some(level) = &parsed.thinking_level
+            let Selection { provider_id, model_id, thinking_levels: levels, supports_images } =
+                self.resolve_selection(requested_provider.as_deref(), requested_model.as_deref()).map_err(failed)?;
+            // Revision 70: a slider device echoes the chat's saved level, which the desktop may
+            // have saved unfitted. It runs at the level the model offers, as on the desktop;
+            // other devices keep the strict check.
+            let holds_agent_slider =
+                self.agent_slider.as_ref().is_some_and(|slider| (slider.device_supports)(device_id));
+            if !holds_agent_slider
+                && let Some(level) = &parsed.thinking_level
                 && !levels.is_empty()
                 && !levels.contains(level)
             {
@@ -634,6 +1396,30 @@ impl ChatService {
                     "That thinking level is unavailable.",
                     400,
                 )));
+            }
+            let turn_thinking_level = match (&parsed.thinking_level, holds_agent_slider) {
+                (Some(level), true) => {
+                    let offered: Vec<String> = levels
+                        .iter()
+                        .filter(|level| aiden_shared::generation_thinking::is_generation_thinking_level(level))
+                        .cloned()
+                        .collect();
+                    fitted_thinking_level(&provider_id, &offered, Some(level))
+                }
+                (level, _) => level.clone(),
+            };
+            if self
+                .attachments
+                .requires_image_input(device_id, chat_id, parsed.attachment_ids.as_ref())
+                .map_err(failed)?
+                && !supports_images
+            {
+                let message = if chat.get("botId").is_some() {
+                    "This Bot needs an image model before it can read photos. Open Edit Bot, choose Image Understanding, then try again."
+                } else {
+                    "The selected model can’t read images. Choose an image-capable model, then try again."
+                };
+                return Err(ActionError::Failed(HostError::service(ErrorCode::InvalidRequest, message, 400)));
             }
             let turn_id = format!("turn_{}", (self.deps.uuid)());
             let stream_id = format!("stream_{}", (self.deps.uuid)());
@@ -648,42 +1434,129 @@ impl ChatService {
                 self.deps.streams.mark_start_error(device_id, &stream_id).ok();
                 return Err(ActionError::Failed(busy()));
             }
+            // Held, not spent, until the append runs: a refusal before it gives the uploads back
+            // so the phone's resend under a fresh key can still use them.
+            let taken = match parsed.attachment_ids.as_ref().map(|ids| self.attachments.reserve(device_id, chat_id, ids)) {
+                None => None,
+                Some(Ok(taken)) => Some(taken),
+                Some(Err(error)) => {
+                    self.deps.streams.mark_start_error(device_id, &stream_id).ok();
+                    return Err(ActionError::Failed(error));
+                }
+            };
+            let attachments = taken.as_ref().map(|taken| taken.attachments.clone()).unwrap_or_default();
             let message_id = format!("message_{}", (self.deps.uuid)());
+            // A skill turn resolves its skill fresh while holding the workspace admission; every
+            // refusal here gives the uploads back so the phone's resend can still use them.
+            let prepared_skill = match &parsed.skill {
+                None => None,
+                Some(skill) => {
+                    match self.prepare_skill_turn(&chat, skill, &parsed.text, &attachments, &message_id).await {
+                        Ok(prepared) => Some(prepared),
+                        Err(error) => {
+                            if let Some(taken) = &taken {
+                                taken.restore();
+                            }
+                            self.deps.streams.mark_start_error(device_id, &stream_id).ok();
+                            return Err(ActionError::Failed(error));
+                        }
+                    }
+                }
+            };
+            // A lead chat's started chat asks on the desktop card, which always reads questions.
+            let question_prompts_unavailable = !(device_id.starts_with("chat:")
+                || match self.question_prompts.clone() {
+                    Some(lookup) => lookup(device_id).await,
+                    None => false,
+                });
             let created_at = self.now();
-            let message = aiden_json::json!({
+            let mut message = aiden_json::json!({
                 "id": message_id.as_str(),
                 "role": "user",
                 "content": parsed.text.as_str(),
                 "createdAt": created_at as f64,
             });
-            let saved = match self.deps.store.append(chat_id, &message, &provider_id, &model_id) {
+            if !attachments.is_empty()
+                && let Some(record) = message.as_object_mut()
+            {
+                record.insert("attachments", Value::Array(attachments.iter().cloned().map(Value::Object).collect()));
+            }
+            // The saved message keeps the user's own text plus the safe skill marker only.
+            if let (Some(prepared), Some(record)) = (&prepared_skill, message.as_object_mut()) {
+                record.insert(
+                    "skill",
+                    aiden_json::json!({
+                        "version": 1,
+                        "name": prepared.provenance.name.as_str(),
+                        "source": prepared.provenance.source,
+                    }),
+                );
+            }
+            // Revision 70: a slider device's turn saves the level that runs as the chat's own stop
+            // it chose, as the desktop composer does, only when the turn asks to and names that
+            // stop's model, and the host keeps a slider. The level is saved in the message's own
+            // write, so a refused send leaves none behind; a model without levels saves none.
+            let saves_slider_selection = holds_agent_slider
+                && parsed.save_selection
+                && parsed.provider_id.is_some()
+                && parsed.model_id.is_some()
+                && !chat.contains_key("botId")
+                && self.agent_slider.as_ref().and_then(|slider| slider.host_has.as_ref()).is_some_and(|has| has());
+            let appended = if saves_slider_selection {
+                self.deps.store.append_with_thinking_level(
+                    chat_id,
+                    &message,
+                    &provider_id,
+                    &model_id,
+                    turn_thinking_level.as_deref(),
+                )
+            } else {
+                self.deps.store.append(chat_id, &message, &provider_id, &model_id)
+            };
+            let saved = match appended {
                 Ok(saved) => saved,
                 Err(error) => {
+                    if let Some(taken) = &taken {
+                        taken.restore();
+                    }
                     self.deps.streams.mark_start_error(device_id, &stream_id).ok();
                     return Err(ActionError::Failed(error));
                 }
             };
+            if let Some(taken) = &taken {
+                taken.commit();
+            }
+            // The person wrote in it, so a snoozed chat is back. Never blocks or fails the send;
+            // Pin and Done are left alone.
+            if let Some(triage) = self.summary.as_ref().and_then(|sources| sources.triage.as_ref()) {
+                triage.wake(chat_id).ok();
+            }
             let start = TurnStart {
                 device_id: device_id.to_owned(),
                 chat_id: chat_id.to_owned(),
                 stream_id: stream_id.clone(),
                 turn_id: turn_id.clone(),
                 text: parsed.text.clone(),
+                message_id: message_id.clone(),
                 provider_id,
                 model_id,
-                thinking_level: parsed.thinking_level.clone(),
+                thinking_level: turn_thinking_level,
                 owner,
+                attachments,
+                skill: prepared_skill,
+                question_prompts_unavailable,
             };
+            // TS marks the stream running from `onTurnAccepted`, the runner's first act: the
+            // status must land before the runner can publish an approval (which would otherwise
+            // be overwritten back to running when `start` returns).
+            self.deps.streams.mark_running(device_id, &stream_id).ok();
             match self.deps.turns.start(start).await {
-                Ok(()) => {
-                    self.deps.streams.mark_running(device_id, &stream_id).ok();
-                }
-                Err(refusal) => {
+                Ok(()) => {}
+                Err(TurnRefusal::Busy | TurnRefusal::Failed(_)) => {
+                    // TS: once the message is saved, a generation that could not begin (or a
+                    // provider setup failure) still answers with the one accepted message; its
+                    // stream ends in an error, and the same key replays this answer.
                     self.deps.streams.mark_start_error(device_id, &stream_id).ok();
-                    return Err(ActionError::Failed(match refusal {
-                        TurnRefusal::Busy => busy(),
-                        TurnRefusal::Failed(message) => HostError::service(ErrorCode::InternalError, message, 500),
-                    }));
                 }
             }
             drop(claim);
@@ -703,6 +1576,12 @@ impl ChatService {
             Ok(Value::Object(out))
         })
         .await
+    }
+}
+
+impl aiden_remote_host::revocation::DeviceResource for ChatService {
+    fn revoke_device(&self, device_id: &str) {
+        self.attachments.revoke_device(device_id);
     }
 }
 
@@ -744,6 +1623,19 @@ fn has_exact_keys(record: &Object, required: &[&str], optional: &[&str]) -> bool
         && record.keys().all(|k| required.contains(&k.as_str()) || optional.contains(&k.as_str()))
 }
 
+/// `parseMove(input)`: `{ workspaceId, confirmedForeground: true }`.
+fn parse_move(input: &Value) -> HostResult<String> {
+    let invalid = || HostError::service(ErrorCode::InvalidRequest, "The chat move request is invalid.", 400);
+    let record = input.as_object().ok_or_else(invalid)?;
+    if !has_exact_keys(record, &["workspaceId", "confirmedForeground"], &[])
+        || record.get("confirmedForeground") != Some(&Value::Bool(true))
+    {
+        return Err(invalid());
+    }
+    let workspace_id = bounded_string(record.get("workspaceId"), 128).ok_or_else(invalid)?;
+    safe_id(&workspace_id, "workspace")
+}
+
 fn parse_create(input: &Value) -> HostResult<ParsedCreate> {
     let invalid = || HostError::service(ErrorCode::InvalidRequest, "The chat creation request is invalid.", 400);
     let record = input.as_object().ok_or_else(invalid)?;
@@ -775,6 +1667,17 @@ struct ParsedTurn {
     provider_id: Option<String>,
     model_id: Option<String>,
     thinking_level: Option<String>,
+    attachment_ids: Option<Value>,
+    save_selection: bool,
+    skill: Option<aiden_slash::catalog::SkillInvocationV1>,
+}
+
+/// A resolved selection (`models.resolve`).
+struct Selection {
+    provider_id: String,
+    model_id: String,
+    thinking_levels: Vec<String>,
+    supports_images: bool,
 }
 
 impl ParsedTurn {
@@ -789,6 +1692,15 @@ impl ParsedTurn {
         }
         if let Some(t) = &self.thinking_level {
             out.insert("thinkingLevel", t.as_str().into());
+        }
+        if let Some(ids) = &self.attachment_ids {
+            out.insert("attachmentIds", ids.clone());
+        }
+        if self.save_selection {
+            out.insert("saveSelection", true.into());
+        }
+        if let Some(skill) = &self.skill {
+            out.insert("skill", skill.to_value());
         }
         Value::Object(out)
     }
@@ -812,21 +1724,27 @@ fn parse_turn(input: &Value) -> HostResult<ParsedTurn> {
     ) {
         return Err(invalid());
     }
+    let attachment_ids = record.get("attachmentIds");
+    let ids_ok = attachment_ids.is_none_or(|ids| {
+        ids.as_array().is_some_and(|ids| {
+            (1..=aiden_remote_host::attachments::MAX_ATTACHMENTS_PER_TURN).contains(&ids.len())
+                && ids.iter().all(|id| id.as_str().is_some())
+        })
+    });
     let text = record.get("text").and_then(Value::as_str).ok_or_else(invalid)?;
-    if text.chars().count() > 200_000 || text.trim().is_empty() {
-        return Err(invalid());
-    }
-    // v0.1 serves no uploads, so no attachment reference can be valid.
-    if record.contains_key("attachmentIds") {
+    if !ids_ok || text.chars().count() > 200_000 || (text.trim().is_empty() && attachment_ids.is_none()) {
         return Err(invalid());
     }
     if record.get("saveSelection").is_some_and(|v| !matches!(v, Value::Bool(_))) {
         return Err(invalid());
     }
-    if record.contains_key("skill") {
-        // No device holds `skills:invoke` on a v0.1 host.
-        return Err(crate::devices::capability_denied());
-    }
+    let skill = match record.get("skill") {
+        None => None,
+        Some(value) => Some(
+            aiden_slash::catalog::parse_skill_invocation_v1(value)
+                .map_err(|_| HostError::service(ErrorCode::InvalidRequest, "The skill invocation is invalid.", 400))?,
+        ),
+    };
     let optional = |key: &str| -> HostResult<Option<String>> {
         match record.get(key) {
             None => Ok(None),
@@ -843,533 +1761,10 @@ fn parse_turn(input: &Value) -> HostResult<ParsedTurn> {
         provider_id: optional("providerId")?,
         model_id: optional("modelId")?,
         thinking_level,
+        attachment_ids: attachment_ids.cloned(),
+        save_selection: record.get("saveSelection") == Some(&Value::Bool(true)),
+        skill,
     })
-}
-
-/// `new Date(at).toISOString()` for a safe, non-negative timestamp.
-pub fn iso_time(at: f64) -> Option<String> {
-    if !at.is_finite() || at.fract() != 0.0 || at < 0.0 || at > 9_007_199_254_740_991.0 {
-        return None;
-    }
-    aiden_remote_proto::time::iso_millis(at as i64)
-}
-
-fn iso_of(value: Option<&Value>) -> String {
-    value.and_then(Value::as_f64).and_then(iso_time).unwrap_or_default()
-}
-
-/// `boundedUnicodeScalarPrefix(value, maximum)`.
-pub fn bounded_scalar_prefix(value: &str, maximum: usize) -> String {
-    value.chars().take(maximum).collect()
-}
-
-fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
-fn workspace_of(chat: &Object) -> String {
-    chat.get("workspaceId").and_then(Value::as_str).unwrap_or(DEFAULT_WORKSPACE_ID).to_owned()
-}
-
-/// `safeSummaryMetadata(meta)`.
-fn safe_summary_metadata(meta: &Object) -> Option<Object> {
-    let workspace_id = workspace_of(meta);
-    let id = meta.get("id").and_then(Value::as_str)?;
-    let created = meta.get("createdAt").and_then(Value::as_f64)?;
-    let updated = meta.get("updatedAt").and_then(Value::as_f64)?;
-    let (created_iso, updated_iso) = (iso_ms(created)?, iso_ms(updated)?);
-    if aiden_chats::contracts::chat_surface(meta) != "regular"
-        || !is_safe_id(id)
-        || !is_safe_id(&workspace_id)
-        || updated < created
-    {
-        return None;
-    }
-    let mut row = Object::new();
-    row.insert("id", id.into());
-    row.insert("workspaceId", workspace_id.into());
-    row.insert(
-        "title",
-        bounded_scalar_prefix(meta.get("title").and_then(Value::as_str).unwrap_or_default(), 1_024).into(),
-    );
-    row.insert("createdAt", created_iso.into());
-    row.insert("updatedAt", updated_iso.into());
-    row.insert("revision", aiden_chats::summary_revision::chat_summary_revision(meta).into());
-    if let Some(at) = meta.get("lastAssistantAt").and_then(Value::as_f64).filter(|n| n.fract() == 0.0) {
-        row.insert("lastAssistantAt", at.into());
-        if let Some(seq) = meta.get("lastAssistantSequence") {
-            row.insert("lastAssistantSequence", seq.clone());
-        }
-        if let Some(message) = meta.get("lastAssistantMessageId").and_then(Value::as_str).filter(|m| is_safe_id(m)) {
-            row.insert("lastAssistantMessageId", message.into());
-        }
-        if meta.get("lastAssistantFailed") == Some(&Value::Bool(true)) {
-            row.insert("lastAssistantFailed", true.into());
-        }
-    }
-    Some(row)
-}
-
-/// A finite date (any sign) as ISO, like `new Date(ms).toISOString()` within range.
-fn iso_ms(ms: f64) -> Option<String> {
-    if !ms.is_finite() {
-        return None;
-    }
-    aiden_remote_proto::time::iso_millis(ms.trunc() as i64)
-}
-
-/// `safeSummaryRows(metadata)`: newest first, then by id.
-fn safe_summary_rows(metadata: &[Object]) -> Vec<Object> {
-    let mut rows: Vec<Object> = metadata.iter().filter_map(safe_summary_metadata).collect();
-    rows.sort_by(|left, right| {
-        let updated = |o: &Object| o.get("updatedAt").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let id = |o: &Object| o.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        updated(right).cmp(&updated(left)).then_with(|| id(left).cmp(&id(right)))
-    });
-    rows
-}
-
-fn visible_messages(chat: &Object) -> Vec<Object> {
-    chat.get("messages")
-        .and_then(Value::as_array)
-        .map(|messages| {
-            messages
-                .iter()
-                .filter_map(Value::as_object)
-                .filter(|m| matches!(m.get("role").and_then(Value::as_str), Some("user" | "assistant")))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn projected_attachment_id(value: &str) -> String {
-    if (1..=256).contains(&value.len())
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-    {
-        value.to_owned()
-    } else {
-        format!("legacy_{}", b64url(&sha2::Sha256::digest(value.as_bytes())))
-    }
-}
-
-fn safe_attachment_name(value: &str) -> String {
-    let normalized = value.replace('\\', "/");
-    let leaf = normalized.rsplit('/').next().unwrap_or_default();
-    let cleaned: String = leaf.chars().filter(|c| (*c as u32) > 0x1f && *c != '\u{7f}').take(255).collect();
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() { "Attachment".to_owned() } else { cleaned.to_owned() }
-}
-
-fn project_attachments(message: &Object) -> Vec<Value> {
-    let attachments =
-        aiden_chats::message_fields::safe_stored_attachments(message.get("attachments")).unwrap_or_default();
-    attachments
-        .iter()
-        .filter_map(Value::as_object)
-        .map(|a| {
-            let kind = a.get("kind").and_then(Value::as_str).unwrap_or("file");
-            let mime = a.get("mimeType").and_then(Value::as_str).unwrap_or_default();
-            let mime_ok = (1..=120).contains(&mime.len()) && mime.bytes().all(|b| (0x21..=0x7e).contains(&b));
-            let mut out = Object::new();
-            out.insert("id", projected_attachment_id(a.get("id").and_then(Value::as_str).unwrap_or_default()).into());
-            out.insert("name", safe_attachment_name(a.get("name").and_then(Value::as_str).unwrap_or_default()).into());
-            out.insert(
-                "mimeType",
-                if mime_ok {
-                    mime.to_owned()
-                } else if kind == "image" {
-                    "image/unknown".to_owned()
-                } else {
-                    "text/plain".to_owned()
-                }
-                .into(),
-            );
-            out.insert("kind", kind.into());
-            out.insert("size", a.get("size").cloned().unwrap_or(Value::from(0.0)));
-            Value::Object(out)
-        })
-        .collect()
-}
-
-fn html_artifacts(message: &Object) -> Vec<(String, String)> {
-    message
-        .get("htmlArtifacts")
-        .and_then(Value::as_array)
-        .map(|artifacts| {
-            artifacts
-                .iter()
-                .filter_map(|a| Some((a.get("mediaId")?.as_str()?.to_owned(), a.get("title")?.as_str()?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn visual_title(value: &str) -> String {
-    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    let bounded = bounded_scalar_prefix(&collapsed, 120);
-    let trimmed = bounded.trim();
-    if trimmed.is_empty() { "Visual".to_owned() } else { trimmed.to_owned() }
-}
-
-fn project_visuals(message: &Object) -> Vec<Value> {
-    if message.get("role").and_then(Value::as_str) != Some("assistant") {
-        return Vec::new();
-    }
-    let mut seen = HashSet::new();
-    html_artifacts(message)
-        .into_iter()
-        .filter(|(id, _)| {
-            (1..=256).contains(&id.len())
-                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-                && seen.insert(id.clone())
-        })
-        .take(40)
-        .map(|(id, title)| {
-            aiden_json::json!({ "id": id.as_str(), "kind": "html", "title": visual_title(&title).as_str() })
-        })
-        .collect()
-}
-
-fn stored_timeline(message: &Object, content: &str) -> Option<Value> {
-    if message.get("role").and_then(Value::as_str) != Some("assistant") {
-        return None;
-    }
-    aiden_generation_core::timeline::parse_generation_timeline_value(
-        message.get("timeline")?,
-        Some(utf16_len(content) as f64),
-        None,
-        &aiden_generation_core::recaps::NoRecaps,
-    )
-}
-
-/// `projectMessageOutcome`: a stored provider failure first (the phone's failure card), then a
-/// failed or cancelled timeline.
-fn project_outcome(message: &Object, content: &str) -> Option<Value> {
-    if let Some(failure) = aiden_shared::provider_failure::parse_provider_failure_v1(message.get("providerFailure")) {
-        return Some(aiden_json::json!({
-            "status": "failed",
-            "category": failure.category.as_str(),
-            "attempts": f64::from(failure.attempts),
-            "retryExhausted": failure.retry_exhausted,
-        }));
-    }
-    let status = stored_timeline(message, content)?.get("status").and_then(Value::as_str).map(str::to_owned)?;
-    matches!(status.as_str(), "failed" | "cancelled").then(|| aiden_json::json!({ "status": status.as_str() }))
-}
-
-fn without_thinking_offsets(timeline: &Value) -> Value {
-    let mut timeline = timeline.clone();
-    if let Some(steps) = timeline.as_object_mut().and_then(|t| t.get_mut("steps")).and_then(Value::as_array_mut) {
-        for step in steps.iter_mut().filter_map(Value::as_object_mut) {
-            if step.get("kind").and_then(Value::as_str) == Some("thinking") {
-                step.remove("reasoningStartOffset");
-                step.remove("reasoningEndOffset");
-            }
-        }
-    }
-    timeline
-}
-
-fn message_reasoning(chat: &Object, message: &Object) -> Option<String> {
-    let reasoning = message.get("reasoning").and_then(Value::as_str)?;
-    (!chat.contains_key("botId")
-        && message.get("role").and_then(Value::as_str) == Some("assistant")
-        && !reasoning.is_empty()
-        && utf16_len(reasoning) <= 100_000)
-        .then(|| reasoning.to_owned())
-}
-
-/// `projectMessage(chat, message)`.
-pub fn project_message(chat: &Object, message: &Object) -> Object {
-    let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
-    let attachments = project_attachments(message);
-    let visuals = project_visuals(message);
-    let text = bounded_scalar_prefix(content, 200_000);
-    let reasoning = message_reasoning(chat, message);
-    let outcome = project_outcome(message, content);
-    let stored = stored_timeline(message, content);
-    let public = stored.map(|t| if reasoning.is_none() { without_thinking_offsets(&t) } else { t });
-    let timeline = public.and_then(|t| {
-        aiden_generation_core::timeline::parse_generation_timeline_value(
-            &t,
-            Some(utf16_len(&text) as f64),
-            Some(reasoning.as_deref().map_or(0, utf16_len) as f64),
-            &aiden_generation_core::recaps::NoRecaps,
-        )
-    });
-    let mut out = Object::new();
-    out.insert("id", message.get("id").cloned().unwrap_or(Value::from("")));
-    out.insert("role", message.get("role").cloned().unwrap_or(Value::from("user")));
-    out.insert("text", text.into());
-    if let Some(reasoning) = reasoning {
-        out.insert("reasoning", reasoning.into());
-    }
-    out.insert("createdAt", iso_of(message.get("createdAt")).into());
-    if !attachments.is_empty() {
-        out.insert("attachments", Value::Array(attachments));
-    }
-    let artifacts = html_artifacts(message);
-    if !artifacts.is_empty() {
-        out.insert(
-            "htmlArtifacts",
-            Value::Array(
-                artifacts
-                    .iter()
-                    .map(|(id, title)| aiden_json::json!({ "id": id.as_str(), "title": title.as_str() }))
-                    .collect(),
-            ),
-        );
-    }
-    if !visuals.is_empty() {
-        out.insert("visuals", Value::Array(visuals));
-    }
-    if let Some(outcome) = outcome {
-        out.insert("outcome", outcome);
-    }
-    if let Some(timeline) = timeline {
-        out.insert("timeline", timeline);
-    }
-    if message.get("role").and_then(Value::as_str) == Some("user")
-        && !message.contains_key("notice")
-        && message.get("inputSource").and_then(|s| s.get("kind")).and_then(Value::as_str) == Some("voice")
-    {
-        out.insert("inputSource", "voice".into());
-    }
-    out
-}
-
-fn null_or(value: Option<Value>) -> Value {
-    value.unwrap_or(Value::Null)
-}
-
-/// `chatRevision(chat)`: `rev_` + base64url(sha256) of the visible JSON.
-pub fn chat_revision(chat: &Object) -> String {
-    let provider = str_of(chat, "providerId");
-    let model = str_of(chat, "model");
-    let has_selection = provider.is_some() && model.is_some();
-    let mut visible = Object::new();
-    visible.insert("id", chat.get("id").cloned().unwrap_or(Value::Null));
-    visible.insert("workspaceId", workspace_of(chat).into());
-    if let Some(bot) = chat.get("botId") {
-        visible.insert("botId", bot.clone());
-    }
-    visible.insert("title", chat.get("title").cloned().unwrap_or(Value::Null));
-    visible.insert("providerId", if has_selection { provider.map(Value::from) } else { None }.unwrap_or(Value::Null));
-    visible.insert("model", if has_selection { model.map(Value::from) } else { None }.unwrap_or(Value::Null));
-    if has_selection
-        && !chat.contains_key("botId")
-        && chat.get("thinkingLevel").and_then(Value::as_str).is_some_and(|l| THINKING_LEVELS.contains(&l))
-        && let Some(level) = chat.get("thinkingLevel")
-    {
-        visible.insert("thinkingLevel", level.clone());
-    }
-    visible.insert("createdAt", chat.get("createdAt").cloned().unwrap_or(Value::Null));
-    visible.insert("updatedAt", chat.get("updatedAt").cloned().unwrap_or(Value::Null));
-    let messages = visible_messages(chat)
-        .iter()
-        .map(|message| {
-            let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
-            let mut m = Object::new();
-            m.insert("id", message.get("id").cloned().unwrap_or(Value::Null));
-            m.insert("role", message.get("role").cloned().unwrap_or(Value::Null));
-            m.insert("content", content.into());
-            m.insert("reasoning", null_or(message_reasoning(chat, message).map(Value::from)));
-            m.insert("createdAt", message.get("createdAt").cloned().unwrap_or(Value::Null));
-            m.insert("attachments", Value::Array(project_attachments(message)));
-            m.insert(
-                "htmlArtifacts",
-                Value::Array(
-                    html_artifacts(message)
-                        .iter()
-                        .map(|(id, title)| aiden_json::json!({ "id": id.as_str(), "title": title.as_str() }))
-                        .collect(),
-                ),
-            );
-            m.insert("visuals", Value::Array(project_visuals(message)));
-            m.insert("outcome", null_or(project_outcome(message, content)));
-            m.insert("timeline", null_or(stored_timeline(message, content)));
-            Value::Object(m)
-        })
-        .collect();
-    visible.insert("messages", Value::Array(messages));
-    let digest = sha2::Sha256::digest(aiden_json::to_string(&Value::Object(visible)).as_bytes());
-    format!("rev_{}", b64url(&digest))
-}
-
-/// `projectChatHeader(chat, options, middle, afterTimestamps)` into `out`.
-fn insert_header(out: &mut Object, chat: &Object, middle: Option<(&str, Value)>, after: Option<(&str, Value)>) {
-    out.insert("workspaceId", workspace_of(chat).into());
-    if let Some(bot) = chat.get("botId") {
-        out.insert("botId", bot.clone());
-    }
-    out.insert(
-        "title",
-        bounded_scalar_prefix(chat.get("title").and_then(Value::as_str).unwrap_or_default(), 1_024).into(),
-    );
-    if let (Some(provider), Some(model)) = (str_of(chat, "providerId"), str_of(chat, "model")) {
-        out.insert("providerId", provider.into());
-        out.insert("modelId", model.into());
-        if !chat.contains_key("botId")
-            && let Some(level) =
-                chat.get("thinkingLevel").and_then(Value::as_str).filter(|l| THINKING_LEVELS.contains(l))
-        {
-            out.insert("thinkingLevel", level.into());
-        }
-    }
-    if let Some((key, value)) = middle {
-        out.insert(key, value);
-    }
-    out.insert("createdAt", iso_of(chat.get("createdAt")).into());
-    out.insert("updatedAt", iso_of(chat.get("updatedAt")).into());
-    if let Some((key, value)) = after {
-        out.insert(key, value);
-    }
-}
-
-fn json_len(value: &Value) -> usize {
-    aiden_json::to_string(value).len()
-}
-
-fn safe_projection_error() -> HostError {
-    HostError::service(ErrorCode::InternalError, "Aiden could not safely project this chat.", 500)
-}
-
-fn without_reasoning(message: &mut Value) {
-    let Some(object) = message.as_object_mut() else { return };
-    if object.remove("reasoning").is_some()
-        && let Some(timeline) = object.get("timeline").map(without_thinking_offsets)
-    {
-        object.insert("timeline", timeline);
-    }
-}
-
-/// `projectAidenRemoteChat(chat)`.
-pub fn project_chat(chat: &Object) -> HostResult<Value> {
-    let visible = visible_messages(chat);
-    if visible.len() > aiden_remote_proto::MAX_CHAT_MESSAGES {
-        return Err(HostError::service(
-            ErrorCode::PayloadTooLarge,
-            "This chat exceeds the Aiden Remote message limit.",
-            413,
-        ));
-    }
-    // A lone UTF-16 surrogate is not well-formed text (`boundedText(…, wellFormed)`); its UTF-8
-    // view would silently read as U+FFFD, so it fails closed instead.
-    let ill_formed = |value: Option<&Value>| matches!(value, Some(Value::String(s)) if s.has_lone_surrogates());
-    if ill_formed(chat.get("title"))
-        || visible
-            .iter()
-            .any(|m| ill_formed(m.get("content")) || ill_formed(m.get("reasoning")) || ill_formed(m.get("id")))
-    {
-        return Err(safe_projection_error());
-    }
-    let messages: Vec<Value> = visible.iter().map(|m| Value::Object(project_message(chat, m))).collect();
-    let mut out = Object::new();
-    out.insert("id", chat.get("id").cloned().ok_or_else(safe_projection_error)?);
-    insert_header(
-        &mut out,
-        chat,
-        Some(("messages", Value::Array(messages))),
-        Some(("revision", chat_revision(chat).into())),
-    );
-    let mut projection = Value::Object(out);
-    let mut bytes = json_len(&projection);
-    if bytes > MAX_JSON
-        && let Some(messages) =
-            projection.as_object_mut().and_then(|p| p.get_mut("messages")).and_then(Value::as_array_mut)
-    {
-        for message in messages.iter_mut().rev() {
-            if bytes <= MAX_JSON {
-                break;
-            }
-            if message.get("reasoning").is_none() {
-                continue;
-            }
-            let before = json_len(message);
-            without_reasoning(message);
-            bytes -= before - json_len(message);
-        }
-    }
-    if bytes > MAX_JSON {
-        return Err(response_too_large());
-    }
-    // `parseAidenRemoteChatProjection`: a stored field the contract cannot carry fails closed
-    // with a bounded error that never echoes it.
-    aiden_remote_proto::dto::parse_chat_projection(&projection).map_err(|_| safe_projection_error())?;
-    // The TS parser also bounds the selection (`providerId` 256, `modelId` 512 UTF-16 units),
-    // which `parse_chat_projection` does not yet check.
-    let within = |key: &str, maximum: usize| {
-        projection.get(key).and_then(Value::as_str).is_none_or(|v| (1..=maximum).contains(&utf16_len(v)))
-    };
-    if !within("providerId", 256) || !within("modelId", 512) {
-        return Err(safe_projection_error());
-    }
-    Ok(projection)
-}
-
-/// `projectAidenRemoteChatMessagesWindow(chat, input)`.
-pub fn project_messages_window(chat: &Object, before: Option<&str>, limit: u32) -> HostResult<Value> {
-    let visible = visible_messages(chat);
-    let end = match before {
-        None => visible.len(),
-        Some(before) => {
-            visible.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(before)).ok_or_else(|| {
-                HostError::service(
-                    ErrorCode::RevisionConflict,
-                    "That message is no longer in this chat. Reload the newest window.",
-                    409,
-                )
-            })?
-        }
-    };
-    let mut first = end.saturating_sub(limit as usize);
-    let mut messages: Vec<Value> =
-        visible[first..end].iter().map(|m| Value::Object(project_message(chat, m))).collect();
-    let build = |messages: Vec<Value>, has_older: bool| -> Value {
-        let mut out = Object::new();
-        out.insert("chatId", chat.get("id").cloned().unwrap_or(Value::Null));
-        out.insert("revision", chat_revision(chat).into());
-        out.insert("messages", Value::Array(messages));
-        out.insert("hasOlder", has_older.into());
-        insert_header(&mut out, chat, None, None);
-        Value::Object(out)
-    };
-    let mut bytes = json_len(&build(messages.clone(), first > 0));
-    let mut dropped = 0usize;
-    let has_older = first > 0;
-    while bytes > MAX_JSON && dropped + 1 < messages.len() {
-        bytes -= json_len(&messages[dropped]) + 1;
-        if dropped == 0 && !has_older {
-            bytes -= 1;
-        }
-        dropped += 1;
-    }
-    if dropped > 0 {
-        messages.drain(..dropped);
-        first += dropped;
-    }
-    let mut window = build(messages, first > 0);
-    if json_len(&window) > MAX_JSON
-        && let Some(first_message) = window
-            .as_object_mut()
-            .and_then(|w| w.get_mut("messages"))
-            .and_then(Value::as_array_mut)
-            .and_then(|m| m.first_mut())
-    {
-        without_reasoning(first_message);
-    }
-    if json_len(&window) > MAX_JSON {
-        return Err(HostError::service(
-            ErrorCode::PayloadTooLarge,
-            "This message exceeds the Aiden Remote JSON limit.",
-            413,
-        ));
-    }
-    if let Some(object) = window.as_object_mut() {
-        object.insert("hasOlder", (first > 0).into());
-    }
-    Ok(window)
 }
 
 /// The assistant message a finished run saves (the app's sink calls this).
@@ -1393,3 +1788,868 @@ pub fn assistant_message(
     message.insert("createdAt", Value::from(created_at as f64));
     Value::Object(message)
 }
+
+/// `ChatForkErrorCode` (`chat-fork-error.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkErrorCode {
+    /// Another copy (or the chat's response) is in progress.
+    Busy,
+    /// The chat is gone.
+    NotFound,
+    /// The cut message is gone.
+    MessageNotFound,
+    /// The cut cannot be forked.
+    Ineligible,
+    /// The copy is too large.
+    TooLarge,
+    /// Recovering or unprepared.
+    Unavailable,
+    /// The destination folder is gone too (continue in a new chat).
+    FolderMissing,
+}
+
+/// Why a fork failed: a `ChatForkError`, or anything else (passed through as it is).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForkFailure {
+    /// `ChatForkError(code, message)`.
+    Fork(ForkErrorCode, String),
+    /// Any other failure, including a caller check's own error.
+    Host(HostError),
+}
+
+impl From<HostError> for ForkFailure {
+    fn from(error: HostError) -> Self {
+        Self::Host(error)
+    }
+}
+
+/// `forkRemoteError`: the status and code a paired client acts on.
+fn fork_remote_error(code: ForkErrorCode, message: String) -> HostError {
+    match code {
+        ForkErrorCode::Busy => ServiceError::new(ErrorCode::OperationInProgress, message, 409).retryable().into(),
+        ForkErrorCode::NotFound | ForkErrorCode::MessageNotFound => {
+            HostError::service(ErrorCode::NotFound, message, 404)
+        }
+        ForkErrorCode::Ineligible => HostError::service(ErrorCode::InvalidRequest, message, 400),
+        ForkErrorCode::TooLarge => HostError::service(ErrorCode::PayloadTooLarge, message, 413),
+        ForkErrorCode::Unavailable => HostError::service(ErrorCode::OperationInProgress, message, 409),
+        ForkErrorCode::FolderMissing => HostError::service(ErrorCode::WorkspaceUnavailable, message, 409),
+    }
+}
+
+/// `ChatForkRequest` with a cut (`forkAt`) and an optional summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkRequest {
+    /// The source chat.
+    pub chat_id: String,
+    /// The cut message.
+    pub message_id: String,
+    /// `after` (keep the reply) or `before` (edit the prompt).
+    pub position: String,
+    /// `summary: { instructions? }`: start the fork with a pending summary.
+    pub summary: Option<Option<String>>,
+}
+
+/// `ChatForkWorkspaceAdmission`: the source workspace held while it is copied.
+pub struct WorkspaceAdmission {
+    /// `isAborted()`.
+    pub is_aborted: Box<dyn Fn() -> bool + Send + Sync>,
+    /// `release()`.
+    pub release: Box<dyn FnOnce() + Send>,
+}
+
+/// `ChatForkCaller`: the Remote surface's checks around the copy.
+pub trait ForkCaller {
+    /// `admitWorkspace(workspaceId)`.
+    fn admit_workspace(&self, workspace_id: &str) -> WorkspaceAdmission;
+    /// `assertSource(source)`: the caller's revision check, before anything is copied.
+    fn assert_source(&self, source: &Object) -> HostResult<()>;
+    /// `assertInstallable(chat)`: a response that cannot be sent or replayed leaves no chat.
+    fn assert_installable(&self, chat: &Object) -> HostResult<()>;
+}
+
+/// `ChatForkService`.
+pub trait ChatForks: Send + Sync {
+    /// `supportsSummaries`.
+    fn supports_summaries(&self) -> bool;
+    /// `fork(request, caller)`.
+    fn fork(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure>;
+}
+
+/// Why a fork-summary action failed: `ForkSummaryStateError` (the summary moved on) or anything else.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForkSummaryFailure {
+    /// `ForkSummaryStateError(message)`.
+    State(String),
+    /// Anything else, passed through.
+    Other(HostError),
+}
+
+/// The fork-summary actions (`forks.summaries`).
+pub trait ForkSummaryActions: Send + Sync {
+    /// `retry(chatId)`.
+    fn retry(&self, chat_id: &str) -> Result<Object, ForkSummaryFailure>;
+    /// `skip(chatId)`.
+    fn skip(&self, chat_id: &str) -> Result<Object, ForkSummaryFailure>;
+    /// `cancel(chatId)`: false when none was running.
+    fn cancel(&self, chat_id: &str) -> bool;
+}
+
+/// `options.forks`.
+#[derive(Clone)]
+pub struct ForkDeps {
+    /// The fork service.
+    pub service: Arc<dyn ChatForks>,
+    /// `admitWorkspace(workspaceId)`.
+    pub admit_workspace: Arc<dyn Fn(&str) -> WorkspaceAdmission + Send + Sync>,
+    /// Fork-summary actions, when the host summarizes forks.
+    pub summaries: Option<Arc<dyn ForkSummaryActions>>,
+}
+
+/// `MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS`.
+const MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS: usize = 1_000;
+
+struct ParsedFork {
+    message_id: String,
+    position: String,
+    summary: Option<Option<String>>,
+}
+
+impl ParsedFork {
+    fn canonical(&self, revision: &str) -> Value {
+        let mut out = Object::new();
+        out.insert("revision", revision.into());
+        out.insert("messageId", self.message_id.as_str().into());
+        out.insert("position", self.position.as_str().into());
+        if let Some(summary) = &self.summary {
+            let mut body = Object::new();
+            if let Some(instructions) = summary {
+                body.insert("instructions", instructions.as_str().into());
+            }
+            out.insert("summary", Value::Object(body));
+        }
+        Value::Object(out)
+    }
+}
+
+/// `parseFork(input)`. `continueIn` (revision 64) parses but is refused by the caller, since this
+/// host cannot continue a chat elsewhere.
+fn parse_fork(input: &Value) -> HostResult<Result<ParsedFork, ()>> {
+    let invalid = || HostError::service(ErrorCode::InvalidRequest, "The chat fork request is invalid.", 400);
+    let record = input.as_object().ok_or_else(invalid)?;
+    if record.contains_key("continueIn") {
+        let continue_in = record.get("continueIn").and_then(Value::as_object);
+        let valid = record.len() == 1
+            && continue_in.is_some_and(|target| {
+                target.len() == 1 && bounded_string(target.get("workspaceId"), 128).is_some_and(|id| is_safe_id(&id))
+            });
+        return if valid { Ok(Err(())) } else { Err(invalid()) };
+    }
+    if !has_exact_keys(record, &["messageId", "position"], &["summary"]) {
+        return Err(invalid());
+    }
+    let message_id = bounded_string(record.get("messageId"), 128).filter(|id| is_safe_id(id)).ok_or_else(invalid)?;
+    let position = match record.get("position").and_then(Value::as_str) {
+        Some(position @ ("after" | "before")) => position.to_owned(),
+        _ => return Err(invalid()),
+    };
+    let summary = match record.get("summary") {
+        None => None,
+        Some(Value::Object(summary)) => {
+            if summary.keys().any(|key| key != "focus") {
+                return Err(invalid());
+            }
+            match summary.get("focus") {
+                None => Some(None),
+                Some(Value::String(focus)) => {
+                    let text = focus.to_string();
+                    let trimmed = aiden_shared::js::trim(&text);
+                    if trimmed.is_empty() || focus.len() > MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS {
+                        return Err(invalid());
+                    }
+                    Some(Some(trimmed.to_owned()))
+                }
+                Some(_) => return Err(invalid()),
+            }
+        }
+        Some(_) => return Err(invalid()),
+    };
+    Ok(Ok(ParsedFork { message_id, position, summary }))
+}
+
+/// `largestStagedAttachment`: the largest projection staging can return for a stored attachment.
+fn largest_staged_attachment(attachment: &Value) -> Value {
+    let mut out = Object::new();
+    out.insert("id", format!("att_{}", "x".repeat(43)).into());
+    for key in ["name", "mimeType", "kind"] {
+        out.insert(key, attachment.get(key).cloned().unwrap_or(Value::Null));
+    }
+    out.insert("size", 9_007_199_254_740_991.0.into());
+    out.insert("expiresAt", "+275760-09-13T00:00:00.000Z".into());
+    Value::Object(out)
+}
+
+struct Prefill {
+    text: String,
+    stored: Vec<Value>,
+}
+
+/// The Remote side of one fork: the revision check, the cut it records, and the install check.
+struct RemoteForkCaller<'a> {
+    service: &'a ChatService,
+    forks: &'a ForkDeps,
+    revision: &'a str,
+    parsed: &'a ParsedFork,
+    cut: Mutex<Option<Object>>,
+}
+
+impl RemoteForkCaller<'_> {
+    /// A fork before a prompt hands that prompt back to edit and resend.
+    fn prefill(&self) -> Option<Prefill> {
+        if self.parsed.position != "before" {
+            return None;
+        }
+        let cut = lock(&self.cut).clone()?;
+        if cut.get("role").and_then(Value::as_str) != Some("user") {
+            return None;
+        }
+        Some(Prefill {
+            text: bounded_scalar_prefix(cut.get("content").and_then(Value::as_str).unwrap_or_default(), 200_000),
+            stored: aiden_chats::message_fields::safe_stored_attachments(cut.get("attachments")).unwrap_or_default(),
+        })
+    }
+}
+
+impl ForkCaller for RemoteForkCaller<'_> {
+    fn admit_workspace(&self, workspace_id: &str) -> WorkspaceAdmission {
+        (self.forks.admit_workspace)(workspace_id)
+    }
+
+    fn assert_source(&self, source: &Object) -> HostResult<()> {
+        if !revision_matches(self.revision, source) {
+            return Err(stale_revision());
+        }
+        let cut = source
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|messages| {
+                messages.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(self.parsed.message_id.as_str()))
+            })
+            .and_then(Value::as_object)
+            .cloned();
+        *lock(&self.cut) = cut;
+        Ok(())
+    }
+
+    fn assert_installable(&self, chat: &Object) -> HostResult<()> {
+        let prefill = self.prefill().map(|prefill| {
+            let attachments = prefill
+                .stored
+                .iter()
+                .take(aiden_remote_host::attachments::MAX_ATTACHMENTS_PER_TURN)
+                .map(largest_staged_attachment)
+                .collect();
+            (prefill.text, attachments)
+        });
+        self.service.fork_result(chat, prefill).map(drop)
+    }
+}
+
+impl ChatService {
+    /// Wires chat forks (`options.forks`, `chat-fork-v1`).
+    #[must_use]
+    pub fn with_forks(mut self, forks: ForkDeps) -> Self {
+        self.forks = Some(forks);
+        self
+    }
+
+    /// Wires the Agent Slider (`deviceSupportsAgentSlider`, `hostHasAgentSlider`).
+    #[must_use]
+    pub fn with_agent_slider(mut self, slider: AgentSlider) -> Self {
+        self.agent_slider = Some(slider);
+        self
+    }
+
+    /// `supportsAgentSlider`: whether turns from slider devices are fitted and may save a level.
+    pub fn supports_agent_slider(&self) -> bool {
+        self.agent_slider.is_some()
+    }
+
+    /// Wires No workspace chat folders (`options.noWorkspace`, contract revision 51).
+    #[must_use]
+    pub fn with_no_workspace(mut self, no_workspace: NoWorkspace) -> Self {
+        self.no_workspace = Some(no_workspace);
+        self
+    }
+
+    /// `assigningNoWorkspace(assign)`: serialized only while No workspace folders are in play.
+    fn assigning_no_workspace<T>(&self, assign: impl FnOnce() -> T) -> T {
+        if self.no_workspace.is_none() {
+            return assign();
+        }
+        let _turn = self.no_workspace_assignments.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assign()
+    }
+
+    /// `move(deviceId, chatId, revision, key, input)`: an empty chat moves to another workspace,
+    /// and a hidden No workspace folder it left is released. Bot chats are permanently bound to
+    /// their hidden managed home, so this route never reaches them.
+    pub async fn move_chat(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        revision: &str,
+        key: &str,
+        input: &Value,
+    ) -> HostResult<Value> {
+        if self.classify(chat_id)?.bot_id.is_some() {
+            return Err(HostError::service(ErrorCode::NotFound, "This Aiden chat no longer exists.", 404));
+        }
+        let workspace_id = parse_move(input)?;
+        let resource = safe_id(chat_id, "chat")?;
+        let mut canonical = Object::new();
+        canonical.insert("revision", revision.into());
+        canonical.insert("workspaceId", workspace_id.as_str().into());
+        canonical.insert("confirmedForeground", true.into());
+        let scope = OperationScope::new(device_id, "POST /chats/{id}/move", &resource, key);
+        self.execute(scope, Value::Object(canonical), async {
+            // The release runs inside the same turn, so no other assignment can claim the folder
+            // between the emptiness check and its removal.
+            let moved = self
+                .assigning_no_workspace(|| {
+                    let previous = self
+                        .deps
+                        .store
+                        .list_all()?
+                        .into_iter()
+                        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(resource.as_str()));
+                    let moved = self.deps.store.move_empty(&resource, &workspace_id, revision)?;
+                    let left = previous
+                        .map(|chat| chat.get("workspaceId").and_then(Value::as_str).unwrap_or("default").to_owned());
+                    // Best effort: the move is already saved, so a failed release must not turn
+                    // it into an error (startup clears hidden folders left without a chat).
+                    if let (Some(left), Some(no_workspace)) = (left, &self.no_workspace)
+                        && left != workspace_id
+                    {
+                        (no_workspace.release)(&left).ok();
+                    }
+                    Ok(moved)
+                })
+                .map_err(ActionError::Failed)?;
+            project_chat_with(&moved, self.title_pending(&resource)).map_err(ActionError::Failed)
+        })
+        .await
+    }
+
+    /// Whether this host can fork chats (`chat-fork-v1`).
+    pub fn supports_forks(&self) -> bool {
+        self.forks.is_some()
+    }
+
+    /// Whether this host can fork with a summary (`chat-fork-summary-v1`).
+    pub fn supports_fork_summaries(&self) -> bool {
+        self.forks.as_ref().is_some_and(|forks| forks.service.supports_summaries() && forks.summaries.is_some())
+    }
+
+    /// The fork response, refused when it is too large to send or to replay.
+    fn fork_result(&self, chat: &Object, prefill: Option<(String, Vec<Value>)>) -> HostResult<Value> {
+        let id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let mut out = Object::new();
+        out.insert("chat", project_chat_with(chat, self.title_pending(&id))?);
+        if let Some((text, attachments)) = prefill {
+            let mut body = Object::new();
+            body.insert("text", text.into());
+            if !attachments.is_empty() {
+                body.insert("attachments", Value::Array(attachments));
+            }
+            out.insert("prefill", Value::Object(body));
+        }
+        let result = Value::Object(out);
+        let too_large = || {
+            HostError::service(
+                ErrorCode::PayloadTooLarge,
+                "This chat is too large to fork from a paired device. Fork it on your computer.",
+                413,
+            )
+        };
+        if aiden_json::to_string(&result).len() > aiden_remote_proto::MAX_JSON_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        aiden_remote_host::operations::assert_durable_result(&result).map_err(|_| too_large())?;
+        Ok(result)
+    }
+
+    /// The attachments with each stored image's bytes read back from its file, for restaging.
+    fn with_image_bytes(&self, attachments: Vec<Value>) -> Vec<Value> {
+        attachments
+            .into_iter()
+            .map(|attachment| {
+                let Some(record) = attachment.as_object() else { return attachment };
+                if record.get("kind").and_then(Value::as_str) != Some("image") || record.contains_key("data") {
+                    return attachment;
+                }
+                let sha256 = record.get("sha256").and_then(Value::as_str).unwrap_or_default();
+                let size = record.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+                match self.deps.store.read_image(sha256, size as u64) {
+                    Ok(Some(bytes)) => {
+                        let mut with = record.clone();
+                        with.insert("data", base64::engine::general_purpose::STANDARD.encode(bytes).into());
+                        Value::Object(with)
+                    }
+                    _ => attachment,
+                }
+            })
+            .collect()
+    }
+
+    /// `fork(deviceId, chatId, revision, key, input)`: `after` keeps the chosen settled reply;
+    /// `before` keeps everything before the chosen prompt and returns that prompt as `prefill`
+    /// with its attachments restaged for this device.
+    pub async fn fork(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        revision: &str,
+        key: &str,
+        input: &Value,
+    ) -> HostResult<Value> {
+        let Some(forks) = self.forks.clone() else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        if self.classify(chat_id)?.bot_id.is_some() {
+            return Err(not_found_chat());
+        }
+        let Ok(parsed) = parse_fork(input)? else {
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Continuing in a new chat is unavailable on this host.",
+                404,
+            ));
+        };
+        if parsed.summary.is_some() && !self.supports_fork_summaries() {
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Fork with summary is not available on this computer.",
+                404,
+            ));
+        }
+        let resource = safe_id(chat_id, "chat")?;
+        let scope = OperationScope::new(device_id, "POST /chats/{id}/fork", &resource, key);
+        let canonical = parsed.canonical(revision);
+        self.execute(scope, canonical, async {
+            let caller =
+                RemoteForkCaller { service: self, forks: &forks, revision, parsed: &parsed, cut: Mutex::default() };
+            let request = ForkRequest {
+                chat_id: resource.clone(),
+                message_id: parsed.message_id.clone(),
+                position: parsed.position.clone(),
+                summary: parsed.summary.clone(),
+            };
+            let forked = forks.service.fork(&request, &caller).map_err(|failure| {
+                ActionError::Failed(match failure {
+                    ForkFailure::Fork(code, message) => fork_remote_error(code, message),
+                    ForkFailure::Host(error) => error,
+                })
+            })?;
+            let forked_id = forked.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let prefill = caller.prefill();
+            let prefill = match prefill {
+                None => None,
+                Some(Prefill { text, stored }) => {
+                    let staged = if stored.is_empty() {
+                        Vec::new()
+                    } else {
+                        let restaged = self.with_image_bytes(stored);
+                        self.attachments.stage(device_id, &forked_id, &restaged).map_err(ActionError::Failed)?.staged
+                    };
+                    Some((text, staged))
+                }
+            };
+            self.fork_result(&forked, prefill).map_err(ActionError::Failed)
+        })
+        .await
+    }
+
+    /// Checks the chat is a fork with a summary, on a host that summarizes forks.
+    fn fork_summaries(&self, chat_id: &str) -> HostResult<Arc<dyn ForkSummaryActions>> {
+        let summaries = self
+            .forks
+            .as_ref()
+            .and_then(|forks| forks.summaries.clone())
+            .filter(|_| self.supports_fork_summaries())
+            .ok_or_else(|| HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404))?;
+        let chat = self.chat(chat_id)?;
+        let has_summary = chat.get("forkedFrom").and_then(|lineage| lineage.get("summary")).is_some();
+        if chat.contains_key("botId") || !has_summary {
+            return Err(HostError::service(ErrorCode::NotFound, "This chat has no fork summary.", 404));
+        }
+        Ok(summaries)
+    }
+
+    fn settle_fork_summary(&self, result: Result<Object, ForkSummaryFailure>) -> HostResult<Value> {
+        match result {
+            Ok(chat) => {
+                let id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                project_chat_with(&chat, self.title_pending(&id))
+            }
+            // The summary moved on (finished, retried or cancelled elsewhere).
+            Err(ForkSummaryFailure::State(message)) => {
+                Err(HostError::service(ErrorCode::RevisionConflict, message, 409))
+            }
+            Err(ForkSummaryFailure::Other(error)) => Err(error),
+        }
+    }
+
+    /// `retryForkSummary(chatId)`: try a failed fork summary again with the same focus.
+    pub fn retry_fork_summary(&self, chat_id: &str) -> HostResult<Value> {
+        let summaries = self.fork_summaries(chat_id)?;
+        self.settle_fork_summary(summaries.retry(chat_id))
+    }
+
+    /// `skipForkSummary(chatId)`: the fork becomes a plain fork.
+    pub fn skip_fork_summary(&self, chat_id: &str) -> HostResult<Value> {
+        let summaries = self.fork_summaries(chat_id)?;
+        self.settle_fork_summary(summaries.skip(chat_id))
+    }
+
+    /// `cancelForkSummary(chatId)`: `{ cancelled }`, false when none was running.
+    pub fn cancel_fork_summary(&self, chat_id: &str) -> HostResult<Value> {
+        let summaries = self.fork_summaries(chat_id)?;
+        let mut out = Object::new();
+        out.insert("cancelled", summaries.cancel(chat_id).into());
+        Ok(Value::Object(out))
+    }
+}
+
+/// `createChatForkService` over the chat store: copies the source's visible history through the
+/// cut into a new chat in the same workspace. One copy runs at a time; a chat with a live turn
+/// is not copied.
+pub struct StoreForks {
+    store: Arc<aiden_chats::store::ChatStore>,
+    begin_copy: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    workspace_exists: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    active: std::sync::atomic::AtomicBool,
+}
+
+impl StoreForks {
+    /// A fork service over `store`. `begin_copy(chatId)` is false while the chat has a live
+    /// response or approval; `workspace_exists` checks the source's workspace is still there.
+    pub fn new(
+        store: Arc<aiden_chats::store::ChatStore>,
+        begin_copy: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+        workspace_exists: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Self {
+        Self { store, begin_copy, workspace_exists, active: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn fork_inner(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure> {
+        let unavailable = || ForkFailure::Fork(ForkErrorCode::NotFound, "The chat is no longer available.".to_owned());
+        if !(self.begin_copy)(&request.chat_id) {
+            return Err(ForkFailure::Fork(
+                ForkErrorCode::Busy,
+                "Finish the current response or approval before copying this chat.".to_owned(),
+            ));
+        }
+        let source =
+            self.store.get_with_image_references(&request.chat_id).map_err(store_error)?.ok_or_else(unavailable)?;
+        caller.assert_source(&source)?;
+        let surface = aiden_chats::contracts::chat_surface(&source);
+        if !matches!(surface, "regular" | "bot" | "assistant") {
+            return Err(ForkFailure::Fork(
+                ForkErrorCode::Ineligible,
+                "This chat belongs to another Aiden feature and cannot be copied.".to_owned(),
+            ));
+        }
+        if source.contains_key("botId") {
+            return Err(unavailable());
+        }
+        let workspace_id = source
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(aiden_chats::store::DEFAULT_WORKSPACE_ID)
+            .to_owned();
+        if workspace_id == "assistant" {
+            return Err(ForkFailure::Fork(
+                ForkErrorCode::Ineligible,
+                "Assistant chats cannot be copied into the main chat surface.".to_owned(),
+            ));
+        }
+        if request.summary.is_some() {
+            return Err(ForkFailure::Fork(
+                ForkErrorCode::Unavailable,
+                "Fork with summary is unavailable here.".to_owned(),
+            ));
+        }
+        let admission = caller.admit_workspace(&workspace_id);
+        let result = (|| {
+            if !(self.workspace_exists)(&workspace_id) {
+                return Err(ForkFailure::Fork(
+                    ForkErrorCode::Unavailable,
+                    "The chat workspace is no longer available.".to_owned(),
+                ));
+            }
+            if (admission.is_aborted)() {
+                return Err(ForkFailure::Fork(
+                    ForkErrorCode::Busy,
+                    "The workspace changed before the chat was copied.".to_owned(),
+                ));
+            }
+            let copied = self
+                .store
+                .copy_visible_history(&request.chat_id, &workspace_id, Some((&request.message_id, &request.position)))
+                .map_err(|error| match error {
+                    aiden_chats::store::ChatStoreError::Refused(message) if message.starts_with("Chat ") => {
+                        ForkFailure::Fork(ForkErrorCode::NotFound, "The chat is no longer available.".to_owned())
+                    }
+                    aiden_chats::store::ChatStoreError::Refused(message) => {
+                        ForkFailure::Fork(ForkErrorCode::Ineligible, message)
+                    }
+                    other => ForkFailure::Host(store_error(other)),
+                })?;
+            // TS checks the copy before installing it; the store installs as it copies, so a
+            // copy the caller cannot send is removed again before the refusal is reported.
+            if let Err(error) = caller.assert_installable(&copied) {
+                if let Some(id) = copied.get("id").and_then(Value::as_str) {
+                    self.store.remove(id).map_err(store_error)?;
+                }
+                return Err(ForkFailure::Host(error));
+            }
+            Ok(copied)
+        })();
+        (admission.release)();
+        result
+    }
+}
+
+impl ChatForks for StoreForks {
+    fn supports_summaries(&self) -> bool {
+        false
+    }
+
+    fn fork(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure> {
+        use std::sync::atomic::Ordering;
+        if self.active.swap(true, Ordering::SeqCst) {
+            return Err(ForkFailure::Fork(ForkErrorCode::Busy, "Another chat copy is already in progress.".to_owned()));
+        }
+        let result = self.fork_inner(request, caller);
+        self.active.store(false, Ordering::SeqCst);
+        result
+    }
+}
+
+/// A skill catalog lookup: the registry's renderer-safe projection for a workspace.
+pub type SkillCatalogLookup =
+    Arc<dyn Fn(&str) -> BoxFut<'static, Result<Vec<SkillCatalogEntry>, SkillInvocationError>> + Send + Sync>;
+/// `botSkillCatalog(deviceId, botId, chatId, workspaceId)`.
+pub type BotSkillCatalogLookup = Arc<
+    dyn Fn(&str, &str, &str, &str) -> BoxFut<'static, Result<Vec<SkillCatalogEntry>, SkillInvocationError>>
+        + Send
+        + Sync,
+>;
+/// `deviceSupportsSkillInvocation(deviceId)`: the device negotiated `skills:invoke`.
+pub type SkillGrantLookup = Arc<dyn Fn(&str) -> BoxFut<'static, bool> + Send + Sync>;
+
+/// Chat skills (`chat-skills-v1`, `skills:invoke`): the catalog, the fresh resolver behind the
+/// desktop lease and the device grant lookup. A host lists and runs skills only with all three.
+#[derive(Clone)]
+pub struct ChatSkills {
+    /// `deviceSupportsSkillInvocation`.
+    pub device_supports: Option<SkillGrantLookup>,
+    /// `skillCatalog(workspaceId)`.
+    pub catalog: Option<SkillCatalogLookup>,
+    /// `botSkillCatalog`: Bot chats see only what their authority allows (none when unwired).
+    pub bot_catalog: Option<BotSkillCatalogLookup>,
+    /// `resolveSkillInvocation`: fresh lease redemption for a turn's `skill` field.
+    pub resolve: Option<Arc<dyn aiden_skills::ResolveFreshSkill>>,
+    /// `workspaceMutationGate`: a skill turn holds an admission while it prepares.
+    pub gate: Arc<aiden_skills::WorkspaceMutationGate>,
+}
+
+impl Default for ChatSkills {
+    fn default() -> Self {
+        Self {
+            device_supports: None,
+            catalog: None,
+            bot_catalog: None,
+            resolve: None,
+            gate: aiden_skills::workspace_mutation_gate(),
+        }
+    }
+}
+
+/// `skillInvocationRemoteError`: skill-lease failures onto the remote error vocabulary.
+pub fn skill_invocation_remote_error(error: &SkillInvocationError) -> HostError {
+    match error.code {
+        SkillInvocationErrorCode::InstructionsTooLarge => {
+            HostError::service(ErrorCode::PayloadTooLarge, error.message.as_str(), 413)
+        }
+        SkillInvocationErrorCode::TurnUnavailable => {
+            ServiceError::new(ErrorCode::RateLimited, error.message.as_str(), 429).retryable().into()
+        }
+        SkillInvocationErrorCode::InvalidReference => {
+            HostError::service(ErrorCode::InvalidRequest, error.message.as_str(), 400)
+        }
+        SkillInvocationErrorCode::SkillUnavailable
+        | SkillInvocationErrorCode::SkillChanged
+        | SkillInvocationErrorCode::WorkspaceChanged => {
+            HostError::service(ErrorCode::SkillUnavailable, error.message.as_str(), 409)
+        }
+    }
+}
+
+/// `AIDEN_REMOTE_SKILL_*` bounds of `parseAidenRemoteSkillCatalogEntry`.
+const REMOTE_SKILL_MAX_ENTRIES: usize = 500;
+const REMOTE_SKILL_INVOCATION_ID_MAX: usize = 64;
+const REMOTE_SKILL_NAME_MAX: usize = 80;
+const REMOTE_SKILL_DESCRIPTION_MAX: usize = 240;
+const REMOTE_SKILL_UNAVAILABLE_REASON_MAX: usize = 160;
+
+/// `parseAidenRemoteSkillCatalog`: the exact wire contract at the boundary.
+fn remote_skill_catalog(skills: &[SkillCatalogEntry]) -> HostResult<Value> {
+    let broken = || HostError::msg("Skill catalog is invalid.");
+    if skills.len() > REMOTE_SKILL_MAX_ENTRIES {
+        return Err(broken());
+    }
+    let bounded = |value: &str, maximum: usize, allow_empty: bool| {
+        (allow_empty || !value.is_empty()) && value.chars().count() <= maximum
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(skills.len());
+    for entry in skills {
+        let reason_ok = match (&entry.unavailable_reason, entry.available) {
+            (None, true) => true,
+            (Some(reason), false) => bounded(reason, REMOTE_SKILL_UNAVAILABLE_REASON_MAX, false),
+            _ => false,
+        };
+        if !bounded(&entry.invocation_id, REMOTE_SKILL_INVOCATION_ID_MAX, false)
+            || !bounded(&entry.name, REMOTE_SKILL_NAME_MAX, false)
+            || !bounded(&entry.description, REMOTE_SKILL_DESCRIPTION_MAX, true)
+            || !reason_ok
+            || !seen.insert(entry.invocation_id.as_str())
+        {
+            return Err(broken());
+        }
+        out.push(entry.to_json());
+    }
+    let mut catalog = Object::new();
+    catalog.insert("skills", Value::Array(out));
+    Ok(Value::Object(catalog))
+}
+
+impl ChatService {
+    /// Wires chat skills (`skillCatalog`, `botSkillCatalog`, `resolveSkillInvocation`,
+    /// `deviceSupportsSkillInvocation`).
+    #[must_use]
+    pub fn with_skills(mut self, skills: ChatSkills) -> Self {
+        self.skills = Some(skills);
+        self
+    }
+
+    /// Wires `deviceSupportsQuestionPrompts`. Without it every non-chat-audience turn refuses
+    /// `ask_user_question` (TS: a missing lookup is not `true`).
+    #[must_use]
+    pub fn with_question_prompts(mut self, device_supports: SkillGrantLookup) -> Self {
+        self.question_prompts = Some(device_supports);
+        self
+    }
+
+    /// `supportsSkills`: the catalog, the resolver and the grant lookup are all wired. Listing
+    /// without running would offer skills a turn refuses.
+    pub fn supports_skills(&self) -> bool {
+        self.skills.as_ref().is_some_and(|skills| {
+            skills.catalog.is_some() && skills.resolve.is_some() && skills.device_supports.is_some()
+        })
+    }
+
+    async fn device_supports_skill_invocation(&self, device_id: &str) -> bool {
+        match self.skills.as_ref().and_then(|skills| skills.device_supports.clone()) {
+            Some(lookup) => lookup(device_id).await,
+            None => false,
+        }
+    }
+
+    /// `chatSkillCatalog(deviceId, chatId, acceptsBuiltin)`: the bounded invocable-skill catalog
+    /// for one chat. Regular chats see the workspace projection the desktop palette consumes; Bot
+    /// chats see only what their authority allows; chats without a real workspace list none.
+    pub async fn chat_skill_catalog(&self, device_id: &str, chat_id: &str, accepts_builtin: bool) -> HostResult<Value> {
+        let Some((skills, catalog)) =
+            self.skills.as_ref().and_then(|skills| skills.catalog.clone().map(|catalog| (skills, catalog)))
+        else {
+            return Err(crate::http::endpoint_unavailable());
+        };
+        let chat = self.chat(chat_id)?;
+        let workspace_id = aiden_generation_core::thinking_reconcile::persisted_chat_workspace_id(
+            chat.get("workspaceId").and_then(Value::as_str),
+        )
+        .to_owned();
+        if workspace_id == ASSISTANT_WORKSPACE_ID {
+            return remote_skill_catalog(&[]);
+        }
+        let listed = match chat.get("botId").and_then(Value::as_str) {
+            Some(bot_id) => match &skills.bot_catalog {
+                Some(bot_catalog) => bot_catalog(device_id, bot_id, chat_id, &workspace_id).await,
+                None => Ok(Vec::new()),
+            },
+            None => catalog(&workspace_id).await,
+        };
+        let listed = listed.map_err(|error| skill_invocation_remote_error(&error))?;
+        let listed: Vec<SkillCatalogEntry> = listed
+            .into_iter()
+            .filter(|entry| accepts_builtin || entry.source != aiden_skills::SkillSource::Builtin)
+            .collect();
+        remote_skill_catalog(&listed)
+    }
+
+    /// The skill half of a turn: admission on the chat's workspace, fresh resolution through the
+    /// lease, and the formatted prompt. A mutation that began while it prepared refuses the turn.
+    async fn prepare_skill_turn(
+        &self,
+        chat: &Object,
+        skill: &aiden_slash::catalog::SkillInvocationV1,
+        text: &str,
+        attachments: &[Object],
+        message_id: &str,
+    ) -> HostResult<aiden_skills::invocation::PreparedInvocation> {
+        let Some((gate, resolve)) =
+            self.skills.as_ref().and_then(|skills| skills.resolve.clone().map(|resolve| (&skills.gate, resolve)))
+        else {
+            return Err(crate::http::endpoint_unavailable());
+        };
+        let workspace_id =
+            aiden_skills::require_skill_invocation_workspace(chat.get("workspaceId").and_then(Value::as_str))
+                .map_err(|error| skill_invocation_remote_error(&error))?;
+        let admission = gate.admit(&workspace_id).map_err(|refusal| -> HostError {
+            ServiceError::new(ErrorCode::RateLimited, refusal.0, 429).retryable().into()
+        })?;
+        let attachments: Vec<aiden_protocol::Attachment> = attachments
+            .iter()
+            .filter_map(|attachment| aiden_json::from_value_ref(&Value::Object(attachment.clone())).ok())
+            .collect();
+        let input = aiden_skills::PrepareSkillInvocationForAppendInput {
+            invocation_id: &skill.invocation_id,
+            role: aiden_protocol::ChatRole::User,
+            content: text,
+            attachments: (!attachments.is_empty()).then_some(attachments.as_slice()),
+            grabbed_elements: None,
+            workspace_id: &workspace_id,
+            user_message_id: message_id,
+        };
+        let prepared = aiden_skills::prepare_skill_invocation_for_append(&input, resolve.as_ref())
+            .await
+            .map_err(|error| skill_invocation_remote_error(&error))?;
+        // The admission's abort releases the turn: the append below must not cross a workspace
+        // change that began while the skill was resolving.
+        if admission.aborted() {
+            return Err(skill_invocation_remote_error(&SkillInvocationError::new(
+                SkillInvocationErrorCode::TurnUnavailable,
+                "This skill turn is no longer available.",
+            )));
+        }
+        drop(admission);
+        Ok(prepared)
+    }
+}
+
+/// `ASSISTANT_WORKSPACE_ID` (`renderer/shared/chat-workspace.ts`).
+const ASSISTANT_WORKSPACE_ID: &str = "assistant";

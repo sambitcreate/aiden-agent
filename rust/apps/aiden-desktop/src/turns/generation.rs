@@ -25,7 +25,7 @@ use aiden_chat_orchestration::{
     ApprovalNeed, ApprovalPolicy, GenerationSink, ModelCatalog, PromptSource, SessionFactory, ToolCatalog,
 };
 use aiden_chats::store::ChatStore;
-use aiden_compaction::CompactionSessionStore;
+use aiden_compaction::PersistentSessions;
 use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_generation_core::channels::{CHAT_DELTA, CHAT_REASONING_DELTA};
@@ -37,7 +37,7 @@ use aiden_generation_core::contracts::{
 };
 use aiden_generation_core::prompt_cache::StableHeadRegistry;
 use aiden_json::{Object, Value};
-use aiden_memory::{MAIN_MEMORY_BUSY_TIMEOUT_MS, MemoryPolicyReader, MemoryReader, memory_enabled_for_chat};
+use aiden_memory::{MemoryPolicyReader, MemoryStore, memory_enabled_for_chat};
 use aiden_pi_ai::transport::Client;
 use aiden_pi_ai::{
     AbortHandle, AssistantMessage, AssistantMessageEvent, Content, Context, Message, MessageContent, Model,
@@ -335,6 +335,11 @@ impl ProviderBook {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
     }
 
+    /// Every configured provider (`GET /models` on a paired phone).
+    pub fn all(&self) -> Vec<Provider> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The provider `id`.
     pub fn get(&self, id: &str) -> Option<Provider> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|p| p.id == id).cloned()
@@ -372,6 +377,15 @@ impl ModelCatalog for ProviderBook {
 /// Where a needs-key provider's key comes from (the secrets store in the app; a map in tests).
 pub type KeySource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// Optional bridge connecting [`PiRuntime`] to the desktop [`Limits`](crate::turns::limits::Limits)
+/// gate and UI event channel for waiting out provider 429 usage limits.
+#[derive(Clone)]
+pub struct UsageLimitWaitBridge {
+    pub limits: crate::turns::limits::Limits,
+    pub ui: UiSender,
+    pub clock: Arc<dyn Clock>,
+}
+
 /// The model runtime over `aiden_providers::runtime` (`resolve_model_runtime_with`,
 /// prompt-cache breakpoints via `StableHeadRegistry`, and `pi_transport_stream` on worker threads).
 #[derive(Clone)]
@@ -381,6 +395,7 @@ pub struct PiRuntime {
     keys: KeySource,
     redirect: Option<OriginRedirect>,
     stable_heads: Arc<Mutex<StableHeadRegistry>>,
+    usage_limits: Option<Arc<UsageLimitWaitBridge>>,
 }
 
 impl PiRuntime {
@@ -391,7 +406,7 @@ impl PiRuntime {
         keys: KeySource,
         redirect: Option<OriginRedirect>,
     ) -> Self {
-        Self { client: Client::new(clock), providers, keys, redirect, stable_heads: Arc::default() }
+        Self { client: Client::new(clock), providers, keys, redirect, stable_heads: Arc::default(), usage_limits: None }
     }
 
     /// Shares the caller's [`StableHeadRegistry`] so Anthropic/Bedrock prompt-cache breakpoints
@@ -399,6 +414,28 @@ impl PiRuntime {
     pub fn with_stable_heads(mut self, stable_heads: Arc<Mutex<StableHeadRegistry>>) -> Self {
         self.stable_heads = stable_heads;
         self
+    }
+
+    /// Attaches the desktop usage-limit wait bridge so 429s wait on [`UsageLimitGate`] instead of failing.
+    pub fn with_usage_limits(mut self, bridge: UsageLimitWaitBridge) -> Self {
+        self.usage_limits = Some(Arc::new(bridge));
+        self
+    }
+
+    /// Runs a standalone, tool-free completion and returns its concatenated text response (used by
+    /// the keep-going goal reviewer).
+    pub fn complete_tool_free(&self, model: &Model, messages: Vec<Message>) -> Result<String, String> {
+        let (stream, _abort) = self.start(model, messages, None, None, None)?;
+        let Some(msg) = stream.result() else {
+            return Err("The model returned no response.".to_owned());
+        };
+        let mut out = String::new();
+        for block in &msg.content {
+            if let Content::Text(t) = block {
+                out.push_str(&t.text);
+            }
+        }
+        Ok(out)
     }
 
     fn dependencies(&self, explicit_api_key: Option<String>) -> ModelRuntimeDependencies {
@@ -592,33 +629,315 @@ impl StreamFn for PiRuntime {
         Self: 'b,
     {
         Box::pin(async move {
-            let (mut events, abort) = self
-                .start(
-                    &request.model,
-                    request.messages,
-                    request.reasoning,
-                    request.session_id.as_deref(),
-                    request.api_key,
-                )
-                .map_err(AgentError::new)?;
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
-            let signal = request.signal.clone();
-            let watch_abort = abort.clone();
-            tokio::spawn(async move {
-                signal.cancelled().await;
-                watch_abort.abort();
-            });
-            std::thread::spawn(move || {
-                while let Some(event) = events.next_event() {
-                    if tx.send(event).is_err() {
-                        abort.abort();
-                        break;
+            let Some(bridge) = self.usage_limits.clone() else {
+                let (mut events, abort) = self
+                    .start(
+                        &request.model,
+                        request.messages,
+                        request.reasoning,
+                        request.session_id.as_deref(),
+                        request.api_key,
+                    )
+                    .map_err(AgentError::new)?;
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
+                let signal = request.signal.clone();
+                let watch_abort = abort.clone();
+                tokio::spawn(async move {
+                    signal.cancelled().await;
+                    watch_abort.abort();
+                });
+                std::thread::spawn(move || {
+                    while let Some(event) = events.next_event() {
+                        if tx.send(event).is_err() {
+                            abort.abort();
+                            break;
+                        }
                     }
+                });
+                let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) });
+                return Ok(stream.boxed());
+            };
+
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
+            let runtime = self.clone();
+            let gate_abort = aiden_limits::usage_limit_gate::AbortSignal::new();
+            let active_abort: Arc<Mutex<Option<aiden_pi_ai::AbortHandle>>> = Arc::new(Mutex::new(None));
+            let signal_for_cancel = request.signal.clone();
+            let gate_abort_for_cancel = gate_abort.clone();
+            let active_abort_for_cancel = Arc::clone(&active_abort);
+            tokio::spawn(async move {
+                signal_for_cancel.cancelled().await;
+                gate_abort_for_cancel.abort();
+                if let Some(handle) = active_abort_for_cancel.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                    handle.abort();
                 }
             });
+
+            std::thread::spawn(move || {
+                use aiden_generation_core::contracts::{UsageLimitWaitView, UsageOwner};
+                use aiden_limits::usage_limit_core::{
+                    DecideInput, ProviderResponseObservation, UsageLimitDecision, UsageLimitVerdict,
+                    classify_usage_limit, decide_usage_limit_wait, usage_limit_keys,
+                };
+                use aiden_limits::usage_limit_gate::{UsageLimitAcquireOptions, UsageLimitTicket};
+
+                let chat_id = request.session_id.clone().unwrap_or_default();
+                let owner = UsageOwner::Chat(chat_id.clone());
+                let provider_label = bridge.limits.provider_label_for(&request.model.provider);
+                let (account_key, model_key) = usage_limit_keys(&request.model.provider, &request.model.id);
+                let order = vec![account_key.clone(), model_key.clone()];
+                let max_wait_ms = bridge.limits.max_wait_ms();
+                let mut previous: Option<UsageLimitTicket> = None;
+
+                loop {
+                    let handle = bridge.limits.gate.acquire(
+                        &order,
+                        UsageLimitAcquireOptions {
+                            owner: owner.clone(),
+                            provider_label: provider_label.clone(),
+                            model_id: request.model.id.clone(),
+                            signal: Some(gate_abort.clone()),
+                            max_wait_ms: Some(max_wait_ms),
+                            previous: previous.clone(),
+                        },
+                    );
+                    // A request held by a limit another request (or an earlier launch) hit waits
+                    // in view too (`usage-limits:changed` -> the live row's "Waiting for …").
+                    if handle.ticket().is_none()
+                        && !chat_id.is_empty()
+                        && let Some(wait) = bridge.limits.gate.waits().into_iter().find(|w| w.owner == owner)
+                    {
+                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitWaiting {
+                            chat_id: chat_id.clone(),
+                            wait: UsageLimitWaitView {
+                                owner: wait.owner,
+                                provider_label: wait.provider_label,
+                                model_id: wait.model_id,
+                                next_try_at: wait.next_try_at,
+                                reset_at: wait.reset_at,
+                                trying: wait.trying,
+                            },
+                        }));
+                    }
+                    let ticket = handle.wait();
+
+                    match &ticket {
+                        UsageLimitTicket::Aborted => {
+                            if !chat_id.is_empty() {
+                                bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                            }
+                            let msg = terminal_usage_limit_error(
+                                &request.model,
+                                true,
+                                "Request was aborted",
+                                bridge.clock.now_ms() as f64,
+                            );
+                            drop(tx.send(AssistantMessageEvent::Error {
+                                reason: aiden_pi_ai::StopReason::Aborted,
+                                error: msg,
+                            }));
+                            return;
+                        }
+                        UsageLimitTicket::TooLong { .. } | UsageLimitTicket::Refused { .. } => {
+                            if !chat_id.is_empty() {
+                                bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                            }
+                            let msg = terminal_usage_limit_error(
+                                &request.model,
+                                false,
+                                &format!("{provider_label} is at its usage limit."),
+                                bridge.clock.now_ms() as f64,
+                            );
+                            drop(tx.send(AssistantMessageEvent::Error {
+                                reason: aiden_pi_ai::StopReason::Error,
+                                error: msg,
+                            }));
+                            return;
+                        }
+                        UsageLimitTicket::Send { .. } => {}
+                    }
+
+                    // Re-check local spending limit before every provider I/O (including after Retry now).
+                    if !chat_id.is_empty()
+                        && let Some(spending) = bridge.limits.check_spending_refusal(&owner)
+                    {
+                        bridge.limits.gate.release(&ticket);
+                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitSpendingRefused {
+                            chat_id: chat_id.clone(),
+                            spending: spending.clone(),
+                        }));
+                        let msg = terminal_usage_limit_error(
+                            &request.model,
+                            false,
+                            &crate::turns::spending_refusal(&spending),
+                            bridge.clock.now_ms() as f64,
+                        );
+                        drop(
+                            tx.send(AssistantMessageEvent::Error {
+                                reason: aiden_pi_ai::StopReason::Error,
+                                error: msg,
+                            }),
+                        );
+                        return;
+                    }
+
+                    // Observe HTTP status and headers for this attempt.
+                    let observed: Arc<Mutex<Option<ProviderResponseObservation>>> = Arc::new(Mutex::new(None));
+                    let obs_slot = Arc::clone(&observed);
+                    let mut attempt_runtime = runtime.clone();
+                    attempt_runtime.client =
+                        attempt_runtime.client.with_response_observer(Arc::new(move |status, headers| {
+                            *obs_slot.lock().unwrap_or_else(PoisonError::into_inner) =
+                                Some(ProviderResponseObservation { status: Some(status), headers });
+                        }));
+
+                    let started = attempt_runtime.start(
+                        &request.model,
+                        request.messages.clone(),
+                        request.reasoning.clone(),
+                        request.session_id.as_deref(),
+                        request.api_key.clone(),
+                    );
+                    let (mut events, abort) = match started {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            bridge.limits.gate.release(&ticket);
+                            let msg =
+                                terminal_usage_limit_error(&request.model, false, &err, bridge.clock.now_ms() as f64);
+                            drop(tx.send(AssistantMessageEvent::Error {
+                                reason: aiden_pi_ai::StopReason::Error,
+                                error: msg,
+                            }));
+                            return;
+                        }
+                    };
+                    *active_abort.lock().unwrap_or_else(PoisonError::into_inner) = Some(abort.clone());
+                    if gate_abort.aborted() {
+                        abort.abort();
+                    }
+
+                    // Peek until content, done, or error (holding back opening `Start` events).
+                    let mut buffered: Vec<AssistantMessageEvent> = Vec::new();
+                    let mut pre_content_error: Option<AssistantMessage> = None;
+                    while let Some(ev) = events.next_event() {
+                        match &ev {
+                            AssistantMessageEvent::Start => {
+                                buffered.push(ev);
+                            }
+                            AssistantMessageEvent::Error { error, .. } => {
+                                pre_content_error = Some(error.clone());
+                                buffered.push(ev);
+                                break;
+                            }
+                            _ => {
+                                buffered.push(ev);
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(error_msg) = pre_content_error {
+                        let now = bridge.clock.now_ms() as f64;
+                        let obs = observed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                        let verdict = classify_usage_limit(error_msg.error_message.as_deref(), obs.as_ref(), now);
+                        if !gate_abort.aborted()
+                            && let UsageLimitVerdict::Wait { scope, reset_at, plan } = verdict
+                        {
+                            let key = match scope {
+                                aiden_limits::usage_limit_core::UsageLimitScope::Account => account_key.clone(),
+                                aiden_limits::usage_limit_core::UsageLimitScope::Model => model_key.clone(),
+                            };
+                            let existing = bridge.limits.gate.snapshot().into_iter().find(|e| e.key == key);
+                            let decision = decide_usage_limit_wait(&DecideInput {
+                                verdict: UsageLimitVerdict::Wait { scope, reset_at, plan },
+                                existing: existing.as_ref(),
+                                key: &key,
+                                provider_id: &request.model.provider,
+                                model_id: if key == model_key { Some(&request.model.id) } else { None },
+                                max_wait_ms,
+                                now,
+                                random: 0.0,
+                            });
+                            if let UsageLimitDecision::Wait(entry) = decision {
+                                let wait_view = UsageLimitWaitView {
+                                    owner: owner.clone(),
+                                    provider_label: provider_label.clone(),
+                                    model_id: request.model.id.clone(),
+                                    next_try_at: entry.next_try_at,
+                                    reset_at: entry.reset_at,
+                                    trying: false,
+                                };
+                                bridge.limits.gate.hold(entry);
+                                if !chat_id.is_empty() {
+                                    bridge.ui.send(UiEvent::Turns(Event::UsageLimitWaiting {
+                                        chat_id: chat_id.clone(),
+                                        wait: wait_view,
+                                    }));
+                                }
+                                previous = Some(ticket);
+                                continue;
+                            }
+                        }
+                        // Not a waitable usage limit: release ticket and forward the error as-is.
+                        bridge.limits.gate.release(&ticket);
+                        if !chat_id.is_empty() {
+                            bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                        }
+                        for ev in buffered {
+                            if tx.send(ev).is_err() {
+                                break;
+                            }
+                        }
+                        return;
+                    }
+
+                    // Content or Done arrived: clear any held limit and stream the rest!
+                    bridge.limits.gate.answered(&ticket);
+                    if !chat_id.is_empty() {
+                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                    }
+                    for ev in buffered {
+                        if tx.send(ev).is_err() {
+                            abort.abort();
+                            return;
+                        }
+                    }
+                    while let Some(ev) = events.next_event() {
+                        if tx.send(ev).is_err() {
+                            abort.abort();
+                            break;
+                        }
+                    }
+                    return;
+                }
+            });
+
             let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) });
             Ok(stream.boxed())
         })
+    }
+}
+
+fn terminal_usage_limit_error(model: &Model, aborted: bool, message: &str, now: f64) -> AssistantMessage {
+    AssistantMessage {
+        content: Vec::new(),
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        response_model: None,
+        response_id: None,
+        provider_thinking_level: None,
+        thinking_level: None,
+        diagnostics: None,
+        usage: aiden_pi_ai::Usage::default(),
+        stop_reason: if aborted { aiden_pi_ai::StopReason::Aborted } else { aiden_pi_ai::StopReason::Error },
+        deferred: None,
+        error_message: Some(message.to_owned()),
+        raw_stop_reason: None,
+        duration_ms: None,
+        end_turn: None,
+        timestamp: now,
     }
 }
 
@@ -681,28 +1000,29 @@ const DEFAULT_CHAT_WORKSPACE_ID: &str = "default";
 
 /// `sharedWorkspaceScopeId(folderPath)`: `"ws-" + sha256(canonicalFolder)[..24]`.
 pub fn shared_workspace_scope_id(folder: &Path) -> String {
-    let canonical = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    let hex = aiden_fs::sha256::sha256_hex(canonical.to_string_lossy().as_bytes());
-    format!("ws-{}", &hex[..24])
+    aiden_memory::shared_workspace_scope_id(folder)
 }
 
 /// [`MemoryFactsPort`] backed by `<configDir>/memory/memory-v1.sqlite` (`MAIN_MEMORY_BUSY_TIMEOUT_MS`).
 pub struct DesktopMemoryFacts {
-    reader: MemoryReader,
+    store: Arc<MemoryStore>,
 }
 
 impl DesktopMemoryFacts {
-    /// Opens a read-only handle over `<config_dir>/memory`.
-    pub fn new(config_dir: &Path, clock: Arc<dyn Clock>) -> Self {
-        Self { reader: MemoryReader::new(&config_dir.join("memory"), MAIN_MEMORY_BUSY_TIMEOUT_MS, clock) }
+    /// Reads the shared store at `<config_dir>/memory` with the desktop's 100 ms lock cap.
+    pub fn new(store: Arc<MemoryStore>) -> Self {
+        Self { store }
     }
 }
 
 impl MemoryFactsPort for DesktopMemoryFacts {
     fn facts(&self, scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
-        // `always_on` already returns active, unexpired facts newest-first; keep that order.
         let MemoryScope::Workspace(scope_id) = scope else { return Ok(Vec::new()) };
-        let facts = self.reader.always_on(scope_id, 6).map_err(|e| PortError(e.to_string()))?;
+        // `always_on` already returns active, unexpired facts newest-first; keep that order.
+        let facts = self
+            .store
+            .always_on(&aiden_memory::MemoryScope::workspace(scope_id.clone()), 6)
+            .map_err(|e| PortError(e.to_string()))?;
         Ok(facts
             .into_iter()
             .map(|fact| MemoryFact { id: fact.id, text: fact.text.into(), updated_at: fact.updated_at as f64 })
@@ -710,9 +1030,9 @@ impl MemoryFactsPort for DesktopMemoryFacts {
     }
 }
 
-struct ConfigMemoryPolicy<'a> {
-    settings_doc: Option<&'a Value>,
-    local_doc: Option<&'a Value>,
+pub(crate) struct ConfigMemoryPolicy<'a> {
+    pub(crate) settings_doc: Option<&'a Value>,
+    pub(crate) local_doc: Option<&'a Value>,
 }
 
 impl MemoryPolicyReader for ConfigMemoryPolicy<'_> {
@@ -737,6 +1057,10 @@ pub struct Prompt {
     pub workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     pub memory: Arc<dyn MemoryFactsPort>,
     pub stable_heads: Arc<Mutex<StableHeadRegistry>>,
+    /// Agent Skills (`buildSystemPrompt`'s skill snapshot).
+    pub skills: Option<Arc<aiden_skills::HostSkills>>,
+    /// Per-turn runtime extensions (`ask_user_question`, `rpiv-todo`, `advisor`, `display_image`, `AGENTS.md`).
+    pub extensions: Option<Arc<crate::turns::extensions::DesktopExtensions>>,
 }
 
 impl Prompt {
@@ -781,11 +1105,14 @@ impl Prompt {
 
         let tools: Vec<AdmittedTool> = self.tools.tools(chat_id).into_iter().map(AdmittedTool::new).collect();
         let tool_names: Vec<String> = tools.iter().map(|t| t.name().to_owned()).collect();
+        let allow_workspace_skills = permission != Some(ChatSystemPromptPermission::None);
+        let skill_snapshot =
+            self.skills.as_ref().and_then(|skills| skills.prompt_snapshot(&workspace_id, allow_workspace_skills));
         let base_input = WorkspaceChatBasePromptInput {
             folder_path: folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
             branch: None,
             permission,
-            skill_snapshot: None,
+            skill_snapshot,
             tool_names: Vec::new(),
             no_workspace,
         };
@@ -793,13 +1120,9 @@ impl Prompt {
         let policy_reader = ConfigMemoryPolicy { settings_doc: settings_doc.as_ref(), local_doc: local_doc.as_ref() };
         let memory_allowed = memory_enabled_for_chat(&policy_reader, bot_id.as_deref(), Some(&workspace_id));
         let scope = if memory_allowed && bot_id.is_none() {
-            Some(MemoryScope::Workspace(if no_workspace {
-                DEFAULT_CHAT_WORKSPACE_ID.to_owned()
-            } else if let Some(path) = folder.as_ref() {
-                shared_workspace_scope_id(path)
-            } else {
-                workspace_id
-            }))
+            aiden_memory::memory_scope_for_chat(Some(&workspace_id), None, folder.as_deref(), no_workspace)
+                .ok()
+                .map(|scope| MemoryScope::Workspace(scope.id))
         } else {
             None
         };
@@ -863,6 +1186,25 @@ impl PromptSource for Prompt {
     ) -> (String, Option<Object>) {
         self.assemble_with_optional_memory(chat_id, memory)
     }
+
+    fn agents_instruction_refresher(
+        &self,
+        chat_id: &str,
+    ) -> Option<aiden_chat_orchestration::prompt::AgentsInstructionRefresher> {
+        self.extensions.as_ref().and_then(|ext| ext.agents_instruction_refresher(chat_id))
+    }
+
+    fn turn_extensions_for(
+        &self,
+        chat_id: &str,
+        turn: &aiden_chat_orchestration::service::TurnExtensionContext<'_>,
+    ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        self.extensions.as_ref().map(|ext| ext.turn_extensions(chat_id, turn)).unwrap_or_default()
+    }
+
+    fn turn_tool_refusal(&self, chat_id: &str) -> Option<aiden_chat_orchestration::service::TurnToolRefusalFn> {
+        self.extensions.as_ref().and_then(|ext| ext.turn_tool_refusal(chat_id))
+    }
 }
 
 /// `WorkspaceApprovalIdentity` of a folder: its resolved and real paths, device, inode and
@@ -897,70 +1239,148 @@ impl ApprovalPolicy for AskPolicy {
     }
 }
 
-/// Persistent or in-memory journals under `<userData>/rust-runs/<chat_id>.json` (D11),
-/// recovering uncommitted transactions on open.
+/// The per-chat model-context journals. Persistent sessions delegate to
+/// [`aiden_compaction::PersistentSessions`]: Pi 0.87.1 JSONL journals kept by the ported
+/// `piCompactionSessionStore` (newest valid journal, corrupt-duplicate quarantine, private
+/// modes, ownership index and deletion), with the v3 → v4 migration on open. Plan D11
+/// (do no harm): the store stays rooted in the Rust-owned
+/// `<userData>/rust-runs/pi-compaction-sessions/`, never Electron's `pi-compaction-sessions/`.
+/// Rust turns now write the `aiden.chat-message.v1` markers (the input's marker inside its
+/// journal append, the persisted assistant's through [`Sessions::mark_visible_message`]), so a
+/// later move to the shared root will not make Electron re-append history.
+/// A v0.1 `rust-runs/<chat_id>.json` journal is migrated into the chat's empty Pi journal on
+/// first open and kept as `<chat_id>.json.migrated-to-pi` until the chat is deleted.
+/// Uncommitted transactions roll back on open.
 pub struct Sessions {
-    open: Mutex<HashMap<String, Arc<MemorySession>>>,
+    /// The profile's Pi journals (and the v0.1 journals they migrate from); `None` keeps the
+    /// v0.1 in-memory journals (tests and hosts without a userData folder).
+    persistent: Option<PersistentSessions>,
     /// Chat id → the saved history a fresh journal starts from.
     pub seeds: Arc<Mutex<HashMap<String, Vec<AgentMessage>>>>,
-    store: Option<CompactionSessionStore>,
+    /// Chat id → visible chat messages for skill-free projection when `skillsEnabled === false`.
+    pub visible_history: Arc<Mutex<HashMap<String, Vec<aiden_protocol::ChatMessage>>>>,
+    /// Profile stores, read on open to check `settings.skillsEnabled`.
+    stores: Option<Arc<PortableConfigStores>>,
+    open: Mutex<HashMap<String, Arc<dyn SessionPort>>>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn aiden_core::IdSource>,
+}
+
+pub use aiden_compaction::{PI_COMPACTION_SESSIONS_DIR, RUST_RUNS_MIGRATED_SUFFIX};
+
+/// Drive a journal future from synchronous host code (inside or outside the tokio runtime).
+fn block_on_journal<F: Future>(future: F) -> Result<F::Output, String> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => Ok(tokio::task::block_in_place(|| handle.block_on(future))),
+        Err(_) => {
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+            Ok(runtime.block_on(future))
+        }
+    }
 }
 
 impl Sessions {
     /// In-memory journals stamped with `clock` and `ids`.
     pub fn new(clock: Arc<dyn Clock>, ids: Arc<dyn aiden_core::IdSource>) -> Self {
-        Self { open: Mutex::new(HashMap::new()), seeds: Arc::default(), store: None, clock, ids }
+        Self {
+            persistent: None,
+            seeds: Arc::default(),
+            visible_history: Arc::default(),
+            stores: None,
+            open: Mutex::new(HashMap::new()),
+            clock,
+            ids,
+        }
     }
 
-    /// Persistent `rust-runs/` journals under `user_data`.
+    /// Persistent Pi journals under `user_data/rust-runs/pi-compaction-sessions` (and the v0.1
+    /// `rust-runs/` journals they migrate from), the same factory `aiden serve` uses.
     pub fn persistent(
         user_data: impl Into<PathBuf>,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn aiden_core::IdSource>,
     ) -> Self {
-        let store = CompactionSessionStore::new(user_data, clock.clone(), ids.clone());
-        Self { open: Mutex::new(HashMap::new()), seeds: Arc::default(), store: Some(store), clock, ids }
+        Self {
+            persistent: Some(PersistentSessions::new(user_data, clock.clone(), ids.clone())),
+            seeds: Arc::default(),
+            visible_history: Arc::default(),
+            stores: None,
+            open: Mutex::new(HashMap::new()),
+            clock,
+            ids,
+        }
     }
 
-    /// Removes `chat_id`'s open handle, seeds, and on-disk `rust-runs/` files + sidecars.
+    /// Reads `settings.skillsEnabled` from `stores` on session open so disabled-Skills turns run
+    /// on `projectVisibleHistoryWithoutSkills` instead of exposing earlier expanded skill inputs.
+    pub fn with_skill_projection(mut self, stores: Arc<PortableConfigStores>) -> Self {
+        self.stores = Some(stores);
+        self
+    }
+
+    /// Records the chat's prior visible messages for the next [`SessionFactory::open`] (TS
+    /// `priorVisibleMessages`): with Skills off, the turn runs on these instead of the journal, so
+    /// every path that opens a session for a turn or a compaction must record them first.
+    pub fn record_visible_history(&self, chat_id: &str, history: &[Value]) {
+        let visible: Vec<aiden_protocol::ChatMessage> =
+            history.iter().filter_map(|value| aiden_json::from_value_ref(value).ok()).collect();
+        self.visible_history.lock().unwrap_or_else(PoisonError::into_inner).insert(chat_id.to_owned(), visible);
+    }
+
+    /// Whether `chat_id` already has a journal or an in-memory session (a phone turn seeds only a
+    /// fresh one, like `aiden serve`'s `Sessions::is_open`).
+    pub fn is_open(&self, chat_id: &str) -> bool {
+        match &self.persistent {
+            Some(persistent) => persistent.is_open(chat_id),
+            None => self.open.lock().unwrap_or_else(PoisonError::into_inner).contains_key(chat_id),
+        }
+    }
+
+    /// Removes `chat_id`'s open handle, seeds, its Pi journals (with backups, quarantined copies
+    /// and index entry) and its v0.1 `rust-runs/` files + sidecars.
     pub fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id);
         self.seeds.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id);
-        if let Some(store) = &self.store {
-            store.delete_chat(chat_id).map_err(|e| e.0)?;
+        if let Some(persistent) = &self.persistent {
+            persistent.delete_chat(chat_id)?;
         }
         Ok(())
     }
 
-    /// Prunes orphan `rust-runs/<chat_id>.json` journals absent from `valid`.
+    /// Prunes Pi journals and orphan `rust-runs/<chat_id>.json` journals absent from `valid`.
     pub fn reconcile_chats(&self, valid: &BTreeSet<String>) -> Result<(), String> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| valid.contains(id));
         self.seeds.lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| valid.contains(id));
-        let Some(store) = &self.store else { return Ok(()) };
-        let entries = match std::fs::read_dir(store.runs_dir()) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err.to_string()),
-        };
-        let mut stale_ids = BTreeSet::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') || name == aiden_agent_runtime::effects::EFFECTS_FILE {
-                continue;
-            }
-            if let Some(stem) = name.strip_suffix(".json")
-                && !valid.contains(stem)
-            {
-                stale_ids.insert(stem.to_owned());
-            }
+        match &self.persistent {
+            Some(persistent) => persistent.reconcile_chats(valid),
+            None => Ok(()),
         }
-        for chat_id in stale_ids {
-            store.delete_chat(&chat_id).map_err(|e| e.0)?;
+    }
+
+    /// Records `aiden.chat-message.v1` for a visible chat message already journaled (the
+    /// persisted assistant), so `syncChatMessagesToPiSession` never re-appends history.
+    pub fn mark_visible_message(&self, chat_id: &str, visible_chat_message_id: &str) -> Result<bool, String> {
+        match &self.persistent {
+            Some(persistent) => persistent.mark_visible_message(chat_id, visible_chat_message_id),
+            None => Ok(false),
         }
-        Ok(())
+    }
+
+    /// The open journal's active branch as entry JSON (`rpiv-todo` replays its state from it).
+    pub fn branch_values(&self, chat_id: &str) -> Result<Vec<Value>, String> {
+        match &self.persistent {
+            Some(persistent) => persistent.branch_values(chat_id),
+            None => Err("This host keeps in-memory journals only.".into()),
+        }
+    }
+
+    /// The open journal's context messages (tests and diagnostics).
+    pub fn context_messages(&self, chat_id: &str) -> Result<Vec<AgentMessage>, String> {
+        match &self.persistent {
+            Some(persistent) => persistent.context_messages(chat_id),
+            None => Err("This host keeps in-memory journals only.".into()),
+        }
     }
 }
 
@@ -968,35 +1388,48 @@ pub use aiden_chat_orchestration::history::seed_message;
 
 impl SessionFactory for Sessions {
     fn open(&self, chat_id: &str) -> Result<Arc<dyn SessionPort>, String> {
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(session) = open.get(chat_id) {
-            return Ok(session.clone());
-        }
-        let session = match &self.store {
-            Some(store) => Arc::new(store.open_chat(chat_id).map_err(|e| e.0)?),
-            None => Arc::new(MemorySession::new(chat_id, self.clock.clone(), self.ids.clone())),
-        };
         let seed = self.seeds.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id).unwrap_or_default();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let journal = session.clone();
-            tokio::task::block_in_place(|| {
-                handle.block_on(async move {
-                    recover_uncommitted_transaction(journal.as_ref()).await.map_err(|e| e.0)?;
-                    if !seed.is_empty() {
-                        let empty = journal.build_context().await.map(|c| c.messages.is_empty()).unwrap_or(true);
-                        if empty {
-                            for message in &seed {
-                                journal.append_message(message).await.map_err(|e| format!("{e:?}"))?;
-                            }
+        let visible =
+            self.visible_history.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id).unwrap_or_default();
+        let session: Arc<dyn SessionPort> = if let Some(persistent) = &self.persistent {
+            persistent.open(chat_id, seed)?
+        } else {
+            let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = open.get(chat_id) {
+                existing.clone()
+            } else {
+                let session = Arc::new(MemorySession::new(chat_id, self.clock.clone(), self.ids.clone()));
+                if !seed.is_empty() {
+                    block_on_journal(async {
+                        recover_uncommitted_transaction(session.as_ref()).await.map_err(|error| error.0)?;
+                        for message in &seed {
+                            session.append_message(message).await.map_err(|error| error.0)?;
                         }
-                    }
-                    Ok::<(), String>(())
-                })
-            })?;
-        } else if !seed.is_empty() {
-            return Err("No tokio runtime available to seed journal.".to_owned());
+                        Ok::<(), String>(())
+                    })??;
+                }
+                let port: Arc<dyn SessionPort> = session;
+                open.insert(chat_id.to_owned(), port.clone());
+                port
+            }
+        };
+        let skills_enabled = self
+            .stores
+            .as_ref()
+            .map(|stores| aiden_skills::skills_enabled_from_settings(stores.settings.load().ok().as_ref()))
+            .unwrap_or(true);
+        if !skills_enabled {
+            let model = aiden_generation_core::messages::PiModelRef {
+                api: String::new(),
+                provider: String::new(),
+                id: String::new(),
+            };
+            let projected = block_on_journal(
+                aiden_compaction::visible_projection::project_visible_history_without_skills(session, &visible, &model),
+            )?
+            .map_err(|e| e.0)?;
+            return Ok(Arc::new(projected));
         }
-        open.insert(chat_id.to_owned(), session.clone());
         Ok(session)
     }
 }
@@ -1054,6 +1487,7 @@ mod tests {
 
     use super::*;
     use crate::app::WakeSlot;
+    use aiden_agent_runtime::session::{CompactionAppend, EntryKind};
 
     #[test]
     fn coalescing_sink_batches_deltas_and_flushes_in_order_before_done() {
@@ -1153,6 +1587,8 @@ mod tests {
             workspaces,
             memory: Arc::new(FixedFacts),
             stable_heads: stable_heads.clone(),
+            skills: None,
+            extensions: None,
         };
         let model = Model::default();
         let (system_prompt, meter) = prompt.assemble_prompt_with_memory("c1", &model, None);
@@ -1163,8 +1599,31 @@ mod tests {
         assert!(stable_heads.lock().unwrap().head_for(Some("c1")).is_some());
     }
 
+    /// Pi journals (`*.jsonl`, not backups or quarantined copies) under the store root owned by
+    /// `chat_id` (header id).
+    fn pi_journals(user_data: &Path, chat_id: &str) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut dirs = vec![user_data.join("rust-runs").join(PI_COMPACTION_SESSIONS_DIR)];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "jsonl") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let header = aiden_json::parse(text.lines().next().unwrap()).unwrap();
+                    if header.get("id").and_then(Value::as_str) == Some(chat_id) {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn sessions_persistent_recovers_reopens_and_reconciles_rust_runs() {
+    async fn sessions_persistent_recovers_reopens_and_reconciles_pi_journals() {
         let temp = tempfile::tempdir().unwrap();
         let clock = Arc::new(aiden_core::FakeClock::new(1_767_225_600_000));
         let ids = Arc::new(aiden_core::SequentialIds::new(1, 1));
@@ -1172,6 +1631,14 @@ mod tests {
         lock_seed(&sessions, "keep-1", vec![AgentMessage::user_text("hello", 10.0)]);
         let s1 = sessions.open("keep-1").unwrap();
         assert_eq!(s1.build_context().await.unwrap().messages.len(), 1);
+        let journal = pi_journals(temp.path(), "keep-1");
+        assert_eq!(journal.len(), 1, "the chat's session is a Pi JSONL journal");
+        let text = std::fs::read_to_string(&journal[0]).unwrap();
+        assert!(text.starts_with(r#"{"v":4,"kind":"header","id":"keep-1","storageVersion":1,"#));
+        assert!(text.contains(r#""namespace":"aiden","key":"session-metadata","value":{"kind":"aiden-chat-compaction-v1","chatId":"keep-1"}"#));
+        assert!(text.contains(r#""content":"hello""#) || text.contains(r#""text":"hello""#));
+        assert!(!temp.path().join("rust-runs").join("keep-1.json").exists(), "no v0.1 journal is written");
+        assert!(!temp.path().join(PI_COMPACTION_SESSIONS_DIR).exists(), "Electron's Pi journals stay untouched (D11)");
         drop(sessions);
 
         let sessions2 = Sessions::persistent(temp.path(), clock.clone(), ids.clone());
@@ -1181,15 +1648,162 @@ mod tests {
 
         lock_seed(&sessions2, "orphan-2", vec![AgentMessage::user_text("orphan", 30.0)]);
         let _orphan = sessions2.open("orphan-2").unwrap();
+        assert_eq!(pi_journals(temp.path(), "orphan-2").len(), 1);
+        std::fs::create_dir_all(temp.path().join("rust-runs")).unwrap();
         std::fs::write(temp.path().join("rust-runs").join("pi-runtime-effects.json"), "{}").unwrap();
         let valid = BTreeSet::from(["keep-1".to_owned()]);
         sessions2.reconcile_chats(&valid).unwrap();
-        assert!(temp.path().join("rust-runs").join("keep-1.json").exists());
-        assert!(!temp.path().join("rust-runs").join("orphan-2.json").exists());
+        assert_eq!(pi_journals(temp.path(), "keep-1").len(), 1);
+        assert!(pi_journals(temp.path(), "orphan-2").is_empty());
         assert!(temp.path().join("rust-runs").join("pi-runtime-effects.json").exists());
 
         sessions2.delete_chat("keep-1").unwrap();
-        assert!(!temp.path().join("rust-runs").join("keep-1.json").exists());
+        assert!(pi_journals(temp.path(), "keep-1").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn sessions_migrate_a_v0_1_rust_runs_journal_into_the_pi_journal_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(aiden_core::FakeClock::new(1_767_225_600_000));
+        let ids = Arc::new(aiden_core::SequentialIds::new(1, 1));
+        let legacy = MemorySession::open_file(temp.path(), "old-1", clock.clone(), ids.clone()).unwrap();
+        legacy.append_message(&AgentMessage::user_text("first question", 1.0)).await.unwrap();
+        legacy.append_message(&AgentMessage::user_text("second question", 2.0)).await.unwrap();
+        legacy
+            .append_compaction(CompactionAppend {
+                id: "compaction-1".into(),
+                summary: "earlier work".into(),
+                retained_tail: vec![AgentMessage::user_text("second question", 2.0)],
+                tokens_before: 900.0,
+                details: None,
+                usage: None,
+            })
+            .await
+            .unwrap();
+        legacy.append_message(&AgentMessage::user_text("after compaction", 3.0)).await.unwrap();
+        let expected = legacy.build_context().await.unwrap().messages;
+        drop(legacy);
+        let legacy_path = temp.path().join("rust-runs").join("old-1.json");
+        assert!(legacy_path.exists());
+
+        let sessions = Sessions::persistent(temp.path(), clock.clone(), ids.clone());
+        // A seed never replaces migrated history.
+        lock_seed(&sessions, "old-1", vec![AgentMessage::user_text("seed", 9.0)]);
+        let migrated = sessions.open("old-1").unwrap();
+        assert_eq!(migrated.build_context().await.unwrap().messages, expected);
+        let branch = migrated.branch().await.unwrap();
+        assert!(branch.iter().any(|e| e.id == "compaction-1" && matches!(e.kind, EntryKind::Compaction { .. })));
+        assert!(!legacy_path.exists());
+        let kept = PathBuf::from(format!("{}{RUST_RUNS_MIGRATED_SUFFIX}", legacy_path.display()));
+        assert!(kept.exists(), "the v0.1 bytes are kept");
+        drop(sessions);
+
+        // A later launch reads the Pi journal and does not migrate again.
+        let sessions = Sessions::persistent(temp.path(), clock.clone(), ids.clone());
+        let reopened = sessions.open("old-1").unwrap();
+        assert_eq!(reopened.build_context().await.unwrap().messages, expected);
+        assert_eq!(reopened.branch().await.unwrap().len(), branch.len());
+        assert_eq!(pi_journals(temp.path(), "old-1").len(), 1);
+
+        sessions.delete_chat("old-1").unwrap();
+        assert!(!kept.exists());
+        assert!(pi_journals(temp.path(), "old-1").is_empty());
+    }
+
+    /// The marker entry bytes `pi-compaction-session-store.ts` writes for one visible chat
+    /// message (`appendPiMessages`/`syncChatMessagesToPiSession`: Pi's `commitWrite` entry object).
+    fn ts_marker_entry_bytes(
+        id: &str,
+        parent_id: &str,
+        visible_chat_message_id: &str,
+        seq: f64,
+        timestamp: f64,
+    ) -> String {
+        let seq = if seq.fract() == 0.0 { format!("{}", seq as i64) } else { seq.to_string() };
+        let timestamp = if timestamp.fract() == 0.0 { format!("{}", timestamp as i64) } else { timestamp.to_string() };
+        format!(
+            r#"{{"kind":"entry","id":"{id}","parentId":"{parent_id}","type":"custom","customType":"aiden.chat-message.v1","data":{{"chatMessageId":"{visible_chat_message_id}"}},"seq":{seq},"timestamp":{timestamp}}}"#
+        )
+    }
+
+    /// rust-only: the desktop turn's `aiden.chat-message.v1` markers are the exact
+    /// `pi-compaction-session-store.ts` bytes (the `appendInput` and persisted-assistant paths).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn persistent_turns_write_the_ts_chat_message_marker_bytes() {
+        use aiden_agent_runtime::{AppendEach, AppendMessages as _};
+        let temp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(aiden_core::FakeClock::new(1_767_225_600_000));
+        let ids = Arc::new(aiden_core::SequentialIds::new(1, 1));
+        let sessions = Sessions::persistent(temp.path(), clock.clone(), ids.clone());
+        let session = sessions.open("marker-chat").unwrap();
+
+        // `appendInput`: the visible user message, its following host message and the marker share
+        // one transaction, exactly as `syncChatMessagesToPiSession` appends them.
+        let follow: AgentMessage = aiden_json::from_value(aiden_json::json!({
+            "role": "custom", "customType": "aiden.hook-context.v1",
+            "content": "[Aiden hook] OPS-12", "display": false, "timestamp": 10,
+        }))
+        .unwrap();
+        AppendEach
+            .append_with_visible_id(
+                session.as_ref(),
+                &[AgentMessage::user_text("hello", 10.0), follow],
+                Some("visible-user"),
+            )
+            .await
+            .unwrap();
+        let assistant = AgentMessage::Assistant(
+            aiden_json::from_value(aiden_json::json!({
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "hi" }],
+                "api": "faux", "provider": "faux", "model": "faux-1",
+                "usage": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2,
+                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+                "stopReason": "stop", "timestamp": 20,
+            }))
+            .unwrap(),
+        );
+        session.append_message(&assistant).await.unwrap();
+        assert!(sessions.mark_visible_message("marker-chat", "visible-assistant").unwrap());
+        assert!(!sessions.mark_visible_message("marker-chat", "visible-assistant").unwrap(), "once");
+
+        let journal = pi_journals(temp.path(), "marker-chat");
+        assert_eq!(journal.len(), 1);
+        let text = std::fs::read_to_string(&journal[0]).unwrap();
+        let marker_lines: Vec<&str> = text.lines().filter(|line| line.contains("aiden.chat-message.v1")).collect();
+        assert_eq!(marker_lines.len(), 2, "one marker per visible message");
+        for (line, visible) in marker_lines.iter().zip(["visible-user", "visible-assistant"]) {
+            let transaction: Vec<Value> = aiden_json::parse(line).unwrap().as_array().unwrap().to_vec();
+            let entry = &transaction[0];
+            assert_eq!(entry.get("kind").and_then(Value::as_str), Some("entry"));
+            assert_eq!(entry.get("type").and_then(Value::as_str), Some("custom"));
+            assert_eq!(entry.get("customType").and_then(Value::as_str), Some("aiden.chat-message.v1"));
+            assert_eq!(
+                entry.get("data").and_then(|data| data.get("chatMessageId")).and_then(Value::as_str),
+                Some(visible)
+            );
+            let expected = ts_marker_entry_bytes(
+                entry.get("id").and_then(Value::as_str).unwrap(),
+                entry.get("parentId").and_then(Value::as_str).unwrap(),
+                visible,
+                entry.get("seq").and_then(Value::as_f64).unwrap(),
+                entry.get("timestamp").and_then(Value::as_f64).unwrap(),
+            );
+            let expected_line = format!("[{expected},");
+            assert!(
+                line.starts_with(&expected_line),
+                "the marker entry is the exact TS commitWrite bytes (before its tip write):\n{line}"
+            );
+        }
+        let entries = session.branch().await.unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| matches!(&entry.kind, EntryKind::Custom { custom_type, .. } if custom_type == "aiden.chat-message.v1"))
+                .count(),
+            2
+        );
+        assert_eq!(session.build_context().await.unwrap().messages.len(), 3, "markers stay out of context");
     }
 
     fn lock_seed(sessions: &Sessions, chat_id: &str, seed: Vec<AgentMessage>) {
@@ -1369,6 +1983,8 @@ mod tests {
             workspaces: Arc::new(Mutex::new(HashMap::new())),
             memory: Arc::new(RecordingFacts(seen_scopes.clone())),
             stable_heads: Arc::new(Mutex::new(StableHeadRegistry::new())),
+            skills: None,
+            extensions: None,
         };
         let model = Model::default();
 
@@ -1396,5 +2012,52 @@ mod tests {
             none_prompt.contains("Call the available tools when they help answer the user's request."),
             "Chat only noWorkspace prompt uses chat-only guidance: {none_prompt}"
         );
+    }
+
+    /// TS `projectVisibleHistoryWithoutSkills(piSession, priorVisibleMessages, ...)`: with Skills
+    /// off, the journal's expanded skill prompt is hidden but the chat's prior visible messages
+    /// still reach the model, on every path that recorded them before opening the session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn skills_off_sessions_run_on_the_recorded_visible_history_without_skill_prompts() {
+        let temp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(aiden_core::FakeClock::new(1_767_225_600_000));
+        let ids = Arc::new(aiden_core::SequentialIds::new(1, 1));
+        let stores = Arc::new(PortableConfigStores::new(
+            aiden_config::ConfigRoots {
+                portable: temp.path().join("aiden"),
+                user_data: temp.path().join("userData"),
+                home: temp.path().join("home"),
+            },
+            aiden_config::StoreHooks::default(),
+        ));
+        for dir in ["aiden", "userData", "home"] {
+            std::fs::create_dir_all(temp.path().join(dir)).unwrap();
+        }
+        assert_eq!(stores.ensure_migrated(), aiden_config::Migration::Complete);
+        let sessions =
+            Sessions::persistent(temp.path().join("userData"), clock, ids).with_skill_projection(Arc::clone(&stores));
+        // The first turn ran with Skills on: the journal holds the expanded skill prompt.
+        lock_seed(
+            &sessions,
+            "skill-chat",
+            vec![AgentMessage::user_text("PRIVATE_SKILL_MARKER: review\n\nReview the code.", 10.0)],
+        );
+        drop(sessions.open("skill-chat").unwrap());
+
+        let mut patch = Object::new();
+        patch.insert("skillsEnabled", Value::Bool(false));
+        stores.patch_settings(patch).unwrap();
+        sessions.record_visible_history(
+            "skill-chat",
+            &[
+                aiden_json::json!({ "id": "u-1", "role": "user", "content": "Review the code.", "createdAt": 10 }),
+                aiden_json::json!({ "id": "a-1", "role": "assistant", "content": "Looks fine.", "createdAt": 11 }),
+            ],
+        );
+        let projected = sessions.open("skill-chat").unwrap();
+        let context =
+            aiden_json::to_string(&aiden_json::to_value(&projected.build_context().await.unwrap().messages).unwrap());
+        assert!(context.contains("Review the code.") && context.contains("Looks fine."), "{context}");
+        assert!(!context.contains("PRIVATE_SKILL_MARKER"), "{context}");
     }
 }

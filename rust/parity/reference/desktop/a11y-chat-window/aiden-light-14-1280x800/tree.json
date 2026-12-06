@@ -246,6 +246,36 @@
                                           "children": []
                                         }
                                       ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Quick View",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show terminal",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Files",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "More workspace tools",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Environment",
+                                      "states": [],
+                                      "children": []
                                     }
                                   ]
                                 }

@@ -15,19 +15,26 @@ use aiden_approvals::rules::{MAC_GRANT_OFFER, SCOPED_APPROVAL_OFFER};
 use aiden_approvals::workspace_tool_approval::{
     RunModeGrants, WorkspaceBlockReason, WorkspaceToolApproval, WorkspaceToolApprovalInput, workspace_tool_approval,
 };
-use aiden_chat_orchestration::{ApprovalAsk, ApprovalNeed, ToolCatalog};
+use aiden_chat_orchestration::{ApprovalAsk, ApprovalNeed, ToolCatalog, TurnToolContext};
+use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_json::{Object, Value};
+use aiden_memory::{MemoryChatMessage, MemoryStore, memory_enabled_for_chat};
 use aiden_tools::coding::{CodingToolsOptions, build_coding_tools, summarize_tool_call};
 use aiden_tools::seam::ToolSpec;
 use aiden_tools::side_by_side::SideBySidePolicy;
-use aiden_tools::web::{FetchPage, WebFetchSettings, public_fetch_page, web_fetch_tool, web_search_tool};
+use aiden_tools::tool_output_context::{DurableToolOutputsOptions, READ_TOOL_OUTPUT, ToolOutputRetention};
+use aiden_tools::tool_output_store::{
+    ToolOutputError, ToolOutputStore, tool_output_credential_fingerprint, tool_output_scope,
+};
+use aiden_tools::web::{FetchPage, WebFetchSettings, public_fetch_page, web_search_tool};
+use aiden_web::search::adapters::shipped_adapters;
 use aiden_web::search::registry::{
     CredentialMode, ProviderReadiness, RouteEntry, WebSearchSettings, fresh_web_search_settings,
     migrate_web_search_settings, parse_web_search_settings,
 };
-use aiden_web::search::{AdapterFor, ExaAdapter, WebSearchService, default_adapter_for};
+use aiden_web::search::{AdapterFor, ExaAdapter, WebSearchService};
 use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_page};
 
 #[derive(Default)]
@@ -88,6 +95,10 @@ pub struct WorkspaceTools {
     pub workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     /// Portable/local config & settings stores.
     pub stores: Arc<PortableConfigStores>,
+    /// Chat store (for memory provenance).
+    pub chats: Arc<ChatStore>,
+    /// Writable memory store.
+    pub memory: Arc<MemoryStore>,
     /// The environment `run_command` children see (from the launch `EnvSnapshot`).
     pub env: Vec<(String, String)>,
     pub clock: Arc<dyn Clock>,
@@ -95,6 +106,19 @@ pub struct WorkspaceTools {
     pub side_by_side: Arc<SideBySidePolicy>,
     /// Test-only loopback overrides (all `None` in production).
     pub web_runtime: Arc<WebToolsRuntime>,
+    /// Optional UI event sender for interactive tools (`propose_goal`, `ask_user_question`).
+    pub ui: Option<crate::app::UiSender>,
+    /// `<userData>/tool-output-spills.json` (`toolOutputStore`): oversized `run_command` output is
+    /// retained here and read back with `read_tool_output` (`attachWorkspaceToolOutputs`).
+    pub tool_outputs: Option<Arc<ToolOutputStore>>,
+    /// Agent Skills: the one `skill` tool for a workspace whose snapshot the registry published.
+    pub skills: Option<Arc<aiden_skills::HostSkills>>,
+    /// The chat's background-job registry: `run_command` hands it what a command left running.
+    pub background_jobs: Option<Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>>,
+    /// The encrypted key store Web Search credentials (and the extraction key) live in.
+    pub web_extract_keys: Option<Arc<aiden_secrets::provider_keys::ProviderKeyStore>>,
+    /// Lazy MCP client manager (direct & auto exposure; never starts servers at launch or listing).
+    pub mcp: Option<Arc<aiden_chat_orchestration::mcp::McpManager>>,
 }
 
 /// Builds [`WorkspaceTools`] from the desktop [`Services`](crate::app::Services) and [`LaunchEnv`](crate::app::LaunchEnv).
@@ -103,10 +127,25 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
         folders: services.tool_folders.clone(),
         workspaces: services.chat_workspaces.clone(),
         stores: services.stores.clone(),
+        chats: services.chats.clone(),
+        memory: services.memory.clone(),
         env: env.child_env.clone(),
         clock: env.clock.clone(),
         side_by_side: Arc::new(SideBySidePolicy::default()),
         web_runtime: services.web_tools.clone(),
+        ui: Some(services.ui.clone()),
+        tool_outputs: Some(services.tool_outputs.clone()),
+        skills: crate::turns::skills::host_skills(services, env),
+        // `<userData>/background-jobs/running.json`: the same record crash recovery reaps.
+        background_jobs: services
+            .stores
+            .local
+            .path()
+            .ok()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .map(|user_data| Arc::new(aiden_chat_orchestration::background_jobs::BackgroundJobs::new(user_data))),
+        web_extract_keys: Some(Arc::clone(&services.provider_services.key_store)),
+        mcp: Some(Arc::clone(&services.mcp)),
     }
 }
 
@@ -171,59 +210,184 @@ pub fn resolve_web_search_settings(settings_doc: Option<&Value>, local_doc: Opti
 /// Resolves `settings.webFetch` from `settings.json` (`defaultWebFetchSettings`: enabled = true;
 /// any malformed or unsupported document, or an unreadable settings file, fails closed as disabled).
 pub fn resolve_web_fetch_settings(settings_doc: Option<&Value>) -> WebFetchSettings {
-    let Some(settings_doc) = settings_doc else { return WebFetchSettings { enabled: false } };
-    let settings_obj = settings_doc.get("settings").and_then(Value::as_object);
-    let Some(raw) = settings_obj.and_then(|s| s.get("webFetch")) else {
-        return WebFetchSettings::default();
-    };
-    let Some(o) = raw.as_object() else {
-        return WebFetchSettings { enabled: false };
-    };
-    if o.get("version").and_then(Value::as_f64) != Some(1.0) {
-        return WebFetchSettings { enabled: false };
-    }
-    let Some(enabled) = o.get("enabled").and_then(Value::as_bool) else {
-        return WebFetchSettings { enabled: false };
-    };
-    let Some(extract) = o.get("extract").and_then(Value::as_object) else {
-        return WebFetchSettings { enabled: false };
-    };
-    if extract.get("enabled").and_then(Value::as_bool).is_none()
-        || extract.get("model").and_then(Value::as_str) != Some("cloudflare-clairic")
-    {
-        return WebFetchSettings { enabled: false };
-    }
-    if let Some(account_id) = extract.get("accountId") {
-        let valid = account_id.as_str().is_some_and(|s| {
-            let trimmed = aiden_shared::js::trim(s).to_ascii_lowercase();
-            trimmed == s && trimmed.len() == 32 && trimmed.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
-        if !valid {
-            return WebFetchSettings { enabled: false };
-        }
-    }
-    WebFetchSettings { enabled }
+    aiden_tools::web::resolve_web_fetch_document(settings_doc).0
 }
 
 impl ToolCatalog for WorkspaceTools {
+    /// Without a live turn there is no proposal provenance: memory offers `recall_memory` only.
     fn tools(&self, chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
+        self.turn_tools(chat_id, None)
+    }
+
+    fn tools_for_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Vec<Arc<dyn AgentTool>> {
+        self.turn_tools(chat_id, Some(turn))
+    }
+
+    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> aiden_chat_orchestration::mcp::McpTurnTools {
+        let Some(mcp) = &self.mcp else { return aiden_chat_orchestration::mcp::McpTurnTools::default() };
+        let workspace_id =
+            self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone());
+        let local_doc = self.stores.local.load().ok();
+        // `canUseProviderAuthenticatedMcp`: a connector using a provider's saved API key only runs
+        // for a workspace chat a desktop window attends, with workspace access. Phone, routine and
+        // other headless turns never discover it.
+        let has_folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).contains_key(chat_id);
+        let allow_provider_auth = turn.renderer_attended()
+            && has_folder
+            && workspace_permission(local_doc.as_ref(), workspace_id.as_deref()).as_deref() != Some("none");
+        let disabled: Option<Vec<String>> =
+            workspace_id.as_deref().and_then(|id| find_workspace_record(local_doc.as_ref(), id)).and_then(|ws| {
+                ws.get("disabledMcpServerIds")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            });
+        mcp.turn_tools_admitting(None, disabled.as_deref(), false, allow_provider_auth)
+    }
+}
+
+impl WorkspaceTools {
+    /// Resolves `settings.webSearch` for foreground use, reading the legacy Exa key once when
+    /// migrating a legacy keyed-Exa profile (`hasExaKey`) and persisting the migrated v2 document
+    /// on first foreground use (`persistSettings({ webSearch })`).
+    pub fn resolve_and_persist_web_search(
+        &self,
+        settings_doc: Option<&Value>,
+        local_doc: Option<&Value>,
+    ) -> aiden_web::search::ResolvedForegroundWebSearch {
+        let closed = || aiden_web::search::ResolvedForegroundWebSearch {
+            settings: WebSearchSettings { enabled: false, ..fresh_web_search_settings() },
+            legacy_exa_key_read: None,
+        };
+        let Some(settings_doc) = settings_doc else { return closed() };
+        let Some(settings_obj) = settings_doc.get("settings").and_then(Value::as_object) else {
+            return closed();
+        };
+        let local = local_doc.and_then(Value::as_object);
+        let profile_kind = local
+            .and_then(|l| l.get("webSearchProfileKind"))
+            .and_then(Value::as_str)
+            .filter(|k| matches!(*k, "fresh" | "upgrade"))
+            .unwrap_or_else(|| {
+                if local.and_then(|l| l.get("aidenDirMigratedAt")).and_then(Value::as_f64).is_some() {
+                    "upgrade"
+                } else if local.and_then(|l| l.get("seeded")).and_then(Value::as_bool) == Some(false) {
+                    "fresh"
+                } else {
+                    "upgrade"
+                }
+            });
+        let mut marker = Object::new();
+        marker.insert("profileKind", Value::from(profile_kind));
+        marker.insert("hasPersistedProfile", Value::Bool(profile_kind == "upgrade"));
+        if let Some(seeded) = local.and_then(|l| l.get("seeded")) {
+            marker.insert("seeded", seeded.clone());
+        }
+        let creds = self
+            .web_extract_keys
+            .as_ref()
+            .map(|ks| crate::hosts::web_search::web_search_credentials_for(Arc::clone(ks), Arc::clone(&self.clock)));
+        let read_legacy_exa = || creds.as_ref().and_then(|c| c.reference("exa", None).ok().and_then(|r| c.read(&r)));
+        let stores = Arc::clone(&self.stores);
+        let persist = |durable: &WebSearchSettings| -> Result<(), String> {
+            let patch = aiden_json::json!({ "webSearch": durable.to_value() });
+            stores
+                .settings
+                .update(
+                    |doc| {
+                        if let Some(root) = doc.as_object_mut() {
+                            if !root.get("settings").is_some_and(Value::is_object) {
+                                root.insert("settings", Value::Object(Object::new()));
+                            }
+                            if let Some(settings) = root.get_mut("settings").and_then(Value::as_object_mut)
+                                && !settings.contains_key("webSearch")
+                            {
+                                settings.insert("webSearch", patch.get("webSearch").cloned().unwrap_or(Value::Null));
+                            }
+                        }
+                        Ok(())
+                    },
+                    &|| true,
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        };
+        aiden_web::search::resolve_web_search_settings_for_foreground(
+            settings_obj,
+            Some(&marker),
+            &read_legacy_exa,
+            Some(&persist),
+        )
+        .unwrap_or_else(|_| closed())
+    }
+
+    fn turn_tools(&self, chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> Vec<Arc<dyn AgentTool>> {
         let folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
         let workspace_id =
             self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone());
         let settings_doc = self.stores.settings.load().ok();
         let local_doc = self.stores.local.load().ok();
         let permission = workspace_permission(local_doc.as_ref(), workspace_id.as_deref());
+        // Workspace memory (`createMemoryExtension`): recall always; remember/forget only for an
+        // attended durable turn with a user message to anchor the proposal on.
+        let mut memory_tools = self.memory_tools_for_chat(
+            chat_id,
+            turn,
+            settings_doc.as_ref(),
+            local_doc.as_ref(),
+            workspace_id.as_deref(),
+            folder.as_deref(),
+        );
 
         let mut specs: Vec<Arc<ToolSpec>> = Vec::new();
+        let mut retention: Option<ToolOutputRetention> = None;
         if let Some(folder) = folder
             && permission.as_deref() != Some("none")
         {
-            let options = CodingToolsOptions::new(self.env.clone(), self.clock.clone());
+            let mut options = CodingToolsOptions::new(self.env.clone(), self.clock.clone());
+            // `attachWorkspaceToolOutputs`: ordinary workspace generations with access only.
+            retention = workspace_id
+                .as_deref()
+                .and_then(|id| self.attach_workspace_tool_outputs(chat_id, id, &folder, permission.as_deref()));
+            options.output_sink = retention.as_ref().map(|retention| retention.sink("run_command"));
+            // `runCommandLeftovers`: a command's leftovers become this chat's background jobs.
+            if let Some(jobs) = &self.background_jobs {
+                options.leftovers = Some(aiden_chat_orchestration::background_jobs::run_command_leftovers(
+                    Arc::clone(jobs),
+                    chat_id,
+                    workspace_id.clone().unwrap_or_default(),
+                ));
+            }
+            let folder_for_jobs = folder.clone();
             specs.extend(build_coding_tools(folder, options).into_iter().map(Arc::new));
+            // `createBackgroundJobTool`: a running command outlives the tool call; the chat's
+            // registry keeps it, reads its log, lists it and stops its whole group.
+            if let (Some(jobs), Some(workspace_id)) = (&self.background_jobs, workspace_id.as_deref()) {
+                let mut job_options = aiden_chat_orchestration::background_job_tool::BackgroundJobToolOptions::new(
+                    chat_id.to_owned(),
+                    workspace_id,
+                    folder_for_jobs.clone(),
+                    Arc::clone(jobs),
+                );
+                job_options.env = self.env.clone();
+                let folders = Arc::clone(&self.folders);
+                let chat = chat_id.to_owned();
+                let expected = folder_for_jobs.clone();
+                job_options.revalidate = Arc::new(move || {
+                    let current = folders.lock().unwrap_or_else(PoisonError::into_inner).get(&chat).cloned();
+                    if current.as_deref() == Some(expected.as_path()) {
+                        Ok(())
+                    } else {
+                        Err("This chat's workspace folder changed. Start the job again.".to_owned())
+                    }
+                });
+                specs.push(Arc::new(aiden_chat_orchestration::background_job_tool::background_job_tool(job_options)));
+            }
         }
 
         let (exa_endpoint, fetch_override) = self.web_runtime.snapshot();
-        let web_search_settings = resolve_web_search_settings(settings_doc.as_ref(), local_doc.as_ref());
+        let resolved_web_search = self.resolve_and_persist_web_search(settings_doc.as_ref(), local_doc.as_ref());
+        let web_search_settings = resolved_web_search.settings.clone();
         let adapter_for: AdapterFor = match exa_endpoint {
             Some(endpoint) => Arc::new(move |entry: &RouteEntry| {
                 (entry.provider_id == "exa" && entry.credential_mode == CredentialMode::Anonymous).then(|| {
@@ -231,12 +395,26 @@ impl ToolCatalog for WorkspaceTools {
                         as Arc<dyn aiden_web::search::SearchAdapter>
                 })
             }),
-            None => default_adapter_for(),
+            // Every shipped provider's adapter (`WEB_SEARCH_ADAPTER_FACTORIES`).
+            None => shipped_adapters(),
         };
-        let search_service = Arc::new(WebSearchService::new(adapter_for));
-        if let Ok(prepared) = search_service.prepare(&web_search_settings, &|_| ProviderReadiness::default())
-            && prepared.enabled
-            && prepared.attempts.iter().any(|a| a.ready && a.adapter.is_some())
+        // Keys come from the encrypted key store under the Web Search credential's own
+        // `web-search:<provider>:api-key` id (or the legacy `exa` slot), bound to its fixed origin.
+        // The service asks only for providers the stored route selects and whose mode is
+        // `api-key`, so the store is never decrypted for a provider that is not in use.
+        let search_credentials = self.web_extract_keys.as_ref().map(|key_store| {
+            web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings)
+        });
+        let clock = Arc::clone(&self.clock);
+        let mut search_service = WebSearchService::new(adapter_for).with_key_pool_tracker(
+            aiden_web::search::key_pool::KeyPoolTracker::shared(|| Arc::new(move || clock.now_ms())),
+        );
+        if let Some(credentials) = search_credentials {
+            search_service = search_service.with_credentials(credentials);
+        }
+        let search_service = Arc::new(search_service);
+        if let Ok(prepared) = search_service.prepare_resolved(&resolved_web_search, &|_| ProviderReadiness::default())
+            && prepared.has_runnable_attempt()
         {
             let prepared = Arc::new(prepared);
             let run = Arc::new(
@@ -258,18 +436,256 @@ impl ToolCatalog for WorkspaceTools {
             specs.push(Arc::new(web_search_tool(run)));
         }
 
-        let web_fetch_settings = resolve_web_fetch_settings(settings_doc.as_ref());
+        let (web_fetch_settings, extract_settings) =
+            aiden_tools::web::resolve_web_fetch_document(settings_doc.as_ref());
         let fetch_page = fetch_override.unwrap_or_else(public_fetch_page);
-        if let Some(fetch_spec) = web_fetch_tool(web_fetch_settings, web_search_settings.enabled, fetch_page) {
+        // Web Search extraction keys live in the encrypted key store under `web-extract:` ids,
+        // never in a chat provider's slot.
+        type ExtractKeyReader = dyn Fn(&str) -> Option<String> + Send + Sync;
+        let read_key: Option<Box<ExtractKeyReader>> = self.web_extract_keys.as_ref().map(|key_store| {
+            let key_store = Arc::clone(key_store);
+            // Bound to the extraction credential's fixed origin, as TS `getProviderKey(secretId,
+            // binding)`, and refusing anything outside the `web-extract:` namespace.
+            let binding = aiden_web::extract_keys::web_extract_binding(aiden_web::extract_keys::WEB_EXTRACT_POOL_ID);
+            Box::new(move |id: &str| {
+                id.starts_with(aiden_web::extract_keys::WEB_EXTRACT_CREDENTIAL_PREFIX)
+                    .then(|| key_store.get_provider_key(id, &binding))
+                    .flatten()
+                    .map(|key| key.to_string())
+            }) as Box<ExtractKeyReader>
+        });
+        if let Some(fetch_spec) = aiden_tools::web::web_fetch_for_generation(
+            web_fetch_settings,
+            web_search_settings.enabled,
+            extract_settings,
+            read_key.as_deref(),
+            Arc::clone(&self.clock),
+            fetch_page,
+        ) {
             specs.push(Arc::new(fetch_spec));
         }
 
-        self.side_by_side
+        // Interactive window tools (`propose_goal`) + Aiden app controls.
+        // (`todo`, `ask_user_question`, `display_image`, and `advisor` come from
+        // `DesktopExtensions::turn_extensions`.)
+        if let Some(ui) = self.ui.clone() {
+            specs.push(Arc::new(build_propose_goal_tool(chat_id.to_owned(), ui.clone())));
+            let user_data =
+                self.stores.local.path().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+            specs.extend(crate::app_controls::build_app_control_tools(
+                chat_id.to_owned(),
+                workspace_id.clone(),
+                Arc::clone(&self.stores),
+                user_data,
+                ui,
+            ));
+        }
+
+        let mut tools: Vec<Arc<dyn AgentTool>> = self
+            .side_by_side
             .apply(&specs)
             .into_iter()
             .map(|spec| Arc::new(SpecTool((*spec).clone())) as Arc<dyn AgentTool>)
-            .collect()
+            .collect();
+        tools.append(&mut memory_tools);
+        // Agent Skills (`buildSkillTools`): one `skill` tool for the skills this workspace's
+        // snapshot published; No Access keeps global skills and withholds workspace ones.
+        if let Some(skills) = &self.skills
+            && let Some(workspace_id) = workspace_id.as_deref()
+        {
+            tools.extend(skills.tools(workspace_id, permission.as_deref() != Some("none")));
+        }
+        if let Some(retention) = retention {
+            // `toolNames`: the generation's tools; the reader is appended last and never shadowed.
+            retention.allow_tools(tools.iter().map(|tool| tool.name()));
+            tools.retain(|tool| tool.name() != READ_TOOL_OUTPUT);
+            tools.push(Arc::new(SpecTool(retention.read_tool_output_spec())));
+        }
+        tools
     }
+}
+
+/// `toolOutputScope({ workspaceId, permission, root, device, inode, credentials, servers })` from
+/// `tool-output-runtime.ts`: the authority a retained handle is bound to.
+fn workspace_tool_output_scope(
+    stores: &PortableConfigStores,
+    chats: &ChatStore,
+    chat_id: &str,
+    workspace_id: &str,
+    expected_folder: &std::path::Path,
+    expected_permission: Option<&str>,
+) -> Result<String, ToolOutputError> {
+    let unavailable = || ToolOutputError::Message("Tool output access is unavailable.");
+    let local_doc = stores.local.load().map_err(|_| unavailable())?;
+    let workspace = find_workspace_record(Some(&local_doc), workspace_id).ok_or_else(unavailable)?;
+    let chat = chats.get(chat_id).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+    let chat_workspace = chat.get("workspaceId").and_then(Value::as_str);
+    let permission = workspace.get("permission").and_then(Value::as_str);
+    let folder_path = workspace.get("folderPath").and_then(Value::as_str);
+    if chat_workspace != Some(workspace_id)
+        || permission == Some("none")
+        || permission != expected_permission
+        || folder_path != Some(&*expected_folder.to_string_lossy())
+    {
+        return Err(unavailable());
+    }
+    let root = std::fs::canonicalize(expected_folder).map_err(|_| unavailable())?;
+    let identity = std::fs::metadata(&root).map_err(|_| unavailable())?;
+    let user_data = stores.local.path().map_err(|_| unavailable())?;
+    let user_data = user_data.parent().ok_or_else(unavailable)?;
+    let credentials = tool_output_credential_fingerprint(user_data)?;
+    let mut servers: Vec<Value> = stores
+        .portable
+        .load()
+        .ok()
+        .and_then(|doc| doc.get("mcpServers").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    servers.sort_by(|a, b| {
+        let id = |v: &Value| v.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        id(a).cmp(&id(b))
+    });
+    use std::os::unix::fs::MetadataExt as _;
+    Ok(tool_output_scope(&aiden_json::json!({
+        "workspaceId": workspace_id,
+        "permission": permission,
+        "root": root.to_string_lossy(),
+        "device": identity.dev() as f64,
+        "inode": identity.ino() as f64,
+        "credentials": credentials,
+        "servers": servers,
+    })))
+}
+
+impl WorkspaceTools {
+    /// `attachWorkspaceToolOutputs`: retention bound to this chat and its workspace authority.
+    /// `None` when the authority cannot be established: the tools stay available without a sink.
+    fn attach_workspace_tool_outputs(
+        &self,
+        chat_id: &str,
+        workspace_id: &str,
+        folder: &std::path::Path,
+        permission: Option<&str>,
+    ) -> Option<ToolOutputRetention> {
+        let store = self.tool_outputs.clone()?;
+        let scope_now = {
+            let stores = Arc::clone(&self.stores);
+            let chats = Arc::clone(&self.chats);
+            let (chat_id, workspace_id) = (chat_id.to_owned(), workspace_id.to_owned());
+            let (folder, permission) = (folder.to_path_buf(), permission.map(str::to_owned));
+            move || {
+                workspace_tool_output_scope(&stores, &chats, &chat_id, &workspace_id, &folder, permission.as_deref())
+            }
+        };
+        let scope = scope_now().ok()?;
+        let expected = scope.clone();
+        Some(ToolOutputRetention::new(DurableToolOutputsOptions {
+            tools: Vec::new(),
+            store,
+            chat_id: chat_id.to_owned(),
+            scope,
+            assert_current: Arc::new(move || {
+                if scope_now()? != expected {
+                    return Err(ToolOutputError::Message("Tool output access changed."));
+                }
+                Ok(())
+            }),
+            is_current: Arc::new(|| true),
+        }))
+    }
+
+    fn memory_tools_for_chat(
+        &self,
+        chat_id: &str,
+        turn: Option<&TurnToolContext<'_>>,
+        settings_doc: Option<&Value>,
+        local_doc: Option<&Value>,
+        bound_workspace: Option<&str>,
+        bound_folder: Option<&std::path::Path>,
+    ) -> Vec<Arc<dyn AgentTool>> {
+        let meta = self.chats.get_meta(chat_id).ok().flatten();
+        let meta_workspace =
+            meta.as_ref().and_then(|m| m.get("workspaceId")).and_then(Value::as_str).map(str::to_owned);
+        let bot_id = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).map(str::to_owned);
+        let workspace_id = bound_workspace
+            .map(str::to_owned)
+            .or(meta_workspace)
+            .unwrap_or_else(|| aiden_memory::DEFAULT_CHAT_WORKSPACE_ID.to_owned());
+        let policy = crate::turns::generation::ConfigMemoryPolicy { settings_doc, local_doc };
+        if !memory_enabled_for_chat(&policy, bot_id.as_deref(), Some(&workspace_id)) || bot_id.is_some() {
+            return Vec::new();
+        }
+        let record = find_workspace_record(local_doc, &workspace_id);
+        let no_workspace = record.as_ref().and_then(|w| w.get("noWorkspace")).and_then(Value::as_bool).unwrap_or(false);
+        let folder = bound_folder.map(PathBuf::from).or_else(|| {
+            record
+                .as_ref()
+                .and_then(|w| w.get("folderPath"))
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        });
+        let Ok(scope) = aiden_memory::memory_scope_for_chat(Some(&workspace_id), None, folder.as_deref(), no_workspace)
+        else {
+            return Vec::new();
+        };
+        // `memoryProvenanceForGeneration(chat, options.turnId, owner.id !== 0)`: a model proposal
+        // anchored on the chat's last user message, only for an attended turn with a durable id.
+        let provenance = turn.and_then(|turn| {
+            let chat = self.chats.get(chat_id).ok().flatten()?;
+            let messages: Vec<MemoryChatMessage> = chat
+                .get("messages")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|message| {
+                    Some(MemoryChatMessage {
+                        id: message.get("id").and_then(Value::as_str)?.to_owned(),
+                        role: message.get("role").and_then(Value::as_str)?.to_owned(),
+                        ..MemoryChatMessage::default()
+                    })
+                })
+                .collect();
+            aiden_memory::memory_provenance_for_generation(chat_id, &messages, turn.turn_id, turn.renderer_attended())
+        });
+        // `enabled: () => memoryEnabledForChat(configStore, chat)`: a tool kept by a running turn
+        // re-reads the live memory policy before every call.
+        let stores = Arc::clone(&self.stores);
+        let live_workspace = workspace_id.clone();
+        let enabled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            let settings_doc = stores.settings.load().ok();
+            let local_doc = stores.local.load().ok();
+            let policy = crate::turns::generation::ConfigMemoryPolicy {
+                settings_doc: settings_doc.as_ref(),
+                local_doc: local_doc.as_ref(),
+            };
+            memory_enabled_for_chat(&policy, None, Some(&live_workspace))
+        });
+        aiden_memory::memory_tools(self.memory.clone(), scope, provenance, Some(enabled))
+    }
+}
+
+fn build_propose_goal_tool(chat_id: String, ui: crate::app::UiSender) -> ToolSpec {
+    let schema = aiden_json::json!({
+        "type": "object",
+        "properties": { "objective": { "type": "string" } },
+        "required": ["objective"]
+    });
+    let mut spec = ToolSpec::new(
+        aiden_chat_orchestration::goal::PROPOSE_GOAL_TOOL_NAME,
+        Arc::new(move |call, _signal| {
+            let raw = call.arguments.get("objective").and_then(Value::as_str).unwrap_or_default();
+            let objective = aiden_chat_orchestration::goal::validate_goal_proposal(raw)
+                .map_err(aiden_tools::seam::ToolError::new)?;
+            ui.send(crate::app::UiEvent::Turns(crate::turns::Event::GoalProposed {
+                chat_id: chat_id.clone(),
+                objective,
+            }));
+            Ok(aiden_tools::seam::ToolResult::text("Suggested the goal to the person."))
+        }),
+    );
+    spec.label = "Suggest goal".to_owned();
+    spec.description = "Suggest a keep-going goal for the person to start or dismiss.".to_owned();
+    spec.parameters = schema;
+    spec
 }
 
 /// What the model hears when a Block rule in Settings → Approvals stops a call (`llm-client.ts`).
@@ -294,6 +710,12 @@ pub fn review_workspace_tool_call(
     tool_name: &str,
     args: &Object,
 ) -> ApprovalNeed {
+    if crate::app_controls::is_app_control_tool(tool_name) {
+        return ApprovalNeed::Allow;
+    }
+    if matches!(tool_name, "todo" | "propose_goal" | "ask_user_question" | "advisor" | "display_image") {
+        return ApprovalNeed::Allow;
+    }
     let workspace = workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
     let settings_doc = stores.settings.load().ok();
     let local_doc = stores.local.load().ok();
@@ -333,8 +755,14 @@ pub fn review_workspace_tool_call(
     let decision = workspace_tool_approval(&input).decision;
     match decision {
         WorkspaceToolApproval::Allow { .. } => ApprovalNeed::Allow,
-        // `memory` goes to the memory policy; no memory tool is in the v0.1 catalog.
-        WorkspaceToolApproval::Memory => ApprovalNeed::Allow,
+        // `memoryToolApproval` (`memory-context.ts`): the memory policy owns the decision, and a
+        // card always asks — never remembered, never dimmed by a full-access mode.
+        WorkspaceToolApproval::Memory => ApprovalNeed::Ask(Box::new(ApprovalAsk {
+            summary: aiden_memory::memory_tool_approval_summary(tool_name, &args_value),
+            details: None,
+            scopes: None,
+            rule_target: None,
+        })),
         // `llm-client.ts`: a rules-page Block refuses the call and tells the model not to work around it.
         WorkspaceToolApproval::Block { reason: WorkspaceBlockReason::Rule } => {
             ApprovalNeed::Refuse(BLOCK_RULE_REASON.to_owned())
@@ -368,6 +796,35 @@ pub fn review_workspace_tool_call(
     }
 }
 
+/// The turn's Web Search key seam (`getCredential`/`getCredentialPool` in `web-search-main.ts`).
+/// Reads go through the credential core, so the legacy `exa` slot of a pre-v2 keyed-Exa profile
+/// still answers after migration and pools resolve against their index.
+fn web_search_turn_credentials(
+    key_store: Arc<aiden_secrets::provider_keys::ProviderKeyStore>,
+    clock: Arc<dyn aiden_core::Clock>,
+    settings: &WebSearchSettings,
+) -> aiden_web::search::Credentials {
+    let creds = Arc::new(crate::hosts::web_search::web_search_credentials_for(key_store, clock));
+    let settings = Arc::new(settings.clone());
+    let read = {
+        let creds = Arc::clone(&creds);
+        let settings = Arc::clone(&settings);
+        Arc::new(move |provider_id: &str| {
+            let reference = creds.reference(provider_id, settings.config(provider_id)).ok()?;
+            creds.read(&reference)
+        }) as Arc<dyn Fn(&str) -> Option<String> + Send + Sync>
+    };
+    let pool = Arc::new(move |provider_id: &str| {
+        let reference = creds.reference(provider_id, settings.config(provider_id)).ok()?;
+        Some(creds.read_pool(&reference))
+    }) as Arc<dyn Fn(&str) -> Option<aiden_web::search::key_pool::KeyPool> + Send + Sync>;
+    aiden_web::search::Credentials {
+        get_credential: read,
+        get_credential_pool: Some(pool),
+        resolve_existing_auth: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -396,6 +853,224 @@ mod tests {
         ))
     }
 
+    fn call_tool(tool: &Arc<dyn AgentTool>, arguments: Value) -> Result<String, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let arguments = arguments.as_object().cloned().unwrap();
+        let result = runtime
+            .block_on(tool.execute(
+                "call",
+                arguments,
+                aiden_agent_core::CancelSignal::new(),
+                aiden_agent_core::ToolUpdates::new(),
+            ))
+            .map_err(|failure| format!("{failure:?}"))?;
+        Ok(result
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                aiden_pi_ai::types::Content::Text(text) => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// `attachWorkspaceToolOutputs`: an oversized `run_command` result in a workspace chat is
+    /// retained in `<userData>/tool-output-spills.json`, its preview stays bounded, and the
+    /// generation's `read_tool_output` reads the handle back for this chat only.
+    #[test]
+    fn workspace_run_command_output_is_retained_and_read_back_with_read_tool_output() {
+        let temp = TempDir::new().unwrap();
+        let workspace = std::fs::canonicalize(temp.path()).unwrap().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = test_stores(temp.path());
+        assert_eq!(stores.ensure_migrated(), aiden_config::stores::Migration::Complete);
+        let folder = workspace.to_string_lossy().into_owned();
+        stores
+            .save_workspace(
+                &aiden_json::json!({ "id": "w1", "name": "ws", "folderPath": folder, "permission": "ask",
+                    "createdAt": 1_767_225_600_000.0, "updatedAt": 1_767_225_600_000.0 }),
+                None,
+            )
+            .unwrap();
+        std::fs::create_dir_all(temp.path().join("chats")).unwrap();
+        let chats = Arc::new(aiden_chats::ChatStore::new(temp.path().join("chats"), Default::default()));
+        chats
+            .create(aiden_chats::store::NewChat {
+                id: Some("c1".to_owned()),
+                workspace_id: Some("w1".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        let user_data = temp.path().join("userData");
+        let spill_root = user_data.clone();
+        let outputs = Arc::new(ToolOutputStore::new(
+            Arc::new(move || spill_root.clone()),
+            Arc::new(|| 1_767_225_600_000),
+            None,
+            Arc::new(aiden_core::RandomIds),
+        ));
+        let clock: Arc<dyn aiden_core::Clock> = Arc::new(FakeClock::new(1_767_225_600_000));
+        let catalog = WorkspaceTools {
+            folders: Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), workspace.clone())]))),
+            workspaces: Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), ("w1".to_owned(), workspace))]))),
+            stores: stores.clone(),
+            chats,
+            memory: Arc::new(aiden_memory::MemoryStore::new(temp.path().join("memory"), clock.clone())),
+            env: vec![("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_owned())],
+            clock,
+            side_by_side: Arc::new(SideBySidePolicy::default()),
+            web_runtime: Arc::new(WebToolsRuntime::default()),
+            ui: None,
+            tool_outputs: Some(outputs.clone()),
+            skills: None,
+            background_jobs: None,
+            web_extract_keys: None,
+            mcp: None,
+        };
+
+        let tools = catalog.tools("c1");
+        assert_eq!(tools.last().map(|tool| tool.name()), Some(READ_TOOL_OUTPUT));
+        assert_eq!(tools.iter().filter(|tool| tool.name() == READ_TOOL_OUTPUT).count(), 1);
+        let run = tools.iter().find(|tool| tool.name() == "run_command").unwrap();
+        let preview = call_tool(
+            run,
+            aiden_json::json!({ "command": "head -c 50000 /dev/zero | tr '\\0' z", "description": "Print a long line." }),
+        )
+        .unwrap();
+        assert!(preview.encode_utf16().count() <= 20_000);
+        assert!(preview.contains("Retained 50000 of 50000 characters, for up to 7 days subject to storage limits.]"));
+        let start = preview.find("handle=").unwrap() + "handle=".len();
+        let handle = preview[start..start + 36].to_owned();
+        let spills = user_data.join("tool-output-spills.json");
+        assert!(spills.is_file());
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&spills).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        let reader = tools.iter().find(|tool| tool.name() == READ_TOOL_OUTPUT).unwrap();
+        let window = call_tool(reader, aiden_json::json!({ "handle": handle, "offset": 49_995 })).unwrap();
+        assert_eq!(window, "Retained output characters 49995–50000 of 50000:\nzzzzz");
+
+        // Changed workspace authority refuses the read.
+        stores
+            .save_workspace(
+                &aiden_json::json!({ "id": "w1", "name": "ws", "folderPath": folder, "permission": "full",
+                    "createdAt": 1_767_225_600_000.0, "updatedAt": 1_767_225_600_000.0 }),
+                None,
+            )
+            .unwrap();
+        let refused = call_tool(reader, aiden_json::json!({ "handle": handle })).unwrap_err();
+        assert!(refused.contains("Tool output access is unavailable."), "{refused}");
+
+        // Deleting the chat drops its retained output.
+        outputs.delete_by_chat("c1").unwrap();
+        assert!(outputs.rows().unwrap().as_array().is_some_and(Vec::is_empty));
+    }
+
+    /// `memoryProvenanceForGeneration(chat, options.turnId, owner.id !== 0)` +
+    /// `createMemoryExtension({ enabled })`: only an attended turn with a durable id may propose
+    /// a fact, the fact records that turn as a model proposal anchored on the last user message,
+    /// and turning memory off stops a tool the running turn already holds.
+    #[test]
+    fn remember_fact_records_the_live_turn_as_a_model_proposal_and_follows_the_live_policy() {
+        use aiden_chat_orchestration::TurnToolContext;
+        use aiden_generation_core::contracts::{GenerationOwner, GenerationOwnerKind};
+
+        let temp = TempDir::new().unwrap();
+        let workspace = std::fs::canonicalize(temp.path()).unwrap().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = test_stores(temp.path());
+        assert_eq!(stores.ensure_migrated(), aiden_config::stores::Migration::Complete);
+        let folder = workspace.to_string_lossy().into_owned();
+        stores
+            .save_workspace(
+                &aiden_json::json!({ "id": "w1", "name": "ws", "folderPath": folder, "permission": "ask",
+                    "createdAt": 1_767_225_600_000.0, "updatedAt": 1_767_225_600_000.0 }),
+                None,
+            )
+            .unwrap();
+        std::fs::create_dir_all(temp.path().join("chats")).unwrap();
+        let chats = Arc::new(aiden_chats::ChatStore::new(temp.path().join("chats"), Default::default()));
+        chats
+            .create(aiden_chats::store::NewChat {
+                id: Some("c1".to_owned()),
+                workspace_id: Some("w1".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        chats
+            .append_message(
+                "c1",
+                &aiden_json::json!({ "id": "m-user", "role": "user", "content": "Remember the release branch.",
+                    "createdAt": 1_767_225_600_000.0 }),
+                aiden_chats::store::AppendMeta::default(),
+            )
+            .unwrap();
+        let clock: Arc<dyn aiden_core::Clock> = Arc::new(FakeClock::new(1_767_225_600_000));
+        let memory = Arc::new(aiden_memory::MemoryStore::new(temp.path().join("memory"), clock.clone()));
+        let catalog = WorkspaceTools {
+            folders: Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), workspace.clone())]))),
+            workspaces: Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), ("w1".to_owned(), workspace.clone()))]))),
+            stores: stores.clone(),
+            chats,
+            memory: memory.clone(),
+            env: Vec::new(),
+            clock,
+            side_by_side: Arc::new(SideBySidePolicy::default()),
+            web_runtime: Arc::new(WebToolsRuntime::default()),
+            ui: None,
+            tool_outputs: None,
+            skills: None,
+            background_jobs: None,
+            web_extract_keys: None,
+            mcp: None,
+        };
+        let names = |tools: &[Arc<dyn AgentTool>]| -> Vec<String> {
+            tools
+                .iter()
+                .map(|tool| tool.name().to_owned())
+                .filter(|name| name.contains("memory") || name.ends_with("_fact"))
+                .collect()
+        };
+        let window = GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "doc-1".to_owned() };
+        let remote = GenerationOwner { kind: GenerationOwnerKind::Remote, id: "device".to_owned() };
+
+        // No live turn, an unattended owner, or no durable turn id: recall only.
+        assert_eq!(names(&catalog.tools("c1")), vec!["recall_memory"]);
+        let unattended = TurnToolContext { turn_id: Some("turn-1"), owner: &remote };
+        assert_eq!(names(&catalog.tools_for_turn("c1", &unattended)), vec!["recall_memory"]);
+        let no_turn = TurnToolContext { turn_id: None, owner: &window };
+        assert_eq!(names(&catalog.tools_for_turn("c1", &no_turn)), vec!["recall_memory"]);
+
+        let attended = TurnToolContext { turn_id: Some("turn-1"), owner: &window };
+        let tools = catalog.tools_for_turn("c1", &attended);
+        assert_eq!(names(&tools), vec!["recall_memory", "remember_fact", "forget_fact"]);
+        let remember = tools.iter().find(|tool| tool.name() == "remember_fact").unwrap();
+        let saved = call_tool(remember, aiden_json::json!({ "fact": "The release branch is called stable." })).unwrap();
+        assert!(saved.contains("Saved approved fact"), "{saved}");
+        let scope = aiden_memory::memory_scope_for_chat(Some("w1"), None, Some(&workspace), false).unwrap();
+        let facts = memory.list(&scope).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(
+            facts[0].provenance,
+            aiden_memory::MemoryProvenance::ModelProposal {
+                chat_id: "c1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                anchor_message_id: "m-user".to_owned(),
+            }
+        );
+
+        // `enabled: () => memoryEnabledForChat(...)`: the held tool re-reads the live policy.
+        let mut off = Object::new();
+        off.insert("memoryEnabled", Value::Bool(false));
+        stores.patch_settings(off).unwrap();
+        let refused = call_tool(remember, aiden_json::json!({ "fact": "A second fact." })).unwrap_err();
+        assert!(refused.contains("Memory is disabled by the current settings."), "{refused}");
+        assert_eq!(memory.list(&scope).unwrap().len(), 1);
+        assert!(names(&catalog.tools_for_turn("c1", &attended)).is_empty());
+    }
+
     #[test]
     fn fresh_profile_registers_coding_and_web_tools_with_side_by_side_policy() {
         let temp = TempDir::new().unwrap();
@@ -406,14 +1081,23 @@ mod tests {
 
         let folders = Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), workspace.clone())])));
         let workspaces = Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), ("w1".to_owned(), workspace))])));
+        let clock: Arc<dyn aiden_core::Clock> = Arc::new(FakeClock::new(1_767_225_600_000));
         let catalog = WorkspaceTools {
             folders,
             workspaces,
             stores: stores.clone(),
+            chats: Arc::new(aiden_chats::ChatStore::new(temp.path().join("chats"), Default::default())),
+            memory: Arc::new(aiden_memory::MemoryStore::new(temp.path().join("memory"), clock.clone())),
             env: Vec::new(),
-            clock: Arc::new(FakeClock::new(1_767_225_600_000)),
+            clock,
             side_by_side: Arc::new(SideBySidePolicy::default()),
             web_runtime: Arc::new(WebToolsRuntime::default()),
+            ui: None,
+            tool_outputs: None,
+            skills: None,
+            background_jobs: None,
+            web_extract_keys: None,
+            mcp: None,
         };
 
         let tools = catalog.tools("c1");
@@ -507,5 +1191,97 @@ mod tests {
         assert!(!resolve_web_search_settings(None, Some(&fresh)).enabled);
         assert!(!resolve_web_fetch_settings(None).enabled);
         assert!(resolve_web_fetch_settings(Some(&settings)).enabled);
+    }
+
+    #[test]
+    fn desktop_web_search_persists_fresh_route_and_migrates_legacy_keyed_exa() {
+        use crate::launch::{bootstrap, launch_env, test_profile};
+        use crate::providers::services::install_memory_keyring_for_test;
+        use aiden_core::{EnvSnapshot, Platform};
+        use aiden_web::extract_keys::{web_search_binding, web_search_secret_id};
+        use aiden_web::search::registry::{CredentialMode, Selection};
+
+        install_memory_keyring_for_test();
+
+        // 1. Fresh profile persists settings.webSearch on first foreground use.
+        let temp = TempDir::new().unwrap();
+        let paths = test_profile(temp.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        bootstrap(&paths).unwrap();
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let app = crate::app::App::new(paths, env);
+        app.services
+            .stores
+            .settings
+            .update(
+                |doc| {
+                    if let Some(root) = doc.as_object_mut() {
+                        root.insert("settings", aiden_json::json!({}));
+                    }
+                    Ok(())
+                },
+                &|| true,
+                None,
+            )
+            .unwrap();
+        let tools = workspace_tools(&app.services, &app.env);
+        let settings_doc = app.services.stores.settings.load().ok();
+        let fresh_local = aiden_json::json!({ "seeded": false });
+        let resolved = tools.resolve_and_persist_web_search(settings_doc.as_ref(), Some(&fresh_local));
+        assert!(resolved.settings.enabled);
+        let persisted = app.services.stores.settings.load().unwrap();
+        assert!(persisted.get("settings").and_then(|s| s.get("webSearch")).is_some());
+
+        // 2. Legacy keyed Exa profile reads hasExaKey and migrates to fixed keyed Exa.
+        let binding = web_search_binding("exa", None).unwrap();
+        app.services
+            .provider_services
+            .key_store
+            .set_provider_key(&web_search_secret_id("exa"), "exa-legacy-key-123", &binding)
+            .unwrap();
+        let legacy_settings = aiden_json::json!({ "settings": { "exaEnabled": true } });
+        let upgraded_local = aiden_json::json!({ "seeded": true });
+        let resolved2 = tools.resolve_and_persist_web_search(Some(&legacy_settings), Some(&upgraded_local));
+        assert_eq!(
+            resolved2.settings.selection,
+            Selection::Fixed { provider_id: "exa".to_owned(), credential_mode: CredentialMode::ApiKey }
+        );
+        assert_eq!(resolved2.legacy_exa_key_read, Some(Some("exa-legacy-key-123".to_owned())));
+    }
+
+    #[test]
+    fn a_migrated_legacy_exa_key_still_reaches_later_turns_through_the_legacy_slot() {
+        use crate::launch::{bootstrap, launch_env, test_profile};
+        use crate::providers::services::install_memory_keyring_for_test;
+        use aiden_core::{EnvSnapshot, Platform};
+        use aiden_web::search::registry::{CredentialMode, Selection};
+
+        install_memory_keyring_for_test();
+        let temp = TempDir::new().unwrap();
+        let paths = test_profile(temp.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        bootstrap(&paths).unwrap();
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let app = crate::app::App::new(paths, env);
+        // A pre-v2 profile: the key lives in the unbound legacy `exa` slot only.
+        let key_store = Arc::clone(&app.services.provider_services.key_store);
+        key_store.set_key("exa", "exa-legacy-slot-key").unwrap();
+
+        let tools = workspace_tools(&app.services, &app.env);
+        let legacy_settings = aiden_json::json!({ "settings": { "exaEnabled": true } });
+        let upgraded_local = aiden_json::json!({ "seeded": true });
+        let first = tools.resolve_and_persist_web_search(Some(&legacy_settings), Some(&upgraded_local));
+        assert_eq!(
+            first.settings.selection,
+            Selection::Fixed { provider_id: "exa".to_owned(), credential_mode: CredentialMode::ApiKey }
+        );
+
+        // A later turn: `webSearch` is saved, so nothing is prefetched; the key is read again.
+        let credentials = web_search_turn_credentials(key_store, Arc::clone(&app.env.clock), &first.settings);
+        let service = WebSearchService::new(shipped_adapters()).with_credentials(credentials);
+        let prepared = service.prepare(&first.settings, &|_| ProviderReadiness::default()).unwrap();
+        let exa = prepared.attempts.iter().find(|a| a.entry.provider_id == "exa").unwrap();
+        assert_eq!(exa.credential.as_deref(), Some("exa-legacy-slot-key"));
+        assert!(exa.ready);
     }
 }

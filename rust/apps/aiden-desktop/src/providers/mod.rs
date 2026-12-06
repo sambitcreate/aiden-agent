@@ -4,6 +4,7 @@
 //! manual).
 
 pub mod analytics;
+pub mod artwork;
 pub mod onboarding;
 pub mod services;
 
@@ -53,6 +54,8 @@ pub struct ProvidersState {
     pub list: Vec<Provider>,
     /// The list has been read from the profile.
     pub loaded: bool,
+    /// The last provider-list read failed (`useProviders().isError`); cleared by the next good read.
+    pub load_error: Option<String>,
     /// The chat model in force (`lastProviderId`/`lastModel` in settings).
     pub selection: ModelSelection,
     /// Each listed model's display facts (`providers:modelInfo`).
@@ -126,12 +129,14 @@ fn load_custom_providers(
         let needs_key = o.get("needsKey").and_then(Value::as_bool).unwrap_or(true);
         let mut provider = Provider {
             label: str_field(o, "label").unwrap_or_else(|| id.clone()),
+            artwork: o.get("artwork").and_then(artwork::normalize_provider_artwork),
             base_url: str_field(o, "baseUrl").unwrap_or_default(),
             models,
             model_metadata,
             default_model: str_field(o, "defaultModel"),
             needs_key,
             deployment: str_field(o, "deployment"),
+            llama_cpp_classifier_enabled: o.get("llamaCppClassifierEnabled").and_then(Value::as_bool),
             has_key: !needs_key,
             id,
             kind,
@@ -188,6 +193,9 @@ pub fn stored_provider(provider: &Provider) -> Value {
     o.insert("id", Value::from(provider.id.as_str()));
     o.insert("kind", Value::from(provider.kind.as_str()));
     o.insert("label", Value::from(provider.label.as_str()));
+    if let Some(artwork) = &provider.artwork {
+        o.insert("artwork", artwork.clone());
+    }
     o.insert("baseUrl", Value::from(provider.base_url.as_str()));
     if let Some(model) = &provider.default_model {
         o.insert("defaultModel", Value::from(model.as_str()));
@@ -196,6 +204,16 @@ pub fn stored_provider(provider: &Provider) -> Value {
     if let Some(deployment) = &provider.deployment {
         o.insert("deployment", Value::from(deployment.as_str()));
     }
+    if provider.llama_cpp_classifier_enabled == Some(true)
+        && provider.kind == "openai"
+        && provider.deployment.as_deref() == Some("local")
+    {
+        o.insert("llamaCppClassifierEnabled", Value::Bool(true));
+    }
+    // `providerFromPayload`: a saved connection is a preset only when the payload says so, and
+    // built-in status comes exclusively from Pi's registry, never from a saved record.
+    o.insert("isPreset", Value::Bool(provider.is_preset == Some(true)));
+    o.insert("isBuiltin", Value::Bool(false));
     Value::Object(o)
 }
 
@@ -204,6 +222,7 @@ pub fn stored_provider(provider: &Provider) -> Value {
 pub fn save_provider(stores: &PortableConfigStores, provider: &Provider) -> Result<(), String> {
     let mut normalized = provider.clone();
     normalize_provider_custom_model_options(&mut normalized)?;
+    normalized.artwork = normalized.artwork.as_ref().and_then(artwork::persistable_provider_artwork);
     let Value::Object(mut full) = stored_provider(&normalized) else {
         unreachable!("stored_provider always returns an object");
     };
@@ -328,7 +347,7 @@ fn connection_key_for_discovery(
 }
 
 /// The worker body: every request runs only on an explicit user action.
-fn answer_request(
+pub(crate) fn answer_request(
     services: &ProviderServices,
     discovery: &ModelDiscovery,
     request: ProvidersRequest,
@@ -354,10 +373,27 @@ fn answer_request(
                     .map_err(|e| e.message),
             )
         }
-        ProvidersRequest::Save { provider, api_key } => {
-            ProvidersReply::Provider(save_with_key(services, provider, api_key.as_deref()))
-        }
-        ProvidersRequest::Remove { provider_id } => ProvidersReply::Removed(remove_with_key(services, &provider_id)),
+        // `saveProviderWithCredentialRotation` / `removeProviderWithCredentialCleanup` both run
+        // inside `mutatePortableConfigAndSync`: the snapshot baseline is taken first, so an
+        // unrelated external edit is reconciled as its own transition, and the app's own write
+        // becomes the new baseline instead of later reading as an external change.
+        ProvidersRequest::Save { provider, api_key } => ProvidersReply::Provider(
+            services
+                .credential_snapshot
+                .mutate_and_sync(|| {
+                    save_with_key(services, provider, api_key.as_deref())
+                        .map_err(crate::credential_snapshot::SnapshotMutErr)
+                })
+                .map_err(|error| error.0),
+        ),
+        ProvidersRequest::Remove { provider_id } => ProvidersReply::Removed(
+            services
+                .credential_snapshot
+                .mutate_and_sync(|| {
+                    remove_with_key(services, &provider_id).map_err(crate::credential_snapshot::SnapshotMutErr)
+                })
+                .map_err(|error| error.0),
+        ),
         ProvidersRequest::UpdateCatalogs => ProvidersReply::Catalogs(update_catalogs(services)),
         ProvidersRequest::ValidateKey { provider_id, key } => {
             match validate_and_store_key(services, discovery, &provider_id, &key) {
@@ -454,7 +490,7 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
 /// `provider-credential-rotation.ts`): keyless-to-keyless saves never touch the secret store; a
 /// typed key is ignored when `!provider.needs_key`; a changed connection or keyed→keyless
 /// transition drops any old key before saving so a rotated endpoint never inherits the old secret.
-fn save_with_key(
+pub fn save_with_key(
     services: &ProviderServices,
     mut provider: Provider,
     api_key: Option<&str>,
@@ -463,6 +499,7 @@ fn save_with_key(
         return Err(format!("{} {BUILTIN_READ_ONLY}", provider.label));
     }
     normalize_provider_custom_model_options(&mut provider)?;
+    provider.artwork = provider.artwork.as_ref().and_then(artwork::persistable_provider_artwork);
     // TS `providers:save`: `const replacement = provider.needsKey ? replacementKey(keyOverride) : null;`
     let replacement = if provider.needs_key { api_key.map(str::trim).filter(|key| !key.is_empty()) } else { None };
     let previous = load_custom_provider(&services.stores, &provider.id);
@@ -518,28 +555,54 @@ impl App {
     /// display facts and the device-cache status, and keeps a usable selection.
     pub fn reload_providers(&mut self) {
         let provider_services = &self.services.provider_services;
-        // Pi's stored credential ids, read once (metadata only, no decryption).
-        let stored: std::collections::HashSet<String> = provider_services
+        // Pi's stored credential ids and types, read once (metadata only, no decryption).
+        let stored: std::collections::BTreeMap<String, String> = provider_services
             .pi_credentials
             .list(None)
-            .map(|infos| infos.into_iter().map(|info| info.provider_id).collect())
+            .map(|infos| infos.into_iter().map(|info| (info.provider_id, info.credential_type)).collect())
             .unwrap_or_default();
         let key_store = |provider: &Provider| {
             if services::is_builtin(&provider.id) {
-                stored.contains(&provider.id) || provider_services.env_api_key(&provider.id).is_some()
+                stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some()
             } else {
                 provider_services.has_stored_key(provider)
             }
         };
-        let can_logout = |id: &str| stored.contains(id);
-        match load_providers_with(&self.services.stores, &key_store, &can_logout) {
-            Ok(list) => {
+        let can_logout = |id: &str| stored.contains_key(id);
+        self.palette_faults.providers_list_calls += 1;
+        let listed = if self.palette_faults.providers_list_fails {
+            Err("Intentional palette provider failure".to_owned())
+        } else {
+            load_providers_with(&self.services.stores, &key_store, &can_logout)
+        };
+        match listed {
+            Ok(mut list) => {
+                // `providers:list`: the renderer derives `credentialType` from the stored credential
+                // and marks a built-in whose exact saved key was opted in for connectors.
+                let sharing: std::collections::BTreeSet<String> =
+                    self.services.mcp.provider_auth().and_then(|auth| auth.shared_ids().ok()).unwrap_or_default();
+                for provider in &mut list {
+                    if provider.is_builtin != Some(true) {
+                        continue;
+                    }
+                    provider.credential_type = stored.get(&provider.id).cloned();
+                    if provider.has_key
+                        && provider.credential_type.as_deref() == Some("api_key")
+                        && sharing.contains(&provider.id)
+                    {
+                        provider.connector_key_sharing = Some(true);
+                    }
+                }
+                self.providers.load_error = None;
                 self.services.providers.set(list.clone());
                 self.providers.models_info = Some(model_info(&self.services.provider_services, &list));
                 self.providers.list = list;
                 self.providers.loaded = true;
             }
-            Err(e) => self.toast_error_now("Providers could not be read.", Some(&e)),
+            Err(e) => {
+                self.toast_error_now("Providers could not be read.", Some(&e));
+                self.providers.load_error = Some(e);
+            }
         }
         let status = self.services.provider_services.catalog.catalog_status();
         self.providers.catalog_status =
@@ -572,21 +635,69 @@ impl App {
         }
     }
 
-    /// Saves the model selection to settings (`lastProviderId`, `lastModel`).
+    /// Saves the model selection to settings (`lastProviderId`, `lastModel`, `lastThinkingLevel`).
     pub fn save_selection(&mut self) {
         if self.providers.selection.model.is_empty() {
             return;
         }
-        let patch = aiden_json::json!({
-            "lastProviderId": self.providers.selection.provider_id,
-            "lastModel": self.providers.selection.model,
-        });
-        if let Err(e) = self.services.settings.set(&patch) {
+        let mut patch = Object::new();
+        patch.insert("lastProviderId", Value::from(self.providers.selection.provider_id.as_str()));
+        patch.insert("lastModel", Value::from(self.providers.selection.model.as_str()));
+        if let Some(level) = &self.providers.selection.thinking_level {
+            patch.insert("lastThinkingLevel", Value::from(level.as_str()));
+        }
+        if let Err(e) = self.services.settings.set(&Value::Object(patch)) {
             self.toast_error_now("The model choice could not be saved.", Some(&e.to_string()));
         }
         if let Ok(settings) = self.services.settings.get() {
             self.settings = Some(settings);
         }
+    }
+
+    /// Computes the active model's effective thinking levels (`composerThinkingLevels`), taking
+    /// custom model option overrides into account for `reasoning`.
+    pub fn active_thinking_levels(
+        &self,
+    ) -> (Option<String>, aiden_provider_prefs::composer_thinking_levels::ComposerThinkingLevels) {
+        let sel = aiden_feature_models::ModelsHost::model_selection(self);
+        let Some(provider) = self.providers.list.iter().find(|p| p.id == sel.provider_id) else {
+            return (None, Default::default());
+        };
+        let meta = provider.metadata(&sel.model);
+        let override_reasoning = meta
+            .and_then(|m| m.overrides.as_ref())
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("reasoning"))
+            .and_then(Value::as_bool);
+        let catalog_reasoning = self
+            .providers
+            .models_info
+            .as_ref()
+            .and_then(|info| info.get(&sel.provider_id))
+            .and_then(|models| models.get(&sel.model))
+            .and_then(|info| info.reasoning);
+        let reasoning = override_reasoning.or(catalog_reasoning).or_else(|| meta.and_then(|m| m.reasoning));
+        let levels = aiden_provider_prefs::composer_thinking_levels::composer_thinking_levels(
+            Some(provider),
+            &sel.model,
+            reasoning,
+        );
+        (Some(provider.label.clone()), levels)
+    }
+
+    /// Effective thinking level for the current selection, or `None` when the model exposes no
+    /// thinking levels (a hidden selector must never leak a previously remembered level).
+    pub fn effective_thinking_level(&self, requested: Option<&str>) -> Option<String> {
+        let (_, cfg) = self.active_thinking_levels();
+        if cfg.levels.is_empty() {
+            return None;
+        }
+        if let Some(level) = requested
+            && cfg.levels.contains(&level)
+        {
+            return Some(level.to_owned());
+        }
+        cfg.default_level.map(str::to_owned)
     }
 
     /// A new Providers request id.

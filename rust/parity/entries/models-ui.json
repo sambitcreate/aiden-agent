@@ -12,19 +12,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "262b85b99212d7ce43df343eb0f7896b6b0ae8169348213e2f2338fdc052fa63"
-    },
-    "excludedCases": [
-      {
-        "title": "a drag snaps the thumb from stop to stop and moves the chat once, where it is let go",
-        "reason": "Agent Slider pointer drag on the track ports with the slider drag gesture; keyboard, stop clicks and reassign are ported.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "AgentSlider syncs its thumb element with both object and callback thumbRef props and focuses on track press",
-        "reason": "React ref plumbing has no Rune counterpart; the track-press focus half ports with the slider drag gesture.",
-        "milestone": "v0.2"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/model-picker.test.tsx",

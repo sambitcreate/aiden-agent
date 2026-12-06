@@ -86,10 +86,10 @@ pub(crate) fn context_meter_with_compact<H: ComposerHost + 'static>(
             let s = h.composer_mut();
             s.meter_open = !s.meter_open;
         })
+        // The pips and percent are the visible content; `label` stays the accessible name only.
+        .content(inner)
         .build(p, t)
-        .label(label)
-        .help("Projected context for the next request")
-        .child(inner);
+        .help("Projected context for the next request");
     let mut out = row().child(trigger);
     if open {
         let content = shadows(

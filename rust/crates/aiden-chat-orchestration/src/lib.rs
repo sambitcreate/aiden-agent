@@ -28,8 +28,13 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+pub mod background_job_tool;
+pub mod background_jobs;
+pub mod follow_through;
 pub mod generation;
+pub mod goal;
 pub mod history;
+pub mod mcp;
 pub mod owed_turns;
 pub mod owner;
 pub mod parse;
@@ -68,7 +73,7 @@ pub use projection::{Deployment, reconcile_terminal_assistant_projection, should
 pub use rules_file::{open_rule_book, open_rules_store};
 pub use service::{
     ApprovalAsk, ApprovalNeed, ApprovalPolicy, CommandSender, GenerationService, GenerationSink, ModelCatalog,
-    PromptSource, ServiceDeps, SessionFactory, ToolCatalog,
+    PromptSource, ServiceDeps, SessionFactory, ToolCatalog, TurnToolContext,
 };
 pub use usage::{
     NoopUsageRecorder, ResponseCostStatus, ResponseUsage, ResponseUsageStatus, ResponseUsageTokens, UsageRecorder,

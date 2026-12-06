@@ -1,13 +1,13 @@
 //! port-of: main/services/prompt-prefix-stability.test.ts
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::{
-    AgentError, AgentHooks, AgentMessage, AgentTool, AgentToolResult, AssistantEventStream, CancelSignal, StreamFn,
-    StreamRequest, ToolExecution, ToolFailure, ToolUpdates, tool_declaration,
+    AgentContext, AgentError, AgentHooks, AgentMessage, AgentTool, AgentToolResult, AssistantEventStream, CancelSignal,
+    CompletedTurn, StreamFn, StreamRequest, ToolExecution, ToolFailure, ToolUpdates, TurnUpdate, tool_declaration,
 };
 use aiden_agent_runtime::{
     AppendMessages, CompactionPort, Durability, HarnessOptions, NoCallbacks, OutcomeKind, RunInput, RunOptions,
@@ -33,10 +33,10 @@ use aiden_generation_core::prompt_cache::{
     MAX_ANTHROPIC_CACHE_BREAKPOINTS, StableHeadRegistry, anthropic_cache_breakpoints, with_stable_head_breakpoint,
 };
 use aiden_json::{JsString, Object, Value, json};
-use aiden_pi_ai::api::{anthropic_messages, openai_responses};
+use aiden_pi_ai::api::{anthropic_messages, google_generative_ai, openai_responses};
 use aiden_pi_ai::{
-    API_ANTHROPIC_MESSAGES, API_OPENAI_RESPONSES, CacheRetention, Context, Message, MessageContent, Model,
-    SimpleStreamOptions, SystemMessage,
+    API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_RESPONSES, CacheRetention, Context, Message,
+    MessageContent, Model, SimpleStreamOptions, SystemMessage,
 };
 use async_trait::async_trait;
 
@@ -114,6 +114,20 @@ fn list_files_tool() -> AdmittedTool {
 
 fn workspace_tools() -> Vec<AdmittedTool> {
     vec![read_file_tool(), list_files_tool()]
+}
+
+fn codemode_tool() -> AdmittedTool {
+    TestTool::admitted("codemode", "Run a short script over the available tools.", "ok")
+}
+
+/// An on-demand tool: declared only once the model loads it. Only the full declaration carries
+/// the second sentence; the loader's catalog line stops at the first.
+fn classify_tool() -> AdmittedTool {
+    TestTool::admitted("classify", "Classify a document. Returns one label from the configured set.", "label: invoice")
+}
+
+fn on_demand_workspace_tools() -> Vec<AdmittedTool> {
+    vec![read_file_tool(), list_files_tool(), codemode_tool(), classify_tool()]
 }
 
 fn workspace_chat(
@@ -232,7 +246,13 @@ fn prompt_wire_segments(payload: &Value) -> Vec<WireSegment> {
     let Some(obj) = payload.as_object() else {
         return segments;
     };
-    if let Some(tools) = obj.get("tools").and_then(Value::as_array)
+    // A Google payload carries its tools, system instruction and messages under `config`/`contents`.
+    let google = obj
+        .get("config")
+        .filter(|config| config.as_object().is_some())
+        .filter(|_| obj.get("contents").and_then(Value::as_array).is_some());
+    if let Some(tools) =
+        google.and_then(|config| config.get("tools")).or_else(|| obj.get("tools")).and_then(Value::as_array)
         && !tools.is_empty()
     {
         segments.push(wire_segment("tools", &Value::Array(tools.clone())));
@@ -241,6 +261,11 @@ fn prompt_wire_segments(payload: &Value) -> Vec<WireSegment> {
         && instructions.as_js_string().is_some()
     {
         segments.push(wire_segment("system", instructions));
+    }
+    if let Some(instruction) =
+        google.and_then(|config| config.get("systemInstruction")).or_else(|| obj.get("systemInstruction"))
+    {
+        segments.push(wire_segment("system", instruction));
     }
     if let Some(system) = obj.get("system") {
         if let Some(arr) = system.as_array() {
@@ -255,6 +280,7 @@ fn prompt_wire_segments(payload: &Value) -> Vec<WireSegment> {
         .get("messages")
         .and_then(Value::as_array)
         .or_else(|| obj.get("input").and_then(Value::as_array))
+        .or_else(|| obj.get("contents").and_then(Value::as_array))
         .cloned()
         .unwrap_or_default();
     for item in &items {
@@ -313,6 +339,7 @@ impl StreamFn for RecordingStream {
         };
         let http = match self.wire_api {
             API_OPENAI_RESPONSES => openai_responses::build_request(&model, &ctx, &opts).unwrap(),
+            API_GOOGLE_GENERATIVE_AI => google_generative_ai::build_request(&model, &ctx, &opts).unwrap(),
             _ => anthropic_messages::build_request(&model, &ctx, &opts).unwrap(),
         };
         let mut payload: Value = aiden_json::parse(&http.body).unwrap();
@@ -331,7 +358,12 @@ impl StreamFn for RecordingStream {
 struct HarnessHooks {
     prepare: SharedMessageStep,
     transform: SharedMessageStep,
+    /// `prepareNextTurnWithContext`: on-demand tools a step loaded join the next step.
+    next_turn: Option<SharedNextTurn>,
 }
+
+/// A between-steps context preparation shared by the run and its hooks.
+type SharedNextTurn = Arc<Mutex<Box<dyn FnMut(&AgentContext) -> Option<AgentContext> + Send>>>;
 
 #[async_trait]
 impl AgentHooks for HarnessHooks {
@@ -342,6 +374,18 @@ impl AgentHooks for HarnessHooks {
     ) -> Result<Vec<AgentMessage>, AgentError> {
         let prepared = (self.prepare.lock().unwrap())(messages);
         Ok((self.transform.lock().unwrap())(prepared))
+    }
+
+    async fn prepare_next_turn(
+        &self,
+        turn: &CompletedTurn,
+        _signal: &CancelSignal,
+    ) -> Result<Option<TurnUpdate>, AgentError> {
+        let Some(next_turn) = &self.next_turn else {
+            return Ok(None);
+        };
+        let next = (next_turn.lock().unwrap())(&turn.context);
+        Ok(next.map(|context| TurnUpdate { context: Some(context), ..TurnUpdate::default() }))
     }
 }
 
@@ -502,7 +546,7 @@ impl PromptPrefixHarness {
         let mut transform_fn: Box<dyn FnMut(Vec<AgentMessage>) -> Vec<AgentMessage> + Send> = Box::new(|m| m);
 
         let computed_assembly: Option<ChatPromptAssembly>;
-        let (system_prompt, tools, head_tools, stable_head) = if let Some((b, perm, exts)) = chat_state {
+        let (system_prompt, tools, head_tools, stable_head, on_demand) = if let Some((b, perm, exts)) = chat_state {
             let branch_entries = self.session.branch().await.unwrap();
             let (mem, canvas) = extension_chat_state(&exts);
             let current = with_approved_memory_facts(
@@ -527,13 +571,51 @@ impl PromptPrefixHarness {
             let asm = workspace_chat(plan.head.branch.as_deref(), plan.head.permission, workspace_tools(), head_exts);
             computed_assembly = Some(asm);
             let a = computed_assembly.as_ref().unwrap();
-            (a.system_prompt.clone(), a.tools_for(&[], &[], &[]), a.head_tools.clone(), a.stable_head.clone())
+            let history = session_port.build_context().await.unwrap().messages;
+            (
+                a.system_prompt.clone(),
+                a.tools_for(&history, &[], &[]),
+                a.head_tools.clone(),
+                a.stable_head.clone(),
+                a.on_demand_tools.clone(),
+            )
         } else if let Some(asm) = explicit_assembly {
-            (asm.system_prompt.clone(), asm.tools_for(&[], &[], &[]), asm.head_tools.clone(), asm.stable_head.clone())
+            let history = session_port.build_context().await.unwrap().messages;
+            (
+                asm.system_prompt.clone(),
+                asm.tools_for(&history, &[], &[]),
+                asm.head_tools.clone(),
+                asm.stable_head.clone(),
+                asm.on_demand_tools.clone(),
+            )
         } else {
             let (sys, t) = raw_head.unwrap();
-            (sys, t.clone(), t, None)
+            (sys, t.clone(), t, None, None)
         };
+
+        // llm-client's between-steps preparation: on-demand tools a step loaded join the next step.
+        let next_turn: Option<SharedNextTurn> = on_demand.map(|on_demand| {
+            let mut catalog: HashMap<String, AdmittedTool> = HashMap::new();
+            for tool in &on_demand.head_tools {
+                catalog.insert(tool.name().to_owned(), tool.clone());
+            }
+            for tool in &on_demand.on_demand {
+                catalog.insert(tool.name().to_owned(), tool.clone());
+            }
+            Arc::new(Mutex::new(Box::new(move |context: &AgentContext| -> Option<AgentContext> {
+                let current: Vec<AdmittedTool> =
+                    context.tools.iter().filter_map(|tool| catalog.get(tool.name()).cloned()).collect();
+                let next = on_demand.prepare(&context.messages, &current)?;
+                // Keep the run's own tools (extensions in other tests) and append what the step loaded.
+                let mut tools = context.tools.clone();
+                for tool in next {
+                    if !tools.iter().any(|present| present.name() == tool.name()) {
+                        tools.push(tool.tool);
+                    }
+                }
+                Some(AgentContext { messages: context.messages.clone(), tools })
+            }) as Box<dyn FnMut(&AgentContext) -> Option<AgentContext> + Send>))
+        });
 
         self.heads.remember("prompt-prefix-harness", stable_head.as_deref());
 
@@ -599,7 +681,8 @@ impl PromptPrefixHarness {
             on_event: None,
         })
         .unwrap();
-        let hooks = Arc::new(HarnessHooks { prepare: prepare_box, transform: Arc::new(Mutex::new(transform_fn)) });
+        let hooks =
+            Arc::new(HarnessHooks { prepare: prepare_box, transform: Arc::new(Mutex::new(transform_fn)), next_turn });
         let tool_arcs: Vec<Arc<dyn AgentTool>> = tools.into_iter().map(|t| Arc::new(t) as Arc<dyn AgentTool>).collect();
 
         let faults: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -739,6 +822,19 @@ fn tail_of(req: &RecordedRequest) -> String {
     req.user_texts().into_iter().last().unwrap_or_default()
 }
 
+/// One turn that loads `classify` through `load_tools` and stops.
+async fn load_classify(h: &mut PromptPrefixHarness, assembly: &ChatPromptAssembly) -> Vec<RecordedRequest> {
+    h.turn_with_assembly(
+        "Classify the attachment.",
+        assembly,
+        vec![
+            tool_reply(&[("c1", "load_tools", json!({ "names": ["classify"] }))]).into(),
+            text_reply("Loaded.").into(),
+        ],
+    )
+    .await
+}
+
 /// ts: a second turn extends the first turn's request (${label})
 #[tokio::test]
 async fn a_second_turn_extends_the_first_turns_request() {
@@ -771,6 +867,40 @@ async fn a_second_turn_extends_the_first_turns_request() {
             assert_eq!(jget(&p1, &["input"]), jget(&fixture, &["wirePrefixes", "responsesTurn1", "input"]));
             assert_eq!(jget(&p2, &["input"]), jget(&fixture, &["wirePrefixes", "responsesTurn2", "input"]));
         }
+    }
+}
+
+/// ts: the Google wire renders a chat's system instruction and tools inline, and every request extends the one before it
+#[tokio::test]
+async fn the_google_wire_renders_a_chats_system_instruction_and_tools_inline_and_every_request_extends_the_one_before_it()
+ {
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_GOOGLE_GENERATIVE_AI, false);
+    let one = h
+        .turn_with_assembly(
+            "Read both files.",
+            &assembly,
+            vec![
+                tool_reply(&[("c1", "list_files", json!({}))]).into(),
+                tool_reply(&[("c2", "read_file", json!({ "path": "a.ts" }))]).into(),
+                text_reply("Done.").into(),
+            ],
+        )
+        .await;
+    let two = h.turn_with_assembly("Now summarize them.", &assembly, vec![text_reply("Two small files.").into()]).await;
+    let requests: Vec<&RecordedRequest> = one.iter().chain(two.iter()).collect();
+    assert_eq!(requests.len(), 4);
+    for index in 1..requests.len() {
+        assert_eq!(first_wire_mismatch(requests[index - 1], requests[index]), None, "request {}", index + 1);
+    }
+    for request in &requests {
+        assert!(!request.payload_json.contains("cachedContent"), "the adapter names no cached content");
+        assert_eq!(
+            request.wire.iter().take(2).map(|segment| segment.kind).collect::<Vec<_>>(),
+            vec!["tools", "system"],
+            "the prefix is sent inline"
+        );
+        assert!(request.carries("list_files"), "the tool declarations reach the request");
     }
 }
 
@@ -808,6 +938,59 @@ async fn an_unchanged_mcp_section_keeps_the_prefix() {
     }
 }
 
+/// ts: an MCP server removed mid-chat leaves the section at the next turn (${label})
+#[tokio::test]
+async fn an_mcp_server_removed_mid_chat_leaves_the_section_at_the_next_turn() {
+    let linear = DiscoverableTool::mcp(
+        "linear_search",
+        "mcp:linear000000000000000000",
+        "Linear",
+        Some("linear".to_owned()),
+        Some("Issue tracker tools.".to_owned()),
+    );
+    let notion = DiscoverableTool::mcp(
+        "notion_search",
+        "mcp:notion000000000000000000",
+        "Notion",
+        Some("notion".to_owned()),
+        Some("Workspace notes and pages.".to_owned()),
+    );
+    let declared: HashSet<String> = HashSet::from(["read_file".into(), "list_files".into(), "codemode".into()]);
+    let render_for = |tools: &[DiscoverableTool]| {
+        render_mcp_servers_section(tools, &McpServersSectionOptions { declared: declared.clone(), connecting: false })
+    };
+    let both_text = render_for(&[linear.clone(), notion]);
+    let linear_only_text = render_for(&[linear]);
+    let empty_text = render_for(&[]);
+    assert!(empty_text.is_empty(), "no servers renders an empty section");
+
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    for &(wire, mid, _label) in WIRES {
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        let section = Arc::new(Mutex::new(both_text.clone()));
+        let section_for_hook = Arc::clone(&section);
+        h.mcp_section = Some(Box::new(move || section_for_hook.lock().unwrap().clone()));
+
+        let both =
+            h.turn_with_assembly("Check the tracker and the notes.", &assembly, vec![text_reply("Done.").into()]).await;
+        assert!(both[0].carries("Issue tracker tools.") && both[0].carries("Workspace notes and pages."));
+
+        *section.lock().unwrap() = linear_only_text.clone();
+        let linear_only = h.turn_with_assembly("Check the tracker.", &assembly, vec![text_reply("Done.").into()]).await;
+        assert!(linear_only[0].carries("Issue tracker tools."));
+        assert!(!linear_only[0].carries("Workspace notes and pages."), "the removed server is gone");
+        assert_eq!(first_wire_mismatch(&both[0], &linear_only[0]).map(|(_, kind)| kind), Some("system"));
+
+        *section.lock().unwrap() = empty_text.clone();
+        let none = h.turn_with_assembly("Anything else?", &assembly, vec![text_reply("Done.").into()]).await;
+        assert!(!none[0].carries("Issue tracker tools.") && !none[0].carries("Workspace notes and pages."));
+        assert!(!none[0].carries("<mcp_servers>"), "no empty section is left behind");
+        let (idx, _) =
+            first_wire_mismatch(&linear_only[0], &none[0]).expect("removing the last server changes the wire");
+        assert_eq!(linear_only[0].wire[idx].kind, "system");
+    }
+}
+
 /// ts: each step of a tool loop extends the step before it
 #[tokio::test]
 async fn each_step_of_a_tool_loop_extends_the_step_before_it() {
@@ -828,6 +1011,113 @@ async fn each_step_of_a_tool_loop_extends_the_step_before_it() {
     for idx in 1..requests.len() {
         assert_eq!(first_wire_mismatch(&requests[idx - 1], &requests[idx]), None, "step {}", idx + 1);
     }
+}
+
+/// ts: a tool loaded in one turn is declared from the start of the next
+#[tokio::test]
+async fn a_tool_loaded_in_one_turn_is_declared_from_the_start_of_the_next() {
+    let assembly =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let first = h
+        .turn_with_assembly(
+            "Classify the attachment.",
+            &assembly,
+            vec![
+                tool_reply(&[("c1", "load_tools", json!({ "names": ["classify"] }))]).into(),
+                tool_reply(&[("c2", "classify", json!({}))]).into(),
+                text_reply("It is an invoice.").into(),
+            ],
+        )
+        .await;
+    let second =
+        h.turn_with_assembly("And the next one?", &assembly, vec![text_reply("Also an invoice.").into()]).await;
+    assert_eq!(first_wire_mismatch(first.last().unwrap(), &second[0]), None);
+    assert!(second[0].carries("Returns one label from the configured set."), "the loaded tool stays declared");
+}
+
+/// ts: loading a tool mid-turn leaves the next step's prefix unchanged (${label})
+#[tokio::test]
+async fn loading_a_tool_mid_turn_leaves_the_next_steps_prefix_unchanged() {
+    for &(wire, mid, _label) in WIRES {
+        if !mid {
+            continue;
+        }
+        let assembly =
+            workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        let requests = load_classify(&mut h, &assembly).await;
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].carries("Returns one label from the configured set."), "held back before loading");
+        assert!(requests[1].carries("Returns one label from the configured set."), "declared once loaded");
+        assert_eq!(first_wire_mismatch(&requests[0], &requests[1]), None);
+    }
+}
+
+/// ts: a tool loaded on one turn leaves the next turn's tool list unchanged (${label})
+///
+/// The TS suite marks this case `todo` ("accepted limit (see 8a): the turn-start head collapse
+/// folds the loaded tool into the head, one cache miss per tool load"), so it reports rather than
+/// fails. The port keeps the case and asserts the behaviour the TS run accepts: the loaded tool
+/// is still declared and nothing before it on the wire moved.
+#[tokio::test]
+async fn a_tool_loaded_on_one_turn_leaves_the_next_turns_tool_list_unchanged() {
+    for &(wire, mid, _label) in WIRES {
+        if !mid {
+            continue;
+        }
+        let assembly =
+            workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        let one = load_classify(&mut h, &assembly).await;
+        let next_assembly =
+            workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+        let next =
+            h.turn_with_assembly("And the next one?", &next_assembly, vec![text_reply("Invoice again.").into()]).await;
+        assert!(next[0].carries("Returns one label from the configured set."), "still declared");
+        let mismatch = first_wire_mismatch(one.last().unwrap(), &next[0]);
+        assert!(
+            mismatch.is_some(),
+            "the accepted limit: the turn-start head collapse costs one cache miss per tool load ({_label})"
+        );
+        assert_ne!(mismatch.unwrap().0, 0, "the tool declarations themselves did not move ({_label})");
+    }
+}
+
+/// ts: loading a tool mid-turn leaves the next step's prefix unchanged (Anthropic Messages)
+///
+/// TS marks this case `todo`: this wire folds a loaded tool into its one tool list, one cache
+/// miss per tool load. The port asserts that accepted behaviour instead of the aspirational
+/// prefix equality: the tool list is the segment that changes, and the loaded tool reaches the
+/// next step.
+#[tokio::test]
+async fn loading_a_tool_mid_turn_leaves_the_next_steps_prefix_unchanged_anthropic_messages() {
+    let assembly =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let requests = load_classify(&mut h, &assembly).await;
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].carries("Returns one label from the configured set."), "declared once loaded");
+    assert_eq!(
+        first_wire_mismatch(&requests[0], &requests[1]),
+        Some((0, "tools")),
+        "this wire folds the loaded tool into its one tool list"
+    );
+}
+
+/// ts: a tool loaded on one turn leaves the next turn's tools on the wire unchanged (Anthropic Messages)
+#[tokio::test]
+async fn a_tool_loaded_on_one_turn_leaves_the_next_turns_tools_on_the_wire_unchanged_anthropic_messages() {
+    let assembly =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = load_classify(&mut h, &assembly).await;
+    let next_assembly =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, on_demand_workspace_tools(), Vec::new());
+    let next =
+        h.turn_with_assembly("And the next one?", &next_assembly, vec![text_reply("Invoice again.").into()]).await;
+    assert!(next[0].carries("Returns one label from the configured set."), "still declared");
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &next[0]).map(|(_, kind)| kind), None);
 }
 
 /// ts: a workspace without AGENTS.md adds no section, so turns stay stable
@@ -1414,4 +1704,74 @@ fn a_composed_workspace_turn_sends_its_stable_head_as_the_fourth_anthropic_break
 
     assert_eq!(anthropic_cache_breakpoints(&rewritten), MAX_ANTHROPIC_CACHE_BREAKPOINTS);
     assert_eq!(jget(&rewritten, &["system"]), jget(&fixture, &["assembledWithMemory", "anthropicSystemBlocks"]));
+}
+
+/// ts: a paired device without question prompts and a turn on this computer
+#[tokio::test]
+async fn a_paired_device_without_question_prompts_and_a_turn_on_this_computer() {
+    use aiden_composer_core::ask_user_question::ASK_USER_QUESTION_TOOL_NAME;
+    use aiden_extensions::ask_user_question::{
+        AskUserQuestionExtensionScope, create_ask_user_question_extension, should_enable_ask_user_question_extension,
+    };
+    use aiden_extensions::chat_turn_tool_policy::{
+        ChatToolSurface, ChatTurnAudience, ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_turn_audience_for,
+        chat_turn_tool_refusal,
+    };
+
+    let questions_tool = |renderer_owner: bool, remote_owner: bool, excluded: bool| -> Vec<AdmittedTool> {
+        let declared = should_enable_ask_user_question_extension(&AskUserQuestionExtensionScope {
+            usage_source: Some("chat".into()),
+            interaction_surface: None,
+            assistant_mode: false,
+            bot_bound: false,
+            renderer_owner,
+            remote_owner,
+            excluded,
+        });
+        if declared {
+            let ext =
+                create_ask_user_question_extension(Arc::new(|_, _, _, _| Box::pin(async { panic!("never asked") })));
+            ext.tools().into_iter().map(AdmittedTool::new).collect()
+        } else {
+            Vec::new()
+        }
+    };
+
+    let mut tools_desktop = workspace_tools();
+    tools_desktop.extend(questions_tool(true, false, false));
+    let mut tools_phone = workspace_tools();
+    tools_phone.extend(questions_tool(false, true, false));
+
+    let asm_desktop = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, tools_desktop, Vec::new());
+    let asm_phone = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, tools_phone, Vec::new());
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h.turn_with_assembly("Check the repo.", &asm_desktop, vec![text_reply("Checked.").into()]).await;
+    let two =
+        h.turn_with_assembly("Check from phone.", &asm_phone, vec![text_reply("Checked from phone.").into()]).await;
+
+    let prev = one.last().unwrap();
+    let curr = &two[0];
+    assert!(curr.carries(ASK_USER_QUESTION_TOOL_NAME), "the question tool stays declared");
+    assert_eq!(first_wire_mismatch(prev, curr), None, "tool list and prefix stay identical");
+
+    let workspace_surface = ChatToolSurface {
+        usage_source: Some("chat".into()),
+        bot: false,
+        assistant: false,
+        harness_provider: false,
+        ..Default::default()
+    };
+    let phone_audience = chat_turn_audience_for(
+        &ChatTurnAudienceOptions { question_prompts_unavailable: true, ..Default::default() },
+        &ChatTurnAudienceParams::default(),
+    );
+    let refusal =
+        chat_turn_tool_refusal(workspace_surface.clone(), phone_audience)(ASK_USER_QUESTION_TOOL_NAME, &Value::Null);
+    let refusal_text = refusal.expect("phone without question prompts must refuse ask_user_question");
+    assert!(refusal_text.contains("not available in this turn"));
+    assert!(refusal_text.contains("question prompts"));
+
+    let attended = ChatTurnAudience::default();
+    assert_eq!(chat_turn_tool_refusal(workspace_surface, attended)(ASK_USER_QUESTION_TOOL_NAME, &Value::Null), None);
 }

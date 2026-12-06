@@ -144,6 +144,7 @@ pub fn resolved_live_timeline<H: TranscriptSource + ?Sized>(host: &H) -> Option<
 /// Whether a reply streams (`streamingRowVisible`).
 pub fn live_visible_with_timeline(snap: &TranscriptSnapshot, timeline: Option<&GenerationTimeline>) -> bool {
     timeline.is_some()
+        || !snap.streaming_artifacts.is_empty()
         || snap.streaming_reasoning.as_deref().is_some_and(|r| !r.is_empty())
         || snap.streaming_text.as_deref().is_some_and(|t| !t.is_empty())
 }
@@ -367,16 +368,27 @@ fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &M
             }
         }
     }
-    if let Some(media) = crate::attachments::view(host, row_key, reply.attachments, false, theme) {
+    // Settled replies' stored images get Copy and Save (`MessageImageActions`).
+    let image_chat = (!streaming).then(|| host.transcript().chat_id.as_str()).filter(|id| !id.is_empty());
+    if let Some(media) = crate::attachments::view(host, row_key, reply.attachments, false, image_chat, theme) {
         out.push(media);
     }
     let actions_key = format!("{row_key}-actions");
     let copied = ui.copied.as_ref().is_some_and(|(k, _)| *k == format!("{actions_key}-copy"));
     let fork = if streaming { None } else { reply.fork.as_ref() };
     if !reply.content.is_empty() {
-        out.push(bubble::message_actions::<H>(&actions_key, reply.content, running, reply.footer, fork, copied, theme));
+        out.push(bubble::message_actions::<H>(
+            host,
+            &actions_key,
+            reply.content,
+            running,
+            reply.footer,
+            fork,
+            copied,
+            theme,
+        ));
     } else if fork.is_some() {
-        out.push(bubble::message_actions::<H>(&actions_key, "", false, reply.footer, fork, false, theme));
+        out.push(bubble::message_actions::<H>(host, &actions_key, "", false, reply.footer, fork, false, theme));
     } else if let Some(footer) = reply.footer {
         out.push(footer);
     }
@@ -452,6 +464,9 @@ fn settled_row<H: TranscriptHost + 'static>(
             ));
         }
     }
+    if let Some(card) = host.fork_summary_slot(&message.id) {
+        row_el = row_el.child(card);
+    }
     row_el
 }
 
@@ -471,7 +486,7 @@ fn live_row<H: TranscriptHost + 'static>(
         content: snap.streaming_text.as_deref().unwrap_or(""),
         timeline,
         reasoning: snap.streaming_reasoning.as_deref().unwrap_or(""),
-        attachments: &[],
+        attachments: &snap.streaming_artifacts,
         footer: None,
         fork: None,
         retain: snap.retain_latest_work_details && settling_index.is_none_or(|i| i >= plan.latest_exchange_start),
@@ -493,6 +508,10 @@ pub struct TranscriptChrome {
 
 /// The toolbar layer's key.
 pub const TOOLBAR_KEY: &str = "transcript-toolbar";
+/// The toolbar paints over the scrollport, footer and jump button it precedes in the tree.
+const TOOLBAR_PAINT_ORDER: i16 = 1;
+/// Hover surfaces, the image menu and the lightbox paint over the toolbar.
+const OVERLAY_PAINT_ORDER: i16 = 2;
 /// The footer layer's key.
 pub const FOOTER_KEY: &str = "transcript-footer";
 /// The column's own block padding (`py-6`), inside the room kept for the chrome.
@@ -547,7 +566,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         .w_full()
         // `.chat-content-column` is border-box (Tailwind preflight): the gutter sits inside the
         // configured cap, so at Default (`52rem`) the text column is 832 - 2 * gutter wide.
-        .px(column_gutter_for(width, max_width))
+        .px(column_gutter_for(width - gutter, max_width))
         .pt(STACK_PADDING_Y + padding.top)
         .pb(STACK_PADDING_Y + padding.bottom)
         .gap(20.0);
@@ -575,12 +594,16 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     if let Some(approval) = host.approval_slot() {
         stack = stack.child(approval);
     }
-    let scroll = col()
+    let replacement = host.body_replacement_slot();
+    let covered = replacement.is_some();
+    let hover_scope = ui.hover.scope(covered);
+    let mut scroll = col()
         .key(SCROLL_KEY)
         .scroll(ScrollSpec::stick_bottom())
         .grow(1.0)
         .min_h(0.0)
         .w_full()
+        .pr(gutter)
         .items_center()
         .role("log")
         // `.scroll-edge-mask`: a 14 px linear fade on each edge while content is hidden under
@@ -592,8 +615,24 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
             h.transcript_ui_mut().set_far(far, now);
         })
         .child(stack);
-    let mut root = col().key(TRANSCRIPT_KEY).w_full().h_full().min_h(0.0).fill(theme.pal.window_base).child(scroll);
-    if let Some(footer) = chrome.footer {
+    if covered {
+        scroll = scroll.inert().a11y_hidden();
+    }
+    let mut root = col().key(TRANSCRIPT_KEY).w_full().h_full().min_h(0.0).fill(theme.pal.window_base);
+    // React renders the chat `<header>` before the transcript and the composer, so the toolbar
+    // comes first in tree (accessibility and Tab) order and paints over the scrollport by
+    // `paint_order`, as its `z-index` does; the overlays below paint over it in turn.
+    if let Some(toolbar) = chrome.toolbar {
+        root = root.child(
+            col()
+                .key(TOOLBAR_KEY)
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .paint_order(TOOLBAR_PAINT_ORDER)
+                .child(toolbar),
+        );
+    }
+    root = root.child(scroll);
+    if !covered && let Some(footer) = chrome.footer {
         // Nothing scrolls the footer, so it never grows under the toolbar; anything too tall
         // leaves through the top, keeping the composer's input and actions in view.
         let mut layer = col().key(FOOTER_KEY).pin(Some(0.0), None, Some(gutter), Some(0.0)).justify_end();
@@ -602,7 +641,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         }
         root = root.child(layer.child(footer));
     }
-    if ui.jump_visible(host.now_ms()) {
+    if !covered && ui.jump_visible(host.now_ms()) {
         root = root.child(jump_layer::<H>(
             &theme,
             width - gutter,
@@ -611,8 +650,27 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
             footer_h + insets.jump_button_offset.max(0.0),
         ));
     }
-    if let Some(toolbar) = chrome.toolbar {
-        root = root.child(col().key(TOOLBAR_KEY).pin(Some(0.0), Some(0.0), Some(0.0), None).child(toolbar));
+    if let Some(replacement) = replacement {
+        root = root.child(
+            col()
+                .key("transcript-body-replacement")
+                .pin(Some(0.0), Some(toolbar_h), Some(0.0), Some(0.0))
+                .fill(theme.pal.window_base)
+                .child(replacement),
+        );
+    }
+    // A popover, dialog or alert dialog opened from the transcript is outside the covered
+    // subtree (`own_surface`), so its own hover cards and tooltips still show.
+    if let Some(surface) = host.hover_surface_slot(hover_scope.own_surface()) {
+        root = root.child(surface.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if let Some(menu) = crate::attachments::image_context_menu_overlay(host, &theme) {
+        root = root.child(menu.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if let Some(lightbox) =
+        crate::attachments::image_lightbox_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
+    {
+        root = root.child(lightbox.paint_order(OVERLAY_PAINT_ORDER));
     }
     root
 }
@@ -715,6 +773,8 @@ fn live_text_rows(snap: &TranscriptSnapshot, timeline: Option<&GenerationTimelin
 pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
     let now = host.now_ms();
     let reduced = host.reduced_motion();
+    let floating = host.floating_panel_open();
+    host.transcript_ui_mut().hover.set_floating(floating);
     let snap = host.transcript().clone();
     let live_tl = resolved_live_timeline(host).cloned();
     host.transcript_ui_mut().open_chat(&snap.chat_id);

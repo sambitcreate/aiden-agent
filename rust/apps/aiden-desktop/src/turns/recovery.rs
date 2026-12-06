@@ -1,0 +1,208 @@
+//! Chat recovery, append reconciliation, detached-stream reconciliation, and race-test seams:
+//! - Unpersisted image artifact recovery (`imageArtifactRecoveryPending` / `Unavailable`)
+//! - Indeterminate append reconciliation (`appendReconciliationRequired`)
+//! - The detached stream text-streaming window
+//! - Test-only pause/fault seams reproducing TS async IPC races honestly against [`App`].
+
+use std::collections::BTreeMap;
+
+use aiden_chat_orchestration::ChatTurnLease;
+use aiden_chats::display_image_store::DisplayImageAvailability;
+use aiden_protocol::Attachment;
+use aiden_shell_core::route::Route;
+
+use crate::app::{App, ToastKind};
+
+/// `VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE` (`renderer/main/chat-pane.tsx`).
+pub const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE: &str = "Visual artifact staging is unavailable. Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.";
+/// Send refusal when a chat has an unpersisted image response.
+pub const IMAGE_RECOVERY_PENDING_SEND_MESSAGE: &str =
+    "A previous visual artifact could not be recovered. Delete this chat to discard it before sending another message.";
+/// Copy refusal when a chat has an unpersisted image response.
+pub const IMAGE_RECOVERY_PENDING_COPY_MESSAGE: &str =
+    "A previous visual artifact could not be recovered. Delete this chat to discard it before copying.";
+/// Composer readiness message when a chat has an unpersisted image response.
+pub const IMAGE_RECOVERY_PENDING_COMPOSER_MESSAGE: &str =
+    "A visual artifact could not be recovered. Delete this chat to discard it before sending another message.";
+/// Transcript error message when a chat has an unpersisted image response.
+pub const IMAGE_RECOVERY_PENDING_TRANSCRIPT_MESSAGE: &str =
+    "A visual artifact could not be recovered. Delete this chat to discard it before continuing.";
+
+/// Persistent root toast when an append outcome is unknown (`renderer/main/root-view.tsx`).
+pub const APPEND_RECONCILIATION_TOAST: &str =
+    "Message save status is unknown. Reload Aiden before creating or sending again.";
+/// Composer readiness message when append reconciliation is required (`composer-placeholder.ts`).
+pub const APPEND_RECONCILIATION_COMPOSER: &str =
+    "Message save status is unknown. Reload Aiden before sending another message.";
+/// Copy refusal when append reconciliation is required (`renderer/main/chat-pane.tsx`).
+pub const APPEND_RECONCILIATION_COPY: &str = "Reload Aiden before copying this chat.";
+/// Empty/index notice when append reconciliation is required (`renderer/main/chat-layout.tsx`).
+pub const APPEND_RECONCILIATION_INDEX: &str = "Reload Aiden to reconcile the previous message before continuing.";
+
+/// Image-artifact recovery state for one chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImageRecoveryState {
+    pub pending: bool,
+    pub unavailable: bool,
+}
+
+impl ImageRecoveryState {
+    pub fn blocked(self) -> bool {
+        self.pending || self.unavailable
+    }
+}
+
+/// A copy/fork whose completion was held by [`TurnTestSeams::hold_copy_visible_history`].
+#[derive(Debug, Clone)]
+pub struct PendingCopy {
+    pub source_chat_id: String,
+    pub new_chat_id: String,
+    pub prefill_prompt: Option<String>,
+    /// Where the person was when the copy started; a later route is newer navigation.
+    pub route_at_start: Route,
+}
+
+/// A send paused after `create`/`append_message` committed, before draft promotion / generation start.
+pub struct PendingPostAppendStart {
+    pub chat_id: String,
+    pub was_draft: bool,
+    /// The composer showed this draft when it was sent (TS `firstDraft`).
+    pub view_owned: bool,
+    pub workspace_id: Option<String>,
+    pub provider_id: String,
+    pub model: String,
+    pub thinking_level: Option<String>,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+    pub message_id: String,
+    pub history: Vec<aiden_json::Value>,
+    pub intent: u64,
+    pub lease: Option<ChatTurnLease>,
+}
+
+impl std::fmt::Debug for PendingPostAppendStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingPostAppendStart")
+            .field("chat_id", &self.chat_id)
+            .field("was_draft", &self.was_draft)
+            .field("message_id", &self.message_id)
+            .field("intent", &self.intent)
+            .finish()
+    }
+}
+
+/// Test-only pause and fault-injection seams for reproducing TS async IPC races against [`App`].
+#[derive(Debug, Default)]
+pub struct TurnTestSeams {
+    /// Forces `imageArtifactRecoveryUnavailable = true` (simulating an un-quarantinable staging file).
+    pub image_staging_unavailable: bool,
+    /// Makes the next `append_message` fail with `ChatStoreError::ReconciliationRequired`.
+    pub fail_next_append_indeterminate: bool,
+    /// Makes the next `start_generation_and_maybe_title` fail with this message after append commits.
+    pub fail_next_generation_start: Option<String>,
+    /// Holds `fork_or_duplicate` after copying the chat, before navigating.
+    pub hold_copy_visible_history: bool,
+    /// Holds `start_turn_with` after chat creation + user-message append, before draft promotion & generation start.
+    pub hold_after_append: bool,
+    /// Held copies waiting for [`complete_pending_copies`].
+    pub pending_copies: Vec<PendingCopy>,
+    /// Held post-append sends waiting for [`release_pending_post_append_starts`].
+    pub pending_post_append: Vec<PendingPostAppendStart>,
+    /// Per-chat generation intent counter (bumped on stop/cancel).
+    pub generation_intent: BTreeMap<String, u64>,
+}
+
+impl TurnTestSeams {
+    pub fn intent_for(&self, chat_id: &str) -> u64 {
+        self.generation_intent.get(chat_id).copied().unwrap_or(0)
+    }
+
+    pub fn bump_intent(&mut self, chat_id: &str) -> u64 {
+        let entry = self.generation_intent.entry(chat_id.to_owned()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+}
+
+/// Computes `imageArtifactRecoveryPending` and `imageArtifactRecoveryUnavailable` for `chat_id`.
+pub fn image_recovery_state(app: &App, chat_id: &str) -> ImageRecoveryState {
+    let unavailable = app.turns.test_seams.image_staging_unavailable
+        || !matches!(app.services.display_image_artifacts.availability(), Ok(DisplayImageAvailability::Available));
+    let busy = app.turns.live.contains_key(chat_id)
+        || app.services.background.as_ref().is_some_and(|bg| bg.service.is_busy(chat_id));
+    let pending = if unavailable || busy {
+        false
+    } else {
+        app.turns.unpersisted_image_chats.contains(chat_id)
+            || app.services.display_image_artifacts.has_pending(chat_id).unwrap_or(false)
+    };
+    ImageRecoveryState { pending, unavailable }
+}
+
+/// Refuses a send when image recovery blocks `chat_id`.
+pub fn guard_image_recovery_send(app: &App, chat_id: &str) -> Result<(), String> {
+    let state = image_recovery_state(app, chat_id);
+    if state.unavailable {
+        return Err(VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE.to_owned());
+    }
+    if state.pending {
+        return Err(IMAGE_RECOVERY_PENDING_SEND_MESSAGE.to_owned());
+    }
+    Ok(())
+}
+
+/// Refuses a copy/fork when image recovery blocks `chat_id`.
+pub fn guard_image_recovery_copy(app: &App, chat_id: &str) -> Result<(), String> {
+    let state = image_recovery_state(app, chat_id);
+    if state.unavailable {
+        return Err(VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE.to_owned());
+    }
+    if state.pending {
+        return Err(IMAGE_RECOVERY_PENDING_COPY_MESSAGE.to_owned());
+    }
+    Ok(())
+}
+
+/// Whether append reconciliation blocks `chat_id` (per-chat OR app-wide).
+pub fn is_append_reconciliation_required(app: &App, chat_id: &str) -> bool {
+    app.turns.append_reconciliation_required
+        || app.turns.append_reconciliation_chats.contains(chat_id)
+        || app.services.admission.requires_append_reconciliation(crate::app::DOCUMENT_ID)
+}
+
+/// Marks `chat_id` and the app as requiring append reconciliation until reload, and surfaces the
+/// persistent infinite-duration toast once.
+pub fn mark_append_reconciliation_required(app: &mut App, chat_id: &str) {
+    app.services.admission.mark_append_reconciliation_required(crate::app::DOCUMENT_ID);
+    app.turns.append_reconciliation_required = true;
+    app.turns.append_reconciliation_chats.insert(chat_id.to_owned());
+    if !app.turns.append_reconciliation_toast_shown {
+        app.turns.append_reconciliation_toast_shown = true;
+        let spec = aiden_ui::toast::ToastSpec {
+            kind: ToastKind::Error,
+            title: APPEND_RECONCILIATION_TOAST.to_owned(),
+            description: None,
+            duration_ms: Some(f64::INFINITY),
+            ..aiden_ui::toast::ToastSpec::default()
+        };
+        let now = app.now() as f64;
+        app.toasts.push(spec, 56.0, now);
+    }
+}
+
+/// `detachedTextStreamingRemaining(lastTextDeltaAt, now, idleMs)` (`renderer/lib/chat-terminal-sync.ts`).
+pub fn detached_text_streaming_remaining(last_text_delta_at: Option<f64>, now: f64, idle_ms: f64) -> f64 {
+    let Some(at) = last_text_delta_at else { return 0.0 };
+    if !at.is_finite() || !now.is_finite() || !idle_ms.is_finite() || idle_ms <= 0.0 {
+        return 0.0;
+    }
+    (idle_ms - (now - at).max(0.0)).max(0.0)
+}
+
+/// Releases copies held by [`TurnTestSeams::hold_copy_visible_history`]; each settles through the
+/// same [`crate::turns::fork::finish_copy`] an unheld copy uses.
+pub fn complete_pending_copies(app: &mut App) {
+    for copy in std::mem::take(&mut app.turns.test_seams.pending_copies) {
+        crate::turns::fork::finish_copy(app, copy);
+    }
+}

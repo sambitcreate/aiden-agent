@@ -11,7 +11,7 @@ use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use aiden_ui::components::overlay::DialogState;
 use aiden_ui::info_hint::InfoHintState;
 use rune::TextEdit;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A request id the app echoes in its reply.
 pub type RequestId = u64;
@@ -172,7 +172,22 @@ pub struct EditorUi {
     pub api_key: TextEdit,
     pub use_key: bool,
     pub auth_open: bool,
+    pub kind: String,
+    pub kind_open: bool,
+    pub deployment: String,
+    pub deployment_open: bool,
+    pub llama_cpp_classifier_enabled: bool,
+    pub default_model: Option<String>,
     pub advanced_open: bool,
+    pub more_options_open: bool,
+    pub manual_models: Vec<String>,
+    pub add_model_id: TextEdit,
+    pub add_model_focused: bool,
+    pub expanded_models: BTreeSet<String>,
+    pub open_effort_select: Option<String>,
+    pub open_effort_levels: Option<String>,
+    pub number_edits: BTreeMap<(String, &'static str), TextEdit>,
+    pub focused_number: Option<(String, &'static str)>,
     pub focused: Option<&'static str>,
     pub models: Vec<String>,
     pub model_metadata: BTreeMap<String, ProviderModelMetadata>,
@@ -189,6 +204,8 @@ pub struct EditorUi {
     pub dialog: DialogState,
     /// Where focus returns when the editor closes.
     pub return_focus: Option<String>,
+    /// `requireReady`: when opened from onboarding, saving without discovered models is refused.
+    pub require_ready: bool,
 }
 
 /// The connection a discovery ran against (`baseUrl`, `needsKey` and the typed key draft).
@@ -226,6 +243,19 @@ pub struct ProvidersUi {
     pub builtin: Option<BuiltinSetupUi>,
     pub editor: Option<EditorUi>,
     pub remove: Option<RemoveUi>,
+    /// One-shot return-focus target for every provider dialog
+    /// (`ProviderEditorFocusTarget` in `provider-editor-focus.ts`): the latest opener wins, a
+    /// detached one is never focused, and closing consumes it once.
+    pub editor_focus: aiden_ui::components::overlay::ProviderEditorFocusTarget<String>,
+}
+
+impl ProvidersUi {
+    /// Captures `opener` as the dialog's return target and consumes it for the dialog opening
+    /// now; `None` clears a stale capture, as `capture(null)` does.
+    pub fn take_editor_focus(&mut self, opener: Option<&str>) -> Option<String> {
+        self.editor_focus.capture(opener.map(|key| (key.to_owned(), true)));
+        self.editor_focus.take()
+    }
 }
 
 /// The providers query.
@@ -256,6 +286,11 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     fn catalog_status(&self) -> CatalogStatus;
     /// Sends a request; the app answers with [`crate::deliver`].
     fn request(&mut self, request: ProvidersRequest) -> RequestId;
+    /// `providers:setConnectorKeySharing`: whether custom connectors may use this provider's saved
+    /// API key. Answers the state main recorded.
+    fn set_connector_key_sharing(&mut self, _provider_id: &str, _allowed: bool) -> Result<bool, String> {
+        Err("Provider key sharing is unavailable.".to_owned())
+    }
     /// The viewport, for dialog sizing.
     fn viewport(&self) -> (f32, f32) {
         (1280.0, 900.0)

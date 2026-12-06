@@ -41,6 +41,32 @@ pub struct RevealUi {
     pub wake: Option<f64>,
 }
 
+/// Full-size image preview state (`message-attachments.tsx` Dialog lightbox).
+#[derive(Clone)]
+pub struct ExpandedImage {
+    pub chat_id: Option<String>,
+    pub attachment_id: String,
+    pub name: String,
+    /// Bytes, for the dialog's description (`fileSize(preview.size)`).
+    pub size: f64,
+    pub image: rune::Image,
+}
+
+/// Right-click context menu state on a transcript image (`message-attachments.tsx` ContextMenu).
+/// It opens at the pointer, like Radix's ContextMenu.
+#[derive(Clone)]
+pub struct ImageContextMenu {
+    /// The image the menu acts on (its full view opens from "Open full view").
+    pub image: ExpandedImage,
+    /// The zero-size anchor drawn inside the pressed image at the pointer (`{preview}-menu-anchor`).
+    pub anchor_key: String,
+    /// Where the secondary press landed, in the image's own layout points.
+    pub x: f32,
+    pub y: f32,
+    /// The keyboard/pointer highlight among the menu's rows.
+    pub highlighted: Option<usize>,
+}
+
 /// Everything the transcript remembers between frames.
 #[derive(Clone, Default)]
 pub struct TranscriptUi {
@@ -72,6 +98,12 @@ pub struct TranscriptUi {
     pub live_run: Option<(String, Option<String>)>,
     /// Reply keys settled rows held at the last sync (`settledReplyKeysRef`).
     pub settled_reply_keys: BTreeSet<String>,
+    /// Full-size image preview lightbox currently open, if any.
+    pub expanded_image: Option<ExpandedImage>,
+    /// Right-click context menu on a transcript image, if open.
+    pub image_context_menu: Option<ImageContextMenu>,
+    /// The transcript's hover cards and tooltips, and the floating side panel's dismissal epoch.
+    pub hover: crate::hover_surfaces::HoverSurfaces,
 }
 
 impl std::fmt::Debug for TranscriptUi {

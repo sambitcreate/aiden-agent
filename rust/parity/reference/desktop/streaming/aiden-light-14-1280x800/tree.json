@@ -300,6 +300,42 @@
                                           "children": []
                                         }
                                       ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Quick View",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show terminal",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Changes",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Files",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "More workspace tools",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Environment",
+                                      "states": [],
+                                      "children": []
                                     }
                                   ]
                                 }
@@ -341,6 +377,14 @@
                                       "children": []
                                     }
                                   ]
+                                },
+                                {
+                                  "role": "button",
+                                  "name": "Edit in fork",
+                                  "states": [
+                                    "disabled"
+                                  ],
+                                  "children": []
                                 },
                                 {
                                   "role": "paragraph",
@@ -435,8 +479,56 @@
                                       "name": "",
                                       "states": [],
                                       "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Fork from here",
+                                      "states": [
+                                        "disabled"
+                                      ],
+                                      "children": []
                                     }
                                   ]
+                                },
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "What should we check next?",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Copy message",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "status",
+                                      "name": "",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "button",
+                                  "name": "Edit in fork",
+                                  "states": [
+                                    "disabled"
+                                  ],
+                                  "children": []
                                 },
                                 {
                                   "role": "paragraph",
@@ -580,15 +672,13 @@
                                           "children": []
                                         },
                                         {
-                                          "role": "switch",
-                                          "name": "Hide local model reasoning",
-                                          "states": [
-                                            "checked"
-                                          ],
+                                          "role": "button",
+                                          "name": "Context usage, 0 percent",
+                                          "states": [],
                                           "children": [
                                             {
                                               "role": "StaticText",
-                                              "name": "Reasoning",
+                                              "name": "<1%",
                                               "states": [],
                                               "children": []
                                             }
@@ -597,7 +687,9 @@
                                         {
                                           "role": "button",
                                           "name": "Selected model: Aiden E2e Vision. Choose a model.",
-                                          "states": [],
+                                          "states": [
+                                            "disabled"
+                                          ],
                                           "children": [
                                             {
                                               "role": "StaticText",

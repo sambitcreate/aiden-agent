@@ -50,9 +50,11 @@ fn with_model(s: &mut App) {
 fn with_chat(s: &mut App) {
     let at = 1_764_000_000_000.0;
     with_model(s);
+    let workspace_id =
+        s.workspaces.iter().find(|w| !w.no_workspace).map(|w| w.id.clone()).unwrap_or_else(|| "default".to_owned());
     s.sidebar.chats = vec![
-        SidebarChat::new(SCENE_CHAT, "default", "Plan the launch checklist", at),
-        SidebarChat::new("scene-older", "default", "Summarize the notes", at - 86_400_000.0),
+        SidebarChat::new(SCENE_CHAT, &workspace_id, "Plan the launch checklist", at),
+        SidebarChat::new("scene-older", &workspace_id, "Summarize the notes", at - 86_400_000.0),
     ];
     s.history = vec![Route::Home, Route::Chat { chat_id: SCENE_CHAT.to_owned() }];
     s.history_index = 1;
@@ -95,6 +97,10 @@ pub const SCENE_STREAMED_TEXT: &str = "Next, check the release notes.\n\n";
 
 fn streaming(s: &mut App) {
     with_chat(s);
+    let at = 1_764_000_000_000.0;
+    if let Some(follow_up) = message("m3", "user", "What should we check next?", at + 2_000.0) {
+        s.transcript.messages.push(follow_up);
+    }
     s.turns.live.insert(
         SCENE_CHAT.to_owned(),
         LiveTurn {
@@ -102,6 +108,7 @@ fn streaming(s: &mut App) {
             stream_id: Some("scene-stream".to_owned()),
             text: SCENE_STREAMED_TEXT.to_owned(),
             received: true,
+            last_text_delta_at: Some(s.now() as f64),
             ..LiveTurn::default()
         },
     );
@@ -119,6 +126,9 @@ fn approval_pending(s: &mut App) {
 
 fn workspace_picker(s: &mut App) {
     s.onboarding_ui.open = false;
+    // Matches `seededUuids: true` in `rust/parity/fixtures/desktop/stories/workspace-picker.json`
+    // so the composer placeholder (a hash of the draft chat id) stays deterministic.
+    s.draft_id = "00000000-0000-4000-8000-000000000001".to_owned();
     s.composer.picker.open = true;
 }
 

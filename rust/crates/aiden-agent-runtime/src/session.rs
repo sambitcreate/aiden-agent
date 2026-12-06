@@ -52,8 +52,8 @@ pub enum EntryKind {
     BranchSummary {
         /// The summary.
         summary: String,
-        /// The entry the branch left from.
-        #[serde(rename = "fromId")]
+        /// The entry the branch left from (Pi journals may record `null`: read as empty).
+        #[serde(rename = "fromId", default, deserialize_with = "null_as_empty")]
         from_id: String,
     },
     /// `custom`: host state, never model context.
@@ -61,9 +61,14 @@ pub enum EntryKind {
         /// Namespace.
         #[serde(rename = "customType")]
         custom_type: String,
-        /// Data.
+        /// Data (Pi omits it when undefined).
+        #[serde(default)]
         data: Value,
     },
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// One entry.
@@ -103,6 +108,144 @@ pub struct CompactionAppend {
 pub struct SessionContext {
     /// Model context.
     pub messages: Vec<AgentMessage>,
+}
+
+/// One `withEntryProjectors` callback: a custom entry's model messages.
+pub type EntryProjector = Arc<dyn Fn(&SessionEntry) -> Vec<AgentMessage> + Send + Sync>;
+/// Projectors keyed by `customType`.
+pub type EntryProjectors = std::collections::BTreeMap<String, EntryProjector>;
+/// A custom entry projector receiving `(entry, visible_index, visible_entries)` where Aiden's
+/// `aiden.*` namespace and other custom entry types are filtered out (`PiEntryProjector`).
+pub type ContextEntryProjector =
+    Arc<dyn Fn(&SessionEntry, usize, &[SessionEntry]) -> Result<Vec<AgentMessage>, String> + Send + Sync>;
+/// Context-aware projectors keyed by `customType`.
+pub type ContextEntryProjectors = std::collections::BTreeMap<String, ContextEntryProjector>;
+
+/// `withEntryProjectors`: a view over the same durable journal whose custom entries can
+/// contribute model messages. Appends still reach the real session; the native session object
+/// is never exposed through the view.
+pub struct ProjectedSession {
+    inner: Arc<dyn SessionPort>,
+    projectors: EntryProjectors,
+    context_projectors: ContextEntryProjectors,
+}
+
+impl ProjectedSession {
+    /// A view over `inner` with no projectors.
+    pub fn new(inner: Arc<dyn SessionPort>) -> Self {
+        Self { inner, projectors: EntryProjectors::new(), context_projectors: ContextEntryProjectors::new() }
+    }
+
+    /// The same view with `custom_type` projected through `projector`.
+    pub fn with_projector(mut self, custom_type: impl Into<String>, projector: EntryProjector) -> Self {
+        self.projectors.insert(custom_type.into(), projector);
+        self
+    }
+
+    /// The same view with context-aware projectors (extension entry projectors).
+    pub fn with_context_projectors(mut self, projectors: ContextEntryProjectors) -> Self {
+        self.context_projectors = projectors;
+        self
+    }
+
+    fn context_from(
+        projectors: &EntryProjectors,
+        context_projectors: &ContextEntryProjectors,
+        branch: &[SessionEntry],
+    ) -> Result<SessionContext, SessionError> {
+        let start = branch.iter().rposition(|e| matches!(e.kind, EntryKind::Compaction { .. }));
+        let mut messages = Vec::new();
+        let entries = match start {
+            Some(index) => {
+                if let Some(SessionEntry {
+                    kind: EntryKind::Compaction { summary, retained_tail, tokens_before, .. },
+                    timestamp,
+                    ..
+                }) = branch.get(index)
+                {
+                    messages.push(AgentMessage::CompactionSummary(CompactionSummaryMessage {
+                        summary: summary.clone(),
+                        tokens_before: *tokens_before,
+                        timestamp: *timestamp,
+                    }));
+                    messages.extend(retained_tail.iter().cloned());
+                }
+                &branch[index + 1..]
+            }
+            None => branch,
+        };
+        for (idx, entry) in entries.iter().enumerate() {
+            match &entry.kind {
+                EntryKind::Message { message } => messages.push(message.clone()),
+                EntryKind::BranchSummary { summary, from_id } if !summary.is_empty() => {
+                    messages.push(AgentMessage::BranchSummary(BranchSummaryMessage {
+                        summary: summary.clone(),
+                        from_id: from_id.clone(),
+                        timestamp: entry.timestamp,
+                    }));
+                }
+                EntryKind::Custom { custom_type, .. } => {
+                    if let Some(projector) = context_projectors.get(custom_type) {
+                        let visible: Vec<SessionEntry> = entries
+                            .iter()
+                            .filter(|candidate| match &candidate.kind {
+                                EntryKind::Custom { custom_type: ct, .. } => ct == custom_type,
+                                _ => true,
+                            })
+                            .cloned()
+                            .collect();
+                        let visible_index = visible.iter().position(|c| c.id == entry.id).unwrap_or(idx);
+                        let projected = projector(&entry.clone(), visible_index, &visible).map_err(SessionError)?;
+                        messages.extend(projected);
+                    } else if let Some(projector) = projectors.get(custom_type) {
+                        messages.extend(projector(entry));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(SessionContext { messages })
+    }
+}
+
+impl std::fmt::Debug for ProjectedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectedSession").finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl SessionPort for ProjectedSession {
+    fn session_id(&self) -> String {
+        self.inner.session_id()
+    }
+    async fn append_message(&self, message: &AgentMessage) -> Result<String, SessionError> {
+        self.inner.append_message(message).await
+    }
+    async fn append_compaction(&self, compaction: CompactionAppend) -> Result<String, SessionError> {
+        self.inner.append_compaction(compaction).await
+    }
+    async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
+        self.inner.append_branch_summary(from_id, summary).await
+    }
+    async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
+        self.inner.append_custom_entry(custom_type, data).await
+    }
+    async fn build_context(&self) -> Result<SessionContext, SessionError> {
+        Self::context_from(&self.projectors, &self.context_projectors, &self.inner.branch().await?)
+    }
+    async fn branch(&self) -> Result<Vec<SessionEntry>, SessionError> {
+        self.inner.branch().await
+    }
+    async fn entries(&self) -> Result<Vec<SessionEntry>, SessionError> {
+        self.inner.entries().await
+    }
+    async fn leaf_id(&self) -> Result<Option<String>, SessionError> {
+        self.inner.leaf_id().await
+    }
+    async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError> {
+        self.inner.move_to(id).await
+    }
 }
 
 /// `PiSessionPort`.

@@ -55,7 +55,7 @@ Sizes are non-test TS lines. "Tests" counts TS test files grouped in section 4.
 | Resources | `resources/list`, templates, read: ≤4 pages, ≤128 entries, 32 KB. | `mcp-resources.ts:19` |
 | OAuth | Browser sign-in via loopback redirect, dynamic client registration or person-registered client, token store in keychain, refresh skew 30 s, rejected-refresh restore 5 min. | `mcp-oauth*.ts` (~2,500), `docs/mcp/aiden-agent-client-metadata.json` |
 | Provider auth sharing | Built-in provider credentials offered to presets with separate consent. | `mcp-provider-auth*.ts` |
-| Presets / catalog | Connector catalog with fixed origins, preset secrets. | `mcp-presets.ts`, `renderer/shared/connector-catalog.ts` |
+| Presets / catalog | Connector catalog with fixed origins, preset secrets. A preset's API key lives in the provider key store under `mcp:<serverId>`, bound to the saved record's credential snapshot; saving it disconnects the live connection first and never writes the key to `config.json`. | `mcp-presets.ts`, `renderer/shared/connector-catalog.ts` |
 | Mac app connectors | iMCP and other Mac apps via launcher path (darwin only). | `mcp-mac-apps.ts`, `imcp-launcher-path.ts` |
 | Status + diagnostics | Live status events, failure classification (60 s window). | `mcp-status*.ts`, `mcp-failure-diagnostics.ts:455` |
 | Credential cleanup, config leases, admission queue, dependents | Lifecycle hygiene across edits and deletes. | `mcp-credential-cleanup*.ts`, `mcp-config-lease.ts`, `mcp-admission-queue.ts`, `mcp-dependents.ts` |
@@ -337,6 +337,25 @@ needs the crate.
 
 `aiden-kernel`, `aiden-ui`, `aiden-theme` come from shell.md/design.md; `aiden-net-trust` and secrets from
 providers.md/storage.md; `aiden-tools` and the tokio bridge from agent.md.
+
+**Deviation (v0.2, recorded 2026-12-06): `aiden-terminal` has no FFI and no `portable-pty`.** The v0.2 crate is
+`#![forbid(unsafe_code)]` with zero new dependencies: its own VT parser (UTF-8 across reads, CSI/SGR including
+256-colour, truecolour and colon forms, scroll regions, alternate screen, wide characters, DEC 2026, mouse modes,
+DECCKM, bracketed paste, DA/DSR replies) instead of the copied libghostty-vt core, and a PTY from `script(1)`
+(`/usr/bin/script -q /dev/null /bin/sh -c …` on macOS; util-linux `script -q -f -c … /dev/null` elsewhere, run
+with `SHELL=/bin/sh` and the user's `$SHELL` restored before the shell starts). A `/bin/sh` bootstrap sizes the
+PTY with `stty` and `exec`s the shell, so the shell is `script`'s direct child; resizes run `stty -f`/`-F` on
+the shell's terminal device; the foreground program is read with `ps` on a background thread (1 s, two equal
+readings, as `pollForegroundCommands`); closing kills only `script`'s descendants, then `script`. Why: neither
+`portable-pty` nor a libghostty-vt build is in the lockfile, and both need unsafe code or a native build.
+v0.2 also ports cursor blink (only while the terminal input and window have focus, steady under Reduce
+Motion, no idle wakeups), Cmd/Ctrl-click links (http(s) to the system browser; file paths only inside the
+workspace, opened in the Files panel and never by the system opener; links cut off by the viewport never
+activate), the bottom drawer resize handle (`aiden-agent.terminal-height-v2` in `rust-ui-state.json`), and
+sanitized history replay into new tabs (`terminal-history/<sha256>.log`, capped on write). Find and OSC 133
+prompt marks are Rust additions the TS drawer does not have. Known gaps against the TS terminal: the Linux
+`script` path is unverified on a Linux host, and an unfocused terminal shows a solid rather than hollow cursor.
+Moving to `portable-pty`/ghostty later keeps the `LocalPty`/`VtScreen` API.
 
 ### 3.3 Key types
 

@@ -30,150 +30,261 @@
                   "states": [],
                   "children": [
                     {
-                      "role": "button",
-                      "name": "Back to app",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Back to app",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "StaticText",
-                      "name": "All settings",
-                      "states": [],
-                      "children": []
-                    },
-                    {
-                      "role": "LabelText",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "searchbox",
-                          "name": "Search settings",
+                          "role": "button",
+                          "name": "Back to app",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Back to app",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "All settings",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "LabelText",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "searchbox",
+                              "name": "Search settings",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "navigation",
+                          "name": "Settings",
                           "states": [],
                           "children": [
                             {
                               "role": "generic",
                               "name": "",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "role": "navigation",
-                      "name": "Settings",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Models & Context",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "Models & Context",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Providers",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Providers",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Providers",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "Autonomy & Devices",
+                              "role": "button",
+                              "name": "Context & Limits",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Approvals",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Context & Limits",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Capabilities",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Skills",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Skills",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Connectors",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Connectors",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Web Search",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Web Search",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Memory",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Memory",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Autonomy & Devices",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
                               "name": "Approvals",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Approvals",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "App",
+                              "role": "generic",
+                              "name": "",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Appearance",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Voice & Channels",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
+                              "name": "Control this device",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Control this device",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "App",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
                               "name": "Appearance",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Keyboard shortcuts",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Appearance",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Keyboard shortcuts",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "About",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Keyboard shortcuts",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "About",
                               "states": [],
-                              "children": []
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "About",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
                             }
                           ]
                         }

@@ -241,9 +241,9 @@ fn the_busy_send_pill_offers_only_steer_and_queue_and_hold_drag_release_sends_in
     app.wait_until("the mode menu", |a| a.role("menu", "Choose message action").is_some());
     let modes = app.all("menuitemradio");
     assert_eq!(modes.len(), 2);
-    assert_eq!(modes[0].name(), Some("Steer"));
-    assert_eq!(modes[1].name(), Some("Queue"));
-    app.click_role("menuitemradio", "Steer");
+    assert_eq!(modes[0].name(), Some("Steer Add guidance without stopping"));
+    assert_eq!(modes[1].name(), Some("Queue Run after this response"));
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
     app.wait_until("the Steer pill", |a| a.button("Steer response").is_some());
     assert!(!app.has_text_containing("Guidance sent"));
 
@@ -257,7 +257,7 @@ fn the_busy_send_pill_offers_only_steer_and_queue_and_hold_drag_release_sends_in
     app.h.rt.pointer_move(sx + 1.0, sy);
     app.h.rt.frame(0.0);
     app.h.settle();
-    app.wait_until("the held mode menu", |a| a.role("menuitemradio", "Queue").is_some());
+    app.wait_until("the held mode menu", |a| a.role("menuitemradio", "Queue Run after this response").is_some());
     let (tx, ty) = app.h.by_key("composer-busy-menu-queue").expect("the Queue menu row").center();
     app.h.rt.pointer_move(tx, ty);
     app.h.rt.frame(0.0);
@@ -298,7 +298,7 @@ fn steer_queues_text_guidance_without_stopping_the_active_response() {
     send_and_hold(&mut app, "First response before guidance");
     app.fill(COMPOSER_INPUT_KEY, "Use a shorter answer");
     app.click_button("Choose message action");
-    app.click_role("menuitemradio", "Steer");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
     app.wait_until("the Steer pill", |a| a.button("Steer response").is_some());
     app.wait_until("the steer receipt", |a| a.has_text_containing("Guidance sent"));
     assert_eq!(composer(&app), "");
@@ -343,7 +343,7 @@ fn stop_before_aiden_reads_accepted_steer_guidance_keeps_it_once_in_the_conversa
     send_and_hold(&mut app, "Response that will be stopped");
     app.fill(COMPOSER_INPUT_KEY, "Guidance that must not vanish");
     app.click_button("Choose message action");
-    app.click_role("menuitemradio", "Steer");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
     app.wait_until("the guidance in the transcript", |a| live_texts(a, "Guidance that must not vanish") == 1);
     app.click_button(STOP);
     app.wait_until("the stop to settle", |a| a.button(STOP).is_none());
@@ -717,7 +717,7 @@ fn a_steer_that_misses_the_finishing_response_is_sent_once_as_the_next_turn() {
     });
     app.fill(COMPOSER_INPUT_KEY, "Late guidance becomes the next turn");
     app.click_button("Choose message action");
-    app.click_role("menuitemradio", "Steer");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
     release(&app);
     app.wait_until("the late-guidance notice", |a| a.has_text_containing("It will send as your next message"));
     assert_eq!(composer(&app), "");
@@ -757,7 +757,7 @@ fn rejected_and_unknown_steer_receipts_keep_the_draft_without_replaying_it() {
     });
     app.fill(COMPOSER_INPUT_KEY, "Keep this guidance");
     app.click_button("Choose message action");
-    app.click_role("menuitemradio", "Steer");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
     app.wait_until("the capacity rejection", |a| a.has_text_containing("maximum pending guidance"));
     assert_eq!(composer(&app), "Keep this guidance");
 

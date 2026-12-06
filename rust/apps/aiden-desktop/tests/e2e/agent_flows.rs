@@ -1,6 +1,6 @@
 //! Desktop integration e2e flows for W2-3 / WORK 5, 6, 7:
 //! 1. Per-response `usage.json` recording in TS `UsageStore` format (`UsageRequestRecord`),
-//! 2. `usage-limits.json` persistence and admission blocking alongside `spending.json`,
+//! 2. `usage-limits.json` persistence (turns wait on a held limit) and spending admission,
 //! 3. `web_search` and `web_fetch` registration/gating/loopback execution and the 9-step approval gate.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -147,8 +147,9 @@ fn usage_recorded_in_ts_format_per_provider_response() {
     assert_eq!(db2.buckets[0].completed_requests, 2.0);
 }
 
-/// rust-only: a held usage limit saved to `usage-limits.json` refuses the next turn after a
-/// relaunch, and a reached spending limit refuses it too (D18, plan 8.1(4)).
+/// rust-only: a held usage limit saved to `usage-limits.json` makes the next turn wait after a
+/// relaunch without reaching the provider (TS `usage-limit-stream.ts`), and a reached spending
+/// limit refuses a turn at admission (D18, plan 8.1(4)).
 #[test]
 fn usage_limit_waits_and_spending_enforced_across_relaunch() {
     let mut app = launched();
@@ -181,16 +182,24 @@ fn usage_limit_waits_and_spending_enforced_across_relaunch() {
         .and_then(Value::as_str);
     assert_eq!(saved_key, Some(model_key.as_str()), "persisted usage-limits.json missing model key: {limits_doc:?}");
 
-    // Relaunch to verify Limits::open restores usage-limits.json from disk and blocks at admission.
+    // Relaunch to verify Limits::open restores usage-limits.json from disk: the next turn waits.
     app = app.relaunch();
     let provider = app.provider.clone();
     let completions = move || provider.requests().iter().filter(|r| r.url.ends_with("/chat/completions")).count();
     let before = completions();
-    app.send("Blocked by usage limit.");
-    app.wait_until("the usage-limit refusal", |a| {
-        a.has_text("LM Studio (local) is at its usage limit. It resets at 1:00 AM.")
+    app.send("Held by usage limit.");
+    app.wait_until("the usage-limit wait", |a| {
+        a.all("text")
+            .iter()
+            .filter_map(|n| n.name())
+            .any(|name| name.starts_with("Waiting for LM Studio (local)’s usage limit · next try"))
+            && a.button("Retry now").is_some()
     });
-    assert_eq!(completions(), before, "usage-limited turn should not reach the provider");
+    assert_eq!(completions(), before, "a waiting turn should not reach the provider");
+    // Stop ends the wait without sending anything.
+    app.click_button("Stop generating");
+    app.wait_until("the wait stopped", |a| a.button("Stop generating").is_none());
+    assert_eq!(completions(), before, "a stopped wait should not reach the provider");
 
     // Spending limit is evaluated alongside usage limits (and takes precedence at admission).
     app.state()

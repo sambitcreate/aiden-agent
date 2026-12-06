@@ -42,6 +42,7 @@ pub struct WindowStateSnapshot {
     pub maximized: bool,
     pub full_screen: bool,
     pub minimized: bool,
+    pub minimize_calls: u32,
     pub destroyed: bool,
 }
 
@@ -171,6 +172,10 @@ pub struct ShellCores {
     pub close_flow: CloseFlow,
     pub window: WindowStateSnapshot,
     pub window_controls: WindowControlsTracker,
+    /// The native window's maximized state as last observed by `poll` (Electron's
+    /// `maximize`/`unmaximize` events): the drawn controls follow `app:window-state`
+    /// (`window.maximized`), which only a native change re-reads.
+    pub native_maximized_seen: bool,
     pub app_navigation: AidenAppNavigation,
     pub readiness: RendererReadinessGate,
     pub guarded_history: GuardedHistory,
@@ -185,6 +190,7 @@ pub struct ShellCores {
     pub document_id_num: u64,
     pub document_id: String,
     pub image_cache: Arc<rune::ImageCache>,
+    pub svg_previews: Rc<RefCell<HashMap<String, rune::Image>>>,
 }
 
 impl Drop for ShellCores {
@@ -222,6 +228,7 @@ impl ShellCores {
             close_flow: CloseFlow::new(),
             window: WindowStateSnapshot::default(),
             window_controls: WindowControlsTracker::new(),
+            native_maximized_seen: false,
             app_navigation: AidenAppNavigation::new(),
             readiness: RendererReadinessGate::new(),
             guarded_history: GuardedHistory::new("/"),
@@ -236,6 +243,7 @@ impl ShellCores {
             document_id_num: 1,
             document_id,
             image_cache,
+            svg_previews: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 }
@@ -272,6 +280,7 @@ impl ControlledWindow for AppWindowAdapter {
 
     fn minimize(&mut self) {
         self.state.minimized = true;
+        self.state.minimize_calls = self.state.minimize_calls.saturating_add(1);
         self.actions.minimize = true;
     }
 
@@ -321,7 +330,7 @@ impl ControlledWindow for ReadOnlyWindow {
 impl App {
     /// Whether closing the last window keeps the app running (macOS) rather than quitting (Linux).
     pub fn keeps_running_on_close(&self) -> bool {
-        !should_quit_after_all_windows_close(self.env.platform, false)
+        !should_quit_after_all_windows_close(self.env.platform, self.services.remote.keeps_application_alive())
     }
 
     /// Routes window close requests through `aiden_shell_core::lifecycle` (`CloseFlow`,
@@ -417,6 +426,41 @@ impl App {
     pub fn sync_window_controls(&mut self, event: &str, tx: &rune::Tx) {
         self.shell_cores.window.maximized = tx.window_maximized();
         self.emit_window_controls_state(event);
+    }
+
+    /// Whether the desktop menu bar is visible (hidden when Aiden draws its own Linux title bar).
+    pub fn menu_bar_visible(&self) -> bool {
+        self.window_chrome != aiden_shared::window_chrome::WindowChrome::Aiden
+    }
+
+    /// Applies an observed `app:window-state` update (`maximized`, `fullScreen`).
+    pub fn set_window_state(&mut self, maximized: bool, full_screen: bool) {
+        self.shell_cores.window.maximized = maximized;
+        self.shell_cores.window.full_screen = full_screen;
+        self.shell.window_full_screen = full_screen;
+        self.emit_window_controls_state(if full_screen {
+            "enter-full-screen"
+        } else if maximized {
+            "maximize"
+        } else {
+            "unmaximize"
+        });
+    }
+
+    /// Dispatches a click on Aiden's own Linux window controls through `window_controls`.
+    pub fn run_window_control_action(&mut self, action: aiden_shell::window_controls::WindowAction, tx: &mut rune::Tx) {
+        use aiden_shell::window_controls::WindowAction;
+        use aiden_shell_core::window_controls::{
+            WINDOW_CLOSE_CHANNEL, WINDOW_MINIMIZE_CHANNEL, WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
+        };
+        let channel = match action {
+            WindowAction::Minimize => WINDOW_MINIMIZE_CHANNEL,
+            WindowAction::ToggleMaximize => WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
+            WindowAction::Close => WINDOW_CLOSE_CHANNEL,
+        };
+        let doc_id = self.shell_cores.document_id_num;
+        let _ = self.window_control(channel, doc_id, None, tx);
+        self.shell.window_full_screen = self.shell_cores.window.full_screen;
     }
 
     fn emit_window_controls_state(&mut self, event: &str) {
@@ -545,7 +589,11 @@ impl App {
             TraversalOutcome::Pending(id) => {
                 self.shell_cores.pending_traversals.insert(id, direction as isize);
             }
-            TraversalOutcome::Blocked | TraversalOutcome::Superseded => {}
+            TraversalOutcome::Blocked | TraversalOutcome::Superseded => {
+                if self.environment_ui.file_dirty {
+                    self.environment_ui.unsaved_nav_warning = true;
+                }
+            }
         }
     }
 

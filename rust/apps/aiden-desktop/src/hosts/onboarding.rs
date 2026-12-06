@@ -11,7 +11,9 @@ use crate::app::App;
 /// The provider connection chooser (`chooseConnection`), shared with the onboarding overlay.
 fn chooser(s: &App, look: &aiden_feature_onboarding::Look) -> El {
     let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
-    aiden_feature_providers::connection_chooser(s, false, &look)
+    // `GuidedProviderChooser` in onboarding keeps `showEndpoints` at its default (true); only
+    // Settings → Providers hides them.
+    aiden_feature_providers::connection_chooser(s, true, &look)
 }
 
 impl App {

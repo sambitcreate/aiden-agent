@@ -63,7 +63,20 @@ pub struct ListenerOptions {
     /// A test seam consulted before every bind: returning an error makes that bind fail
     /// with it (tests of a host without IPv6). `None` in production.
     pub bind_refusal: Option<BindRefusal>,
+    /// Serve plain HTTP: the loopback companion Tailscale Serve proxies to (TS
+    /// `createHttpServer` on `127.0.0.1:<lanPort + 1>`). `false` serves TLS.
+    pub plaintext: bool,
+    /// Whether this transport currently serves (TS checks the live connection mode on every
+    /// connection and request): a refused connection is closed at once and a refused request
+    /// answers an empty 404. `None` always serves.
+    pub admit: Option<Admit>,
+    /// Tailscale Serve strips the public API prefix before proxying, so a request whose target
+    /// lacks `/api/aiden/v1` is routed as if it had it (TS `acceptStrippedBasePath`).
+    pub accept_stripped_base_path: bool,
 }
+
+/// See [`ListenerOptions::admit`].
+pub type Admit = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// See [`ListenerOptions::bind_refusal`].
 pub type BindRefusal = Arc<dyn Fn(SocketAddr) -> Option<std::io::Error> + Send + Sync>;
@@ -79,6 +92,9 @@ impl ListenerOptions {
             request_timeout: REQUEST_TIMEOUT,
             keep_alive_timeout: KEEP_ALIVE_TIMEOUT,
             bind_refusal: None,
+            plaintext: false,
+            admit: None,
+            accept_stripped_base_path: false,
         }
     }
 }
@@ -255,6 +271,66 @@ pub fn into_response(reply: Reply) -> hyper::Response<ResponseBody> {
     })
 }
 
+/// Serves one accepted connection until it closes or the listener stops.
+async fn serve_connection<I>(
+    io: I,
+    router: Arc<Router>,
+    peer: SocketAddr,
+    options: &ListenerOptions,
+    stop: &CancellationToken,
+) where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let timeout = options.request_timeout;
+    let admit = options.admit.clone();
+    let strip = options.accept_stripped_base_path;
+    let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
+        let router = Arc::clone(&router);
+        let admit = admit.clone();
+        async move {
+            if admit.as_ref().is_some_and(|admit| !admit()) {
+                return Ok::<_, Infallible>(into_response(Reply {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: ReplyBody::Empty,
+                }));
+            }
+            let mut request = convert_request(request, peer, timeout);
+            if strip {
+                request.target = with_base_path(&request.target);
+            }
+            let reply = router.handle(request).await;
+            Ok::<_, Infallible>(into_response(reply))
+        }
+    });
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .keep_alive(true)
+        .header_read_timeout(options.keep_alive_timeout.min(options.request_timeout));
+    let connection = builder.serve_connection(io, service);
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = connection.as_mut() => {}
+        () = stop.cancelled() => {
+            connection.as_mut().graceful_shutdown();
+            let _closed = tokio::time::timeout(DRAIN_TIMEOUT, connection.as_mut()).await;
+        }
+    }
+}
+
+/// A target Tailscale Serve forwarded without `/api/aiden/v1` regains it; one that already has
+/// it (or is the bare base path) is left alone.
+pub fn with_base_path(target: &str) -> String {
+    let base = aiden_remote_proto::BASE_PATH;
+    let (path, _) = target.split_once('?').unwrap_or((target, ""));
+    if path == base || path.starts_with(&format!("{base}/")) || !target.starts_with('/') {
+        target.to_owned()
+    } else {
+        format!("{base}{target}")
+    }
+}
+
 /// Starts serving `router` on a bound `listener` on the current runtime.
 pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptions) -> std::io::Result<RunningServer> {
     let local_addr = listener.local_addr()?;
@@ -280,6 +356,11 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
                 }
                 continue;
             };
+            // An inactive transport closes the connection at once.
+            if options.admit.as_ref().is_some_and(|admit| !admit()) {
+                drop(socket);
+                continue;
+            }
             // Past the cap a connection is closed at once (`server.maxConnections`).
             let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
                 drop(socket);
@@ -291,32 +372,19 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
             let options = options.clone();
             accept_tracker.spawn(async move {
                 let _slot = slot;
-                let Ok(Ok(tls)) = tokio::time::timeout(options.request_timeout, acceptor.accept(socket)).await else {
+                if options.plaintext {
+                    serve_connection(TokioIo::new(socket), router, peer, &options, &stop).await;
+                    return;
+                }
+                // A stop closes a connection still in its handshake (TS destroys every socket).
+                let handshake = tokio::select! {
+                    () = stop.cancelled() => return,
+                    handshake = tokio::time::timeout(options.request_timeout, acceptor.accept(socket)) => handshake,
+                };
+                let Ok(Ok(tls)) = handshake else {
                     return;
                 };
-                let timeout = options.request_timeout;
-                let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
-                    let router = Arc::clone(&router);
-                    async move {
-                        let request = convert_request(request, peer, timeout);
-                        let reply = router.handle(request).await;
-                        Ok::<_, Infallible>(into_response(reply))
-                    }
-                });
-                let mut builder = hyper::server::conn::http1::Builder::new();
-                builder
-                    .timer(TokioTimer::new())
-                    .keep_alive(true)
-                    .header_read_timeout(options.keep_alive_timeout.min(options.request_timeout));
-                let connection = builder.serve_connection(TokioIo::new(tls), service);
-                tokio::pin!(connection);
-                tokio::select! {
-                    _ = connection.as_mut() => {}
-                    () = stop.cancelled() => {
-                        connection.as_mut().graceful_shutdown();
-                        let _closed = tokio::time::timeout(DRAIN_TIMEOUT, connection.as_mut()).await;
-                    }
-                }
+                serve_connection(TokioIo::new(tls), router, peer, &options, &stop).await;
             });
         }
     });

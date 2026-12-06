@@ -171,36 +171,6 @@
         "milestone": "v0.4"
       },
       {
-        "title": "share_image advertises outbound sharing rather than image inspection",
-        "reason": "share_image and generate_image are not in the v0.1 tool set.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "share_image admits verified PNG bytes from absolute paths without exposing the path",
-        "reason": "share_image and generate_image are not in the v0.1 tool set.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "share_image rejects files whose bytes are not a complete PNG or JPEG",
-        "reason": "share_image and generate_image are not in the v0.1 tool set.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "share_image does not disclose bytes after generation cancellation",
-        "reason": "share_image and generate_image are not in the v0.1 tool set.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a generated image is written as bytes inside the workspace and never through a link out of it",
-        "reason": "share_image and generate_image are not in the v0.1 tool set.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a generated image never replaces a file through a link inside the workspace, or lands in a hidden folder through a linked one",
-        "reason": "share_image and generate_image are not in the v0.1 tool set.",
-        "milestone": "v0.2"
-      },
-      {
         "title": "the file tools refuse a registered hook store however it is spelled, and leave its neighbours writable",
         "reason": "Registered hook and scheduled-script trust stores arrive with hooks and scheduled tasks (v0.3).",
         "milestone": "v0.3"
@@ -241,89 +211,9 @@
         "milestone": "v0.4"
       },
       {
-        "title": "pinned edit_file cannot overwrite an outside file after a target or ancestor swap",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "pinned write_file cannot overwrite an outside file after a target or ancestor swap",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "pinned write_file rejects a new-file ancestor swap and follows a stable in-root alias",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "pinned write_file rejects a replaced workspace root",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "parent write_file pins the root during a write call",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "pinned edit_file follows a stable in-root file symlink",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "pinned edit_file keeps ordinary files above the subagent content cap editable",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "write_file streams a large existing file and refuses one past the replace limit",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "write_file counts lines of a large pre-image exactly as it does for a small one",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "edit_file edits a file of exactly its size limit and refuses one byte more, untouched",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "edit_file reads what a file grew to after its size check, and refuses growth past the limit",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
         "title": "run_command reports real exit failures through Pi and codemode without re-executing effects",
         "reason": "Runs through the Pi tool loop and codemode; codemode is v0.4.",
         "milestone": "v0.4"
-      },
-      {
-        "title": "run_command waits for resistant process-group cleanup after cancellation, timeout, and output overflow",
-        "reason": "Handing leftovers to background_job (releaseLeftoversAfterMs) and resistant-group reporting are v0.2 with background jobs.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "agent commands find user CLIs from a macOS GUI launch PATH",
-        "reason": "agentCommandEnvironment (GUI-launch PATH and credential stripping) belongs to the host crate; aiden-tools receives the hardened environment as input.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run_command applies the macOS agent PATH to its spawned shell",
-        "reason": "agentCommandEnvironment (GUI-launch PATH and credential stripping) belongs to the host crate; aiden-tools receives the hardened environment as input.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run_command withholds Aiden's own credentials but keeps tooling variables",
-        "reason": "agentCommandEnvironment (GUI-launch PATH and credential stripping) belongs to the host crate; aiden-tools receives the hardened environment as input.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "agent command PATH preserves inherited entries and non-macOS environments",
-        "reason": "agentCommandEnvironment (GUI-launch PATH and credential stripping) belongs to the host crate; aiden-tools receives the hardened environment as input.",
-        "milestone": "v0.2"
       },
       {
         "title": "every permitted subagent filesystem tool observes cancellation",
@@ -411,140 +301,21 @@
         "milestone": "v0.4"
       },
       {
-        "title": "foreground read bounds actual bytes for sparse files and growth after stat, preserving UTF-8",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground tools reject cancellation before I/O and during reads or enumeration",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground grep retains JS patterns and stays cancellable during catastrophic backtracking",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground glob agrees with native glob on normal patterns, hidden paths and safe links",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground scans cap work on wide no-match directories and bound output",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground grep caps bytes even when files grow, and skips ignored directories",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground deep scans preserve normal results and ignore dependency and hidden subtrees",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground collection limits distinguish exact caps and cap rendered output",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground reads reject non-regular FIFOs without waiting for a writer",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground matcher capacity rejects excess work and recovers after concurrent cancellations",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground callers cancel pending reads and late acquisitions while handles retain an owner",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground deadline returns while a directory read is pending and closes it when settled",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground operation admission remains bounded through repeated cancellation and late cleanup",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground cleanup failures quarantine admission and undefined failures still reject",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground workers terminate on cancellation while traversal callbacks remain pending",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground tools retain global admission until both root metadata requests settle",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "foreground glob worker preserves Windows drive and UNC roots in expanded arms",
-        "reason": "The foreground read-worker pool and its admission control are v0.2; v0.1 tools read synchronously on the tool thread.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run_command hands what a command leaves running to the chat, whether or not it kept the output open",
-        "reason": "Handing leftovers to background_job (releaseLeftoversAfterMs) and resistant-group reporting are v0.2 with background jobs.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run_command tells the agent how to stop leftovers no job could take over",
-        "reason": "Handing leftovers to background_job (releaseLeftoversAfterMs) and resistant-group reporting are v0.2 with background jobs.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run_command keeps a refused handoff's output flowing and still shows the refusal",
-        "reason": "Handing leftovers to background_job (releaseLeftoversAfterMs) and resistant-group reporting are v0.2 with background jobs.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "writeConfinedWorkspaceText creates parents, refuses a path outside the root, and honours expectedSha256 null as create-only",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "with followLinks false, a symlinked parent folder or target is refused, even one pointing inside the root, and the target is unchanged",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "with followLinks false, a link swapped in between the check and the commit is still refused",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "write_file's behaviour (following in-root links) is unchanged",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
-      },
-      {
         "title": "the global scheduled-scripts folder is protected even under an overridden config directory",
         "reason": "Registered hook and scheduled-script trust stores arrive with hooks and scheduled tasks (v0.3).",
         "milestone": "v0.3"
       },
       {
-        "title": "buildPinnedCodingTools enforces expected canonical path, inode, and birthtime at build and execution time",
-        "reason": "Needs the pinned root/inode mutator and streamed commits; v0.1 writes through a same-folder temp file and rename.",
-        "milestone": "v0.2"
+        "title": "foreground glob worker preserves Windows drive and UNC roots in expanded arms",
+        "reason": "Runs the TS glob worker under Windows path/parser semantics (drive letters, UNC roots); the Rust port targets macOS and Linux only and Windows is out of scope until v1.0 decides it (master plan).",
+        "milestone": "later"
       }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "6bdf826932b136c846b2cdabb881566f1be04e96afa332888b416197deb3953c"
-    }
+    },
+    "reason": "Ported in v0.2 wave B2: the foreground admission pool and search matcher capacity (aiden_tools::foreground), the parent read/list_dir/glob/grep implementations with the beforeDirectoryOpen/afterDirectoryOpen/beforeEntryAccess/afterFileStat/onFileRead/onDirectoryEntry hooks, the five-second search budget, the Node-24 glob rules and the final v0.2 exclusions dropped. Remaining exclusions are v0.3 hooks/scripts, v0.4 subagent and codemode work, and the Windows glob-worker case (out of scope per the master plan)."
   },
   {
     "ts": "main/services/public-only-fetch.test.ts",
@@ -586,17 +357,11 @@
     "rust": [
       "rust/crates/aiden-approvals/tests/parity/tool_approval_rules.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "a surviving ordinary workspace record cannot reuse remembered commands after folder recreation",
-        "reason": "Needs workspace folder identity (inode/birthtime) from the workspace store, which lands in v0.2.",
-        "milestone": "v0.2"
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "0db9b40187b3b8ae85315093650959a1e98da4d85b9ed5ca55261f53b9361d05"
-    }
+    },
+    "reason": "aiden_approvals::rules workspace identity + aiden_tools::coding pinned root enforce folder incarnation on every remembered command."
   },
   {
     "ts": "main/services/tool-approval.test.ts",
@@ -662,39 +427,9 @@
     ],
     "excludedCases": [
       {
-        "title": "extract options appear only while extract mode is on and set up",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "extract mode returns typed values with source lines, and the transcript recap",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "extraction checks reach structured output, model text and the bounded phone recap",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "Unicode citation limits agree through extraction, structured output and the wire recap",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a rejected or rate-limited key cools down and the next key is tried",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "when extraction fails the page text still comes back, with the reason",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
-      },
-      {
         "title": "scripts see the declared result type, not unknown",
-        "reason": "Extract mode (paid extraction model and key pools) is v0.2; v0.1 web_fetch is read mode only.",
-        "milestone": "v0.2"
+        "reason": "Asserts through codemodeResultSchema (pi-codemode schema-to-type budget), which is not ported until codemode lands in v0.4; web_fetch already declares fields/mode/text in its output schema.",
+        "milestone": "v0.4"
       }
     ],
     "portedAgainst": {
@@ -757,27 +492,11 @@
     "rust": [
       "rust/crates/aiden-web/tests/parity/web_search_provider_registry_core.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "registry is the exact 28-provider Pi inventory and validates reviewed HTTPS origins",
-        "reason": "Full web search provider registry is v0.2 (D7); v0.1 ships the anonymous Exa route.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "renderer projection is redacted and contains only categorical status",
-        "reason": "Full web search provider registry is v0.2 (D7); v0.1 ships the anonymous Exa route.",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "renderer projection keeps API-key and existing-auth readiness distinct",
-        "reason": "Full web search provider registry is v0.2 (D7); v0.1 ships the anonymous Exa route.",
-        "milestone": "v0.2"
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "4b8be2ea50a36cc67cbd012caabfd4f768e265d194d7953dd28f998aba086e3e"
-    }
+    },
+    "reason": "aiden_web::search::registry carries the 28-provider inventory, reviewed origins, redacted renderer projection and settings model; aiden-settings-service reads it for Web Search settings."
   },
   {
     "ts": "renderer/shared/approval-card-model.test.ts",

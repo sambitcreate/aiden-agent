@@ -166,13 +166,13 @@ fn escape_closes_history_and_restores_empty_draft_without_stopping_active_reply(
     assert_eq!(h.state().stops, 1);
 }
 
-/// rust-only (the plain-Enter half of the excluded "Enter commits recalled prompt without sending;
-/// Alt+Enter forks settled turns unless session-blocked"; its Alt+Enter half is plan 8.2 Edit in
-/// fork, v0.2): Enter keeps the recalled prompt in the box without sending, and Alt+Enter neither
-/// forks nor sends.
+/// ts: Enter commits recalled prompt without sending; Alt+Enter forks settled turns unless session-blocked
 #[test]
-fn enter_commits_recalled_prompt_without_sending() {
+fn enter_commits_recalled_prompt_without_sending_alt_enter_forks_settled_turns_unless_session_blocked() {
     let mut h = mount_chat(&answered(), false);
+    let forkable: std::collections::BTreeSet<String> = ["u1".to_owned(), "u2".to_owned()].into_iter().collect();
+    h.rt.state.history_entries = composer_history_from_messages(&answered(), Some(&forkable));
+    h.rt.state.supports_history_fork = true;
 
     h.press("ArrowUp");
     h.press("ArrowUp");
@@ -184,13 +184,25 @@ fn enter_commits_recalled_prompt_without_sending() {
     assert_eq!(h.state().draft(), "Plan the release");
     assert!(h.state().sent.is_empty(), "first Enter commits the recalled text for review/editing");
 
-    // Without fork support Alt+Enter does nothing while browsing.
-    h.update(|s, _| s.state.edit = rune::TextEdit::new(""));
+    // When slashSessionBlockedReason is set, Alt+Enter does not fork.
+    h.update(|s, _| {
+        s.state.edit = rune::TextEdit::new("");
+        s.slash_session_blocked_reason = Some("Reload Aiden first.".to_owned());
+    });
     h.focus(COMPOSER_INPUT_KEY);
     h.press("ArrowUp");
     h.press("alt+Enter");
-    assert!(history_open(&h));
+    h.settle();
+    assert!(h.state().forks.is_empty());
     assert!(h.state().sent.is_empty());
+
+    // Once unblocked, Alt+Enter forks just before the highlighted prompt.
+    h.update(|s, _| s.slash_session_blocked_reason = None);
+    h.press("alt+Enter");
+    h.settle();
+    assert_eq!(h.state().forks, [("u2".to_owned(), "before".to_owned())]);
+    assert!(!history_open(&h));
+    assert_eq!(h.state().draft(), "");
 }
 
 /// ts: caret keys (including Shift+↑, Meta+↑, PageUp) detach history; popover pointerDown preserves focus

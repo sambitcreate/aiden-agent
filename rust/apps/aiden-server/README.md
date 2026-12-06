@@ -1,6 +1,6 @@
 # aiden-server
 
-The headless Aiden Remote server (v0.1). It serves the phone's core loop over the same profile,
+The headless Aiden Remote server (v0.2). It serves the phone's core loop over the same profile,
 TLS identity and paired devices as Aiden Agent, with no window. Routes come from the generated
 table in `aiden-remote-proto`; the library is `crates/aiden-remote-server`.
 
@@ -36,13 +36,17 @@ cargo run -p aiden-server -- revoke <device-id> [--profile-dir <dir>]
   streams are cancelled and removed, and its pending approvals are denied. Every authenticated
   route and the event stream then answer 403 `credential_revoked` ("This device was revoked in
   Aiden Settings."), and an open event stream closes. It needs the lease too, so stop `serve`
-  first: v0.1 has no control socket into a running server (TS `aiden remote revoke` reaches the
-  running daemon).
+  first: there is no control socket into a running server yet (v0.6; TS `aiden remote revoke`
+  reaches the running daemon).
 
 Phone turns send the TS workspace prompt (`assembleWorkspacePromptWithMemory`): the chat's folder,
-the ask approval mode and its coding tools, with the workspace's always-on memory facts last, read
-only from `<aidenConfigDir>/memory/memory-v1.sqlite` and gated by `memoryEnabled`. The Git branch is
-not read yet, so the prompt omits it. Each run is owned by the paired device through
+the ask approval mode, its coding tools and skills, with the workspace's always-on memory facts
+last (shared `<aidenConfigDir>/memory/memory-v1.sqlite`, gated by `memoryEnabled`). The Git branch
+is not read yet, so the prompt omits it. Turns also get the v0.2 tools: `web_search`/`web_fetch`
+(`<agentDir>/web-search.json`), `background_job` (a command's leftovers become jobs; running jobs
+are recovered at startup), lazy MCP servers from the portable config (never started at launch or
+listing; no MCP OAuth in serve, as in TS), and the extensions (`ask_user_question` over the
+stream, todo, btw, advisor, `display_image`, the `AGENTS.md` refresher). Each run is owned by the paired device through
 `createRemoteChatGenerationOwner` (a hashed `remote:` document id, never the device id).
 
 Logs carry only the route category, status class, latency and error code.
@@ -58,31 +62,40 @@ Aiden Agent and `aiden-server` must never write the same profile at once:
 - Electron does not take `aiden-rust.lock`. Starting Aiden Agent first is always safe; starting it
   while `aiden-server` runs makes the server step aside within about a second.
 
-The server writes only what `WriteAllowlist::server()` allows: the chat store, the Remote state
-document (`aiden-remote-v1.json`), the TLS identity, the usage ledger and the run journals and
-effect store under `rust-runs/`. Debug builds assert this on exit.
+The server writes only what `WriteAllowlist::server()` allows (master plan 4.7): the chat store
+(including `chat-read-markers.json`, `chat-triage.json` and the image-sweep marker), the Remote
+state, operations and stream journals, the TLS identity, usage and spending, tool approval rules,
+`rust-runs/` (run journals, effect store, Pi compaction sessions), and the v0.2 shared files
+(`logs/`, `tool-output-spills.json`, `background-jobs/running.json`, `prompt-section-key`, the
+memory database). Debug builds assert this on exit.
 
-## v0.1 routes
+## Routes
 
-Wired: `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/exchange`, `GET /server`,
+v0.1 wired `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/exchange`, `GET /server`,
 `PATCH /device/identity`, `POST /device/capabilities`, `GET /chat-summaries`, `GET`/`POST /chats`,
 `GET /chats/{chatId}`, `GET /chats/{chatId}/messages`, `POST /chats/{chatId}/turns`,
 `GET /streams/{streamId}`, `GET /streams/{streamId}/events`, `POST /streams/{streamId}/cancel`,
 `GET /streams/{streamId}/approval`, `POST /approvals/{approvalId}/respond`, `GET /workspaces`,
 `GET /workspaces/{workspaceId}`, `GET /models` and `GET /usage`.
 
+v0.2 adds `GET /chats/{chatId}/attachments/{attachmentId}/content` (images, CSP sandbox, sha256
+ETag/304), `POST`/`DELETE` chat attachments, `PATCH`/`DELETE /chats/{chatId}` (`If-Match`),
+`POST /chats/{chatId}/read`, `/triage`, `/move`, `/fork` and `/fork-summary/{retry|skip|cancel}`
+(fork summaries are off: no summarizer), `POST /streams/{streamId}/inputs`, the stream question
+and `POST /questions/{questionId}/respond`, and `GET /chats/{chatId}/skills`.
+
 Every other route in the table authenticates and answers 404 `not_found` ("This endpoint is
-unavailable."). That includes
-`GET /chats/{chatId}/attachments/{attachmentId}/content`. Chat projections still list image
-attachments, as TS does, but the phone cannot load their bytes from this server until the
-attachment route lands (v0.2). `/server` advertises only what is wired: the chat-summaries, messages-window and
-visuals features, and `stream:snapshot-reasons` as the one opt-in capability. There is no Bonjour
-and no Tailscale; phones reach the server on the LAN endpoint saved at pairing.
+unavailable."). `/server` advertises only what is wired, per device in TS order (for example
+`chat-triage-v1`, `chat-run-input-v1`, `chat-question-prompts-v1`, `chat-skills-v1`,
+`chat-fork-v1`, `stream:snapshot-reasons`). `serve` publishes `_aiden-agent._tcp` over Bonjour after
+the listener binds, only when the saved connection mode is `lan` or `both` (`/usr/bin/dns-sd` on
+macOS, in-process `mdns-sd` on Linux). There is no Tailscale.
 
 Capabilities differ from Electron in one deliberate way. Electron advertises every legacy grant
-(`workspace:browse`, `files:*`, `git:*`, `schedule:*` and the rest); v0.1 advertises only
-`server:read`, `chat:read`, `chat:write`, `approval:respond` and `workspace:read` in
-`serverCapabilities`, and the pairing exchange tells the phone only those. The state document still
+(`workspace:browse`, `files:*`, `git:*`, `schedule:*` and the rest); this server advertises in
+`serverCapabilities` only the grants it serves (v0.1: `server:read`, `chat:read`, `chat:write`,
+`approval:respond`, `workspace:read`; v0.2 adds the opt-ins its routes need, such as
+`skills:invoke` and `questions:respond`), and the pairing exchange tells the phone only those. The state document still
 stores Electron's full legacy grant, so a phone paired here keeps every surface when Aiden Agent
 serves the profile again. Without this, the iPhone home would load `/scheduled-tasks` (it does so
 whenever `schedule:read` is negotiated) and show the unavailable error as a banner.
@@ -116,7 +129,7 @@ Soft failures (shown as a banner or skipped):
   error text but the list still renders.
 - `PATCH /device/identity` is `try?` on iOS.
 - `GET /streams/{id}` (Live Activities) is `try?` after the first read.
-- `GET /scheduled-tasks` loads only after `schedule:read` is negotiated, which v0.1 never
+- `GET /scheduled-tasks` loads only after `schedule:read` is negotiated, which this server never
   advertises (see Capabilities above).
 
 Everything gated by a capability or feature the server does not advertise (Bots, inbox, routines,

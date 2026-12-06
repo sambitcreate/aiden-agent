@@ -296,6 +296,190 @@ pub struct Options {
     pub approval_lifetime_ms: Option<i64>,
     /// Approval `canAllow` override (TS fake defaults to `false`).
     pub approval_can_allow: Option<bool>,
+    /// Wires the shared read-marker store (`chat-read-state-v1`).
+    pub read_markers: bool,
+    /// Wires stream input admission (`POST /streams/{id}/inputs`).
+    pub submit_input: bool,
+    /// Wires a shared Inbox triage store (`chat-triage-v1`, `POST /chats/{id}/triage`).
+    pub triage: Option<Arc<aiden_chats::ChatTriageStore>>,
+    /// Puts the chat store behind a [`ClassificationGate`] the test can make fail (TS
+    /// `chatClassification`).
+    pub classification_gate: bool,
+    /// Wires chat forks (TS `forks: "plain" | "summary"`).
+    pub forks: Option<ForkMode>,
+    /// Wires the host question responder (TS fixture default; `questionsAvailable: false` unwires
+    /// it). Records `question:{ownerDocument}:{promptId}:{cancelled}`.
+    pub questions: bool,
+}
+
+/// The TS fixture's `forks` option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkMode {
+    /// `chat-fork-v1` only.
+    Plain,
+    /// `chat-fork-v1` and `chat-fork-summary-v1`; the seeded chat carries a failed fork summary.
+    Summary,
+}
+
+/// The real store-backed fork service behind a recorder (`chat-fork:` calls), optionally
+/// claiming summary support.
+pub struct RecordingForks {
+    pub inner: aiden_remote_server::chats::StoreForks,
+    pub summaries: bool,
+    pub calls: Calls,
+}
+
+impl aiden_remote_server::chats::ChatForks for RecordingForks {
+    fn supports_summaries(&self) -> bool {
+        self.summaries
+    }
+
+    fn fork(
+        &self,
+        request: &aiden_remote_server::chats::ForkRequest,
+        caller: &dyn aiden_remote_server::chats::ForkCaller,
+    ) -> Result<Object, aiden_remote_server::chats::ForkFailure> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("chat-fork:{}:{}:{}", request.chat_id, request.message_id, request.position));
+        self.inner.fork(request, caller)
+    }
+}
+
+/// Fork-summary actions that record `fork-summary-<action>:<chat>` and return the chat.
+pub struct RecordingSummaries {
+    pub store: Arc<dyn aiden_remote_server::chats::ChatBackend>,
+    pub calls: Calls,
+}
+
+impl RecordingSummaries {
+    fn settle(&self, action: &str, chat_id: &str) -> Result<Object, aiden_remote_server::chats::ForkSummaryFailure> {
+        self.calls.lock().unwrap().push(format!("fork-summary-{action}:{chat_id}"));
+        self.store
+            .get(chat_id)
+            .map_err(aiden_remote_server::chats::ForkSummaryFailure::Other)?
+            .ok_or_else(|| aiden_remote_server::chats::ForkSummaryFailure::State("The summary moved on.".to_owned()))
+    }
+}
+
+impl aiden_remote_server::chats::ForkSummaryActions for RecordingSummaries {
+    fn retry(&self, chat_id: &str) -> Result<Object, aiden_remote_server::chats::ForkSummaryFailure> {
+        self.settle("retry", chat_id)
+    }
+
+    fn skip(&self, chat_id: &str) -> Result<Object, aiden_remote_server::chats::ForkSummaryFailure> {
+        self.settle("skip", chat_id)
+    }
+
+    fn cancel(&self, chat_id: &str) -> bool {
+        self.calls.lock().unwrap().push(format!("fork-summary-cancel:{chat_id}"));
+        true
+    }
+}
+
+/// A chat store whose reads show the listed chats as forks with a failed summary (the TS
+/// fixture's summarized chat), delegating everything else.
+pub struct SummarizedForkStore {
+    pub inner: Arc<dyn aiden_remote_server::chats::ChatBackend>,
+    pub summarized: String,
+}
+
+impl aiden_remote_server::chats::ChatBackend for SummarizedForkStore {
+    fn list_summary_metadata(&self) -> HostResult<Vec<Object>> {
+        self.inner.list_summary_metadata()
+    }
+
+    fn list_all(&self) -> HostResult<Vec<Object>> {
+        self.inner.list_all()
+    }
+
+    fn list_regular(&self, workspace_id: Option<&str>) -> HostResult<Vec<Object>> {
+        self.inner.list_regular(workspace_id)
+    }
+
+    fn get(&self, chat_id: &str) -> HostResult<Option<Object>> {
+        let mut chat = self.inner.get(chat_id)?;
+        if chat_id == self.summarized
+            && let Some(chat) = chat.as_mut()
+        {
+            chat.insert(
+                "forkedFrom",
+                json!({
+                    "chatId": "chat-source",
+                    "messageId": "message-source-1",
+                    "position": "after",
+                    "at": 1_000.0,
+                    "summary": {"state": "failed", "afterMessageId": "message-assistant-1"},
+                }),
+            );
+        }
+        Ok(chat)
+    }
+
+    fn create(&self, workspace_id: &str, provider_id: Option<&str>, model: Option<&str>) -> HostResult<Object> {
+        self.inner.create(workspace_id, provider_id, model)
+    }
+
+    fn append(&self, chat_id: &str, message: &Value, provider_id: &str, model: &str) -> HostResult<Object> {
+        self.inner.append(chat_id, message, provider_id, model)
+    }
+}
+
+/// How [`ClassifyingStore`] answers chat classification (`list_all`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Classification {
+    /// The real store answers.
+    Store,
+    /// The chat is not in the index.
+    Missing,
+    /// The index cannot be read.
+    Error,
+}
+
+/// The switch a test flips; it also records transcript reads (`chat-get:`).
+pub struct ClassificationGate {
+    pub mode: Mutex<Classification>,
+    pub calls: Calls,
+}
+
+/// A chat store whose classification can be made to miss or fail, delegating everything else.
+pub struct ClassifyingStore {
+    pub inner: Arc<ChatStore>,
+    pub gate: Arc<ClassificationGate>,
+}
+
+impl aiden_remote_server::chats::ChatBackend for ClassifyingStore {
+    fn list_summary_metadata(&self) -> HostResult<Vec<Object>> {
+        aiden_remote_server::chats::ChatBackend::list_summary_metadata(self.inner.as_ref())
+    }
+
+    fn list_all(&self) -> HostResult<Vec<Object>> {
+        match *self.gate.mode.lock().unwrap() {
+            Classification::Store => aiden_remote_server::chats::ChatBackend::list_all(self.inner.as_ref()),
+            Classification::Missing => Ok(Vec::new()),
+            Classification::Error => Err(HostError::msg("chat index unavailable")),
+        }
+    }
+
+    fn list_regular(&self, workspace_id: Option<&str>) -> HostResult<Vec<Object>> {
+        aiden_remote_server::chats::ChatBackend::list_regular(self.inner.as_ref(), workspace_id)
+    }
+
+    fn get(&self, chat_id: &str) -> HostResult<Option<Object>> {
+        if *self.gate.mode.lock().unwrap() != Classification::Store {
+            self.gate.calls.lock().unwrap().push(format!("chat-get:{chat_id}"));
+        }
+        aiden_remote_server::chats::ChatBackend::get(self.inner.as_ref(), chat_id)
+    }
+
+    fn create(&self, workspace_id: &str, provider_id: Option<&str>, model: Option<&str>) -> HostResult<Object> {
+        aiden_remote_server::chats::ChatBackend::create(self.inner.as_ref(), workspace_id, provider_id, model)
+    }
+
+    fn append(&self, chat_id: &str, message: &Value, provider_id: &str, model: &str) -> HostResult<Object> {
+        aiden_remote_server::chats::ChatBackend::append(self.inner.as_ref(), chat_id, message, provider_id, model)
+    }
 }
 
 impl Default for Options {
@@ -314,6 +498,12 @@ impl Default for Options {
             streams: None,
             approval_lifetime_ms: None,
             approval_can_allow: None,
+            read_markers: false,
+            submit_input: false,
+            triage: None,
+            classification_gate: false,
+            forks: None,
+            questions: false,
         }
     }
 }
@@ -337,6 +527,8 @@ pub struct App {
     pub turns: Arc<FakeTurns>,
     pub pairing: Arc<PairingService>,
     pub now: Arc<AtomicI64>,
+    /// Set by `Options::classification_gate`.
+    pub classification: Option<Arc<ClassificationGate>>,
     pub _dir: tempfile::TempDir,
 }
 
@@ -433,25 +625,106 @@ impl App {
                 }),
             );
             stream_options.approval_lifetime_ms = options.approval_lifetime_ms;
+            if options.submit_input {
+                let calls = calls.clone();
+                stream_options.submit_input = Some(Arc::new(move |input| {
+                    let calls = calls.clone();
+                    Box::pin(async move {
+                        calls.lock().unwrap().push(format!(
+                            "input:{}:{}:{}",
+                            input.owner_document_id,
+                            input.stream_id,
+                            input.mode.as_str()
+                        ));
+                        Ok(aiden_remote_host::streams::InputAdmission {
+                            admitted: true,
+                            queue: Some(aiden_remote_proto::dto::StreamInputQueue::Steer),
+                            reason: None,
+                            committed: true,
+                            message_id: Some(format!("message-input-{}", input.stream_id)),
+                        })
+                    })
+                }));
+            }
+            if options.questions {
+                let calls = calls.clone();
+                stream_options.respond_question = Some(Arc::new(move |prompt_id, response, owner| {
+                    calls.lock().unwrap().push(format!("question:{owner}:{prompt_id}:{}", response.cancelled));
+                    true
+                }));
+            }
             if let Some(can_allow) = options.approval_can_allow {
                 stream_options.approval_can_allow = Some(Arc::new(move |_, _| can_allow));
             }
             StreamService::new(stream_options).unwrap()
         });
         let uuid_counter = Arc::new(AtomicU64::new(0));
+        let classification = options
+            .classification_gate
+            .then(|| Arc::new(ClassificationGate { mode: Mutex::new(Classification::Store), calls: calls.clone() }));
+        let backend: Arc<dyn aiden_remote_server::chats::ChatBackend> = match &classification {
+            Some(gate) => Arc::new(ClassifyingStore { inner: store.clone(), gate: gate.clone() }),
+            None => store.clone(),
+        };
+        let backend: Arc<dyn aiden_remote_server::chats::ChatBackend> = if options.forks == Some(ForkMode::Summary) {
+            Arc::new(SummarizedForkStore { inner: backend, summarized: chat_id.clone() })
+        } else {
+            backend
+        };
         let chats = options.chats.then(|| {
-            Arc::new(
-                ChatService::new(ChatServiceDeps {
-                    store: store.clone(),
-                    streams: streams.clone(),
-                    models: Arc::new(FakeModels),
-                    turns: turns.clone(),
-                    now: now_fn.clone(),
-                    random: random.clone(),
-                    uuid: Arc::new(move || format!("{:08}", uuid_counter.fetch_add(1, Ordering::SeqCst) + 1)),
-                })
-                .unwrap(),
-            )
+            let service = ChatService::new(ChatServiceDeps {
+                store: backend.clone(),
+                streams: streams.clone(),
+                models: Arc::new(FakeModels),
+                turns: turns.clone(),
+                now: now_fn.clone(),
+                random: random.clone(),
+                uuid: Arc::new(move || format!("{:08}", uuid_counter.fetch_add(1, Ordering::SeqCst) + 1)),
+            })
+            .unwrap();
+            let service = match options.forks {
+                None => service,
+                Some(mode) => service.with_forks(aiden_remote_server::chats::ForkDeps {
+                    service: Arc::new(RecordingForks {
+                        inner: aiden_remote_server::chats::StoreForks::new(
+                            store.clone(),
+                            Arc::new(|_| true),
+                            Arc::new(|_| true),
+                        ),
+                        summaries: mode == ForkMode::Summary,
+                        calls: calls.clone(),
+                    }),
+                    admit_workspace: Arc::new(|_| aiden_remote_server::chats::WorkspaceAdmission {
+                        is_aborted: Box::new(|| false),
+                        release: Box::new(|| {}),
+                    }),
+                    summaries: (mode == ForkMode::Summary).then(|| {
+                        Arc::new(RecordingSummaries { store: backend.clone(), calls: calls.clone() })
+                            as Arc<dyn aiden_remote_server::chats::ForkSummaryActions>
+                    }),
+                }),
+            };
+            if options.read_markers || options.triage.is_some() {
+                let markers = options.read_markers.then(|| {
+                    Arc::new(aiden_chats::ChatReadMarkerStore::new(
+                        dir.path(),
+                        Some(Arc::new(aiden_core::FakeClock::new(5_000))),
+                        None,
+                    )) as Arc<dyn aiden_remote_server::chats::SummaryMarkers>
+                });
+                Arc::new(service.with_summary_sources(aiden_remote_server::chats::SummarySources {
+                    title_pending: Arc::new(|_| false),
+                    active: Arc::new(std::collections::HashSet::new),
+                    approvals: Arc::new(std::collections::HashSet::new),
+                    inputs: Arc::new(std::collections::HashSet::new),
+                    run_times: Arc::new(|_| None),
+                    markers,
+                    triage:
+                        options.triage.clone().map(|store| store as Arc<dyn aiden_remote_server::chats::SummaryTriage>),
+                }))
+            } else {
+                Arc::new(service)
+            }
         });
         let registry = memory_registry(now.clone());
         let pairing = Arc::new(PairingService::new(
@@ -459,7 +732,12 @@ impl App {
             registry,
             PairingDependencies { now: now_fn.clone(), random: random.clone() },
             aiden_remote_server::devices::pairing_hooks(
-                aiden_remote_server::devices::HostSupport { stream_replay: options.chats, bots: false },
+                aiden_remote_server::devices::HostSupport {
+                    stream_replay: options.chats,
+                    bots: false,
+                    skills: false,
+                    questions: options.chats && options.questions,
+                },
                 Arc::new(|| "Studio Mac".to_owned()),
             ),
         ));
@@ -496,6 +774,7 @@ impl App {
             turns,
             pairing,
             now,
+            classification,
             _dir: dir,
         }
     }

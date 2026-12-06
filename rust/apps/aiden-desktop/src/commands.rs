@@ -94,7 +94,23 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             s.open_shortcuts_dialog(tx);
         }),
         CommandHandler::new(CommandId::ModelChange, |s: &mut App, tx| {
-            aiden_feature_models::popover::open_model_popover(s, tx);
+            crate::command_palette::open(s, crate::command_palette::PaletteMode::Models, tx);
+        }),
+        CommandHandler::new(CommandId::CommandPaletteToggle, |s: &mut App, tx| {
+            if s.command_palette.is_some() {
+                crate::command_palette::close(s, tx);
+            } else {
+                crate::command_palette::open(s, crate::command_palette::PaletteMode::Root, tx);
+            }
+        }),
+        CommandHandler::new(CommandId::ChatSearch, |s: &mut App, tx| {
+            crate::command_palette::open(s, crate::command_palette::PaletteMode::Chats, tx);
+        }),
+        CommandHandler::new(CommandId::ProviderManage, |s: &mut App, tx| {
+            crate::command_palette::open(s, crate::command_palette::PaletteMode::Providers, tx);
+        }),
+        CommandHandler::new(CommandId::SettingsSearch, |s: &mut App, tx| {
+            crate::command_palette::open(s, crate::command_palette::PaletteMode::Settings, tx);
         }),
         CommandHandler::new(CommandId::ComposerAttach, |s: &mut App, tx| {
             aiden_feature_composer::ComposerHost::pick_files(s, tx);
@@ -106,6 +122,21 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             aiden_shell::host::ChatTopBarHost::open_preferred_editor(s, tx);
         })
         .enabled_when(|s| aiden_shell::host::ChatTopBarHost::top_bar_editors(s).ready()),
+        CommandHandler::new(CommandId::EnvironmentToggle, |s: &mut App, tx| {
+            if matches!(s.route(), Route::Settings { .. }) {
+                return;
+            }
+            if s.environment_ui.git_busy {
+                aiden_kernel::AppFeedback::toast(
+                    s,
+                    "Wait for the current Git operation to finish before changing panels.",
+                    None,
+                );
+                return;
+            }
+            s.toggle_environment_panel(tx);
+        })
+        .enabled_when(|s| !matches!(s.route(), Route::Settings { .. })),
     ];
     out.extend(jumps![
         ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,
@@ -114,12 +145,12 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
     out
 }
 
-/// The assembled kernel over the v0.1 surface. Commands outside it are never registered.
+/// The assembled kernel over the v0.2 surface. Commands outside it are never registered.
 pub fn kernel() -> Kernel<App> {
-    let surface = CommandSurface::v0_1();
+    let surface = CommandSurface::v0_2();
     let mut builder: KernelBuilder<App> = Kernel::builder(surface);
     for handler in handlers() {
-        if CommandSurface::v0_1().dispatchable(handler.id) {
+        if CommandSurface::v0_2().dispatchable(handler.id) {
             // A duplicate id would be a programming error in the table above; the first wins.
             builder.add_command(handler).ok();
         }
@@ -127,7 +158,7 @@ pub fn kernel() -> Kernel<App> {
     match builder.build() {
         Ok(kernel) => kernel,
         Err(_) => {
-            Kernel::builder(CommandSurface::v0_1()).build().unwrap_or_else(|_| unreachable!("an empty kernel builds"))
+            Kernel::builder(CommandSurface::v0_2()).build().unwrap_or_else(|_| unreachable!("an empty kernel builds"))
         }
     }
 }
@@ -136,10 +167,12 @@ pub fn kernel() -> Kernel<App> {
 pub fn command_for_key(s: &App, ev: &KeyEvent, tx: &Tx) -> Option<CommandId> {
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
     let editable = is_text_field(tx.focused());
-    let flags = DispatchFlags { editable, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
+    let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
+    let flags =
+        DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
     let platform = KeyboardPlatform::from_host(s.env.platform);
     resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform)
-        .filter(|id| CommandSurface::v0_1().dispatchable(*id))
+        .filter(|id| CommandSurface::v0_2().dispatchable(*id))
 }
 
 /// The v0.1 window's text fields, by the key of the focused input: a command that is not

@@ -29,6 +29,7 @@
   "include": [
     "renderer",
     "main",
+    "rust/tools/reference-shots/lib",
     "vite.config.ts",
     "vite.visual-viewer.config.ts"
   ]

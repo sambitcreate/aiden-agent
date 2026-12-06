@@ -140,86 +140,6 @@
         "reason": "Question cards with countdowns arrive with Remote and Bots; v0.3."
       },
       {
-        "title": "a late refusal from the previous chat cannot restore its side question into the next chat",
-        "milestone": "v0.2",
-        "reason": "Side questions are not in v0.1."
-      },
-      {
-        "title": "a refused follow-up side question keeps the card and the typed text",
-        "milestone": "v0.2",
-        "reason": "Side questions are not in v0.1."
-      },
-      {
-        "title": "an unpersisted image response blocks sends, copies, and the composer until deletion",
-        "milestone": "v0.2",
-        "reason": "Image generation responses are not in v0.1."
-      },
-      {
-        "title": "leaving a chat releases its Environment subagent owner before paint",
-        "milestone": "v0.2",
-        "reason": "Subagent Environment owners are not in v0.1."
-      },
-      {
-        "title": "a pending Resume in one chat leaves another interrupted chat's Resume usable",
-        "milestone": "v0.2",
-        "reason": "Interrupted-turn Resume is not in v0.1."
-      },
-      {
-        "title": "a persisted provider failure replaces the transient stream error",
-        "milestone": "v0.2",
-        "reason": "The app persists providerFailure, but aiden-agent-runtime does not classify the terminal outcome before closing the provider message yet, so the harness cannot produce a classified failure."
-      },
-      {
-        "title": "a committed append is not presented as unsent when generation start later fails",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "a completed chat copy cannot override newer navigation",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "a pre-append assistant read cannot hide controls for the newer user turn",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "a send waiting on its folder check sends nothing once the person moves to another chat",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "a stale send cannot clear the next chat's starting-generation guard",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "an indeterminate append blocks retries until an application reload reconciles storage",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "append reconciliation is surfaced across route remounts and chat creation paths",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "ordinary sends retain their generation-intent guard while draft promotion also checks its view owner",
-        "milestone": "v0.2",
-        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "root recovery reconciles missed detached terminals against authoritative activity",
-        "milestone": "v0.2",
-        "reason": "Detached-stream recovery after a renderer reload; the Rune app has no separate renderer process to reload."
-      },
-      {
-        "title": "a revisited detached stream restores the responding window from its last text delta",
-        "milestone": "v0.2",
-        "reason": "Detached-stream recovery across chat revisits; lands with the chat-orchestration detach port."
-      },
-      {
         "title": "a recently promoted draft skips its immediate mount chats:get while leaving and revisiting still re-reads",
         "milestone": "later",
         "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
@@ -265,14 +185,24 @@
         "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
       },
       {
-        "title": "a pending failure-card compaction keeps its chat busy while another chat starts one",
-        "milestone": "v0.2",
-        "reason": "Manual failure-card compaction is not wired in the desktop yet (Compact shows a toast) and the harness cannot hold a compaction while another chat starts one; it lands with w2-desktop-turns manual compaction."
+        "title": "leaving a chat releases its Environment subagent owner before paint",
+        "milestone": "v0.4",
+        "reason": "Subagents are v0.4 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.4 peers and delegation ... subagents, child chats\")."
       },
       {
-        "title": "a failure-card compaction that settles (${compacted ? \"compacted\" : \"not compacted\"}) after leaving the chat leaves the next chat alone",
-        "milestone": "v0.2",
-        "reason": "Manual failure-card compaction is not wired in the desktop yet (Compact shows a toast) and the harness cannot hold a compaction to settle it after leaving the chat; it lands with w2-desktop-turns manual compaction."
+        "title": "a pre-append assistant read cannot hide controls for the newer user turn",
+        "milestone": "later",
+        "reason": "Rune has no await between these steps: send (folder check, append, generation start), chat copy and transcript reads run synchronously on the UI thread, so no navigation or newer append can interleave and the TS guard has no Rune equivalent; revisit if any of them becomes asynchronous."
+      },
+      {
+        "title": "a send waiting on its folder check sends nothing once the person moves to another chat",
+        "milestone": "later",
+        "reason": "Rune has no await between these steps: send (folder check, append, generation start), chat copy and transcript reads run synchronously on the UI thread, so no navigation or newer append can interleave and the TS guard has no Rune equivalent; revisit if any of them becomes asynchronous."
+      },
+      {
+        "title": "root recovery reconciles missed detached terminals against authoritative activity",
+        "milestone": "later",
+        "reason": "The Rune app runs generations in-process and receives every terminal on its own event channel; there is no renderer remount or reload that can miss a chats:done, so no activity-snapshot reconciliation exists to port. Revisit with Aiden Remote desktop handoff (v0.3) if a detached owner can outlive its event stream."
       }
     ]
   },
@@ -340,11 +270,6 @@
     },
     "excludedCases": [
       {
-        "title": "Inbox view orders chats by what is waiting on the user",
-        "milestone": "v0.2",
-        "reason": "Inbox sidebar view is M2 (not shipped in v0.1)."
-      },
-      {
         "title": "compaction commands keep cancellation available for every engine",
         "milestone": "later",
         "reason": "Custom compaction engines and slash-command cancellation UI ship after v0.1."
@@ -353,51 +278,6 @@
         "title": "Find in chat brings each match into view, even far apart in one tall code block",
         "milestone": "later",
         "reason": "Find-in-chat bar (chat-find-bar) ships after v0.1."
-      },
-      {
-        "title": "command palette selects each chat with identical labels independently",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2)."
-      },
-      {
-        "title": "command palette selects same-named models from distinct provider identities",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2)."
-      },
-      {
-        "title": "command palette shows each model's and provider's own logo",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2)."
-      },
-      {
-        "title": "command palette preserves selected chat on live ${field} change",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2); covers both title and timestamp loops."
-      },
-      {
-        "title": "command palette direct ${mode.label} entry discards stale root selection",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2); covers chats, models, providers and settings modes."
-      },
-      {
-        "title": "command palette clears hidden and disabled selection and reselects across back navigation",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2)."
-      },
-      {
-        "title": "command palette loads model results when settings resolve after providers",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2)."
-      },
-      {
-        "title": "command palette prefers matching provider actions over forced retries",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2)."
-      },
-      {
-        "title": "command palette ${mode.label} retry fallback follows errors and recovery",
-        "milestone": "v0.2",
-        "reason": "Command+K command palette is D10 (v0.2); covers chats and models modes."
       }
     ],
     "reason": "All 19 v0.1 interactive chat-shell cases are ported through AppHarness in tests/e2e/chat_shell_interactions.rs (plus two rust-only tests covering TitleReveal feed/expiry, live-run delete rejection and composer scrollport overlay); within the F6/arrows test the Command+F find-in-chat half stays deferred to later with chat-find-bar, and the 17 Inbox, Find-in-chat, compaction-engine and Command+K command-palette cases stay excluded to v0.2/later."
@@ -431,44 +311,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "fba65bca206be98fbe82bc5f0cd2f87d31ff915c13bade2eeef2879021fce951"
-    },
-    "excludedCases": [
-      {
-        "title": "startup migration removes legacy empty chats once and keeps sent conversations",
-        "milestone": "v0.2",
-        "reason": "Legacy empty-chat migration sweep is not wired in the Rust chat store yet."
-      },
-      {
-        "title": "unreadable private history preserves candidates without leaving a future migration sweep",
-        "milestone": "v0.2",
-        "reason": "Legacy empty-chat migration sweep is not wired in the Rust chat store yet."
-      },
-      {
-        "title": "failed first send retains its draft and retry commits once",
-        "milestone": "v0.2",
-        "reason": "Needs the harness to fail a chat-store append; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "late first-send receipt cannot navigate back or start a response in a different draft",
-        "milestone": "v0.2",
-        "reason": "Needs the harness to hold a first-send receipt; lands with the chat-orchestration race fixtures."
-      },
-      {
-        "title": "New chat in… opens a draft in the chosen workspace from the chevron, the shortcut and the menu",
-        "milestone": "v0.2",
-        "reason": "The TS case drives New chat in… through the command palette workspace page (Search workspaces, Escape back to Search commands, palette options); the command palette is 8.2. The v0.1 New chat in… (D26, w2-shell-view) has no palette, so these assertions have no v0.1 target."
-      },
-      {
-        "title": "New chat in… opens a typed path as a workspace and offers Clone",
-        "milestone": "v0.2",
-        "reason": "The TS case drives New chat in… through the command palette workspace page (Search workspaces, Escape back to Search commands, palette options); the command palette is 8.2. The v0.1 New chat in… (D26, w2-shell-view) has no palette, so these assertions have no v0.1 target."
-      },
-      {
-        "title": "New chat in… Open folder… lets the picker make a new folder and starts the chat there",
-        "milestone": "v0.2",
-        "reason": "The TS case drives New chat in… through the command palette workspace page (Search workspaces, Escape back to Search commands, palette options); the command palette is 8.2. The v0.1 New chat in… (D26, w2-shell-view) has no palette, so these assertions have no v0.1 target."
-      }
-    ]
+    }
   },
   {
     "ts": "tests/e2e/model-call-retry.spec.ts",
@@ -492,13 +335,6 @@
     "kind": "e2e",
     "milestone": "v0.1",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "a selected skill reaches the first turn after allocating a fresh private folder",
-        "milestone": "v0.2",
-        "reason": "Skills ($ picker and skills:save) are 8.2 (v0.2)."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/no_workspace_chat.rs"
     ],
@@ -506,7 +342,7 @@
       "commit": "9e47da2a0",
       "sha256": "8e13298489261b66893a5b79310220a407ada19bf407e991ea9887b4d9cfe60f"
     },
-    "reason": "All 3 v0.1 cases ported 1:1 on AppHarness against real ChatStore, PortableConfigStores, and <userData>/chat-folders; the Skills ($ picker / skills:save) case is excluded to v0.2 per plan section 8.2."
+    "reason": "All 3 v0.1 cases ported 1:1 on AppHarness against real ChatStore, PortableConfigStores, and <userData>/chat-folders; the v0.2 case 'a selected skill reaches the first turn after allocating a fresh private folder' runs through the composer $ Skills picker, skills:save and the desktop skill handoff (turns/mod.rs start_turn_with_skill, turns/skills.rs prepare_skill_for_append)."
   },
   {
     "ts": "tests/e2e/onboarding-lmstudio.spec.ts",
@@ -560,8 +396,8 @@
     "excludedCases": [
       {
         "title": "agent runtime focus follows its actions when install finishes or fails in the background",
-        "milestone": "v0.2",
-        "reason": "Agent harness runtimes (Google Antigravity) ship after v0.1: the desktop does not install or supervise Pi harness agents yet, so there is no runtime to focus."
+        "milestone": "v0.4",
+        "reason": "Agent harness runtimes (Google Antigravity / ACP harnesses) are v0.4 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.4 peers and delegation ... ACP harnesses\")."
       }
     ],
     "portedAgainst": {
@@ -576,7 +412,7 @@
     "kind": "e2e",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. Nine v0.2 cases are excluded (Live audio, Skills, Voice & Speech text field, Context & Limits budgets and cache warming, Inline visuals, Bot messaging, Voice & Speech merged tabs, and settings search whose targets are all v0.2).",
+    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. The other excluded cases are (Live audio, Voice & Speech text field, Context & Limits budgets and cache warming, Inline visuals, Bot messaging, Voice & Speech merged tabs, and settings search whose targets are all v0.2).",
     "rust": [
       "rust/features/settings/tests/parity/settings_unification.rs",
       "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
@@ -584,48 +420,33 @@
     "excludedCases": [
       {
         "title": "Live audio selectors keep long labels and chevrons inside their bounds",
-        "milestone": "v0.2",
-        "reason": "Live audio is 8.2 (Live/voice)."
-      },
-      {
-        "title": "disabling Skills removes hidden instructions from the next provider request",
-        "milestone": "v0.2",
-        "reason": "Skills are 8.2."
+        "milestone": "v0.5",
+        "reason": "Live voice/audio is v0.5 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.5 Bots and media ... speech, Read Aloud, Live voice\")."
       },
       {
         "title": "text fields rest on a fill and deepen it on focus without an accent edge",
-        "milestone": "v0.2",
-        "reason": "The only v0.1 settings text field is the search box; the case drives the Voice & Speech \"Heard as\" field, and Voice & Speech is 8.2 (voice)."
-      },
-      {
-        "title": "model compaction budgets validate, survive relaunch and reset to defaults",
-        "milestone": "v0.2",
-        "reason": "Context & Limits is not one of the 8.1(5) pages; the budget editor is later."
-      },
-      {
-        "title": "paid cache warming stays off until explicitly enabled and can be disabled after relaunch",
-        "milestone": "v0.2",
-        "reason": "Context & Limits is not one of the 8.1(5) pages; paid cache warming is later."
+        "milestone": "v0.3",
+        "reason": "Drives the Voice & Speech \"Heard as\" field; voice and dictation are v0.3 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... voice and dictation\")."
       },
       {
         "title": "inline visuals preference is chosen in Appearance and survives relaunch",
-        "milestone": "v0.2",
-        "reason": "Inline visuals are 8.2 (and hidden from the Appearance page)."
+        "milestone": "v0.3",
+        "reason": "Inline visuals (generative UI) are v0.3 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... generative UI\")."
       },
       {
         "title": "the Bot messaging switch persists through the real settings handler",
-        "milestone": "v0.2",
-        "reason": "Bots and Bot messaging are 8.2."
+        "milestone": "v0.5",
+        "reason": "Bots and Bot messaging are v0.5 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.5 Bots and media: Bots and Bot computers\")."
       },
       {
         "title": "settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals",
-        "milestone": "v0.2",
-        "reason": "Every target of the case is a v0.2 row (the Voice & Speech tab, the Appearance \"Open chat links in\" row, Approvals Bot messaging); the v0.1 search mechanism is covered by the settings-page and search parity tests."
+        "milestone": "v0.5",
+        "reason": "Targets Voice & Speech (v0.3) and Bot messaging (v0.5) per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... voice and dictation\", \"v0.5 Bots and media: Bots and Bot computers\")."
       },
       {
         "title": "a merged Settings page switches tabs in place and Back to app leaves in one step",
-        "milestone": "v0.2",
-        "reason": "Voice & Speech is the only merged tabbed page and is 8.2 (v0.2); v0.1 Settings has no multi-tabbed page."
+        "milestone": "v0.3",
+        "reason": "Voice & Speech is the merged tabbed Settings page; voice and dictation are v0.3 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... voice and dictation\")."
       }
     ],
     "portedAgainst": {
@@ -659,7 +480,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/usage_data.rs"
     ],
-    "reason": "Both cases ported 1:1 (file polling; onboarding on, Settings About off, relaunch). Deviation: the M2 What’s sent sheet steps are omitted (settings.md milestone M2 places the sheet after v0.1; v0.1 ships the row and switch); the consent stays NoopTransport, so nothing is sent.",
+    "reason": "Both cases ported 1:1 (file polling; onboarding on, its What’s sent sheet opens over setup and closes, Settings About off, relaunch). Consent stays NoopTransport, so nothing is sent.",
     "portedAgainst": {
       "commit": "9e47da2a0",
       "sha256": "3666e46cdbfe66b6495c952536918b1fd89ff461ae93e27bf2a34bb33ab61bb6"

@@ -253,53 +253,15 @@
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_queue.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_failures.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_effects.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_context.rs"
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_context.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_observers.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_extensions.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "cbc55e4ccbc8a36446e81e63a756f3995be81fa1cccf69b96aa501270a40a33c"
     },
     "excludedCases": [
-      {
-        "title": "Pi 1.0 records requested thinking level through the legacy journal boundary",
-        "reason": "legacy Pi journal and identity migrations are v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "extension observer failures are reported without corrupting the Pi turn",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "trusted extension snapshots compose Pi tools and prompt resources exactly once",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "passive observers cannot mutate tool results or delay Pi settlement",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "active extension hooks fail closed before provider or tool-result continuation",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "context and tool-result hook values cannot retain mutable runtime aliases",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "extension tool hooks cannot mutate host-approved arguments",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "registry descriptors and critical faults remain operation-scoped snapshots",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
       {
         "title": "codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership",
         "reason": "codemode, MCP in the loop and the browser are v0.4",
@@ -331,59 +293,9 @@
         "milestone": "v0.4"
       },
       {
-        "title": "provider hooks receive curated options and compose payload/response hooks in Pi order",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "provider payload replacements cannot change after extension settlement",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "non-cooperative provider response observers cannot delay run or cancellation",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "provider extensions cannot observe credentials or replace host auth headers",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "provider extensions receive an immutable model projection",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "invalid provider patches fail closed before network dispatch",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "runtime resources and registry reloads are immutable operation snapshots",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "custom entry projectors are snapshotted while Aiden's namespace stays private",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "the meter's projection breaks static context down and lists tools deferred behind tool search",
-        "reason": "on-demand tool disclosure (tool search, held-back and deferred schemas) is v0.2",
-        "milestone": "v0.2"
-      },
-      {
         "title": "canonical observers use supplied child identity without owning settlement",
         "reason": "child runs (subagents) are v0.4",
         "milestone": "v0.4"
-      },
-      {
-        "title": "managed runtime installs disclosed tools at the next turn and budgets their actual schemas",
-        "reason": "on-demand tool disclosure (tool search, held-back and deferred schemas) is v0.2",
-        "milestone": "v0.2"
       },
       {
         "title": "Stop during host preparation of browser disclosure stays app cancellation without installing tools",
@@ -394,16 +306,6 @@
         "title": "disclosed browser tools remain executable and budgeted after managed provider recovery",
         "reason": "codemode, MCP in the loop and the browser are v0.4",
         "milestone": "v0.4"
-      },
-      {
-        "title": "custom tool disabling removes base and extension tools from a frozen runtime snapshot",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "AGENTS edits enter only the next logical model request and preserve the tool snapshot",
-        "reason": "AGENTS instructions are not in v0.1",
-        "milestone": "v0.2"
       },
       {
         "title": "a design turn's canvas note reaches its first request and the journal, so the next turn's unchanged counts add nothing",
@@ -434,9 +336,19 @@
         "title": "a receipt that cannot be written never fails the command or the run",
         "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
         "milestone": "v0.3"
+      },
+      {
+        "title": "the meter's projection breaks static context down and lists tools deferred behind tool search",
+        "milestone": "v0.4",
+        "reason": "plan section 10 v0.4: \"codemode, MCP in the loop, browser (CEF sidecar on explicit use)\"; the case drives tools deferred behind createPiCodemodeTool, like the v0.4 deferred-MCP cases"
+      },
+      {
+        "title": "managed runtime installs disclosed tools at the next turn and budgets their actual schemas",
+        "milestone": "v0.4",
+        "reason": "plan section 10 v0.4: \"codemode, MCP in the loop, browser (CEF sidecar on explicit use)\"; the disclosed tools come from createBrowserDiscovery, like the v0.4 'disclosed browser tools ... after managed provider recovery' case"
       }
     ],
-    "reason": "all v0.1 cases ported and pass; aiden-chat-orchestration::GenerationService builds RuntimeHarness::with_extras with Durability.effects = Some(EffectBinding) (EffectStore in aiden-desktop; aiden-server opens one but does not yet pass it to with_effect_store), runtime_identity.session_id = chat id, RunInputGeneration::queue_steer/queue_follow_up, and HarnessExtras::before_queued_user = ChatStoreQueuedUser (queued guidance is saved to the visible chat first and its id returned, as llm-client.ts durability.beforeQueuedUser). on_steering_receipt and on_compaction_trigger stay unset, as the TS desktop leaves them; emergency-checkpoint VCC variants wait for VCC (later) and same-ms UserPromptSubmit hook context is covered at the harness boundary until hooks ship (v0.3)."
+    "reason": "All v0.1 cases ported and pass. v0.2: the legacy-journal thinking-level case (aiden-agent-runtime agent + journal) and the two passive-observer cases (RuntimeExtension::on_event, run from a per-extension PassiveObserver subscription in RuntimeHarness::with_extras, faults as extension_observer that never fail the turn) are ported. 15 v0.2 exclusions remain, each naming its missing feature: 13 Pi extension hosting cases, custom tool disabling (contribution snapshots), and the AGENTS case (no desktop AGENTS.md wiring). The tool-search meter and browser disclosure cases moved to v0.4 with their codemode/browser siblings."
   },
   {
     "ts": "main/services/pi-compaction-core.test.ts",
@@ -446,7 +358,9 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs"
+      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs",
+      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/pi_turn_boundary.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -459,189 +373,9 @@
         "milestone": "later"
       },
       {
-        "title": "chat synchronization is idempotent and markers stay out of context",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "host messages that follow a chat message are journaled right after it, once",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "entries that precede a chat message share its append: before it, once, and never alone",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "chat synchronization keeps historical images model-neutral",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "chat synchronization rolls back a message when its marker append fails",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "Pi message batches roll back partial appends before a safe retry",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "visible-turn lease fails closed when its source leaf cannot be read",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "visible assistant synchronization reconciles a committed unmarked Pi tail",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "primary generation reconciles a visible assistant after a journal batch failure",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "journal synchronization stores the exact enriched skill turn once",
-        "reason": "skills are v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "durable journals are private and delete with their chat",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "deleteChat waits for an in-flight quarantine instead of refusing, even when its recovery failed",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "deleteChat keeps a failed recovery's quarantine until the journal deletion succeeds",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "private history inspection preserves indexed, current, legacy, and quarantined journals without opening sessions",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "private history inspection fails closed on corrupt index, malformed journals, and unreadable paths",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "header-only sessions created by old empty-chat reads are empty, but private body entries preserve them",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "completed migration of an empty legacy journal is disposable with indexed backup and receipt",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "Pi 0.84.4 rollback backups count as history only when they hold conversation",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "opening a chat promotes its legacy v3 journal before current repository discovery",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a corrupt legacy duplicate is quarantined when valid v4 history exists",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "reopen rolls back a transaction interrupted by process death",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "reopen rolls back a Pi batch until visible persistence commits the turn",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "repairing a committed failed turn preserves the outer visible transaction",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "failed outer-transaction repair restores the original committed leaf",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "retry exhaustion reconciles a visible partial before persisting its marker",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "journal quarantine blocks reuse until recovery settles",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "newest corrupt duplicate is quarantined and older valid history reopens",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "deleting one chat never matches another journal's body text",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "reopen repairs a torn final JSONL line and retains the committed prefix",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "startup reconciliation removes indexed orphan journals",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a torn journal index is set aside intact and indexed journals are still deleted",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an unreadable journal index fails closed instead of being replaced",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "disabled skills project visible history without old expanded inputs, results, or compactions",
-        "reason": "skills are v0.2",
-        "milestone": "v0.2"
-      },
-      {
         "title": "with skills off, the design canvas notes a turn journaled are in the next turn's context, so unchanged counts add nothing",
         "reason": "design mode is v0.6",
         "milestone": "v0.6"
-      },
-      {
-        "title": "with skills off, the on-demand tools a turn declared are still recorded for the next turn, and a newer record wins",
-        "reason": "skills are v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "skill-free visible context compacts and reopens through the real JSONL repository",
-        "reason": "skills are v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "model ownership: ${entryPoint} remeasures a reopened checkpoint for the new model",
-        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
-        "milestone": "v0.2"
       },
       {
         "title": "${mode} small-model compaction reduces retained content and survives restart",
@@ -700,7 +434,7 @@
         "naCategory": "electron-source-grep"
       }
     ],
-    "reason": "all 43 v0.1 cases are ported and pass, reaching Coordinator, AccountedSummaryRuntime (via aiden-chat-orchestration::GenerationService), CompactionSessionStore (<userData>/rust-runs/) and delete_chat/reconcile_chats (wired in aiden-desktop). Summary requests forward SummaryRequestMeta (session_id, cache_retention) through ModelRuntimePort::complete_with_identity, so the desktop PiRuntime payload hook applies the chat stable head prompt-cache breakpoints to summaries as to foreground turns."
+    "reason": "Every non-excluded case passes. The Pi 0.87.1 v4 journal, chat synchronization/transactions/visible-turn lease, private store (quarantine, index, history inspection, deletion, reconciliation), the v3→v4 promotion (migratePiSessionJournal: owner-only .v3-backup, content-free receipt, staged context validation, disposable empty-migration and 0.84.4-backup artifacts, corrupt-legacy quarantine on open), the coordinator committed-failed-turn repair and retry reconciliation, and the skills visible projection (C-skills) are ported. aiden_compaction::PersistentSessions is the desktop and server session factory over PiCompactionSessionStore, rooted at <userData>/rust-runs/pi-compaction-sessions (D11, v0.1 rust-runs journals migrated once), and Rust turns write the aiden.chat-message.v1 markers (AppendEach batch+marker transaction, StartTurnParams.visible_message_id, Sessions::mark_visible_message). Remaining excluded: VCC local compaction (later), design-mode canvas (v0.6), and two Electron source-grep cases (n/a)."
   },
   {
     "ts": "main/services/pi-runtime-effect-store.test.ts",
@@ -748,25 +482,14 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_session_port.rs"
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_session_port.rs",
+      "rust/crates/aiden-compaction/tests/parity/pi_session_port_receipt.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "a6704c927aacf28f5c8ac67f00baf12b6cc5aa6fd110c1f89874d1bd340fd5e4"
     },
-    "excludedCases": [
-      {
-        "title": "entry-projector views do not expose a native Pi session",
-        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "migration receipt parser accepts metadata and rejects transcript-shaped fields",
-        "reason": "legacy Pi journal and identity migrations are v0.2",
-        "milestone": "v0.2"
-      }
-    ],
-    "reason": "the session port and checkpoint tails are ported; entry projectors and migration receipts port in v0.2"
+    "reason": "Session port, entry-projector view (aiden_agent_runtime::session::ProjectedSession) and the migration receipt parser (aiden_compaction::migration) are ported; every case passes. The session port is the desktop journal (Sessions -> PiCompactionSessionStore); ProjectedSession has no production caller until the agent-runtime harness row (B-agent2) and the receipt parser until the v3 migration lands."
   },
   {
     "ts": "main/services/pi-thinking-disclosure.integration.test.ts",
@@ -797,11 +520,6 @@
         "reason": "plan 8.2 / section 10: hooks are v0.3"
       },
       {
-        "title": "a tool loaded in one turn is declared from the start of the next",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: on-demand tool loading is v0.2"
-      },
-      {
         "title": "a Bot's second turn extends the first, memory section included",
         "milestone": "v0.5",
         "reason": "plan 8.2 / section 10: Bots are v0.5"
@@ -815,11 +533,6 @@
         "title": "an MCP server admitted mid-turn is callable at once and joins the section at the next turn (${label})",
         "milestone": "v0.4",
         "reason": "plan 8.2 / section 10: MCP client / codemode mid-turn loop is v0.4"
-      },
-      {
-        "title": "an MCP server removed mid-chat leaves the section at the next turn (${label})",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: live MCP client server management is v0.2"
       },
       {
         "title": "a workspace chat with inline visuals On request: a /visualize turn and a plain turn",
@@ -867,31 +580,6 @@
         "reason": "plan 8.2 / section 10: scheduled runs are v0.3"
       },
       {
-        "title": "a paired device without question prompts and a turn on this computer",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: ask_user_question / paired-device prompts are v0.2"
-      },
-      {
-        "title": "loading a tool mid-turn leaves the next step's prefix unchanged (${label})",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: on-demand tool loading in harness is v0.2"
-      },
-      {
-        "title": "a tool loaded on one turn leaves the next turn's tool list unchanged (${label})",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: on-demand tools and upstream TS todo are v0.2"
-      },
-      {
-        "title": "loading a tool mid-turn leaves the next step's prefix unchanged (Anthropic Messages)",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: on-demand tool loading in harness is v0.2"
-      },
-      {
-        "title": "a tool loaded on one turn leaves the next turn's tools on the wire unchanged (Anthropic Messages)",
-        "milestone": "v0.2",
-        "reason": "plan 8.2 / section 10: on-demand tool loading in harness is v0.2"
-      },
-      {
         "title": "Bot open work changing between turns does not change system",
         "milestone": "v0.5",
         "reason": "plan 8.2 / section 10: Bots are v0.5"
@@ -920,11 +608,6 @@
         "title": "a remote-audience turn and a turn on this computer (${label})",
         "milestone": "v0.3",
         "reason": "plan section 10: the case hinges on the generative UI phone turn note (v0.3) and refusals of hooks (v0.3), workspace_artifact and computer_use (v0.4); none of these tools exist in v0.1"
-      },
-      {
-        "title": "the Google wire renders a chat's system instruction and tools inline, and every request extends the one before it",
-        "milestone": "v0.2",
-        "reason": "plan 8.1(3) ports only anthropic-messages, openai-responses and openai-completions; the google-generative-ai wire is hidden in v0.1 (8.3, D10)"
       }
     ],
     "rust": [
@@ -934,6 +617,6 @@
       "commit": "9e47da2a0",
       "sha256": "20dc9e348b2abe43745f002189fdeb72a03d98d07a9fc7fd2208a524366b73a3"
     },
-    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. \"no message is edited in place\" checks prefix extension because Rust requests own cloned messages; its load_tools/computer_use steps are v0.2/v0.4. Desktop Prompt calls assemble_workspace_prompt_with_memory, remembers stable_head in StableHeadRegistry, and PiRuntime + RuntimeHarness::with_extras pass session_id for prompt-cache breakpoints."
+    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. v0.2 wave B adds on-demand tool loading, driven through aiden_chat_orchestration::prompt::on_demand (OnDemandTools::initial_tools at turn start and OnDemandTools::prepare in the harness prepareNextTurn), with head_tools, load_tools and the held-back classify tool asserted on rendered payloads. The v0.2 Google-wire case renders every request through aiden_pi_ai::api::google_generative_ai (systemInstruction + functionDeclarations inline, contents appending across a two-tool loop and into the next turn; the wire is checked byte for byte against rust/parity/fixtures/provider-protocol/google-golden.json). The MCP-removal, question-prompt and other listed cases stay excluded for the features named on each case."
   }
 ]

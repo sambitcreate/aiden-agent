@@ -506,7 +506,7 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 | --- | --- | --- |
 | `parity check` | Structural validation (below). Default mode in CI. | 1 on any error |
 | `parity check --strict` | Also fails on stale ports (TS changed since `portedAgainst`) and on unregistered TS files | 1 |
-| `parity check --milestone v0.1` | Fails unless every `v0.1` entry is `ported` or `not-applicable`, and no `excludedCases` of those entries has `milestone: v0.1` | 1 |
+| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `v0.1` (`GATE_MILESTONE`) | 1 |
 | `parity verify --junit <path>` | Reads nextest's JUnit report and fails if any `/// ts:` test of a `ported` entry did not run and pass (catches `#[ignore]`, cfg-ed out, or filtered tests) | 1 |
 | `parity report [--json\|--markdown]` | Progress per area × milestone (files and cases), stale list; prints to stdout only | 0 |
 | `parity seed` / `parity sync` | Seed once; `sync` adds new TS files as `pending`/`unassigned` and marks deleted ones `ts-removed` (writes the ledger; never in CI) | 0 |
@@ -546,6 +546,27 @@ template titles, comments containing `test("`), and the JUnit cross-check.
 `cargo xtask arch-check` (adapted from opencode-rune's `scripts/arch-check.sh`, minus its
 "no tests" rule): crate layering, no cycles, `#![forbid(unsafe_code)]` in headless crates, single
 Rune rev pin across the workspace, and no `std::env::set_var` anywhere including tests.
+
+Other xtask commands: `aiden-rules [--staged]` (the AGENTS.md/DESIGN.md source rules, port of
+`check-aiden-rules`), `catalog [check|update]` (offline validation of
+`resources/model-capabilities.json`; `update` refreshes from models.dev, manual only) and
+`model-catalog-check --live <path> --bundled <path> --pi <version>` (offline id comparison).
+`cargo xtask ci` runs `aiden-rules` and `catalog check` before the parity check.
+
+#### 3.6.1 Reference-shot milestones
+
+The React references show surfaces the Rust app does not ship yet. `rust/tools/reference-shots/run.mjs
+--milestone v0.1|v0.2` (default `v0.2`) picks the hide list in `lib/v01-hidden.mjs`
+(`hiddenOptionsForMilestone`): before each non-design capture it sets `display: none` on exactly
+the surfaces the Rust side never builds at that milestone (Settings pages outside
+`V01_SETTINGS_PAGES`/`V02_SETTINGS_PAGES`, which follow `settings_capabilities()`; slash commands
+outside `V0x_SLASH_COMMANDS`; Scheduled, Profile and the Device connections popover; the Browser
+tool, v0.4; Read aloud, v0.5; the v0.1-only top-bar tools, `Duplicate chat` and branch chip). Each rule names where Rust drops the surface. Never use the list to
+hide a surface the milestone is meant to ship; the design shard never runs it. Recapture the
+affected stories whenever the list or a milestone's page set changes.
+Captures pin the page timezone to UTC (the Rust goldens use a fixed UTC clock) and launch
+Chromium through `lib/chromium-classic-scrollbars.sh` (`-AppleShowScrollBars Always`; Playwright
+rejects non-flag `args`), so scrollbar gutters do not depend on the host's settings.
 
 ### 3.7 Running tests
 
@@ -669,8 +690,8 @@ the ledger's `excludedCases`.
 | `e2e/provider-failure-actions.spec.ts` | 2 | v0.1 | all 2 |
 | `e2e/providers-settings.spec.ts` | 5 | v0.1 | all 5 |
 | `e2e/settings-unification.spec.ts` | 16 | v0.1 (partial) | v0.1: theme tiles, chat width, text-field focus fill, pages fit narrow/wide, merged page tabs, page opens at top, settings search; Live audio, skills toggle, workspace paths, compaction budgets, cache warming, inline visuals, context usage, chat detail prefs, Bot messaging → v0.2/later |
-| `e2e/agent-slider-settings.spec.ts`, `aiden-mcp-settings`, `app-controls`, `chat-fork`, `chat-message-queue`, `chat-top-bar`, `crash-reporting`, `custom-model-options`, `diagnostics-production`, `environment-focus`, `follow-through-lifecycle`, `guided-setup`, `inbox-sidebar`, `inline-visuals`, `interrupted-question-resume`, `interrupted-reply-resume`, `keep-going-goals`, `linux-window-controls`, `lmstudio-chat-attachments`, `memory-list`, `provider-artwork`, `quick-view-cards`, `settings-connectors`, `settings-model-picker`, `svg-code-preview`, `terminal`, `transcript-image-consent`, `usage-data`, `usage-limit-wait`, `workspace-folder-missing`, `workspace-panel`, `workspace-settings`, `worktree-folder-deleted` (33 specs, 141 cases) | | v0.2 | `AppHarness` scenarios |
-| `e2e/remote-access-lifecycle`, `peer-project-clone`, `chats-that-run-chats`, `floating-chat`, `subagent-background`, `subagent-helper-chat`, `subagent-pill`, `subagent-workflows` (8 specs, 13 cases) | | v0.3 | `AppHarness`; Remote ones also hit the Rust server with the shared fixtures |
+| `e2e/app-controls.spec.ts`, `chat-fork`, `chat-top-bar` (4 cases → v0.3), `custom-model-options`, `diagnostics-production`, `environment-focus`, `follow-through-lifecycle`, `guided-setup` (7 cases → v0.4+), `interrupted-reply-resume`, `keep-going-goals` (1 case → v0.5), `linux-window-controls`, `lmstudio-chat-attachments`, `memory-list`, `provider-artwork`, `quick-view-cards`, `remote-access-lifecycle` (3 cases → v0.4), `svg-code-preview`, `terminal`, `usage-limit-wait`, `workspace-folder-missing`, `workspace-panel` (6 cases → v0.4), `worktree-folder-deleted` (22 specs; ported) | | v0.2 | `AppHarness` scenarios. Re-milestoned from the original v0.2 list: `chat-message-queue`, `transcript-image-consent`, `usage-data` → v0.1; `crash-reporting`, `inline-visuals` → v0.3; `agent-slider-settings`, `aiden-mcp-settings`, `inbox-sidebar`, `interrupted-question-resume`, `settings-connectors`, `settings-model-picker`, `workspace-settings` → later (the ledger is authoritative) |
+| `e2e/chats-that-run-chats`, `subagent-background`, `subagent-helper-chat`, `subagent-pill`, `subagent-workflows` (5 specs) | | v0.3 | `AppHarness`; `peer-project-clone` and `floating-chat` → later |
 | `e2e/bot-*` and `bots-*` (15), `browser*` (8), `design-*` (16), `environment-devices-*` (5), `create-images`, `studio-foundation`, `live-app-control`, `keep-going-goals-computer-use`, `assistant-scheduled-profile`, `settings-simulator-ssh-hosts`, `lmstudio-chat-attachments.live` (51 specs, 124 cases) | | later | `AppHarness`; the `.live` spec is a `manual` nextest profile |
 | `generative-ui/containment.spec.ts`, `generative-ui/visual-viewer.spec.ts` | 19 | later | Chromium containment of generated UI; follows the inline-visuals decision |
 
@@ -747,10 +768,10 @@ design.md, settings.md, shell.md and transcript.md.
 
 **Later milestones (explicit)**
 
-- v0.2: e2e specs in the v0.2 row of 4.2 (33 specs); `check-aiden-rules` and catalog tooling
+- v0.2 (met 2026-12-06): e2e specs in the v0.2 row of 4.2 (22 specs); `check-aiden-rules` and catalog tooling
   ports; `parity check --strict` on PRs (unregistered TS files fail); CI wiring of 3.8 if not
   already approved; Linux rect goldens against Linux Chromium references.
-- v0.3: Remote/peer/subagent e2e (8 specs); Rust server run against iOS/Android contract tests in CI.
+- v0.3: subagent e2e (5 specs), `crash-reporting`, `inline-visuals`; Rust server run against iOS/Android contract tests in CI.
 - later: bots, design mode, browser, devices, Computer Use, Live, Studio, images e2e (51 specs);
   generative-UI containment; packaged/release tests for the Rust app (replacing the 46
   `scripts/` entries marked `replaced`); perf budgets as `manual` profile;

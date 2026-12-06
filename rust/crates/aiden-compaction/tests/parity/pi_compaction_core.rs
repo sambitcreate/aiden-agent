@@ -2072,6 +2072,54 @@ async fn model_ownership_entry_point_rejects_foreign_fallback_usage_after_a_zero
     }
 }
 
+/// ts: model ownership: ${entryPoint} remeasures a reopened checkpoint for the new model
+#[tokio::test(start_paused = true)]
+async fn model_ownership_entry_point_remeasures_a_reopened_checkpoint_for_the_new_model() {
+    for entry_point in ["check", "pressure"] {
+        let directory = tempfile::tempdir().unwrap();
+        let model = fixture_model();
+        let faux = FauxModel::with_model(model.clone(), Vec::new());
+        faux.set_summaries(
+            (0..10).map(|_| reply(&structured_summary("new model checkpoint"), StopReason::Stop)).collect(),
+        );
+        let store = || {
+            aiden_compaction::session_store::PiCompactionSessionStore::new(
+                directory.path(),
+                clock(),
+                Arc::new(aiden_testkit::ids(20_000)),
+            )
+        };
+        let initial = store().open_chat("switch").await.unwrap();
+        let previous = Model { id: "previous".to_owned(), ..model.clone() };
+        let last = assistant(&previous, Reply { input: 1.0, output: 0.0, timestamp: 20.0, ..Reply::default() });
+        initial
+            .append_compaction(CompactionAppend {
+                id: "prior-checkpoint".to_owned(),
+                summary: "old summary".to_owned(),
+                tokens_before: 10.0,
+                retained_tail: vec![
+                    user(&format!("retained {}", "x".repeat(8_000)), 10.0),
+                    AgentMessage::Assistant(last.clone()),
+                ],
+                details: None,
+                usage: None,
+            })
+            .await
+            .unwrap();
+        initial.append_message(&user("new turn", 30.0)).await.unwrap();
+        drop(initial);
+        let session: Arc<dyn SessionPort> = store().open_chat("switch").await.unwrap();
+        let built = coordinator_for_port(session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
+        let result = if entry_point == "check" {
+            built.coordinator.check(&last, &[]).await.unwrap()
+        } else {
+            built.coordinator.check_context_pressure(&[]).await.unwrap()
+        };
+        assert!(result.compacted, "{entry_point}");
+        assert!(!result.should_retry, "{entry_point}");
+    }
+}
+
 /// ts: foreign response labels preserve transient retry and success resets its allowance
 #[tokio::test(start_paused = true)]
 async fn foreign_response_labels_preserve_transient_retry_and_success_resets_its_allowance() {

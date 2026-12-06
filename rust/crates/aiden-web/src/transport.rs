@@ -328,9 +328,10 @@ pub(crate) fn address_text(ip: &IpAddr) -> String {
     ip.to_string()
 }
 
-/// A ureq resolver that hands out only the addresses already checked.
+/// A ureq resolver that hands out only the addresses already checked (also the MCP fetch
+/// policy's pinned transport, so a DNS answer cannot change between the check and the connect).
 #[derive(Debug)]
-pub(crate) struct PinnedResolver(pub Vec<SocketAddr>);
+pub struct PinnedResolver(pub Vec<SocketAddr>);
 
 impl ureq::unversioned::resolver::Resolver for PinnedResolver {
     fn resolve(

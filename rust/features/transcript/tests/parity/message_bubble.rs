@@ -469,4 +469,200 @@ fn settled_replies_without_prose_still_offer_fork_from_here() {
     assert_eq!(count(&h, "button", "Fork from here"), 2);
     // With no prose there is nothing to copy; only the two prompts keep Copy.
     assert_eq!(copy_buttons(&h), 2);
+    let copy_keys: Vec<String> = h
+        .all_by_role("button")
+        .into_iter()
+        .filter(|b| b.name() == Some("Copy message"))
+        .map(|b| b.key().to_owned())
+        .collect();
+    assert!(
+        copy_keys.iter().all(|k| !k.contains("assistant-image") && !k.contains("assistant-tool")),
+        "neither prose-less reply offers Copy: {copy_keys:?}"
+    );
+    assert!(copy_keys.iter().any(|k| k.contains("user-1")), "the first prompt keeps Copy: {copy_keys:?}");
+    assert!(copy_keys.iter().any(|k| k.contains("user-2")), "the second prompt keeps Copy: {copy_keys:?}");
+}
+
+fn rich_link_triggers<S>(h: &Harness<S>) -> Vec<rune::ElementInfo> {
+    h.elements()
+        .into_iter()
+        .filter(|e| !e.inert && e.key.as_deref().is_some_and(|k| k.contains("-rich-link-")))
+        .collect()
+}
+
+/// ts: assistant links show provider context while keeping their original anchors
+#[test]
+fn assistant_links_show_provider_context_while_keeping_their_original_anchors() {
+    let href = "https://github.com/openai/codex/pull/247?utm_source=test#files";
+    let h = mount(host(json!([
+        { "id": "a1", "role": "assistant", "content": format!("Created [PR #247]({href})"), "createdAt": 1 }
+    ])));
+    let triggers = rich_link_triggers(&h);
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].label.as_deref(), Some("GitHub Pull request"));
+    assert!(
+        triggers[0].help.as_deref().is_some_and(|m| m.starts_with("rich-link:github:pull-request:")),
+        "{:?}",
+        triggers[0].help
+    );
+    let mut links = Vec::new();
+    collect_links(&h.a11y(), &mut links);
+    assert_eq!(links, [href]);
+}
+
+/// ts: unsupported assistant links and links in code remain ordinary
+#[test]
+fn unsupported_assistant_links_and_links_in_code_remain_ordinary() {
+    let h = mount(host(json!([
+        {
+            "id": "a1",
+            "role": "assistant",
+            "content": "[Example](https://example.com) `https://github.com/openai/codex/pull/1`",
+            "createdAt": 1
+        }
+    ])));
+    let mut links = Vec::new();
+    collect_links(&h.a11y(), &mut links);
+    assert_eq!(links, ["https://example.com"]);
+    assert!(rich_link_triggers(&h).is_empty());
+}
+
+/// ts: shared Markdown stays unchanged until a chat message opts into rich links
+#[test]
+fn shared_markdown_stays_unchanged_until_a_chat_message_opts_into_rich_links() {
+    let h = Harness::mount(
+        (),
+        |_, _| {
+            let theme = aiden_markdown::MarkdownTheme::fallback(aiden_theme::Scheme::Light);
+            aiden_markdown::ChatMarkdown::<()>::new("shared-md", "[PR](https://github.com/openai/codex/pull/247)")
+                .build(&theme)
+        },
+        (900.0, 400.0),
+        false,
+    );
+    let mut links = Vec::new();
+    collect_links(&h.a11y(), &mut links);
+    assert_eq!(links, ["https://github.com/openai/codex/pull/247"]);
+    assert!(rich_link_triggers(&h).is_empty());
+}
+
+/// ts: one message renders at most fifty rich preview triggers
+#[test]
+fn one_message_renders_at_most_fifty_rich_preview_triggers() {
+    let content =
+        (1..=51).map(|i| format!("[PR {i}](https://github.com/openai/codex/pull/{i})")).collect::<Vec<_>>().join(" ");
+    let h = mount(host(json!([{ "id": "a1", "role": "assistant", "content": content, "createdAt": 1 }])));
+    assert_eq!(rich_link_triggers(&h).len(), 50);
+    let mut links = Vec::new();
+    collect_links(&h.a11y(), &mut links);
+    assert_eq!(links.len(), 51);
+}
+
+/// ts: persisted assistant images render inline with an accessible preview action
+#[test]
+fn persisted_assistant_images_render_inline_with_an_accessible_preview_action() {
+    let mut fake = host(json!([
+        {
+            "id": "assistant-image",
+            "role": "assistant",
+            "content": "",
+            "createdAt": 1,
+            "attachments": [png_attachment("image-1")]
+        }
+    ]));
+    fake.images.insert("image-1".to_owned(), Some(solid_image(4, 4)));
+    let h = mount(fake);
+    assert_eq!(images(&h), 1);
+    let trigger = h.by_role("button", "Open preview.png preview").expect("accessible preview action");
+    assert!(trigger.key().contains("attachment-image-1-preview"));
+    assert!(!h.a11y().to_string().contains("file://"));
+}
+
+/// ts: image-only live Pi artifacts render before assistant prose exists
+#[test]
+fn image_only_live_pi_artifacts_render_before_assistant_prose_exists() {
+    let mut fake = host(json!([]));
+    fake.snapshot.streaming_text = Some(String::new());
+    fake.snapshot.streaming_artifacts = vec![serde_json::from_value(png_attachment("live-image")).unwrap()];
+    fake.images.insert("live-image".to_owned(), Some(solid_image(4, 4)));
+    let h = mount(fake);
+    assert_eq!(images(&h), 1);
+    assert!(h.by_role("button", "Open preview.png preview").is_some());
+}
+
+/// ts: preview focus follows the same attachment across live-to-persisted handoff
+#[test]
+fn preview_focus_follows_the_same_attachment_across_live_to_persisted_handoff() {
+    use aiden_feature_transcript::attachments::resolve_attachment_preview_trigger;
+
+    let original = "reply:user-1-attachment-image-1-preview";
+    assert_eq!(resolve_attachment_preview_trigger("image-1", Some(original), true, &[]), Some(original.to_owned()),);
+
+    let persisted = "reply:user-1~1-attachment-image-1-preview".to_owned();
+    assert_eq!(
+        resolve_attachment_preview_trigger("image-1", Some(original), false, std::slice::from_ref(&persisted)),
+        Some(persisted),
+    );
+}
+
+/// ts: assistant images follow chronological prose and display activity
+#[test]
+fn assistant_images_follow_chronological_prose_and_display_activity() {
+    let content = "I rendered the preview.";
+    let tl = json!({
+        "version": 3,
+        "generationId": "generation-with-image",
+        "status": "completed",
+        "startedAt": 1,
+        "finishedAt": 2,
+        "steps": [{
+            "id": "display-step",
+            "order": 0,
+            "kind": "tool",
+            "toolCallId": "display-call",
+            "toolName": "display_image",
+            "label": "Display Image",
+            "status": "completed",
+            "startedAt": 1,
+            "updatedAt": 2,
+            "finishedAt": 2,
+            "contentOffset": content.len(),
+            "target": "preview.png"
+        }]
+    });
+    let mut fake = host(json!([{
+        "id": "assistant-image-order",
+        "role": "assistant",
+        "content": content,
+        "createdAt": 1,
+        "timeline": tl,
+        "attachments": [png_attachment("image-1")]
+    }]));
+    fake.images.insert("image-1".to_owned(), Some(solid_image(4, 4)));
+    let h = mount(fake);
+    let prose_top = top_of(&h, content);
+    let activity_top = feed_headers(&h)[0].rect[1];
+    let image_top = h.by_role("button", "Open preview.png preview").unwrap().info.rect[1];
+    assert!(prose_top < activity_top, "prose ({prose_top}) before activity ({activity_top})");
+    assert!(activity_top < image_top, "activity ({activity_top}) before image ({image_top})");
+}
+
+/// ts: a fork's summary card sits after its last copied message
+#[test]
+fn a_forks_summary_card_sits_after_its_last_copied_message() {
+    let mut fake = host(json!([
+        { "id": "user-1", "role": "user", "content": "Copied question", "createdAt": 1 },
+        { "id": "assistant-1", "role": "assistant", "content": "Copied answer", "createdAt": 2 },
+        { "id": "user-2", "role": "user", "content": "New question in the fork", "createdAt": 3 }
+    ]));
+    fake.fork_summary = Some((
+        "assistant-1".to_owned(),
+        std::rc::Rc::new(|| rune::el().key("fork-summary").role("complementary").child(rune::text("Summary"))),
+    ));
+    let h = mount(fake);
+    let cards: Vec<_> = h.elements().into_iter().filter(|e| e.key.as_deref() == Some("fork-summary")).collect();
+    assert_eq!(cards.len(), 1);
+    let card_top = cards[0].rect[1];
+    assert!(card_top > top_of(&h, "Copied answer"), "card after copied answer");
+    assert!(card_top < top_of(&h, "New question in the fork"), "card before new fork question");
 }

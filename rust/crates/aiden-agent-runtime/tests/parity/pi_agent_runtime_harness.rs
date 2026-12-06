@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::{
     AgentError, AgentHooks, AgentMessage, AgentTool, BeforeToolCallContext, BeforeToolCallResult, CancelSignal,
-    CompletedTurn, TurnAction,
+    CompactionSummaryMessage, CompletedTurn, TurnAction, convert_to_llm,
 };
 use aiden_agent_runtime::cut_off::{CUT_OFF_CONTINUATION_TEXT, CutOffReason, MAX_CUT_OFF_CONTINUATIONS};
 use aiden_agent_runtime::session::SessionPort;
 use aiden_agent_runtime::{FailureReason, OutcomeKind, QueueKind, QueueReceipt, QueueRejection, RunInput, RunOptions};
 use aiden_agent_testkit::{
-    FakeTool, FauxModel, FauxStep, Trace, TraceTool, error_reply, llm_text, message_text, reply, text_reply, tool_reply,
+    FakeTool, FauxModel, FauxStep, Trace, TraceTool, error_reply, llm_text, memory_session, message_text, reply,
+    text_reply, tool_reply,
 };
 use aiden_json::json;
 use aiden_pi_ai::faux::faux_tool_call;
@@ -821,4 +822,46 @@ async fn a_running_prompt_makes_reset_and_queue_drain_report_busy() {
     gate.notify_one();
     running.await.unwrap().unwrap();
     assert!(harness.reset().is_ok());
+}
+
+/// ts: Pi 1.0 records requested thinking level through the legacy journal boundary
+#[tokio::test(start_paused = true)]
+async fn pi_one_records_requested_thinking_level_through_the_legacy_journal_boundary() {
+    let checkpoint = AgentMessage::CompactionSummary(CompactionSummaryMessage {
+        summary: "Keep migration decision".to_owned(),
+        tokens_before: 10_000.0,
+        timestamp: 1.0,
+    });
+    let model = FauxModel::replies(vec![text_reply("Continued on the current agent")]);
+    let harness = plain(
+        &model,
+        Plain { messages: vec![checkpoint.clone()], thinking_level: Some("high".to_owned()), ..Plain::default() },
+    );
+    harness.prompt("Continue").await.unwrap();
+    let state = harness.state();
+    let response = state
+        .messages
+        .iter()
+        .find_map(|message| match message {
+            AgentMessage::Assistant(message) => Some(message),
+            _ => None,
+        })
+        .expect("assistant response");
+    // 0.87.1 did not record the requested level. This exercises the actual host runtime instead
+    // of merely checking which package version was installed.
+    assert_eq!(response.thinking_level.as_deref(), Some("high"));
+
+    let session = memory_session("pi-one-replay");
+    session.append_message(&checkpoint).await.unwrap();
+    let response = AgentMessage::Assistant(response.clone());
+    session.append_message(&response).await.unwrap();
+    let reopened = session.build_context().await.unwrap();
+    assert_eq!(reopened.messages, vec![checkpoint, response]);
+    let projected = convert_to_llm(&reopened.messages);
+    assert!(matches!(projected[0], Message::User(_)), "the checkpoint projects as a user message");
+    assert!(llm_text(&projected[0]).contains("Keep migration decision"));
+    match &projected[1] {
+        Message::Assistant(assistant) => assert_eq!(assistant.thinking_level.as_deref(), Some("high")),
+        other => panic!("expected an assistant message, got {other:?}"),
+    }
 }

@@ -1,14 +1,17 @@
 //! port-of: main/services/aiden-remote-operation-contract.test.ts
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aiden_json::{Value, json};
+use aiden_remote_host::HostError;
 use aiden_remote_host::operations::{
     ActionError, ContractCode, DurableOperationRegistry, IdempotencyLedger, LedgerError, LedgerOptions, MAX_ENTRIES,
     MAX_JSON_ARRAY_LENGTH, MAX_JSON_DEPTH, MAX_JSON_KEYS, MAX_JSON_NODES, MAX_JSON_STRING_LENGTH, MAX_RESULT_BYTES,
     MAX_SNAPSHOT_BYTES, OperationScope, assert_revision,
 };
+use aiden_remote_proto::ErrorCode;
+use tokio::sync::oneshot;
 
 /// The TS ledger's clock; operation ids are unique across every ledger a test builds, like
 /// `randomUUID`.
@@ -432,4 +435,535 @@ fn a_full_durable_operation_snapshot_remains_json_round_trip_restorable() {
     let last = MAX_ENTRIES - 1;
     restarted.assert_owner(&format!("operation-{last}"), &format!("device-{last}")).unwrap();
     assert_eq!(restarted.snapshot().len(), MAX_ENTRIES);
+}
+
+fn entry_snapshot(entry: Value) -> Value {
+    json!({ "version": 1, "lastObservedAt": 1, "entries": [entry] })
+}
+
+fn in_flight_entry(scope_digest: &str, created_at: f64, expires_at: Value) -> Value {
+    json!({
+        "scopeDigest": scope_digest,
+        "requestDigest": "request-1",
+        "operationId": format!("op-{scope_digest}"),
+        "state": "in_flight",
+        "createdAt": created_at,
+        "expiresAt": expires_at,
+    })
+}
+
+/// ts: non-durable fulfilled results retain an unknown operation instead of becoming retryable
+#[tokio::test]
+async fn non_durable_fulfilled_results_retain_an_unknown_operation_instead_of_becoming_retryable() {
+    // TS also builds accessors, cycles, Dates, Maps, Symbols and Proxies; none of them exist in
+    // the JSON value model, whose only unrepresentable results are non-finite numbers and -0.
+    let mut nested = aiden_json::Object::new();
+    nested.insert("nested", Value::from(f64::NAN));
+    let unsafe_results = [
+        Value::from(f64::NAN),
+        Value::from(f64::INFINITY),
+        Value::from(f64::NEG_INFINITY),
+        Value::from(-0.0),
+        Value::Object(nested),
+    ];
+    for (index, value) in unsafe_results.into_iter().enumerate() {
+        let clock = Clock::new(1_000);
+        let ledger = IdempotencyLedger::new(None, clock.options(1, None)).unwrap();
+        let scope = scope("/git/push", "workspace-1", &format!("key-unsafe-{index}"));
+        let error = ledger.execute(&scope, &json!({ "action": "push" }), async move { Ok(value) }).await.unwrap_err();
+        assert_eq!(contract(error), ContractCode::InternalError);
+        let snapshot = ledger.snapshot().unwrap();
+        assert_eq!(states(&snapshot)[0].0, Value::from("in_flight"));
+        assert!(!snapshot.get("entries").unwrap().as_array().unwrap()[0].as_object().unwrap().contains_key("result"));
+        let error = ledger
+            .execute(&scope, &json!({ "action": "push" }), async { Ok(Value::from("must-not-run")) })
+            .await
+            .unwrap_err();
+        assert_eq!(contract(error), ContractCode::IdempotencyInFlight);
+    }
+}
+
+/// ts: a rejection that cannot fit the snapshot budget remains durably in flight
+#[tokio::test]
+async fn a_rejection_that_cannot_fit_the_snapshot_budget_remains_durably_in_flight() {
+    let scope = scope("/workspaces", "registry", "key-tight-rejection-budget");
+    let input = json!({ "mode": "scratch" });
+    let probe = IdempotencyLedger::new(None, Clock::new(1_000).options(1, None)).unwrap();
+    let (started_tx, started) = oneshot::channel();
+    let (release_tx, release) = oneshot::channel::<bool>();
+    let pending = tokio::spawn({
+        let probe = probe.clone();
+        let scope = scope.clone();
+        let input = input.clone();
+        async move {
+            probe
+                .execute_with_reference(
+                    &scope,
+                    &input,
+                    async move {
+                        started_tx.send(()).unwrap();
+                        Ok(Value::from(release.await.unwrap_or(false)))
+                    },
+                    Some("operation-tight-budget"),
+                )
+                .await
+        }
+    });
+    started.await.unwrap();
+    let in_flight = probe.snapshot().unwrap();
+    let in_flight_bytes = aiden_json::to_string(&in_flight).len();
+    release_tx.send(true).unwrap();
+    pending.await.unwrap().unwrap();
+
+    let mut options = Clock::new(1_000).options(1, None);
+    options.max_snapshot_bytes = in_flight_bytes;
+    let ledger = IdempotencyLedger::new(None, options).unwrap();
+    let error = ledger
+        .execute_with_reference(
+            &scope,
+            &input,
+            async { Err(ActionError::Contract(ContractCode::RevisionConflict)) },
+            Some("operation-tight-budget"),
+        )
+        .await
+        .unwrap_err();
+    // It stays unknown below, so reporting a settled rejection here would be untrue.
+    assert_eq!(contract(error), ContractCode::IdempotencyInFlight);
+    let snapshot = ledger.snapshot().unwrap();
+    assert_eq!(aiden_json::to_string(&snapshot).len(), in_flight_bytes);
+    assert_eq!(states(&snapshot), vec![(Value::from("in_flight"), Value::Null)]);
+    assert_eq!(
+        ledger.reconcile("operation-tight-budget", Err(ContractCode::RevisionConflict)),
+        Err(ContractCode::InternalError)
+    );
+    assert_eq!(states(&ledger.snapshot().unwrap())[0].0, Value::from("in_flight"));
+    let error = ledger.execute(&scope, &input, async { Ok(Value::from("must-not-run")) }).await.unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyInFlight);
+}
+
+/// ts: invalid runtime error codes are canonicalized before durable rejection storage
+#[tokio::test]
+async fn invalid_runtime_error_codes_are_canonicalized_before_durable_rejection_storage() {
+    // TS gives an `AidenOperationContractError` a bogus `code`; Rust's contract codes are typed,
+    // so the untyped path is a plain host failure, which must canonicalize the same way.
+    let clock = Clock::new(1_000);
+    let ledger = IdempotencyLedger::new(None, clock.options(1, None)).unwrap();
+    let scope = scope("/workspaces", "registry", "key-invalid-error-code");
+    let malformed = HostError::msg("not a contract failure");
+    let error = ledger
+        .execute(&scope, &json!({ "mode": "scratch" }), async move { Err(ActionError::Failed(malformed)) })
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, LedgerError::Action(error) if error.to_string() == "not a contract failure"));
+    assert_eq!(states(&ledger.snapshot().unwrap()), vec![(Value::from("rejected"), Value::from("internal_error"))]);
+}
+
+/// ts: idempotency rejects overflow while every bounded entry is still in flight
+#[tokio::test]
+async fn idempotency_rejects_overflow_while_every_bounded_entry_is_still_in_flight() {
+    let clock = Clock::new(1_000);
+    let ledger = IdempotencyLedger::new(None, clock.options(1, Some(10))).unwrap();
+    let first_scope = scope("/git/push", "workspace-1", "key-1");
+    let (started_tx, started) = oneshot::channel();
+    let (release_tx, release) = oneshot::channel::<Value>();
+    let first = tokio::spawn({
+        let ledger = ledger.clone();
+        let first_scope = first_scope.clone();
+        async move {
+            ledger
+                .execute(&first_scope, &json!({ "branch": "main" }), async move {
+                    started_tx.send(()).unwrap();
+                    Ok(release.await.unwrap_or(Value::Null))
+                })
+                .await
+        }
+    });
+    started.await.unwrap();
+    clock.set(1_100);
+    let duplicates = Arc::new(AtomicUsize::new(0));
+    let joined = tokio::spawn({
+        let ledger = ledger.clone();
+        let first_scope = first_scope.clone();
+        let duplicates = duplicates.clone();
+        async move {
+            ledger
+                .execute(&first_scope, &json!({ "branch": "main" }), async move {
+                    duplicates.fetch_add(1, Ordering::SeqCst);
+                    Ok(Value::from("duplicate"))
+                })
+                .await
+        }
+    });
+    tokio::task::yield_now().await;
+    let restarted = IdempotencyLedger::new(Some(&ledger.snapshot().unwrap()), clock.options(1, Some(10))).unwrap();
+    let error = restarted
+        .execute(&first_scope, &json!({ "branch": "main" }), async { Ok(Value::from("duplicate-after-restart")) })
+        .await
+        .unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyInFlight);
+    let error = restarted
+        .execute(&first_scope, &json!({ "branch": "other" }), async { Ok(Value::from("conflict-after-restart")) })
+        .await
+        .unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyConflict);
+    let second_scope = scope("/git/push", "workspace-1", "key-2");
+    let error = ledger
+        .execute(&second_scope, &json!({ "branch": "main" }), async { Ok(Value::from("second")) })
+        .await
+        .unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyCapacity);
+    release_tx.send(Value::from("first")).unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), Value::from("first"));
+    assert_eq!(joined.await.unwrap().unwrap(), Value::from("first"));
+    assert_eq!(duplicates.load(Ordering::SeqCst), 0);
+    assert_eq!(ledger.len(), 1);
+    clock.set(1_111);
+    assert_eq!(ledger.len(), 0);
+}
+
+/// ts: restarted in-flight entries retain a safe operation reference until authoritative reconciliation
+#[tokio::test]
+async fn restarted_in_flight_entries_retain_a_safe_operation_reference_until_authoritative_reconciliation() {
+    let clock = Clock::new(1_000);
+    let options = || clock.options(1, Some(100));
+    let scope = scope("/scheduled-tasks/task-1/run", "task-1", "raw-idempotency-secret");
+    let ledger = IdempotencyLedger::new(None, options()).unwrap();
+    let (started_tx, started) = oneshot::channel();
+    let (release_tx, release) = oneshot::channel::<Value>();
+    let pending = tokio::spawn({
+        let ledger = ledger.clone();
+        let scope = scope.clone();
+        async move {
+            ledger
+                .execute_with_reference(
+                    &scope,
+                    &json!({ "action": "run" }),
+                    async move {
+                        started_tx.send(()).unwrap();
+                        Ok(release.await.unwrap_or(Value::Null))
+                    },
+                    Some("op_run_authoritative_1"),
+                )
+                .await
+        }
+    });
+    started.await.unwrap();
+    let snapshot = ledger.snapshot().unwrap();
+    let entry = &snapshot.get("entries").unwrap().as_array().unwrap()[0];
+    assert_eq!(entry.get("operationId"), Some(&Value::from("op_run_authoritative_1")));
+    assert_eq!(entry.get("expiresAt"), Some(&Value::Null));
+    assert!(!aiden_json::to_string(&snapshot).contains(&scope.key));
+    assert_eq!(
+        ledger.reconcile("op_run_authoritative_1", Ok(json!({ "runId": "must-not-race-live-promise" }))),
+        Err(ContractCode::IdempotencyInFlight)
+    );
+
+    clock.set(10_000);
+    let restarted = IdempotencyLedger::new(Some(&snapshot), options()).unwrap();
+    assert_eq!(restarted.len(), 1);
+    let error = restarted
+        .execute(&scope, &json!({ "action": "run" }), async { Ok(json!({ "runId": "duplicate" })) })
+        .await
+        .unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyInFlight);
+    let other = OperationScope { key: "other-key".into(), ..scope.clone() };
+    let error = restarted
+        .execute(&other, &json!({ "action": "run" }), async { Ok(json!({ "runId": "duplicate" })) })
+        .await
+        .unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyCapacity);
+
+    restarted.reconcile("op_run_authoritative_1", Ok(json!({ "runId": "run-authoritative" }))).unwrap();
+    assert_eq!(
+        restarted
+            .execute(&scope, &json!({ "action": "run" }), async { Ok(json!({ "runId": "duplicate-after-reconcile" })) })
+            .await
+            .unwrap(),
+        json!({ "runId": "run-authoritative" })
+    );
+    restarted.reconcile("op_run_authoritative_1", Ok(json!({ "runId": "run-authoritative" }))).unwrap();
+    assert_eq!(
+        restarted.reconcile("op_run_authoritative_1", Ok(json!({ "runId": "different" }))),
+        Err(ContractCode::IdempotencyConflict)
+    );
+    release_tx.send(json!({ "runId": "run-original" })).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap(), json!({ "runId": "run-original" }));
+}
+
+/// ts: restarted in-flight entries survive a clock rollback when created in the future
+#[tokio::test]
+async fn restarted_in_flight_entries_survive_a_clock_rollback_when_created_in_the_future() {
+    let clock = Clock::new(1_000);
+    let options = || clock.options(1, Some(100));
+    let scope = scope("/scheduled-tasks/task-1/run", "task-1", "raw-idempotency-secret");
+    let ledger = IdempotencyLedger::new(None, options()).unwrap();
+    let (started_tx, started) = oneshot::channel();
+    let (release_tx, release) = oneshot::channel::<Value>();
+    let pending = tokio::spawn({
+        let ledger = ledger.clone();
+        let scope = scope.clone();
+        async move {
+            ledger
+                .execute_with_reference(
+                    &scope,
+                    &json!({ "action": "run" }),
+                    async move {
+                        started_tx.send(()).unwrap();
+                        Ok(release.await.unwrap_or(Value::Null))
+                    },
+                    Some("op_run_clock_rollback_1"),
+                )
+                .await
+        }
+    });
+    started.await.unwrap();
+    let snapshot = ledger.snapshot().unwrap();
+    clock.set(500);
+    let restarted = IdempotencyLedger::new(Some(&snapshot), options()).unwrap();
+    assert_eq!(restarted.len(), 1);
+    let error = restarted
+        .execute(&scope, &json!({ "action": "run" }), async { Ok(json!({ "runId": "duplicate" })) })
+        .await
+        .unwrap_err();
+    assert_eq!(contract(error), ContractCode::IdempotencyInFlight);
+    restarted.reconcile("op_run_clock_rollback_1", Ok(json!({ "runId": "authoritative" }))).unwrap();
+    assert_eq!(
+        restarted
+            .execute(&scope, &json!({ "action": "run" }), async { Ok(json!({ "runId": "duplicate-after-reconcile" })) })
+            .await
+            .unwrap(),
+        json!({ "runId": "authoritative" })
+    );
+    release_tx.send(json!({ "runId": "run-original" })).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap(), json!({ "runId": "run-original" }));
+}
+
+/// ts: restart rejects malformed timestamps instead of silently reopening idempotency scopes
+#[tokio::test]
+async fn restart_rejects_malformed_timestamps_instead_of_silently_reopening_idempotency_scopes() {
+    let clock = Clock::new(1);
+    let snapshots = [
+        entry_snapshot(in_flight_entry("scope-1", f64::NAN, Value::Null)),
+        entry_snapshot(in_flight_entry("scope-1", f64::INFINITY, Value::Null)),
+        entry_snapshot(json!({
+            "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+            "state": "fulfilled", "createdAt": 2, "expiresAt": f64::NAN, "result": "result",
+        })),
+        entry_snapshot(json!({
+            "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+            "state": "fulfilled", "createdAt": 2, "expiresAt": 1, "result": "result",
+        })),
+        json!({ "version": 1, "lastObservedAt": f64::NAN, "entries": [] }),
+        json!({ "version": 1, "lastObservedAt": 1, "entries": {} }),
+        json!({ "version": 2, "lastObservedAt": 1, "entries": [] }),
+        entry_snapshot(json!({
+            "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+            "state": "invalid", "createdAt": 1, "expiresAt": Value::Null,
+        })),
+    ];
+    for snapshot in snapshots {
+        assert_eq!(
+            IdempotencyLedger::new(Some(&snapshot), clock.options(MAX_ENTRIES, None)).err(),
+            Some(ContractCode::InternalError)
+        );
+    }
+}
+
+/// ts: restart rejects idempotency entries with state-incompatible or non-durable terminal fields
+#[tokio::test]
+async fn restart_rejects_idempotency_entries_with_state_incompatible_or_non_durable_terminal_fields() {
+    let clock = Clock::new(1);
+    let common = |state: &str| {
+        json!({
+            "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+            "createdAt": 1, "expiresAt": 2, "state": state,
+        })
+    };
+    let with = |state: &str, extra: Value| {
+        let mut entry = common(state);
+        if let (Some(record), Some(extra)) = (entry.as_object_mut(), extra.as_object()) {
+            for (key, value) in extra {
+                record.insert(key, value.clone());
+            }
+        }
+        entry_snapshot(entry)
+    };
+    let malformed = [
+        with("fulfilled", json!({})),
+        with("fulfilled", json!({ "errorCode": "internal_error" })),
+        with("rejected", json!({})),
+        with("rejected", json!({ "errorCode": "internal_error", "result": "incompatible" })),
+        with("in_flight", json!({ "expiresAt": Value::Null, "result": "incompatible" })),
+        with("in_flight", json!({ "expiresAt": Value::Null, "errorCode": "internal_error" })),
+        with("in_flight", json!({ "expiresAt": 2 })),
+    ];
+    for snapshot in malformed {
+        assert_eq!(
+            IdempotencyLedger::new(Some(&snapshot), clock.options(MAX_ENTRIES, None)).err(),
+            Some(ContractCode::InternalError)
+        );
+    }
+    for result in [Value::Null, Value::Bool(false), Value::from(0), Value::from("")] {
+        let snapshot = with("fulfilled", json!({ "result": result }));
+        assert!(IdempotencyLedger::new(Some(&snapshot), clock.options(MAX_ENTRIES, None)).is_ok());
+    }
+}
+
+/// ts: restart enforces exact snapshot and state-specific entry allowlists
+#[test]
+fn restart_enforces_exact_snapshot_and_state_specific_entry_allowlists() {
+    let clock = Clock::new(1);
+    let valid_entry = json!({
+        "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+        "createdAt": 1, "expiresAt": Value::Null, "state": "in_flight",
+    });
+    let mut extra_envelope = json!({ "version": 1, "lastObservedAt": 1, "entries": [] });
+    extra_envelope.as_object_mut().unwrap().insert("extra", true.into());
+    let mut extra_entry = valid_entry.clone();
+    extra_entry.as_object_mut().unwrap().insert("extra", true.into());
+    for snapshot in [extra_envelope, entry_snapshot(extra_entry)] {
+        assert_eq!(
+            IdempotencyLedger::new(Some(&snapshot), clock.options(MAX_ENTRIES, None)).err(),
+            Some(ContractCode::InternalError)
+        );
+    }
+    assert!(IdempotencyLedger::new(Some(&entry_snapshot(valid_entry)), clock.options(MAX_ENTRIES, None)).is_ok());
+    for entry in [
+        json!({
+            "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+            "createdAt": 1, "expiresAt": 2, "state": "fulfilled", "result": Value::Null,
+        }),
+        json!({
+            "scopeDigest": "scope-1", "requestDigest": "request-1", "operationId": "op-1",
+            "createdAt": 1, "expiresAt": 2, "state": "rejected", "errorCode": "internal_error",
+        }),
+    ] {
+        assert!(IdempotencyLedger::new(Some(&entry_snapshot(entry)), clock.options(MAX_ENTRIES, None)).is_ok());
+    }
+}
+
+/// ts: restart refuses to evict active idempotency entries when a snapshot exceeds capacity
+#[test]
+fn restart_refuses_to_evict_active_idempotency_entries_when_a_snapshot_exceeds_capacity() {
+    let snapshot = json!({
+        "version": 1,
+        "lastObservedAt": 1_000,
+        "entries": [
+            in_flight_entry("scope-1", 1.0, Value::Null),
+            in_flight_entry("scope-2", 1.0, Value::Null),
+        ],
+    });
+    assert_eq!(
+        IdempotencyLedger::new(Some(&snapshot), Clock::new(1_000).options(1, None)).err(),
+        Some(ContractCode::IdempotencyCapacity)
+    );
+}
+
+/// ts: durable operation registry restores only exact bounded identities and rejects duplicate IDs
+#[test]
+fn durable_operation_registry_restores_only_exact_bounded_identities_and_rejects_duplicate_ids() {
+    let malformed = [
+        (String::new(), "device-1".to_owned()),
+        ("operation-1".to_owned(), String::new()),
+        ("o".repeat(129), "device-1".to_owned()),
+        ("operation-1".to_owned(), "d".repeat(129)),
+    ];
+    for entry in malformed {
+        assert_eq!(DurableOperationRegistry::new(&[entry]).err(), Some(ContractCode::InternalError));
+    }
+    for duplicate in [
+        [("operation-1".to_owned(), "device-1".to_owned()), ("operation-1".to_owned(), "device-1".to_owned())],
+        [("operation-1".to_owned(), "device-1".to_owned()), ("operation-1".to_owned(), "device-2".to_owned())],
+    ] {
+        assert_eq!(DurableOperationRegistry::new(&duplicate).err(), Some(ContractCode::InternalError));
+    }
+    let mut valid = DurableOperationRegistry::new(&[
+        ("operation-1".to_owned(), "device-1".to_owned()),
+        ("operation-2".to_owned(), "device-1".to_owned()),
+    ])
+    .unwrap();
+    valid.assert_owner("operation-1", "device-1").unwrap();
+    valid.assert_owner("operation-2", "device-1").unwrap();
+    assert_eq!(valid.start("", "device-1"), Err(ContractCode::InternalError));
+    assert_eq!(valid.start("operation-3", ""), Err(ContractCode::InternalError));
+}
+
+/// ts: replay-safe failures reconcile their durable receipt after ledger reconstruction without another effect
+#[tokio::test]
+async fn replay_safe_failures_reconcile_their_durable_receipt_after_ledger_reconstruction_without_another_effect() {
+    let clock = Clock::new(1_000);
+    let scope = scope("/access/answer", "attempt-1", "receipt-retry-key-001");
+    let receipts = Arc::new(Mutex::new(std::collections::HashMap::<String, bool>::new()));
+    let publications = Arc::new(AtomicUsize::new(0));
+    let readable = Arc::new(AtomicBool::new(false));
+    let action = || {
+        let receipts = receipts.clone();
+        let publications = publications.clone();
+        let readable = readable.clone();
+        let resource = scope.resource_id.clone();
+        async move {
+            if !receipts.lock().unwrap().contains_key(&resource) {
+                publications.fetch_add(1, Ordering::SeqCst);
+                receipts.lock().unwrap().insert(resource.clone(), true);
+            }
+            if !readable.load(Ordering::SeqCst) {
+                return Err(ActionError::ReplaySafeRetry(HostError::msg("receipt storage temporarily unavailable")));
+            }
+            Ok(json!({ "recorded": true }))
+        }
+    };
+    let first = IdempotencyLedger::new(None, clock.options(MAX_ENTRIES, None)).unwrap();
+    let error = first.execute(&scope, &json!({ "choice": "always" }), action()).await.unwrap_err();
+    assert!(
+        matches!(&error, LedgerError::Action(error) if error.to_string() == "receipt storage temporarily unavailable")
+    );
+    assert_eq!(publications.load(Ordering::SeqCst), 1);
+    readable.store(true, Ordering::SeqCst);
+    let restarted = IdempotencyLedger::new(Some(&first.snapshot().unwrap()), clock.options(MAX_ENTRIES, None)).unwrap();
+    assert_eq!(
+        restarted.execute(&scope, &json!({ "choice": "always" }), action()).await.unwrap(),
+        json!({ "recorded": true })
+    );
+    assert_eq!(publications.load(Ordering::SeqCst), 1);
+}
+
+/// ts: plan_expired pre-effect refusals leave no rejected receipt across ledger reconstruction
+#[tokio::test]
+async fn plan_expired_pre_effect_refusals_leave_no_rejected_receipt_across_ledger_reconstruction() {
+    let clock = Clock::new(1_000);
+    let scope = scope(
+        "POST /bots/{id}/plans/{planId}/respond",
+        "bot:00000000-0000-4000-8000-000000000056:plan-56",
+        "plan-expired-retry-56",
+    );
+    let input = json!({ "planId": "plan-56", "decision": "approve" });
+    let first = IdempotencyLedger::new(None, clock.options(MAX_ENTRIES, None)).unwrap();
+    let error = first
+        .execute(&scope, &input, async {
+            Err(ActionError::NotExecuted(HostError::service(
+                ErrorCode::PlanExpired,
+                "This plan is no longer waiting.",
+                409,
+            )))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, LedgerError::Action(error) if error.code() == Some(ErrorCode::PlanExpired)));
+    assert_eq!(first.snapshot().unwrap().get("entries").unwrap().as_array().unwrap().len(), 0);
+    let restored = IdempotencyLedger::new(Some(&first.snapshot().unwrap()), clock.options(MAX_ENTRIES, None)).unwrap();
+    let effects = Arc::new(AtomicUsize::new(0));
+    let approve = || {
+        let effects = effects.clone();
+        async move {
+            effects.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({ "planId": "plan-56", "status": "active" }))
+        }
+    };
+    assert_eq!(
+        restored.execute(&scope, &input, approve()).await.unwrap(),
+        json!({ "planId": "plan-56", "status": "active" })
+    );
+    restored.execute(&scope, &input, approve()).await.unwrap();
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!(states(&restored.snapshot().unwrap())[0].0, Value::from("fulfilled"));
 }

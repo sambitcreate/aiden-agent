@@ -15,13 +15,13 @@ use crate::dto::{
 use crate::endpoint::assert_endpoint;
 use crate::error::{ProtoError, fail};
 use crate::limits::{
-    CHAT_SUMMARY_MAX_CURSOR_LENGTH, CHAT_SUMMARY_MAX_LIMIT, MAX_IDENTIFIER_LENGTH, MAX_SERVER_FEATURE_LENGTH,
-    MAX_SERVER_FEATURES, PROTOCOL_VERSION,
+    CHAT_SUMMARY_MAX_CURSOR_LENGTH, CHAT_SUMMARY_MAX_LIMIT, CHAT_VISUALS_CONTRACT_REVISION, MAX_IDENTIFIER_LENGTH,
+    MAX_SERVER_FEATURE_LENGTH, MAX_SERVER_FEATURES, PROTOCOL_VERSION,
 };
 use crate::sse::{StreamEvent, assert_ordered_events, parse_stream_event, safe_integer};
 use crate::strict_json::assert_json_value;
 use crate::text::{bounded_js_text, scalar_len};
-use crate::time::parse_rfc3339;
+use crate::time::{date_time_value, parse_rfc3339};
 use crate::tokens::{Capability, ErrorCode, EventType};
 
 /// Features the canonical fixture's server must advertise (revision ≥ 34 adds gzip speech).
@@ -338,25 +338,121 @@ pub fn parse_error_envelope(value: Option<&Value>, label: &str) -> Result<ErrorE
     dto::from_value(value.unwrap_or(&Value::Null))
 }
 
-/// `parseAidenRemoteChatSummaryPage` (structure, bounds, unique ids, cursor grammar).
+/// `parseAidenRemoteChatSummaryProjection` (structure, bounds, private fields, revision and
+/// revision-52 signal rules). The unusable Inbox bucket pair is dropped, never fatal.
+pub fn parse_chat_summary_projection(value: &Value, label: &str) -> Result<Value, ProtoError> {
+    crate::private_fields::assert_no_private_summary_fields(value, label)?;
+    let Some(row) = value.as_object() else {
+        return fail(format!("{label} must be an object."));
+    };
+    let safe_id = |text: Option<&str>| {
+        text.is_some_and(|id| {
+            (1..=128).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        })
+    };
+    let id = bounded_js_text(row.get("id"), &format!("{label} id"), 128, false)?;
+    let workspace_id = bounded_js_text(row.get("workspaceId"), &format!("{label} workspaceId"), 128, false)?;
+    if !safe_id(Some(id)) || !safe_id(Some(workspace_id)) {
+        return fail(format!("{label} identifiers are invalid."));
+    }
+    if row.get("titlePending").and_then(Value::as_bool).is_none() {
+        return fail(format!("{label} titlePending must be a boolean."));
+    }
+    let created = date_time_value(
+        bounded_js_text(row.get("createdAt"), &format!("{label} createdAt"), 80, false)?,
+        &format!("{label} createdAt"),
+    )?;
+    let updated = date_time_value(
+        bounded_js_text(row.get("updatedAt"), &format!("{label} updatedAt"), 80, false)?,
+        &format!("{label} updatedAt"),
+    )?;
+    if crate::time::compare_rfc3339(updated, &format!("{label} updatedAt"), created, &format!("{label} createdAt"))?
+        .is_lt()
+    {
+        return fail(format!("{label} updatedAt must not precede createdAt."));
+    }
+    let revision = bounded_js_text(row.get("revision"), &format!("{label} revision"), 64, false)?;
+    let b64url = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let revision_ok =
+        revision.len() == 47 && revision.strip_prefix("rev_").is_some_and(|rest| rest.len() == 43 && b64url(rest));
+    if !revision_ok {
+        return fail(format!("{label} revision is invalid."));
+    }
+    bounded_js_text(row.get("title"), &format!("{label} title"), 1_024, true)?;
+    let member = |key: &str, allowed: &[&str]| match row.get(key) {
+        None => Ok(()),
+        Some(value) => match value.as_str().filter(|text| allowed.contains(text)) {
+            Some(_) => Ok(()),
+            None => fail(format!("{label} {key} is invalid.")),
+        },
+    };
+    member("activity", &["idle", "active"])?;
+    member("rowState", &["needs_approval", "needs_input", "working", "idle"])?;
+    if row.get("unread").is_some_and(|value| value.as_bool().is_none()) {
+        return fail(format!("{label} unread must be a boolean."));
+    }
+    if row.get("lastRunFailed").is_some_and(|value| value.as_bool() != Some(true)) {
+        return fail(format!("{label} lastRunFailed must be true when present."));
+    }
+    for field in ["attentionSince", "runStartedAt", "lastAssistantAt", "pinnedAt", "doneAt", "snoozedUntil"] {
+        if let Some(value) = row.get(field) {
+            let text = bounded_js_text(Some(value), &format!("{label} {field}"), 80, false)?;
+            date_time_value(text, &format!("{label} {field}"))?;
+        }
+    }
+    let mut sanitized = value.clone();
+    let Some(out) = sanitized.as_object_mut() else { unreachable!("checked") };
+    // `lastAssistantMessageId` is dropped unless it is a safe identifier.
+    if out.get("lastAssistantMessageId").and_then(Value::as_str).is_none_or(|id| !safe_id(Some(id))) {
+        out.remove("lastAssistantMessageId");
+    }
+    if let Some(revision) = row.get("triageRevision") {
+        let revision = safe_integer(Some(revision))
+            .filter(|value| (1..=i64::try_from(crate::limits::MAX_SAFE_INTEGER).unwrap_or(i64::MAX)).contains(value));
+        if revision.is_none() {
+            return fail(format!("{label} triageRevision is invalid."));
+        }
+    } else if ["pinnedAt", "doneAt", "snoozedUntil"].iter().any(|key| row.contains_key(key)) {
+        return fail(format!("{label} triage times need a triageRevision."));
+    }
+    // The host's bucket travels with its sort time; a pair the desktop cannot use is dropped.
+    const BUCKETS: [&str; 7] = ["needs_you", "pinned", "updates", "earlier", "working", "snoozed", "done"];
+    let placement_ok = out.get("inboxBucket").and_then(Value::as_str).is_some_and(|bucket| BUCKETS.contains(&bucket))
+        && out
+            .get("inboxSortAt")
+            .and_then(Value::as_str)
+            .is_some_and(|sort| parse_rfc3339(sort, "inboxSortAt").is_ok());
+    if !placement_ok {
+        out.remove("inboxBucket");
+        out.remove("inboxSortAt");
+    }
+    Ok(sanitized)
+}
+
+/// `parseAidenRemoteChatSummaryPage` (structure, bounds, unique ids, cursor grammar, and every
+/// row's own projection rules).
 pub fn parse_chat_summary_page(value: Option<&Value>, label: &str) -> Result<ChatSummaryPage, ProtoError> {
     let Some(page) = value.and_then(Value::as_object) else {
         return fail(format!("{label} must be an object."));
     };
     assert_json_value(value.unwrap_or(&Value::Null), label)?;
+    crate::private_fields::assert_no_private_summary_fields(value.unwrap_or(&Value::Null), label)?;
     let Some(summaries) =
         page.get("summaries").and_then(Value::as_array).filter(|rows| rows.len() <= CHAT_SUMMARY_MAX_LIMIT as usize)
     else {
         return fail(format!("{label} summaries are invalid."));
     };
-    let mut ids: Vec<&str> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    let mut sanitized_rows = Vec::with_capacity(summaries.len());
     for (index, row) in summaries.iter().enumerate() {
         let row_label = format!("{label} summary {index}");
         let id = bounded_js_text(row.get("id"), &format!("{row_label} id"), 128, false)?;
-        if ids.contains(&id) {
+        if ids.iter().any(|seen| seen == id) {
             return fail(format!("{label} contains duplicate chat ids."));
         }
-        ids.push(id);
+        ids.push(id.to_owned());
+        sanitized_rows.push(parse_chat_summary_projection(row, &row_label)?);
     }
     if let Some(cursor) = page.get("nextCursor") {
         let cursor =
@@ -365,7 +461,11 @@ pub fn parse_chat_summary_page(value: Option<&Value>, label: &str) -> Result<Cha
             return fail(format!("{label} nextCursor is invalid."));
         }
     }
-    dto::from_value(value.unwrap_or(&Value::Null))
+    let mut sanitized = value.cloned().unwrap_or(Value::Null);
+    if let Some(object) = sanitized.as_object_mut() {
+        object.insert("summaries", Value::Array(sanitized_rows));
+    }
+    dto::from_value(&sanitized)
 }
 
 /// `^cur_[A-Za-z0-9_-]{1,384}\.[A-Za-z0-9_-]{43}$`.
@@ -418,6 +518,22 @@ pub fn parse_contract_core(value: &Value) -> Result<ContractCore, ProtoError> {
     let pairing_exchange = parse_pairing_exchange(fixture.get("pairingExchange"), &pairing_bootstrap, &server)?;
     let chat =
         dto::parse_chat_projection_labelled(fixture.get("chat").unwrap_or(&Value::Null), "Fixture Chat response")?;
+    // The canonical Chat is the canonical Bot's chat. Only the Bot id is read here; the full Bot
+    // sections port with Bots (v0.5).
+    let Some(canonical_bot_id) =
+        fixture.get("botSummary").and_then(Value::as_object).and_then(|summary| summary.get("id"))
+    else {
+        return fail("Canonical Bot fixture identities do not agree.");
+    };
+    let canonical_bot_id = dto::bounded_bot_id(Some(canonical_bot_id), "Fixture bot summary id")?;
+    if chat.bot_id.as_deref() != Some(canonical_bot_id.as_str()) {
+        return fail("Canonical Chat response selections or Bot identity do not agree.");
+    }
+    if chat.messages.iter().any(|message| message.visuals.as_ref().is_some_and(|visuals| !visuals.is_empty()))
+        && contract_revision < i64::from(CHAT_VISUALS_CONTRACT_REVISION)
+    {
+        return fail("Chat visuals fixtures require contract revision 28.");
+    }
     let chat_summaries = parse_chat_summary_page(fixture.get("chatSummaries"), "Fixture Chat summary page")?;
     let Some(raw_events) = fixture.get("events").and_then(Value::as_array) else {
         return fail("Fixture events must be an array.");

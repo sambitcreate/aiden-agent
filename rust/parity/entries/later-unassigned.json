@@ -116,11 +116,19 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.2",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/agents_instructions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "be48e12ddd99f9951d1ee8b1aa47b3da01a55bbecea9d48326812e8537ef485d"
+    },
+    "reason": "Ported in aiden-extensions::agents_instructions & aiden-chat-orchestration::prompt::sections. App reach: wired in both aiden-desktop (apps/aiden-desktop/src/turns/extensions.rs DesktopExtensions::agents_instruction_refresher + e2e extensions_flows::agents_md_refresher_injects_instructions_and_surfaces_oversized_notice) and aiden-server (apps/aiden-server/src/runtime.rs Prompt::agents_instruction_refresher + prompt-section-key allowlist grant)."
   },
   {
     "ts": "main/services/assistant/automation-runtime-contract.test.ts",
@@ -490,24 +498,48 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skill_invocation_flow.rs"
+    ],
+    "reason": "aiden-skills invocation flow: registry snapshot -> fresh resolve -> lease-held prepared prompt -> chat store provenance (only SkillProvenanceV1 persists) -> Pi message injection once; the same commit path a host uses for an explicit skill turn (aiden-skills invocation + aiden-chats ChatStore).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "d930c25eb2e8b03290118c245369c1db38bf8de27452c83477bf0a44e2c7d146"
+    }
   },
   {
     "ts": "main/services/skill-registry-core.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skill_registry_core.rs"
+    ],
+    "reason": "aiden-skills core (skill-registry-core.ts): candidate precedence, duplicate/disabled/oversized fail-closed rules, opaque HMAC invocation ids and the exact renderer catalog projection; reached by the desktop and server HostSkills registry (apps/aiden-desktop/src/turns/skills.rs, apps/aiden-server/src/host.rs) and the `skill` tool.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "aecd482c1f6c688916d524e84fcc91f4bf679301474a710606beb385f6d066e8"
+    }
   },
   {
     "ts": "main/services/skill-registry.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skill_registry.rs"
+    ],
+    "reason": "aiden-skills registry (skill-registry.ts): per-workspace cached snapshots, authoritative resolve/resolveFresh, workspace off-list choices, withoutSkills, model-invocable tools, findSkillByName and the prompt listing; reached by the desktop/server tool catalog and prompt builder through HostSkills.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "349aa4e75ab35be4a03273b33352c4d26d47fcc933dda3a00e480ce3ebada245"
+    }
   },
   {
     "ts": "main/services/startup-chat-reconciliation.test.ts",
@@ -1149,8 +1181,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/agents_instructions_notice.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "13ce960f0c994985194c84e1c88ff09e3174c9628b4736b55cca4b3c0b5f8df9"
+    },
+    "reason": "Ported in aiden-extensions::agents_instructions_notice. App reach: aiden-desktop collects AGENTS.md notices per turn (turns/extensions.rs collect_agents_notices) and announces deduplicated toasts via AgentsInstructionNoticeLog in turns/mod.rs (verified by e2e extensions_flows::agents_md_refresher_injects_instructions_and_surfaces_oversized_notice)."
   },
   {
     "ts": "renderer/shared/assistant.test.ts",
@@ -1264,7 +1304,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chat_fork.rs"
+    ],
+    "reason": "Fork from here / Edit in fork (hosts/transcript.rs) and Duplicate chat (hosts/shell.rs title menu) call turns::fork::fork_or_duplicate -> aiden-chats ChatStore::copy_visible_history (TS cut rules, fork/copy titles, visible-field projection); private chats get a fresh No workspace folder; the top bar shows the Forked from lineage.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "66bd0d6a0d79096f15e04d06df8b438036f90626e6ddc65808cce03eb747eddf"
+    }
   },
   {
     "ts": "tests/e2e/design-app-server.spec.ts",
@@ -1418,7 +1466,52 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "computer control respects platform support and explains access before enabling",
+        "milestone": "v0.4",
+        "reason": "Computer Use settings and its access review are a v0.4 capability (plan section 10)."
+      },
+      {
+        "title": "New bot keeps the typed name after a failed create, then creates it with Full access",
+        "milestone": "v0.5",
+        "reason": "Bots are a v0.5 capability (plan section 10)."
+      },
+      {
+        "title": "New bot from just a name, then disable a tool in the Advanced tab",
+        "milestone": "v0.5",
+        "reason": "Bots and their Advanced access tab are a v0.5 capability (plan section 10)."
+      },
+      {
+        "title": "feature gallery reveals complete descriptions through keyboard focus at narrow widths",
+        "milestone": "later",
+        "reason": "The onboarding feature gallery and its code-drawn art (onboarding-feature-gallery.tsx, onboarding-art/*) port with the later row renderer/components/onboarding-feature-gallery.test.tsx; the Rust tour keeps that disclosure empty until then."
+      },
+      {
+        "title": "Model Freedom renders platform-accurate providers and classifier disclosures on ${platform}",
+        "milestone": "later",
+        "reason": "Rendered on the onboarding feature gallery tile, which ports with the later row renderer/components/onboarding-feature-gallery.test.tsx."
+      },
+      {
+        "title": "the feature tour ${botComputers ? \"introduces\" : \"leaves out\"} Bot computers on ${host}",
+        "milestone": "v0.5",
+        "reason": "Bot computers are a v0.5 capability (plan section 10), shown on the later onboarding feature gallery."
+      },
+      {
+        "title": "feature tour explains image and classifier disclosure on rendered cards",
+        "milestone": "later",
+        "reason": "Rendered on the onboarding feature gallery tiles, which port with the later row renderer/components/onboarding-feature-gallery.test.tsx."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/guided_setup.rs"
+    ],
+    "reason": "The 3 non-excluded cases are ported: onboarding's guided chooser (hosts/onboarding.rs, with the Custom endpoint route as in React), Set up later -> Connect a provider, and the classifier approval card (features/approvals) in the chat footer.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "d7d16da9adefa634061090c39f9553db7ac7e96639cd8d6e4051f38d42bcefdd"
+    }
   },
   {
     "ts": "tests/e2e/interrupted-reply-resume.spec.ts",
@@ -1426,7 +1519,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/interrupted_reply_resume.rs"
+    ],
+    "reason": "App::sync reads turns::interrupted::is_chat_reply_interrupted over the rust-runs EffectStore (crash -> interrupted on launch, quit -> GenerationService::abort_all_for_shutdown); the transcript callout's Resume sends RESUME_TURN.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "81a39b9ce40424737c02e5d9a24eb05fd63892aea3537277bbba81770cceae06"
+    }
   },
   {
     "ts": "tests/e2e/live-app-control.spec.ts",
@@ -1442,7 +1543,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/memory_list.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0d20bdcbb3b527611e3829d5b852520bcfa3fc1fd19dbe424fe0828284885afb"
+    },
+    "reason": "turns/tools.rs installs remember_fact/forget_fact/recall_memory from aiden_memory with the approval card; features/settings memory.rs + hosts/settings.rs list and delete workspace facts through WorkspaceMemoryFacts; turns/mod.rs index_chat_memory keeps the index current."
   },
   {
     "ts": "tests/e2e/quick-view-cards.spec.ts",
@@ -1450,7 +1559,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/quick_view_cards.rs"
+    ],
+    "reason": "4/4 cases. The top-bar Quick View toggle (aiden_shell::top_bar, ChatTopBarHost::toggle_quick_view) opens the one Quick View surface (aiden-desktop environment_ui.rs), whose cards, keyboard/pointer reorder, persisted layout/open state and Git-driven Changes visibility live in apps/aiden-desktop/src/quick_view.rs.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "bb7dd5cafd6d6b1bfe2d3406a870d6bd97ee788694bb3639e633aeb0edd715bf"
+    }
   },
   {
     "ts": "tests/e2e/svg-code-preview.spec.ts",
@@ -1458,7 +1575,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/svg_code_preview.rs"
+    ],
+    "reason": "1/1 case. Chat Markdown svg fences draw through TranscriptHost::svg_drawer (apps/aiden-desktop/src/hosts/transcript.rs) into rune-image usvg, whose href resolver refuses every non-data URL (no network, no scripts). Deviation: the second toggle is pressed from the keyboard because pointer hits over transcript code blocks land on transcript-stack in the Rune harness (reported).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "aa446a055ce50799d09733738392d1abea926ead456b3a383e286362f75c75d5"
+    }
   },
   {
     "ts": "tests/e2e/terminal.spec.ts",
@@ -1466,6 +1591,14 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/terminal.rs"
+    ],
+    "reason": "1/1 case. The top-bar Show terminal toggle (ChatTopBarHost::toggle_terminal) opens aiden-desktop/src/terminal.rs backed by aiden-terminal (pure safe Rust VT100/xterm parser, screen grid, scrollback, DEC 2026 synchronized output, mouse tracking, selection, foreground ps detection, local PTY) and aiden-feature-terminal (rune::grid screen view, tabs, splits, docking, right-click menu, Add to chat, close-running confirm). History in <userData>/terminal-history/<sha256>.log, F6 left to area navigation, inert 120 ms close.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "2a2205156f8e3ac3b9b43350cdee96013ed7724ff4ca0669f2f470b1b241d2fe"
+    }
   }
 ]

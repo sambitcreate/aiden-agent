@@ -11,6 +11,7 @@
 pub mod dialogs;
 pub mod fake;
 pub mod host;
+pub mod model_options;
 pub mod page;
 
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};

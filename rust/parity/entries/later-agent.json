@@ -36,16 +36,32 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_controls.rs"
+    ],
+    "reason": "All 13 v0.2 cases are ported and pass (aiden_mcp::controls::{McpControls, McpControlDependencies}). Reached from the app: the desktop Settings host routes mcp:testDraft/dependents/liveStatus/launchApprovals/approveLaunch/toolList/macAppStatus/openMacApp/authorize/cancelAuthorize/signOut through McpControls over aiden_chat_orchestration::mcp::controls (ManagerControlDeps); hosts/mcp_controls.rs tests cover the unapproved-saved-command refusal and fingerprint-bound approval. Authorize/sign-out answer that browser sign-in is not available until the OAuth provider is wired (aiden-mcp-oauth rows).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "6d987d11ab41c1503207c20e2f7a45c1e144b7606d896125c97ec575bd88646c"
+    }
   },
   {
     "ts": "main/handlers/mcp-preset-states.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_preset_states.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::handlers::build_mcp_preset_states builds the mcp:presets response per preset so one bad record cannot fail the directory. Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5fd2c870bcd10ad3f63683a5916f13cd51695c9c23ef015751a56439b94f1bbc"
+    }
   },
   {
     "ts": "main/handlers/web-fetch.test.ts",
@@ -100,32 +116,64 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/advisor_attempt_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "974e41ad8d7578074a9e9486510e07de91f13bd0eb48825378f83bb01fe4a4e3"
+    },
+    "reason": "Ported in aiden-extensions::{advisor,advisor_shared}. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions builds the advisor per turn (llm-client order, after ask_user_question/display_image/todo) with ProviderBook candidates, executorTools = the turn's tools + earlier extensions' (service TurnExtensionContext), executor effort = the turn's thinking level, chooserByTurn, the window's questionnaire chooser, live transcript per call (AdvisorLiveTranscript before_tool_call, unit test advisor_calls_see_the_live_transcript_that_issued_them), attempts in AdvisorAttemptStore under rust-runs/ and consultation through PiRuntime (e2e extensions_flows advisor/prefix tests). aiden-server does not register the advisor."
   },
   {
     "ts": "main/services/advisor-context.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/advisor_context.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a91f9724ec38dde9d2969486ca38e82babb024c5e53075ed94867e7b6b2e2a50"
+    },
+    "reason": "Ported in aiden-extensions::{advisor,advisor_shared}. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions builds the advisor per turn (llm-client order, after ask_user_question/display_image/todo) with ProviderBook candidates, executorTools = the turn's tools + earlier extensions' (service TurnExtensionContext), executor effort = the turn's thinking level, chooserByTurn, the window's questionnaire chooser, live transcript per call (AdvisorLiveTranscript before_tool_call, unit test advisor_calls_see_the_live_transcript_that_issued_them), attempts in AdvisorAttemptStore under rust-runs/ and consultation through PiRuntime (e2e extensions_flows advisor/prefix tests). aiden-server does not register the advisor."
   },
   {
     "ts": "main/services/advisor-integration.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/advisor_integration.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "f1cec66b4d041ad2f22aa4a3125d6d2627130b5ea0cf5190968954ac2f01daf3"
+    },
+    "reason": "Ported in aiden-extensions::{advisor,advisor_shared}. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions builds the advisor per turn (llm-client order, after ask_user_question/display_image/todo) with ProviderBook candidates, executorTools = the turn's tools + earlier extensions' (service TurnExtensionContext), executor effort = the turn's thinking level, chooserByTurn, the window's questionnaire chooser, live transcript per call (AdvisorLiveTranscript before_tool_call, unit test advisor_calls_see_the_live_transcript_that_issued_them), attempts in AdvisorAttemptStore under rust-runs/ and consultation through PiRuntime (e2e extensions_flows advisor/prefix tests). aiden-server does not register the advisor."
   },
   {
     "ts": "main/services/advisor-runtime.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/advisor_runtime.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "92fb1587af23cf53784b92a9c6a09b21dfbd3adbc77dcca92fe15b905be98c3b"
+    },
+    "reason": "Ported in aiden-extensions::{advisor,advisor_shared}. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions builds the advisor per turn (llm-client order, after ask_user_question/display_image/todo) with ProviderBook candidates, executorTools = the turn's tools + earlier extensions' (service TurnExtensionContext), executor effort = the turn's thinking level, chooserByTurn, the window's questionnaire chooser, live transcript per call (AdvisorLiveTranscript before_tool_call), attempts in AdvisorAttemptStore under rust-runs/, consultation through PiRuntime, and usage recording into limits.usage (UsageStore via assistant_usage_record/unreported_usage_record with source=\"advisor\", matching TS advisor-runtime-main.ts; TS does not record advisor spend in spending.json). Verified by desktop unit test desktop_advisor_deps_records_completed_and_unreported_usage and e2e advisor_consultation_records_usage_in_the_desktop_usage_ledger. Note: sideCallPrefix (own-model cached prefix optimization) is not yet passed."
   },
   {
     "ts": "main/services/agent-surface-hooks.test.ts",
@@ -188,24 +236,48 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/ask_user_question_coordinator.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0a59f6bbfa02c0aa681b18024c3737b70662bd2e1793a75cdd4eee6a88ab8abe"
+    },
+    "reason": "Ported in aiden-extensions::ask_user_question. App reach: wired in both aiden-server (apps/aiden-server/src/extensions.rs) and aiden-desktop (apps/aiden-desktop/src/turns/extensions.rs DesktopExtensions + ComposerHost::answer_question + ask_user_question_composer, verified by e2e extensions_flows::ask_user_question_composer_card_answers_and_completes_turn and keep_going_goals). Remote audience (aiden serve every turn; the desktop for a paired phone's turn): aiden_remote_server::turn_extensions::RemoteTurnExtensions, bound by apps/aiden-server/src/extensions.rs and apps/aiden-desktop/src/remote_api.rs (DesktopExtensions delegates while a phone turn runs), verified by e2e remote_desktop_workspace::a_phone_answers_its_turns_question_and_the_window_follows_the_run."
   },
   {
     "ts": "main/services/ask-user-question-extension.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/ask_user_question_extension.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "55cc8956686528eedd73f991829437eae5225e36739714846f81aaacebd8517d"
+    },
+    "reason": "Ported in aiden-extensions::ask_user_question. App reach: wired in both aiden-server (apps/aiden-server/src/extensions.rs) and aiden-desktop (apps/aiden-desktop/src/turns/extensions.rs DesktopExtensions::turn_extensions + ask_user_question_composer, verified by e2e extensions_flows::ask_user_question_composer_card_answers_and_completes_turn and keep_going_goals). Remote audience (aiden serve every turn; the desktop for a paired phone's turn): aiden_remote_server::turn_extensions::RemoteTurnExtensions, bound by apps/aiden-server/src/extensions.rs and apps/aiden-desktop/src/remote_api.rs (DesktopExtensions delegates while a phone turn runs), verified by e2e remote_desktop_workspace::a_phone_answers_its_turns_question_and_the_window_follows_the_run."
   },
   {
     "ts": "main/services/assistant/mcp-tool.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_tool_assistant.rs"
+    ],
+    "reason": "All cases are ported and pass (aiden_mcp::assistant inventory and host instruction; McpManager::assistant_list_servers). Not reached yet: TS registers list_mcp_servers with the scheduling tools (agent-tool-assembly.ts allowScheduling, instructions name schedule_task/edit_automation.mcpServerIds); scheduled tasks are v0.3 (plan §10), so the desktop does not declare the tool in v0.2.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e9a7af17da79b1d95bd84fb9af33fa97042506684e7df1089b385998d082effb"
+    }
   },
   {
     "ts": "main/services/assistant/system-prompt.test.ts",
@@ -292,8 +364,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/chat_turn_tool_policy.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "8571482b1aada09bf5c61025eabe60d1a03b28587397c4ad8cf12325880db9f4"
+    },
+    "reason": "Ported in aiden-extensions::chat_turn_tool_policy. App reach: wired in both aiden-server (apps/aiden-server/src/extensions.rs ServerExtensions::turn_tool_refusal) and aiden-desktop (apps/aiden-desktop/src/turns/extensions.rs DesktopExtensions::turn_tool_refusal). Remote audience (aiden serve every turn; the desktop for a paired phone's turn): aiden_remote_server::turn_extensions::RemoteTurnExtensions, bound by apps/aiden-server/src/extensions.rs and apps/aiden-desktop/src/remote_api.rs (DesktopExtensions delegates while a phone turn runs), verified by e2e remote_desktop_workspace::a_phone_answers_its_turns_question_and_the_window_follows_the_run."
   },
   {
     "ts": "main/services/chat-workspace-authority.test.ts",
@@ -372,8 +452,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/background_job_tool.rs"
+    ],
+    "reason": "All 7 cases run the real background_job tool over the real BackgroundJobs registry (aiden-chat-orchestration background_job_tool.rs/background_jobs.rs: own process group, watcher thread recording the end and killing group leftovers, 50 MB output limit, 0600 log in 0700 logs dir, running.json ledger, 20/10 limits incl. adopted jobs, stop on drop). Desktop turns/tools.rs and aiden serve runtime.rs assemble the tool per workspace chat with folder revalidation. The 20-minute chat-quiet timer that calls stop_settled and the end notice fed by on_ended belong to chat-settlement.test.ts / follow-through rows (later) and are not wired yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "d029b4d330dbae37b26131a431a6a5c3d20caf99bd0d560a0f1cdcde63ebe309"
+    }
   },
   {
     "ts": "main/services/follow-through/background-jobs.test.ts",
@@ -711,16 +799,32 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_admission_queue.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::admission::McpAdmissionQueue orders credential cleanup and admission Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0352bb53961de89143fddc8aceaa5f8fc9536caf53b2837c88a8bca19516c46b"
+    }
   },
   {
     "ts": "main/services/mcp-config-lease.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_config_lease.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::config_lease fences live connections on configuration and exposure changes Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "83a693b4304c81f55aab234aa90636c009155f20d50b2faa07304072187f5098"
+    }
   },
   {
     "ts": "main/services/mcp-connector-client-boundary.test.ts",
@@ -735,211 +839,448 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_dependents.rs"
+    ],
+    "reason": "All cases are ported and pass (aiden_mcp::dependents: scheduled tasks and Bot grants using a server). mcp:dependents is wired through McpControls but the v0.2 desktop has no schedules or Bots to read (both v0.3, plan §10), so it always answers none; partial until those stores exist.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "cf9345fb1067fa29e12fa845c7247fa9ebd2544decdbf8020b703adaaf4567fb"
+    }
   },
   {
     "ts": "main/services/mcp-exposure.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_exposure.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::exposure plans what a server offers (auto/direct/hidden, hiddenTools) and aiden-mcp::server parses/validates the saved fields; aiden-chat-orchestration tool assembly uses the plan. Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "9bd96f91186557683987908b97096488663b52061364ece143d9b82a3b1a8d2d"
+    },
+    "excludedCases": [
+      {
+        "title": "codemode turns defer auto servers, declare direct servers, and never build hidden servers or tools",
+        "milestone": "v0.4",
+        "reason": "codemode/tool_search deferral is v0.4 (plan section 10: \"codemode, MCP in the loop\"); v0.2 auto exposure falls back to direct tools, covered by the turns-without-codemode case."
+      },
+      {
+        "title": "the mcp_servers section lists each offered server with its real reach and omits hidden ones",
+        "milestone": "v0.4",
+        "reason": "The case reaches servers through codemode declare/defer state (plan section 10: codemode is v0.4); the v0.2 direct-tools section is covered by mcp-server-instructions."
+      },
+      {
+        "title": "tool search and describeNamespace never see hidden servers or tools",
+        "milestone": "v0.4",
+        "reason": "tool_search/describeNamespace are the codemode discovery surface (plan section 10: \"codemode, MCP in the loop\" is v0.4)."
+      }
+    ]
   },
   {
     "ts": "main/services/mcp-failure-diagnostics.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_failure_diagnostics.rs"
+    ],
+    "reason": "All 14 v0.2 cases are ported and pass (aiden_mcp::failure_diagnostics). Reached from the app: McpManager owns one McpDiagnosticsReporter; turn discovery reports unavailable servers (mcp-tool-discovery / mcp-recent-failure) through merge_mcp_server_discovery onUnavailable and writes recovered on success; the desktop writes the events to its diagnostics journal (App::new set_diagnostics_writer).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "01cdd71aeceb377ff9a6651e041436a630c5074347e376217aa28bb95069a1b0"
+    }
   },
   {
     "ts": "main/services/mcp-fetch-policy.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_fetch_policy.rs"
+    ],
+    "reason": "All 20 v0.2 cases are ported and pass (aiden_mcp::fetch_policy + SystemFetch + http_transport::McpHttpTransport). Reached from the app: McpManager::make_transport (makeTransport) connects every remote server through McpFetchPolicy over SystemFetch with service-origin headers; covered by aiden-chat-orchestration mcp::tests (loopback Streamable HTTP server). Browser sign-in / provider-auth servers are refused until the OAuth hook lands (aiden-mcp-oauth rows).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "c926353d0a2f4833332dafa415bb810964fcd62b78c3553d3a309c7220348075"
+    }
   },
   {
     "ts": "main/services/mcp-launch-review-core.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_launch_review_core.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::launch_review approves only an exact, still-current effective launch Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "71bcc97690f3724d11f2aca22e8251c6a89874e0c76ee4f87409b8bda62a46b8"
+    }
   },
   {
     "ts": "main/services/mcp-mac-apps.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.2",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_mac_apps.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::mac_apps finds/opens the installed app and the launcher verifies the signed bundle Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e00b2deae7e3d816dc2593dd7dba773d9e3639aeb9ac80576ea471f25eeef190"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-client-metadata.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_client_metadata.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: dynamic client registration / client metadata of the attended sign-in. The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "3d1fac795348101bc91ad206ea4cf3f44380b8edf9af87f31b979613bbe9b92c"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-flow.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "Every v0.2 case is ported and passes. App path: authorize_mcp_server, background_provider and McpOAuthAuthProvider over the production UreqHttp/fetch policy. The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_flow.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "6f528c6e00a6c18dd5847c91d011632f0fc7ffb606c303a6f148cc625e053080"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-loopback.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_loopback.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: the attended sign-in's loopback redirect listener (start_mcp_oauth_loopback, bound under the spawn lock; cancel frees it). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "31ef81bc855fc1e18337b13a1698e1c5cc9f8c9f7e6fbf9e4146cb4cd799c67b"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-operation.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_operation.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: McpOAuthOperationGate (Authorize begins an operation, Cancel sign-in cancels it, Sign out suspends it). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "2a5c2937ecec8240ab06b07f5c7effd2ebd551f4d2eb11c9b24553edfe0733ed"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-session-cache.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_session_cache.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: EncryptedSessionStore's McpOAuthSessionCache (the store App::new installs). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "3c184eef022f59e71ee16ac94e5cdca90a99cfb656bd4501180579ff726731a6"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-session.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_session.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: the background provider's refresh/step-up/sign-in-state model and the fetch policy's step-up scope recorder (hook::mcp_oauth_fetch_policy). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "bbdb3996b71595088e3493293560c6bc2cb164cad8cc92f3375e129c2a8f789e"
+    }
   },
   {
     "ts": "main/services/mcp-oauth-store-core.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_store_core.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: commit_owned_mutation behind every provider save/clear on the installed EncryptedSessionStore. The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "cf413477022e1d16a4d1200d3a7f267b173a54cb3408dfdf42e87fd430a3ea16"
+    }
   },
   {
     "ts": "main/services/mcp-presets.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_presets.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::presets validates preset servers before connect (catalog table in aiden-mcp::catalog) Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "7a61c3eb2a2dba2a2b3c6930caa490155c176f0f4082b2e099b882e91798e545"
+    }
   },
   {
     "ts": "main/services/mcp-resources.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_resources.rs"
+    ],
+    "reason": "All 21 v0.2 cases are ported and pass (aiden_mcp::resources::create_mcp_resource_tool: one immutable inventory per generation, opaque UUID handles, template expansion, response budgets). Reached from the app: aiden_chat_orchestration::mcp::McpManager::discover_server builds the resources tool for every server that declares the resources capability (agentContextFor), marked with the server discovery record; covered by apps/aiden-desktop/tests/e2e/mcp_turn.rs (list over a live stdio connection).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "538edd13fd01b2760d48194a7026e81831771066a60cae8088cc88ee60c16024"
+    }
   },
   {
     "ts": "main/services/mcp-selection.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_selection.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::selection::selected_mcp_servers resolves approved scopes for runs Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5f2b3a26319d5b2984c7c0d04bd016864ac2495f25fb42b2572af41bb078b4cf"
+    }
   },
   {
     "ts": "main/services/mcp-server-instructions.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/mcp_server_instructions.rs"
+    ],
+    "reason": "Implementation: snapshot_mcp_server_instructions (8 KiB/4 KiB budgets) over McpClient::instructions (the initialize result), held on each server discovery record. Reached from the app: McpManager::discover_server snapshots them and GenerationService renders the mcp_servers section (render_mcp_servers_section) as a head section patch for every turn with MCP tools; apps/aiden-desktop/tests/e2e/mcp_turn.rs asserts the description and guidance reach the provider request.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e0d4a53dd5ecd91463502367168477d7037175b7e5a7591164913c28b8d31205"
+    }
   },
   {
     "ts": "main/services/mcp-status-events.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_status_events.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::status_events::McpLiveStatusRegistry feeds Settings from the aiden_mcp::connection lifecycle; payloads carry no tool names. Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "ea2c79c9ab5b7d3ed0d8e9b1e542ef3116ae6e0b979647f7f8ebdc94a1a23919"
+    }
   },
   {
     "ts": "main/services/mcp-status.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_status.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::status::inspect_initialized_mcp_status over the bounded tool inventory, plus GenerationBoundConnectionAttempts. Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "f0aef2142b4168eafd34bb2b7b2d04a88e5d2b91e8289a846f6e34c707668814"
+    }
   },
   {
     "ts": "main/services/mcp-stdio-approvals.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_stdio_approvals.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::approvals gates every stdio launch on its exact approved fingerprint Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e148268330dad5ea6a88d57f6a7bfcac750edbf910338b1fb067fd33ba2f4b27"
+    }
   },
   {
     "ts": "main/services/mcp-stdio-transport.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_stdio_transport.rs"
+    ],
+    "reason": "Implementation: StdioTransport (process-group-owned child, safe EnvSnapshot environment, newline framing, bounded messages, SIGTERM/SIGKILL group reap) over the rpc::McpClient request/notification core. Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "056229786993815e01e39449953810415e5b340ce4a0b2542ac67da8fb347236"
+    }
   },
   {
     "ts": "main/services/mcp-tool-discovery-core.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_tool_discovery_core.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::discovery (deadlines, parallel settle, strict merge, deferred admission, recent-failure cache, built-tool memo, prewarmer, connection activity, bounded connect). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "16e5b3d65ce3d5ee2826758f1471dcdf405d80fc7676f9b6641c4706a0927db2"
+    }
   },
   {
     "ts": "main/services/mcp-tool-identity.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_tool_identity.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::identity (mcpAgentToolNames/mcpServerToolPrefix/mark) is used by the desktop MCP manager through aiden-chat-orchestration tool assembly Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "306131fb92ace5a817907e3d3c2b2a08d4d2308f8425ccb71cb3f7a01ef5dfca"
+    }
   },
   {
     "ts": "main/services/mcp-tool-inventory.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_tool_inventory.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::inventory (paged bounded list incl. COMPOSIO_WATCH_INVENTORY_LIMITS foreground budgets, listMcpToolInventory, output-schema guard with jsonschema + format assertion, guarded dispatch, readGuardedMcpInventory, live-client dispatch, per-connection TTL/list_changed cache). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "excludedCases": [
+      {
+        "title": "the initiating foreground lifetime fences every raw inventory RPC page, including admission reads",
+        "milestone": "v0.5",
+        "reason": "Bot connector scope: the case drives bot-connector-inventory-scope.ts (withBotConnector*), which is not ported. Plan section 10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, ...\""
+      },
+      {
+        "title": "background selected-metadata renewal fences every raw page after authorization changes",
+        "milestone": "v0.5",
+        "reason": "Bot connector scope: the case drives bot-connector-inventory-scope.ts (withBotConnector*), which is not ported. Plan section 10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, ...\""
+      }
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "8b840065d472482cdb0ac7c536933650f6b850037eca0107f0e00a70239befa6"
+    }
   },
   {
     "ts": "main/services/mcp-tool-result.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/mcp_tool_result.rs"
+    ],
+    "reason": "Implementation: aiden-tools mcp_tool_result (bounded preview text, validated raster images, structured content, script-facing result) + aiden-mcp result presentation (one implementation each; the unused aiden-tools presentation copy was removed). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "2ac8aa78987ebfb391118acce0002974558a296c9369c864dc8f0c785209c657"
+    }
   },
   {
     "ts": "main/services/mcp-tool-schema.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_tool_schema.rs"
+    ],
+    "reason": "Implementation: aiden-mcp::schema::normalize_mcp_tool_input_schema feeds every built MCP tool's parameters Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "52c9275d0e5e31eff4cd9656acd5ec327e4a4e060c3eeb1296d39a74015500d6"
+    }
   },
   {
     "ts": "main/services/on-demand-tools.test.ts",
@@ -1042,96 +1383,192 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_btw_context.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "9808488fe686b2a2a01837a512417e49f0714f54c3a45813df29b4e72ac5738d"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_btw. App reach: aiden-desktop wires DesktopBtwService (turns/btw.rs) for /btw slash commands and BtwCard follow-ups (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },
   {
     "ts": "main/services/rpiv-btw/integration-contract.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_btw_integration_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a155d10b732cb1d537c04cb02a4b93862127f743cbbfef13e0adcf8a3e5958a7"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_btw. App reach: aiden-desktop wires DesktopBtwService (turns/btw.rs) for /btw slash commands and BtwCard follow-ups (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },
   {
     "ts": "main/services/rpiv-btw/operation-registry.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_btw_operation_registry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "64702ccf425f7016a1707552ead994a378cb355010b14bb51b0ff83d56140509"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_btw. App reach: aiden-desktop wires DesktopBtwService (turns/btw.rs) for /btw slash commands and BtwCard follow-ups (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },
   {
     "ts": "main/services/rpiv-btw/service.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_btw_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "1026edcb0e843da5f236113f4c0e6dc51a2d51b0f8c0210f71fcc3ad2df38f68"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_btw. App reach: aiden-desktop wires DesktopBtwService (turns/btw.rs) for /btw slash commands and BtwCard follow-ups (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },
   {
     "ts": "main/services/rpiv-todo/contract.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a4052b3fbec79e7edffd7e8b600ec2b0cdac8181e67ddb3a533904d0cf1adfd3"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/diagnostics.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_diagnostics.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "33b23e40aabd53396ec306335fd03560d3fd854c544a584333a830a543115287"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/extension.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_extension.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "419e91631fac4f9a326f2323c5b24d0dcf8d59baae55b27a2a1eaeed1dad2d64"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/harness-integration.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_harness_integration.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "9eb3dca094486f706090f89778b37c6250c757af2a82a0aef6c237f0b9732c68"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/llm-integration.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_llm_integration.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "c5165470f8084dea1c2e5e2e287ec2475db585c43f05bb1066ececb2140cff37"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/reducer.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_reducer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "fe0f5660e665eba9b59939e731c57366ea10beeb5b120e378fcb308d7304a9d2"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/replay.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_replay.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "f31e5e4ed7a7eb5bab91d86a28c9eda6f94c72b913b9329a55bcdbaef36438c9"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/rpiv-todo/snapshot.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/rpiv_todo_snapshot.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "028bba2e2daff474d1c51842a67bc839b07272ad7e31cf63a44e5c25f742f13a"
+    },
+    "reason": "Ported in aiden-extensions::rpiv_todo. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions registers create_todo_extension_runtime per turn (llm-client order, after display_image) with its state replayed from the chat's Pi journal branch (durable_todo_state -> Sessions::branch_values -> replay_todo_state_entries, loadDurableTodoSnapshot) and publishes chat:todo snapshots to the composer todo panel at turn start and on each durable change. Verified by e2e extensions_flows::rpiv_todo_runtime_feeds_the_composer_todo_panel and ::rpiv_todo_state_replays_from_the_journal_after_relaunch. aiden-server does not register todo."
   },
   {
     "ts": "main/services/schedule-execution-tool-policy.test.ts",
@@ -1154,24 +1591,48 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skill_invocation_turn.rs"
+    ],
+    "reason": "aiden-skills invocation (skill-invocation-turn.ts): Pi-exact bounded formatting, safe provenance, lease-held prepared prompts, commit-then-report skill_used analytics; reached by the skill append commit helpers used by the remote/host turn wiring (aiden-skills invocation API + ChatTurnAdmission).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a8b961d4314e7aeecfa0630212873d130893d7c49319c493747a2a8d28b47801"
+    }
   },
   {
     "ts": "main/services/skill-tools.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skill_tools.rs"
+    ],
+    "reason": "aiden-skills tool (skill-tools.ts): the one `skill` tool, snapshotted instructions (never a post-discovery file read), the global gate, user-only refusal and listed-name precedence; reached from WorkspaceTools in apps/aiden-desktop/src/turns/tools.rs and apps/aiden-server/src/runtime.rs.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "c09dd3156d0ba99074a5543e945fa4cec3d9e8714ace04e727dc928d9e03df62"
+    }
   },
   {
     "ts": "main/services/skills-discovery.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skills_discovery.rs"
+    ],
+    "reason": "aiden-skills discovery (skills-discovery.ts + claude-plugin-skill-roots.ts): Aiden/Claude/Agents roots, Claude plugin namespaces and scopes, YAML frontmatter and invocation policies, symlink/identity containment and per-source budgets; reached by HostSkills discovery wired in both apps.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5f506b091fe7efeaac2f6b615322bb52620fe135d4ac051edba5e601fdd0a000"
+    }
   },
   {
     "ts": "main/services/web-search-auth-reuse.test.ts",
@@ -1186,8 +1647,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_key_pool_core.rs"
+    ],
+    "reason": "aiden_web::search::key_pool carries the cooldown tracker, failover runner, renderer projection, index document and list helpers; the desktop service runs pooled Tavily keys through it.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a698899a8061d4f17c638a89b6224960ea94f524f5b4c97c0fe46988b93ce008"
+    }
   },
   {
     "ts": "main/services/web-search-rollout.test.ts",
@@ -1202,56 +1671,119 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_wave1_adapters.rs"
+    ],
+    "reason": "aiden_web::search::adapters builds/parses OpenAI, Brave and Tavily through the shared JSON/transport envelope; desktop and aiden serve build the shipped adapter table.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "b874fb8d2a09a81ff1a7f53a5c17170a9e3a943d54a33c8d7935ec295f31d327"
+    }
   },
   {
     "ts": "main/services/web-search-wave1-ai.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_wave1_ai.rs"
+    ],
+    "reason": "aiden_web::search::adapters carries the Parallel MCP, Perplexity and Gemini request/response cores; wired through the shipped adapter table.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "7914540eb237672abf880a7875157968cc7298fb7d1bdec75db733435b70f84e"
+    }
   },
   {
     "ts": "main/services/web-search-wave2-batch-a.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_wave2_batch_a.rs"
+    ],
+    "reason": "Parallel, TinyFish, Search1API and Jina builders/parsers run through aiden_web::search::adapters::JSON_PROVIDERS.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "4217922164a467cba2afaf010bef99cc5cc88d915d31e5a777d715d36fc3f548"
+    }
   },
   {
     "ts": "main/services/web-search-wave2-batch-b.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_wave2_batch_b.rs"
+    ],
+    "reason": "Kagi, Ollama Cloud and Serper builders/parsers run through aiden_web::search::adapters::JSON_PROVIDERS.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "66c803caed7aed35da7e6ea281a316b1e0a3d6a87ae20259f89a6ab9009f93de"
+    }
   },
   {
     "ts": "main/services/web-search-wave4-batch-a.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_wave4_batch_a.rs"
+    ],
+    "reason": "SERPdive builder/parser (krill, business-error mapping) runs through aiden_web::search::adapters.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e23c70b58102b58f1d7ab151900b090efc7b957d767ce5abac4dcfc3110a460c"
+    }
   },
   {
     "ts": "main/services/web-search-wave4-batch-b.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_wave4_batch_b.rs"
+    ],
+    "reason": "XCrawl and Valyu ship in the adapter table; AnySearch stays fixture-tested but held out of the release map, as in TS.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "8bb19b7a2e78b3d2fe32b8fe09ae336f7aef87c6d6159341b721879de249e159"
+    }
   },
   {
     "ts": "main/services/web-search.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_service.rs"
+    ],
+    "reason": "aiden_web::search::WebSearchService (search/mod.rs) runs the frozen route for desktop turns/tools.rs and aiden serve (aiden-tools web.rs): first-use foreground resolution persists settings.webSearch, legacy keyed-Exa migration reads hasExaKey once and reuses it, availability() projects categorical readiness, keyed routes read only the routed provider, execute_with carries per-attempt fences, existing provider auth is re-verified before/after I/O, and pooled keys cool down on KeyPoolTracker::shared. 15/16 cases ported; only PostHog analytics counting is excluded at v0.3.",
+    "excludedCases": [
+      {
+        "title": "a search that returned evidence counts its provider, and a failed or fenced one counts nothing",
+        "milestone": "v0.3",
+        "reason": "plan section 10 puts \"PostHog in distribution builds\" in v0.3; the Rust apps ship no analytics transport yet (apps/aiden-desktop/src/providers/analytics.rs stores consent only), so there is no sink for web_search_used to count into"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "095441ce64a8b1dbd2704d359ee59ad428312c0ba42fa40381096cf945e5196f"
+    }
   },
   {
     "ts": "main/services/workspace-application-service.test.ts",
@@ -1440,8 +1972,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/btw_card.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "219673f26fd906eeed5200954dc964503cdb84ff221dd11edeb4acbf4aceba7d"
+    },
+    "reason": "Ported in aiden-feature-composer::views::btw_card. App reach: mounted in aiden-desktop view.rs composer_dock with impl BtwCardHost for App in turns/btw.rs (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },
   {
     "ts": "renderer/components/device-tools-panel.test.tsx",
@@ -1576,8 +2116,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_preset_state.rs"
+    ],
+    "reason": "Implementation: aiden_mcp::preset_state derives connector-card badges, editor kind and connection-change state from the saved preset and the live status. Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "19217ff7eab20f613e3640abc1ec85892ff967574d316d0b58d15f9dd1756bba"
+    }
   },
   {
     "ts": "renderer/lib/new-chat-workspaces.test.ts",
@@ -1656,16 +2204,32 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/advisor_shared.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "f017dc59be990178935ef2aeecb970c0b6c8bdeb43c6ba55b515c235b26f59d2"
+    },
+    "reason": "Ported in aiden-extensions::{advisor,advisor_shared}. App reach: aiden-desktop turns/extensions.rs DesktopExtensions::turn_extensions builds the advisor per turn (llm-client order, after ask_user_question/display_image/todo) with ProviderBook candidates, executorTools = the turn's tools + earlier extensions' (service TurnExtensionContext), executor effort = the turn's thinking level, chooserByTurn, the window's questionnaire chooser, live transcript per call (AdvisorLiveTranscript before_tool_call, unit test advisor_calls_see_the_live_transcript_that_issued_them), attempts in AdvisorAttemptStore under rust-runs/ and consultation through PiRuntime (e2e extensions_flows advisor/prefix tests). aiden-server does not register the advisor."
   },
   {
     "ts": "renderer/shared/btw.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/btw_shared.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "87b54260b736ca71e4a4ba7302aca02bb572444fc343aa1134d519f68167c2a6"
+    },
+    "reason": "Ported in aiden-extensions::btw_shared. App reach: aiden-desktop drives BtwEventV1/BtwCardView through turns/btw.rs and view.rs composer_dock (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },
   {
     "ts": "renderer/shared/goal.test.ts",
@@ -1778,7 +2342,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/follow_through_lifecycle.rs"
+    ],
+    "reason": "/until checks (turns/mod.rs -> App::set_goal_check) run through the background-jobs running.json ledger with launch-time crash reaping (GoalsState restore); revoking folder access from the workspace panel (environment_ui::set_workspace_permission -> App::workspace_access_changed) ends PR follows in follow-through/state.json. App::move_empty_chat_to_workspace and App::create_managed_worktree/delete_managed_worktree (check refusal + drain) are the chats:moveEmptyToWorkspace / git:*ManagedWorktree IPC equivalents; their UI consumers (managed worktrees, workspace CRUD) are v0.3 (plan section 10).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "15643609afce77ee8859c6df73e0a43c6e7ae3248aa9001acc87c9d0b6d1fefc"
+    }
   },
   {
     "ts": "tests/e2e/keep-going-goals.spec.ts",
@@ -1786,7 +2358,22 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a round on screen stops, pausing the goal as closed, when its window opens a Bot's conversation",
+        "milestone": "v0.5",
+        "reason": "Opening a Bot conversation needs Bots (plan section 10: Bots are v0.5)."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/keep_going_goals.rs"
+    ],
+    "reason": "/goal and propose_goal reach turns/goals.rs (GoalsState, tool-free reviewer via PiRuntime::complete_tool_free) and goal_footer_view draws the GoalBar/GoalProposalCard above the composer in view.rs; the Bot-conversation case is excluded (Bots v0.5).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "850ef27d884bb8e128f4c39bc17a26a0bd0700d014ea01592461163b8eab0eb2"
+    }
   },
   {
     "ts": "tests/e2e/workspace-folder-missing.spec.ts",
@@ -1794,7 +2381,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/workspace_folder_missing.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "8e31b21de3cf59c47eb1b78ca0241d80e748bc486d4e4be509c1ae248f254799"
+    },
+    "reason": "Both cases implemented in workspace_folder.rs (missing-folder check in start_turn_with, composer_dock notice, Check again, Continue in a new chat with draft+attachment carry-over) and passing 2/2 in e2e."
   },
   {
     "ts": "tests/e2e/workspace-panel.spec.ts",
@@ -1802,7 +2397,46 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "dc4397dc57b4a42fd7ce0dac9856168f03bf822bb960cf8a20811c536641741a"
+    },
+    "excludedCases": [
+      {
+        "title": "switching chats restores each Environment browser and shows the launcher for an empty chat",
+        "milestone": "v0.4",
+        "reason": "Embedded browser (CEF sidecar) is v0.4 per plan section 10."
+      },
+      {
+        "title": "the Environment panel mounts the Subagents panel when the capability is on",
+        "milestone": "v0.4",
+        "reason": "Subagents are v0.4 per plan section 10."
+      },
+      {
+        "title": "browser pages share the tool tab strip and the launcher hides the native page",
+        "milestone": "v0.4",
+        "reason": "Embedded browser (CEF sidecar) is v0.4 per plan section 10."
+      },
+      {
+        "title": "browser creation and background selection preserve address focus while strip navigation moves it",
+        "milestone": "v0.4",
+        "reason": "Embedded browser (CEF sidecar) is v0.4 per plan section 10."
+      },
+      {
+        "title": "the shared browser strip ignores a delayed command snapshot after a newer close event",
+        "milestone": "v0.4",
+        "reason": "Embedded browser (CEF sidecar) is v0.4 per plan section 10."
+      },
+      {
+        "title": "browser ${scenario} distinguishes newer metadata from superseding navigation",
+        "reason": "Embedded browser (CEF sidecar) is deferred to v0.4 per docs/plans/rust-rune-port-plan.md §10",
+        "milestone": "v0.4"
+      }
+    ]
   },
   {
     "ts": "tests/e2e/worktree-folder-deleted.spec.ts",
@@ -1810,6 +2444,14 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/worktree_folder_deleted.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a73136546ead58a6a59a90ffd5bfb5b5b1735255951c54ecf16be58f13b9e205"
+    },
+    "reason": "Case implemented in aiden-git::worktrees + desktop workspace_folder.rs + sidebar worktree group visibility and passing 1/1 in e2e."
   }
 ]

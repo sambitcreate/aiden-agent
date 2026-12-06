@@ -103,18 +103,66 @@ fn draft_empty_state(s: &App) -> El {
     state
 }
 
+/// How far the centered chat column yields on the right when Quick View docks beside it
+/// (`resolveChatCardInset` in `environment-panel-layout.ts`).
+fn quick_view_chat_inset(s: &App, cx: &Cx<App>) -> f32 {
+    let cw = s.environment_container_width();
+    if !s.environment_ui.quick_view_visible(cw) {
+        return 0.0;
+    }
+    let chat_width = cx.layout("chat-body").or_else(|| cx.layout("chat-page")).map_or(cw, |r| r[2]);
+    let max_width = s.appearance.chat_width.max_width_px();
+    let max_col = max_width.unwrap_or(chat_width);
+    let content_gutter = 16.0;
+    let card_inset = s.environment_ui.quick_view_card_inset(cw);
+    crate::environment_ui::resolve_chat_card_inset(
+        chat_width,
+        max_col,
+        card_inset,
+        content_gutter,
+        crate::environment_ui::SURFACE_GAP,
+        crate::environment_ui::MIN_DOCKED_CHAT_COLUMN_WIDTH,
+    )
+}
+
 /// The composer dock on the transcript's column (`aiden-dock-inset chat-content-column pb-4
 /// pt-3 sm:pb-5`), shared by the draft and the chat page.
 fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     let (p, t, m) = kit(s);
     let pane_width = cx.layout("chat-page").or_else(|| cx.layout("chat-body")).map_or(1024.0, |r| r[2]);
+    let qv_inset = quick_view_chat_inset(s, cx);
     // Tailwind's `sm:` is the viewport width.
     let bottom = if s.viewport().0 >= 640.0 { 20.0 } else { 16.0 };
-    col().key("chat-footer").w_full().items_center().child(chat_column(
-        s,
-        col().key("chat-footer-column").pt(12.0).pb(bottom).child(aiden_feature_composer::composer(s, &m, &p, &t)),
-        pane_width,
-    ))
+    let mut column = col().key("chat-footer-column").pt(12.0).pb(bottom);
+    if let Some(notice) = crate::workspace_folder::missing_folder_notice(s) {
+        column = column.child(notice);
+    }
+    if let Some(goal_footer) = crate::turns::goals::goal_footer_view(s) {
+        column = column.child(col().w_full().pb(8.0).child(goal_footer));
+    }
+    if let Some(chat_id) = s.open_chat_id()
+        && let Some(btw_view) = s.turns.btw.view_for(chat_id)
+    {
+        column = column.child(col().w_full().pb(8.0).child(aiden_feature_composer::btw_card::<App>(
+            btw_view,
+            s.turns.btw.draft_for(chat_id),
+            &p,
+            &t,
+        )));
+    }
+    column = column.child(aiden_feature_composer::composer(s, &m, &p, &t));
+    let avail_w = (pane_width - qv_inset).max(0.0);
+    let mut main = col().key("chat-footer-main").min_w(0.0).items_center().child(chat_column(s, column, avail_w));
+    if qv_inset > 0.0 {
+        main = main.w(avail_w).max_w(avail_w);
+    } else {
+        main = main.w_full();
+    }
+    let mut footer = row().key("chat-footer").w_full().child(main);
+    if qv_inset > 0.0 {
+        footer = footer.child(el().key("qv-dock-spacer").w(qv_inset).min_w(qv_inset).max_w(qv_inset));
+    }
+    footer
 }
 
 /// The draft chat (`/`): the same `main` landmark and "Conversation" region as a chat, whose
@@ -217,7 +265,8 @@ fn toasts(s: &App) -> Option<El> {
     }
     let (p, t, m) = kit(s);
     let on_action: aiden_ui::components::ToastActionHandler<App> =
-        std::rc::Rc::new(|s: &mut App, id, _: &str, _: &mut rune::Tx| {
+        std::rc::Rc::new(|s: &mut App, id, action: &str, _: &mut rune::Tx| {
+            crate::image_actions::toast_action(s, action);
             let now = s.now() as f64;
             s.toasts.dismiss(id, now);
         });
@@ -444,6 +493,17 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     ))
 }
 
+fn wrap_chat_workspace(s: &App, _cx: &Cx<App>, body: El) -> El {
+    // The terminal drawer sits under the chat (`chat-pane.tsx`); its toggle lives in the top
+    // bar's workspace tools, and Quick View is drawn by `environment_ui`.
+    let body_slot = col().key("chat-workspace-body").grow(1.0).min_h(0.0).w_full().child(body);
+    let mut main_col = col().key("chat-workspace-main").grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body_slot);
+    if let Some(drawer) = crate::terminal::drawer(s) {
+        main_col = main_col.child(drawer);
+    }
+    row().key("chat-workspace-frame").w_full().h_full().min_h(0.0).child(main_col)
+}
+
 /// The window.
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let cx: &Cx<App> = cx;
@@ -460,24 +520,78 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some([w, h]) = cx.layout_size("app") {
         s.observe_viewport((w, h));
     }
+    let is_chat_route = matches!(s.route(), Route::Home | Route::Chat { .. });
     let page = match s.route() {
         Route::Settings { .. } => aiden_feature_settings::view(s, cx),
-        Route::Home => chat_shell(s, cx, draft_page(s, cx)),
+        Route::Home => chat_shell(s, cx, wrap_chat_workspace(s, cx, draft_page(s, cx))),
         Route::Chat { .. } => {
             if chat_is_empty(s) {
-                chat_shell(s, cx, chat_page(s, cx))
+                chat_shell(s, cx, wrap_chat_workspace(s, cx, chat_page(s, cx)))
             } else {
-                chat_shell_with_top_bar(s, cx, |top_bar| chat_page_with_top_bar(s, cx, top_bar))
+                chat_shell_with_top_bar(s, cx, |top_bar| {
+                    wrap_chat_workspace(s, cx, chat_page_with_top_bar(s, cx, top_bar))
+                })
             }
         }
         // Retired and studio routes redirect home on navigation (`App::navigate`); anything
         // else unknown is the full-window not-found page.
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
+    let cw = s.environment_container_width();
+    let page = if is_chat_route && s.environment_ui.is_docked(cw) {
+        row()
+            .key("environment-workbench")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(page.grow(1.0).min_w(0.0).h_full())
+            .child(crate::environment_ui::inline_tools_surface(s, cw))
+    } else {
+        page
+    };
     let (p, _, _) = kit(s);
-    let mut root = col().key("app").w_full().h_full().fill(p.window_base).child(page);
+    let mut root = col()
+        .key("app")
+        .focusable(true)
+        .tab_index(-1)
+        .w_full()
+        .h_full()
+        .fill(p.window_base)
+        .on_key(
+            |s: &mut App, ev, tx| {
+                if ev.key == rune::Key::Escape { crate::environment_ui::handle_escape(s, tx) } else { false }
+            },
+        )
+        // A background or hidden window keeps the terminal cursor steady (no blink wakeups).
+        .on_window_focus(|s: &mut App, focused, _tx| s.terminal.window_active = focused)
+        .child(page);
+    for surface in crate::environment_ui::environment_surfaces(s, cx) {
+        root = root.child(surface);
+    }
+    if let Some(cards) = crate::app_controls::app_controls_overlay(s) {
+        root = root.child(cards);
+    }
+    let mut win_controls = if s.window_chrome == aiden_shared::window_chrome::WindowChrome::Aiden {
+        let look = aiden_shell::look::Look::of(
+            s.shell.appearance.as_ref(),
+            s.shell.dark,
+            s.shell.host,
+            s.shell.translucent_sidebar,
+            cx.is_reduced_motion(),
+        );
+        aiden_shell::window_controls::window_controls(
+            s.shell_cores.window.maximized,
+            s.shell_cores.window.full_screen,
+            |s: &mut App, action, tx| s.run_window_control_action(action, tx),
+            &look,
+        )
+    } else {
+        None
+    };
     if s.onboarding_ui.open {
-        root = root.child(layer(aiden_feature_onboarding::view(s, cx)));
+        // The window controls mount inside setup's topmost modal so they keep working over it.
+        let ob = aiden_feature_onboarding::view::view_with_window_controls(s, cx, win_controls.take());
+        root = root.child(layer(ob));
     }
     let (p, t, m) = kit(s);
     let look = aiden_feature_providers::Look { p, t, m };
@@ -487,7 +601,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(m) = editor_menu(s) {
         root = root.child(m);
     }
+    if let Some(t_ov) = crate::terminal::overlay(s) {
+        root = root.child(layer(t_ov));
+    }
     if let Some(d) = shortcuts_dialog(s) {
+        root = root.child(layer(d));
+    }
+    if let Some(p_dlg) = crate::command_palette::view(s) {
+        root = root.child(layer(p_dlg));
+    }
+    // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).
+    let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
+    if let Some(d) = aiden_feature_settings::memory::delete_dialog(s, &settings_look) {
         root = root.child(layer(d));
     }
     if let Some(t) = toasts(s) {
@@ -501,6 +626,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         })
         .build(&rune_kit::Kit::neutral(s.applied.dark()), &mut menu_layer);
         root = root.children(menu_layer);
+    }
+    if let Some(controls) = win_controls {
+        root = root.child(controls);
     }
     root
 }

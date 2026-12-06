@@ -7,7 +7,8 @@
     "test": "rust/features/composer/tests/golden/main.rs"
   },
   "case": {
-    "selector": "[data-reference-story]"
+    "selector": "[data-reference-story]",
+    "tree": "[role=dialog]"
   },
   "steps": [
     {
@@ -28,7 +29,7 @@
     },
     "picker": {
       "selector": "[data-workspace-menu='list']",
-      "rune": "workspace-options",
+      "rune": "workspace-menu",
       "scope": "document"
     },
     "headline": {

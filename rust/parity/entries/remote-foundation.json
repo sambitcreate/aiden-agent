@@ -60,31 +60,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "mutation contracts require idempotency or revision preconditions",
-        "reason": "idempotency and revision preconditions port with the mutation routes",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "produced-file OpenAPI constraints agree with runtime path and provenance validation",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "questionnaire recap OpenAPI constraints agree with the runtime timeline parser",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "web page extract recap OpenAPI constraints agree with the runtime timeline parser",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "approval scope schemas accept the shared fixture and only allow-with-scope requests",
-        "reason": "validates OpenAPI schemas with Ajv; needs a JSON Schema validator (the runtime allow-only scope rule is ApprovalRespondRequest::validate)",
-        "milestone": "v0.2"
-      },
-      {
         "title": "schedule card schemas accept the shared fixture and turn away every structurally malformed card",
         "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
         "milestone": "v0.3"
@@ -108,11 +83,6 @@
         "title": "mobile simulator fixtures pin the phone viewer's listing, input and MJPEG shapes from revision 26",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "chat visuals arrive in revision 28 and a malformed visual never costs its message",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
       },
       {
         "title": "failed-turn entries parse strictly, with and without a message to retry",
@@ -185,11 +155,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "raw upload fixtures need their own revision, and every client spells a picture's name the same way",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
-      },
-      {
         "title": "background job fixtures need their own revision, and the parser and schema refuse what a phone cannot show",
         "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
         "milestone": "v0.3"
@@ -203,11 +168,6 @@
         "title": "Bot shared images need their own revision, and the schema and parser accept the fixture and refuse inline bytes",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "browser recordings need their own revision, and a recording step carries only a playable recap",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
       },
       {
         "title": "Bot issue fixtures round-trip, and every misuse is refused",
@@ -295,19 +255,9 @@
         "milestone": "v0.5"
       },
       {
-        "title": "revision 62 reads only the steps Stop cancelled as stopped, and every other cancelled step stays an issue",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
-      },
-      {
         "title": "revision 64 tells a capable phone why a chat's folder is gone and lets it continue the whole chat elsewhere",
         "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
         "milestone": "v0.3"
-      },
-      {
-        "title": "revision 65 distinguishes gap recovery snapshots from provider resets and gates stream:snapshot-reasons",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
       },
       {
         "title": "revision 66 host feed Bot rows carry a one-line preview and refuse anything else",
@@ -318,11 +268,6 @@
         "title": "revision 67 session pages and queued withdraw receipts decode strictly and match the OpenAPI contract",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "revision 70 carries the Agent Slider on /models and the chat's own level, and gates chat:agent-slider",
-        "reason": "timeline recaps, visuals, uploads, stopped steps, snapshot reasons and the Agent Slider port with the chat transcript milestone",
-        "milestone": "v0.2"
       },
       {
         "title": "revision 71 adds host, Bot recency and memory text, keep-awake, spend by Bot and workspace artifacts, strictly",
@@ -389,7 +334,8 @@
         "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
         "milestone": "v0.3"
       }
-    ]
+    ],
+    "reason": "contract fixture sections and the OpenAPI validators run through aiden_remote_proto::{contract,fixture,agent_slider,dto::parse_chat_projection}; the server serializes the same DTOs and the host projects timelines through aiden-generation-core"
   },
   {
     "ts": "main/services/aiden-remote-sealed-envelope.test.ts",

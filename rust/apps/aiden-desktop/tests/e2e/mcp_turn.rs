@@ -1,0 +1,251 @@
+//! End-to-end desktop test: an MCP stdio fixture server (`aiden-mcp-stdio-fixture`) never starts
+//! at launch or listing, answers `mcp:status` on demand, and its `echo` tool reaches a real
+//! desktop turn answered by the loopback fake provider.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use aiden_desktop::view::COMPOSER_INPUT_KEY;
+use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
+use aiden_fake_provider::{ScriptedCall, ToolScenario};
+use aiden_json::{Object, Value};
+use aiden_mcp::approvals::McpStdioApprovalStore;
+use aiden_mcp::server::{McpServer, McpTransport};
+
+fn fixture_bin() -> PathBuf {
+    let exe = std::env::current_exe().expect("current_exe");
+    let profile_dir = exe
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "debug" || name == "release"))
+        .expect("cargo profile dir");
+    let candidate = profile_dir.join("aiden-mcp-stdio-fixture");
+    // Always (re)build: a binary left from an older checkout would not answer the newer flags.
+    let target_dir = profile_dir.parent().expect("target dir");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let status = Command::new("cargo")
+        .arg("build")
+        .arg("--locked")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("-p")
+        .arg("aiden-mcp")
+        .arg("--bin")
+        .arg("aiden-mcp-stdio-fixture")
+        .env("CARGO_TARGET_DIR", target_dir)
+        .status()
+        .expect("build aiden-mcp-stdio-fixture");
+    assert!(status.success(), "cargo build aiden-mcp-stdio-fixture failed");
+    assert!(candidate.is_file(), "expected fixture binary at {}", candidate.display());
+    candidate
+}
+
+#[test]
+fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
+    let bin = fixture_bin();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+
+    let server = McpServer {
+        id: "mcp-fixture".to_owned(),
+        name: "Fixture".to_owned(),
+        transport: McpTransport::Stdio,
+        command: Some(bin.to_string_lossy().into_owned()),
+        args: Vec::new(),
+        enabled: true,
+        ..McpServer::default()
+    };
+
+    // Save the server to portable config and approve its stdio launch on this device.
+    let approvals_path = app.state().paths.user_data.join("mcp-stdio-approvals.json");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    rt.block_on(async {
+        let approvals = McpStdioApprovalStore::new(move || approvals_path.clone());
+        approvals.approve(&server).await.expect("approve stdio server");
+    });
+    app.state()
+        .services
+        .stores
+        .portable
+        .update(
+            |doc| {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("mcpServers", Value::Array(vec![server.to_value()]));
+                }
+                Ok(())
+            },
+            &|| true,
+            None,
+        )
+        .expect("save mcpServers");
+
+    // Listing configured servers after app launch must NOT start the stdio process.
+    assert_eq!(app.state().services.mcp.configured_servers().len(), 1);
+    assert!(app.state().services.mcp.live_statuses().is_empty(), "MCP server must not start at app launch or listing");
+
+    // Explicit `mcp:status` connects on demand and reports the fixture's `echo` tool.
+    let status = app.state().services.mcp.status("mcp-fixture");
+    assert!(status.connected, "expected connected status, got error={:?}", status.error);
+    assert_eq!(status.tool_count, 1);
+    assert_eq!(status.tools, vec!["echo".to_owned()]);
+    assert_eq!(app.state().services.mcp.live_statuses().len(), 1);
+
+    // Send a real desktop turn where the loopback fake provider calls `fixture__echo`.
+    let mut arguments = Object::new();
+    arguments.insert("text", Value::from("hello from desktop turn"));
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Echo through MCP on desktop".to_owned(),
+            calls: vec![ScriptedCall { name: "fixture__echo".to_owned(), arguments }],
+            final_text: format!("{E2E_ASSISTANT_RESPONSE} [desktop mcp ok]"),
+        })
+        .expect("enqueue_tool_scenario");
+    app.fill(COMPOSER_INPUT_KEY, "Echo through MCP on desktop");
+    app.click_button("Send message");
+    app.wait_until("MCP reply", |a| a.has_text_containing("[desktop mcp ok]"));
+
+    let requests = app.provider.requests();
+    let chat_requests: Vec<_> =
+        requests.iter().filter(|r| r.body.get("tools").and_then(Value::as_array).is_some()).collect();
+    assert!(
+        chat_requests.len() >= 2,
+        "expected initial + post-tool provider request with tools, got {} (total {})",
+        chat_requests.len(),
+        requests.len()
+    );
+    let first_tools: Vec<String> = chat_requests[0]
+        .body
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            t.get("name")
+                .or_else(|| t.get("function").and_then(|f| f.get("name")))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert!(
+        first_tools.iter().any(|name| name == "fixture__echo"),
+        "expected fixture__echo in declared desktop tools, got {first_tools:?}"
+    );
+    let second_body = aiden_json::to_string(&chat_requests[1].body);
+    assert!(
+        second_body.contains("hello from desktop turn"),
+        "expected MCP tool output in second desktop provider request: {second_body}"
+    );
+
+    app.state().services.mcp.disconnect("mcp-fixture");
+}
+
+fn save_servers(app: &AppHarness, servers: &[McpServer]) {
+    let values: Vec<Value> = servers.iter().map(McpServer::to_value).collect();
+    app.state()
+        .services
+        .stores
+        .portable
+        .update(
+            |doc| {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("mcpServers", Value::Array(values.clone()));
+                }
+                Ok(())
+            },
+            &|| true,
+            None,
+        )
+        .expect("save mcpServers");
+}
+
+/// `mcp.ts` `agentContextFor` + `collectMcpAgentTools`: tool names are made against every
+/// configured server (so enabling another same-named server renames nothing), a server that
+/// declares `resources` gets its resources tool, and its description and initialize instructions
+/// reach the model through the `mcp_servers` section.
+#[test]
+fn mcp_turn_names_resources_and_server_guidance_follow_the_configuration() {
+    let bin = fixture_bin();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+
+    let primary = McpServer {
+        id: "mcp-primary".to_owned(),
+        name: "Fixture".to_owned(),
+        description: Some("Echo fixture service".to_owned()),
+        transport: McpTransport::Stdio,
+        command: Some(bin.to_string_lossy().into_owned()),
+        args: vec![
+            "--instructions".to_owned(),
+            "Use echo to repeat text verbatim.".to_owned(),
+            "--resources".to_owned(),
+        ],
+        enabled: true,
+        ..McpServer::default()
+    };
+    // Same display name, never approved on this device: switching it on must not rename the
+    // primary server's tools, and its failed launch only loses its own tools.
+    let twin = McpServer { id: "mcp-twin".to_owned(), description: None, enabled: false, ..primary.clone() };
+
+    let approvals_path = app.state().paths.user_data.join("mcp-stdio-approvals.json");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    rt.block_on(async {
+        McpStdioApprovalStore::new(move || approvals_path.clone()).approve(&primary).await.expect("approve");
+    });
+    save_servers(&app, &[primary.clone(), twin.clone()]);
+
+    let mcp = app.state().services.mcp.clone();
+    let names = |turn: &aiden_chat_orchestration::mcp::McpTurnTools| -> Vec<String> {
+        turn.metadata.iter().map(|tool| tool.name.clone()).collect()
+    };
+    let before = mcp.turn_tools(None, None, false);
+    let before_names = names(&before);
+    assert_eq!(
+        before_names.len(),
+        2,
+        "echo plus the resources tool: {before_names:?}; live: {:?}",
+        mcp.live_statuses()
+    );
+    assert!(
+        before_names.iter().any(|name| name.ends_with("__echo") && name != "fixture__echo"),
+        "a configured same-named server disambiguates the prefix even while disabled: {before_names:?}"
+    );
+    let resources = before_names.iter().find(|name| name.starts_with("mcp_resources_")).expect("resources tool");
+    let discovery = before.metadata[0].discovery.clone().expect("discovery");
+    assert_eq!(discovery.description.as_deref(), Some("Echo fixture service"));
+    assert_eq!(discovery.instructions.as_deref(), Some("Use echo to repeat text verbatim."));
+
+    save_servers(&app, &[primary.clone(), McpServer { enabled: true, ..twin.clone() }]);
+    let after = mcp.turn_tools(None, None, false);
+    assert_eq!(names(&after), before_names, "enabling another server renames nothing");
+
+    // The resources tool lists the server's resources over the live connection.
+    let tool = after.tools.iter().find(|tool| tool.name() == resources).expect("resources tool");
+    let mut list = Object::new();
+    list.insert("action", Value::from("list"));
+    let listed = rt
+        .block_on(tool.execute(
+            "call-1",
+            list,
+            aiden_agent_core::CancelSignal::new(),
+            aiden_agent_core::ToolUpdates::new(),
+        ))
+        .expect("list resources");
+    let listed_text = format!("{:?}", listed.content);
+    assert!(listed_text.contains("today"), "listing names the fixture resource: {listed_text}");
+
+    // A real turn carries the section with the server's description and guidance.
+    save_servers(&app, &[primary.clone(), twin]);
+    app.fill(COMPOSER_INPUT_KEY, "Which services are connected?");
+    app.click_button("Send message");
+    app.wait_until("reply", |a| a.has_text_containing(E2E_ASSISTANT_RESPONSE));
+    let requests = app.provider.requests();
+    let body = requests
+        .iter()
+        .map(|request| aiden_json::to_string(&request.body))
+        .find(|body| body.contains("Which services are connected?"))
+        .expect("turn request");
+    assert!(body.contains("<mcp_servers>"), "the turn carries the mcp_servers section: {body}");
+    assert!(body.contains("Echo fixture service"), "server description reaches the model");
+    assert!(body.contains("Use echo to repeat text verbatim."), "server guidance reaches the model");
+
+    mcp.disconnect("mcp-primary");
+}

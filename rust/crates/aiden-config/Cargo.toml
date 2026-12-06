@@ -15,8 +15,11 @@ icu_normalizer.workspace = true
 regex.workspace = true
 url.workspace = true
 aiden-protocol.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-providers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
 

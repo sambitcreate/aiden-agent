@@ -27,6 +27,8 @@ pub struct Plain {
     pub extensions: Vec<Arc<dyn RuntimeExtension>>,
     pub on_fault: Option<FaultReporter>,
     pub messages: Vec<AgentMessage>,
+    pub thinking_level: Option<String>,
+    pub stream: Option<Arc<dyn aiden_agent_core::StreamFn>>,
     pub extras: HarnessExtras,
 }
 
@@ -35,10 +37,10 @@ pub fn plain(model: &FauxModel, options: Plain) -> RuntimeHarness {
     RuntimeHarness::with_extras(
         HarnessOptions {
             model: model.model(),
-            thinking_level: "off".to_owned(),
+            thinking_level: options.thinking_level.unwrap_or_else(|| "off".to_owned()),
             tools: options.tools,
             messages: options.messages,
-            stream: Arc::new(model.clone()),
+            stream: options.stream.unwrap_or_else(|| Arc::new(model.clone())),
             host: options.host.unwrap_or_else(|| Arc::new(NoHooks)),
             extensions: options.extensions,
             spending_limit_reached: None,

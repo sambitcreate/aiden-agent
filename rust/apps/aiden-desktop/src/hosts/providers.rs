@@ -41,6 +41,19 @@ impl ProvidersHost for App {
         );
         id
     }
+    /// `providers:setConnectorKeySharing`: record the fingerprint of this provider's saved API key
+    /// (or forget the opt-in). Only that exact key is ever shared with a connector, and each
+    /// connector still needs its own grant in Settings → Connectors.
+    fn set_connector_key_sharing(&mut self, provider_id: &str, allowed: bool) -> Result<bool, String> {
+        let auth = self
+            .services
+            .mcp
+            .provider_auth()
+            .ok_or_else(|| "Provider key sharing isn’t available in this build yet.".to_owned())?;
+        auth.set_sharing(provider_id, allowed)?;
+        App::reload_providers(self);
+        Ok(auth.is_shared(provider_id))
+    }
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
     }

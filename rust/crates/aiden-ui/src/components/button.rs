@@ -366,6 +366,12 @@ impl<S: 'static> Button<S> {
         }
         b
     }
+
+    /// The press scale this button applies while active (1.0 when static or under reduced motion,
+    /// `MOTION.popup_scale` (0.96) when `press_feedback` is enabled and motion is allowed).
+    pub fn effective_press_scale(&self) -> f32 {
+        if !self.reduced && self.press_feedback { MOTION.popup_scale } else { 1.0 }
+    }
 }
 
 /// `.glass-surface`'s backdrop blur radius.

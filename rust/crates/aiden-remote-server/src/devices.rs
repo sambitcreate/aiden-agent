@@ -220,6 +220,11 @@ pub struct HostSupport {
     pub stream_replay: bool,
     /// Bot routes are wired (never in v0.1).
     pub bots: bool,
+    /// Chat skills are wired (`supportsSkills`): `skills:invoke` is offered to progress-aware devices.
+    pub skills: bool,
+    /// The stream service has a host question responder (`supportsQuestionPrompts`):
+    /// `questions:respond` is offered to progress-aware devices.
+    pub questions: bool,
 }
 
 impl HostSupport {
@@ -235,9 +240,22 @@ impl HostSupport {
         V0_1_LEGACY.contains(&capability)
     }
 
+    /// The progress grants this host serves (`progressCapabilitySupported`), in
+    /// `AIDEN_REMOTE_PROGRESS_CAPABILITIES` order.
+    pub fn progress(&self) -> Vec<Capability> {
+        let mut out = Vec::new();
+        if self.questions {
+            out.push(Capability::QuestionsRespond);
+        }
+        if self.skills {
+            out.push(Capability::SkillsInvoke);
+        }
+        out
+    }
+
     /// `progressCapabilitySupported(capability)` for pairing: only a grant `/server` offers.
     pub fn offers(&self, capability: Capability) -> bool {
-        self.opt_ins().contains(&capability)
+        self.opt_ins().contains(&capability) || self.progress().contains(&capability)
     }
 }
 
@@ -281,6 +299,9 @@ pub fn advertised_server_capabilities(device: &Device, support: HostSupport) -> 
         out.extend_from_slice(BOT_CAPABILITIES);
     }
     out.extend(support.opt_ins());
+    if device.accepts_progress {
+        out.extend(support.progress());
+    }
     out
 }
 

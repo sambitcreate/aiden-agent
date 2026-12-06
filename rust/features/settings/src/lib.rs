@@ -16,18 +16,27 @@ pub mod appearance;
 pub mod approvals;
 pub mod fake;
 pub mod host;
+pub mod mcp;
+pub mod memory;
 pub mod registry;
+pub mod remote_access;
 pub mod shell;
 pub mod shortcuts;
+pub mod skills;
+pub mod web_search;
 mod widgets;
 
 pub use host::{
-    AboutUi, AppInfo, AppInfoState, GlobalShortcutState, OpenSelect, SettingsHost, SettingsUi, SidebarView,
-    UsageDataStatus,
+    AboutUi, AppInfo, AppInfoState, DiagnosticsAction, DiagnosticsStatusView, GlobalShortcutState, MemoryDeleteTarget,
+    MemoryFactView, MemoryWorkspaceSwitchView, MemoryWorkspaceView, OpenSelect, SettingsHost, SettingsUi,
+    ShortcutEditorUi, ShortcutMutation, SidebarView, UsageDataStatus,
 };
 pub use registry::PageRegistry;
 pub use shell::view;
+pub use skills::{ConfiguredSkillView, DiscoveredSkillView, SkillEditorUi, SkillsUi};
 pub use widgets::{SelectSection, SelectValue};
+/// The Settings `Field` row and `FieldSet` group, for pages the app draws (Context & Limits).
+pub use widgets::{field, settings_group};
 
 /// The palette, type scale and motion one view renders with.
 #[derive(Clone, Copy, Debug)]

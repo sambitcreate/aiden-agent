@@ -34,6 +34,8 @@ pub const HISTORY_FORWARD_KEY: &str = "settings-history-forward";
 pub const BACK_KEY: &str = "settings-back";
 pub const SEARCH_KEY: &str = "settings-search";
 pub const NAV_KEY: &str = "settings-nav";
+/// The sidebar's scroll viewport (back, search and the grouped nav).
+pub const SIDEBAR_SCROLL_KEY: &str = "settings-sidebar-scroll";
 pub const CONTENT_KEY: &str = "settings-content";
 pub const HEADER_KEY: &str = "settings-header";
 pub const PAGE_KEY: &str = "settings-page";
@@ -123,10 +125,15 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
         // Leaving Appearance with unsaved edits saves them at once.
         crate::appearance::flush(host);
     }
+    if host.settings_ui().section == SettingsSection::RemoteAccess && section != SettingsSection::RemoteAccess {
+        // Unmounting / leaving Remote Access closes any open pairing window.
+        crate::remote_access::close_open_pairing(host);
+    }
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
     ui.open_select = None;
+    ui.memory_workspace_menu_open = false;
     host.settings_navigated(location);
     tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
 }
@@ -174,7 +181,14 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let split = ui.split.view(SPLIT_KEY, sidebar(host, look), content(host, look), on_event, &look.m, &look.p);
     // The window base under the split (`html, body { background: var(--window-base) }`), and the
     // leading cluster `SplitView` portals after the page: sidebar toggle, back and forward.
-    col().key(SHELL_KEY).w_full().h_full().fill(look.p.window_base).child(split).child(leading_cluster(host, look))
+    let mut root =
+        col().key(SHELL_KEY).w_full().h_full().fill(look.p.window_base).child(split).child(leading_cluster(host, look));
+    let viewport = (host.viewport_width(), host.settings_viewport_height());
+    root = root.children(crate::about::diagnostics_overlays(host, look, viewport));
+    if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
+        root = root.child(sheet);
+    }
+    root
 }
 
 /// The leading cluster past the traffic lights: the sidebar toggle (`aria-pressed` while open),
@@ -313,9 +327,11 @@ pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         // The sidebar's scroll viewport; `scrollbar-gutter: stable` reserves the thin bar.
         .child(
             col()
+                .key(SIDEBAR_SCROLL_KEY)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
                 .pr(SCROLL_GUTTER)
                 .child(col().w_full().px(12.0).pb(16.0).child(back).child(header).child(search).child(nav)),
         )
@@ -391,7 +407,17 @@ pub fn settings_page<H: SettingsHost + 'static>(
     look: &Look,
 ) -> El {
     let mut column = col().key(PAGE_KEY).w_full().min_w(0.0).pb(28.0);
-    if !copy::draws_own_heading(page.id) {
+    let built_in_own_heading = matches!(
+        page.id,
+        SettingsPageId::Appearance
+            | SettingsPageId::Shortcut
+            | SettingsPageId::Skills
+            | SettingsPageId::Mcp
+            | SettingsPageId::Websearch
+    );
+    if !copy::draws_own_heading(page.id)
+        || (!built_in_own_heading && host.page_registry().and_then(|r| r.get(page.id)).is_none())
+    {
         let description = settings_description(section, host.platform());
         column = column.child(page_heading("settings-page-heading", page.title, Some(&description), look));
     }
@@ -409,7 +435,11 @@ pub fn section_body<H: SettingsHost + 'static>(
     match page.id {
         SettingsPageId::Appearance => crate::appearance::page(host, look),
         SettingsPageId::Approvals => crate::approvals::page(host, look),
+        SettingsPageId::Connections => crate::remote_access::page(host, look),
         SettingsPageId::Shortcut => crate::shortcuts::page(host, look),
+        SettingsPageId::Skills => crate::skills::page(host, look),
+        SettingsPageId::Mcp => crate::mcp::page(host, look),
+        SettingsPageId::Websearch => crate::web_search::page(host, look),
         SettingsPageId::About => crate::about::page(host, look),
         other => host.page_registry().and_then(|r| r.get(other)).map_or_else(el, |view| view(host, section, look)),
     }

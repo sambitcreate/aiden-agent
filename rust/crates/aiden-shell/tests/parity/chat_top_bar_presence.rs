@@ -8,10 +8,10 @@ use std::path::PathBuf;
 
 use aiden_rune_test::Harness;
 use aiden_shell::host::{
-    ChatTopBarHost, ChipData, GitInfo, ShellUi, SidebarChat, SidebarData, SidebarHost, TopBarData,
+    ChatTopBarHost, ChipData, GitInfo, ShellUi, SidebarChat, SidebarData, SidebarHost, TopBarData, TopBarTools,
 };
 use aiden_shell::look::Look;
-use aiden_shell::top_bar::{TOP_BAR_KEY, chat_top_bar};
+use aiden_shell::top_bar::{TOOLS_MENU_KEY, TOP_BAR_KEY, chat_top_bar, workspace_tools_menu};
 use aiden_shell::top_bar_presence::{
     CHOOSE_EDITOR_KEY, Editor, EditorAccess, OPEN_IN_EDITOR_BUTTON_KEY, OPEN_IN_EDITOR_DIVIDER_KEY,
     OPEN_IN_EDITOR_GROUP_KEY, OPEN_IN_EDITOR_PRESENCE_KEY, TitleReveal, title_reveal_text,
@@ -27,6 +27,7 @@ struct Header {
     top: TopBarData,
     sidebar: SidebarData,
     editors: EditorAccess,
+    tools: Option<TopBarTools>,
     reveal: Option<TitleReveal>,
     opened: Vec<String>,
     menus: u32,
@@ -50,6 +51,7 @@ impl Header {
             },
             sidebar: SidebarData::default(),
             editors,
+            tools: None,
             reveal: None,
             opened: Vec::new(),
             menus: 0,
@@ -58,14 +60,33 @@ impl Header {
         header.sidebar.open_chat = Some("chat-1".to_owned());
         header
     }
+
+    fn with_tools(access: bool, width: f32) -> Self {
+        let mut header = Self::new(EditorAccess::default());
+        header.ui = ShellUi::new(Host::MacOs, (width, 200.0), true, 0.0);
+        header.ui.sync_top_bar_chat(header.top.chat_id.as_deref());
+        header.tools = Some(TopBarTools {
+            has_workspace: true,
+            has_folder: true,
+            has_folder_access: access,
+            is_repo: false,
+            ..TopBarTools::default()
+        });
+        header
+    }
 }
 
 fn look(h: &Header) -> Look {
     Look::new(h.ui.dark, Host::MacOs, false, false)
 }
 
-fn view(h: &Header, _cx: &mut Cx<Header>) -> El {
-    col().w_full().h_full().fill(look(h).p.window_base).child(chat_top_bar(h, None, &look(h)))
+fn view(h: &Header, cx: &mut Cx<Header>) -> El {
+    let l = look(h);
+    let mut root = col().w_full().h_full().fill(l.p.window_base).child(chat_top_bar(h, None, &l));
+    if let Some(menu) = workspace_tools_menu(h, cx, &l) {
+        root = root.child(menu);
+    }
+    root
 }
 
 impl aiden_shell::host::ShellUiAccess for Header {
@@ -108,6 +129,9 @@ impl ChatTopBarHost for Header {
     }
     fn top_bar_editors(&self) -> EditorAccess {
         self.editors.clone()
+    }
+    fn top_bar_tools(&self) -> Option<TopBarTools> {
+        self.tools.clone()
     }
     fn title_reveal(&self) -> Option<&TitleReveal> {
         self.reveal.as_ref()
@@ -261,4 +285,30 @@ fn header_at(previous: &str, title: &str) -> Header {
     header.top.title = title.to_owned();
     header.reveal = Some(TitleReveal::new("chat-1", previous, title));
     header
+}
+
+/// ts: with workspace access off, Terminal and Files are left out of the header and the ⋯ menu
+#[test]
+fn with_workspace_access_off_terminal_and_files_are_left_out_of_header_and_menu() {
+    let mut h = Harness::mount(Header::with_tools(false, 1000.0), view, (1000.0, 200.0), false);
+    h.settle();
+    assert!(h.by_role("button", "Show terminal").is_none());
+    assert!(h.by_role("button", "Show Files").is_none());
+    // Browser is v0.4 and Device (simulators) v0.5 (plan §10); tools that still work in v0.2 stay.
+    assert!(h.by_role("button", "Show Browser").is_none());
+    assert!(h.by_role("button", "Show Device").is_none());
+    assert!(h.by_role("button", "Show Quick View").is_some());
+    assert!(h.by_role("button", "Show Environment").is_some());
+
+    let mut narrow = Harness::mount(Header::with_tools(false, 600.0), view, (600.0, 200.0), false);
+    narrow.settle();
+    narrow.focus(TOOLS_MENU_KEY);
+    narrow.press("Enter");
+    narrow.settle();
+    let items: Vec<String> =
+        narrow.all_by_role("menuitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert!(items.iter().any(|i| i == "Context"), "tools that still work stay in ⋯ menu: {items:?}");
+    assert!(!items.iter().any(|i| i == "Files"), "no greyed Files row either: {items:?}");
+    assert!(!items.iter().any(|i| i == "Browser"), "Browser is v0.4: {items:?}");
+    assert!(!items.iter().any(|i| i == "Device"), "Device is v0.5: {items:?}");
 }

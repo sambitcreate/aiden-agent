@@ -3,9 +3,13 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use aiden_composer_core::ask_user_question::{
+    ASK_USER_QUESTION_VERSION, AskUserQuestion, AskUserQuestionPrompt, AskUserQuestionResponse,
+    parse_ask_user_question_response, parse_ask_user_questions,
+};
 use aiden_generation_core::contracts::GenerationEvent;
 use aiden_json::{Object, Value};
-use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
+use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope, RunInputMode, StreamInputQueue, StreamInputRejection};
 use aiden_remote_proto::{Capability, ErrorCode};
 use indexmap::IndexMap;
 use tokio::sync::watch;
@@ -28,6 +32,8 @@ pub const TERMINAL_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 pub const DEFAULT_PERSIST_COALESCE_MS: i64 = 1_000;
 /// `APPROVAL_LIFETIME_MS`.
 pub const APPROVAL_LIFETIME_MS: i64 = 5 * 60 * 1_000;
+/// `QUESTION_LIFETIME_MS`.
+pub const QUESTION_LIFETIME_MS: i64 = 5 * 60 * 1_000;
 /// `CHAT_AUDIENCE_PROMPT_LIFETIME_MS`: prompts raised for the in-chat audience.
 pub const CHAT_AUDIENCE_PROMPT_LIFETIME_MS: i64 = 30 * 60 * 1_000;
 /// `ASSISTANT_AUTOMATION_TOOL_NAME`.
@@ -43,12 +49,49 @@ pub type PersistJournal = Arc<dyn Fn(JournalWrite) -> BoxFut<'static, HostResult
 pub type CancelRun = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 /// `approve(approvalId, decision, ownerDocumentId, scope?)`.
 pub type ApproveRun = Arc<dyn Fn(&str, ApprovalDecision, &str, Option<ApprovalScope>) -> bool + Send + Sync>;
+/// `respondQuestion(promptId, response, ownerDocumentId)`: the host-owned questionnaire settlement.
+pub type RespondQuestion = Arc<dyn Fn(&str, &AskUserQuestionResponse, &str) -> bool + Send + Sync>;
 /// `notifyChatChanged` / `notifyApprovalChanged`.
 pub type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 /// Replaces the host's `canAllow` rule for a published approval: `(toolName,
 /// claimsStructuredDetails) -> canAllow`. Only router contract tests set it, mirroring TS's fake
 /// stream service (`approvalCanAllow`); production keeps the TS rule.
 pub type ApprovalCanAllow = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
+
+/// A phone's steer or queued follow-up for a live stream (`POST /streams/{id}/inputs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamInput {
+    /// Stream.
+    pub stream_id: String,
+    /// Chat the stream belongs to.
+    pub chat_id: String,
+    /// Steer or queue.
+    pub mode: RunInputMode,
+    /// The message text.
+    pub text: String,
+    /// The run's owner, so the app can find the live turn.
+    pub owner_document_id: String,
+    /// A lead chat's message to a chat it started is not the person writing.
+    pub from_lead_chat: bool,
+}
+
+/// What the app's chat orchestration admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputAdmission {
+    /// Admitted to the run.
+    pub admitted: bool,
+    /// `steer` or `follow-up` on an admitted input.
+    pub queue: Option<StreamInputQueue>,
+    /// Why a refused input was rejected.
+    pub reason: Option<StreamInputRejection>,
+    /// The user message is durable in the transcript.
+    pub committed: bool,
+    /// The committed message.
+    pub message_id: Option<String>,
+}
+
+/// `submitInput(input)`: the app's chat orchestration admits a steer or queued follow-up.
+pub type SubmitInput = Arc<dyn Fn(StreamInput) -> BoxFut<'static, HostResult<InputAdmission>> + Send + Sync>;
 
 /// Stream service options.
 #[derive(Clone)]
@@ -78,6 +121,11 @@ pub struct StreamOptions {
     pub approval_lifetime_ms: Option<i64>,
     /// Override for approval `canAllow` policy (`None` uses the host rule).
     pub approval_can_allow: Option<ApprovalCanAllow>,
+    /// The app's steer/follow-up admission (`None`: the route answers not-available).
+    pub submit_input: Option<SubmitInput>,
+    /// Host-owned questionnaire settlement (`None`: `/questions/{id}/respond` is unadvertised and
+    /// answers not-found).
+    pub respond_question: Option<RespondQuestion>,
 }
 
 impl StreamOptions {
@@ -96,6 +144,8 @@ impl StreamOptions {
             is_chat_audience: Arc::new(|device_id: &str| device_id.starts_with("chat:")),
             approval_lifetime_ms: None,
             approval_can_allow: None,
+            submit_input: None,
+            respond_question: None,
         }
     }
 }
@@ -192,11 +242,23 @@ struct Approval {
     expires_at: i64,
 }
 
+#[derive(Clone)]
+struct Question {
+    stream_id: String,
+    device_id: String,
+    owner_document_id: String,
+    chat_id: String,
+    tool_call_id: String,
+    questions: Vec<AskUserQuestion>,
+    expires_at: i64,
+}
+
 #[derive(Default)]
 struct State {
     streams: IndexMap<String, Stream>,
     turn_index: IndexMap<String, (String, String)>,
     approvals: IndexMap<String, Approval>,
+    questions: IndexMap<String, Question>,
     persist_dirty: bool,
     persist_running: bool,
     persist_timer: bool,
@@ -308,6 +370,93 @@ impl PendingApproval {
         }
         Value::Object(o)
     }
+}
+
+/// `AidenRemotePendingQuestion`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingQuestion {
+    /// Prompt id.
+    pub prompt_id: String,
+    /// Stream id.
+    pub stream_id: String,
+    /// Chat id.
+    pub chat_id: String,
+    /// Tool call id.
+    pub tool_call_id: String,
+    /// The questions.
+    pub questions: Vec<AskUserQuestion>,
+    /// ISO expiry.
+    pub expires_at: String,
+}
+
+impl PendingQuestion {
+    /// The wire object (`AidenRemotePendingQuestion` order).
+    pub fn to_value(&self) -> Value {
+        let mut o = Object::new();
+        o.insert("promptId", self.prompt_id.as_str().into());
+        o.insert("streamId", self.stream_id.as_str().into());
+        o.insert("chatId", self.chat_id.as_str().into());
+        o.insert("toolCallId", self.tool_call_id.as_str().into());
+        o.insert("questions", questions_value(&self.questions));
+        o.insert("expiresAt", self.expires_at.as_str().into());
+        Value::Object(o)
+    }
+}
+
+/// `AskUserQuestionV1[]` on the wire (`parseAskUserQuestions` key order).
+pub fn questions_value(questions: &[AskUserQuestion]) -> Value {
+    Value::Array(
+        questions
+            .iter()
+            .map(|q| {
+                let mut o = Object::new();
+                o.insert("question", q.question.as_str().into());
+                o.insert("header", q.header.as_str().into());
+                o.insert("multiSelect", q.multi_select.into());
+                o.insert(
+                    "options",
+                    Value::Array(
+                        q.options
+                            .iter()
+                            .map(|option| {
+                                let mut item = Object::new();
+                                item.insert("label", option.label.as_str().into());
+                                item.insert("description", option.description.as_str().into());
+                                Value::Object(item)
+                            })
+                            .collect(),
+                    ),
+                );
+                Value::Object(o)
+            })
+            .collect(),
+    )
+}
+
+fn cancelled_question(prompt_id: &str) -> AskUserQuestionResponse {
+    AskUserQuestionResponse { prompt_id: prompt_id.to_owned(), cancelled: true, answers: Vec::new(), timed_out: false }
+}
+
+fn question_expired() -> HostError {
+    HostError::service(ErrorCode::QuestionExpired, "This question is no longer available.", 409)
+}
+
+fn question_prompt(prompt_id: &str, question: &Question) -> AskUserQuestionPrompt {
+    AskUserQuestionPrompt {
+        prompt_id: prompt_id.to_owned(),
+        stream_id: question.stream_id.clone(),
+        tool_call_id: question.tool_call_id.clone(),
+        questions: question.questions.clone(),
+        expires_at: None,
+    }
+}
+
+fn question_payload(pending: &PendingQuestion) -> Object {
+    let mut payload = Object::new();
+    payload.insert("promptId", pending.prompt_id.as_str().into());
+    payload.insert("questions", questions_value(&pending.questions));
+    payload.insert("expiresAt", pending.expires_at.as_str().into());
+    payload
 }
 
 fn iso(ms: i64) -> String {
@@ -731,6 +880,110 @@ impl StreamService {
         live && Shared::resolve_approval(&self.shared, approval_id, decision, scope)
     }
 
+    /// `supportsQuestionPrompts()`: whether a host responder is wired (`chat-question-prompts-v1`).
+    pub fn supports_question_prompts(&self) -> bool {
+        self.shared.options.respond_question.is_some()
+    }
+
+    /// `pendingQuestion(deviceId, streamId)`.
+    pub fn pending_question(&self, device_id: &str, stream_id: &str) -> HostResult<Option<PendingQuestion>> {
+        self.require(device_id, stream_id)?;
+        Ok(pending_question_for_stream(&lock(&self.shared), stream_id))
+    }
+
+    /// `GET /streams/{id}/question`: `{ question }`.
+    pub fn question_view(&self, device_id: &str, stream_id: &str) -> HostResult<Value> {
+        let question = self.pending_question(device_id, stream_id)?;
+        let mut o = Object::new();
+        o.insert("question", question.map_or(Value::Null, |q| q.to_value()));
+        Ok(Value::Object(o))
+    }
+
+    /// `questionChatId(deviceId, promptId)`: the live question's chat, or `question_expired`.
+    pub fn question_chat_id(&self, device_id: &str, prompt_id: &str) -> HostResult<String> {
+        Shared::require_question(&self.shared, device_id, prompt_id).map(|q| q.chat_id)
+    }
+
+    /// `pendingQuestionForChat(chatId)`: the first live stream's question in the chat.
+    pub fn pending_question_for_chat(&self, chat_id: &str) -> Option<PendingQuestion> {
+        Shared::prune(&self.shared);
+        let state = lock(&self.shared);
+        state
+            .streams
+            .values()
+            .filter(|s| s.chat_id == chat_id && !s.state.is_terminal())
+            .find_map(|s| pending_question_for_stream(&state, &s.stream_id))
+    }
+
+    /// `respondQuestionFromHost(chatId, promptId, value)`: the desktop answers a device's question;
+    /// only an answer the stored prompt advertises settles it, and only once.
+    pub fn respond_question_from_host(&self, chat_id: &str, prompt_id: &str, value: &Value) -> bool {
+        Shared::prune(&self.shared);
+        let now = (self.shared.options.now)();
+        let question = lock(&self.shared).questions.get(prompt_id).cloned();
+        let Some(question) = question.filter(|q| q.chat_id == chat_id && q.expires_at > now) else {
+            return false;
+        };
+        match parse_ask_user_question_response(value, &question_prompt(prompt_id, &question)) {
+            Some(response) => Shared::resolve_question(&self.shared, prompt_id, Some(response)),
+            None => false,
+        }
+    }
+
+    /// `retireQuestionSettledByHost(promptId)`: a controller already settled this device-owned
+    /// question through host authority; advance the stream without settling it twice.
+    pub fn retire_question_settled_by_host(&self, prompt_id: &str) {
+        Shared::resolve_question(&self.shared, prompt_id, None);
+    }
+
+    /// `respondQuestion(deviceId, promptId, input, key)`. The server checks chat access through
+    /// [`Self::question_chat_id`] before calling, while the question is live.
+    pub async fn respond_question(
+        &self,
+        device_id: &str,
+        prompt_id: &str,
+        input: &Value,
+        key: &str,
+    ) -> HostResult<Value> {
+        if !is_idempotency_key(key) {
+            return Err(HostError::service(ErrorCode::InvalidRequest, "Idempotency-Key is invalid.", 400));
+        }
+        let invalid = || HostError::service(ErrorCode::InvalidRequest, "The question response is invalid.", 400);
+        let body = input.as_object().ok_or_else(invalid)?;
+        let cancelled = body.get("cancelled").and_then(Value::as_bool).ok_or_else(invalid)?;
+        let answers = body.get("answers").filter(|a| a.is_array()).cloned().ok_or_else(invalid)?;
+        let route = OperationScope::new(device_id, "POST /questions/{id}/respond", prompt_id, key);
+        let mut operation = Object::new();
+        operation.insert("promptId", prompt_id.into());
+        operation.insert("cancelled", cancelled.into());
+        operation.insert("answers", answers.clone());
+        let shared = Arc::clone(&self.shared);
+        execute_durable(&self.shared.durable, &route, &Value::Object(operation), async move {
+            let question = Shared::require_question(&shared, device_id, prompt_id).map_err(ActionError::Failed)?;
+            let mut candidate = Object::new();
+            candidate.insert("version", f64::from(ASK_USER_QUESTION_VERSION).into());
+            candidate.insert("promptId", prompt_id.into());
+            candidate.insert("cancelled", cancelled.into());
+            candidate.insert("answers", answers);
+            let response =
+                parse_ask_user_question_response(&Value::Object(candidate), &question_prompt(prompt_id, &question))
+                    .ok_or_else(|| ActionError::Failed(invalid()))?;
+            if !Shared::resolve_question(&shared, prompt_id, Some(response)) {
+                return Err(ActionError::Failed(HostError::service(
+                    ErrorCode::QuestionAlreadyResolved,
+                    "This question was already resolved.",
+                    409,
+                )));
+            }
+            let mut out = Object::new();
+            out.insert("promptId", prompt_id.into());
+            out.insert("resolvedAt", iso((shared.options.now)()).into());
+            Ok(Value::Object(out))
+        })
+        .await
+        .map_err(status_error)
+    }
+
     /// `cancel(deviceId, streamId, key)`.
     pub async fn cancel(&self, device_id: &str, stream_id: &str, key: &str) -> HostResult<StreamStatus> {
         if !is_idempotency_key(key) {
@@ -748,6 +1001,140 @@ impl StreamService {
         .await
         .map_err(status_error)?;
         StreamStatus::from_value(&result).ok_or_else(|| HostError::msg("The stream request outcome is unknown."))
+    }
+
+    /// `supportsRunInput()`: whether a steer/follow-up submitter is wired (`chat-run-input-v1`).
+    pub fn supports_run_input(&self) -> bool {
+        self.shared.options.submit_input.is_some()
+    }
+
+    /// `submitInput(deviceId, streamId, rawInput, key)`: steer or queue a follow-up. The server
+    /// checks chat access before calling.
+    pub async fn submit_input(
+        &self,
+        device_id: &str,
+        stream_id: &str,
+        raw_input: &Value,
+        key: &str,
+    ) -> HostResult<Value> {
+        let parsed = aiden_remote_proto::dto::parse_stream_input_request(raw_input)
+            .map_err(|_| HostError::service(ErrorCode::InvalidRequest, "The stream input request is invalid.", 400))?;
+        if !is_idempotency_key(key) {
+            return Err(HostError::service(ErrorCode::InvalidRequest, "Idempotency-Key is invalid.", 400));
+        }
+        if self.shared.options.submit_input.is_none() {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        }
+        let scope = OperationScope::new(device_id, "POST /streams/{id}/inputs", stream_id, key);
+        let mut input = Object::new();
+        input.insert("streamId", stream_id.into());
+        input.insert("mode", parsed.mode.as_str().into());
+        input.insert("text", parsed.text.as_str().into());
+        let this = self.clone();
+        let shared = Arc::clone(&self.shared);
+        let result = execute_durable(&self.shared.durable, &scope, &Value::Object(input), async move {
+            this.require(device_id, stream_id).map_err(ActionError::Failed)?;
+            let (chat_id, turn_id, document_id, terminal, cancelled) = {
+                let state = lock(&shared);
+                let stream = state.streams.get(stream_id).ok_or_else(|| ActionError::Failed(not_found()))?;
+                (
+                    stream.chat_id.clone(),
+                    stream.turn_id.clone(),
+                    stream.document_id.clone(),
+                    stream.state.is_terminal(),
+                    stream.cancel_requested,
+                )
+            };
+            let base = || {
+                let mut out = Object::new();
+                out.insert("streamId", stream_id.into());
+                out.insert("chatId", chat_id.as_str().into());
+                out.insert("turnId", turn_id.as_str().into());
+                out.insert("mode", parsed.mode.as_str().into());
+                out
+            };
+            if terminal {
+                let mut out = base();
+                out.insert("status", "rejected".into());
+                out.insert("reason", "run_not_active".into());
+                out.insert("committed", false.into());
+                return Ok(Value::Object(out));
+            }
+            if cancelled {
+                let mut out = base();
+                out.insert("status", "rejected".into());
+                out.insert("reason", "cancelled".into());
+                out.insert("committed", false.into());
+                return Ok(Value::Object(out));
+            }
+            let Some(submit) = shared.options.submit_input.clone() else {
+                return Err(ActionError::Failed(HostError::service(
+                    ErrorCode::NotFound,
+                    "This endpoint is unavailable.",
+                    404,
+                )));
+            };
+            let admission = submit(StreamInput {
+                stream_id: stream_id.to_owned(),
+                chat_id: chat_id.clone(),
+                mode: parsed.mode,
+                text: parsed.text.clone(),
+                owner_document_id: document_id,
+                from_lead_chat: device_id.starts_with("chat:"),
+            })
+            .await
+            .map_err(ActionError::Failed)?;
+            if admission.admitted {
+                let has_prompt = {
+                    let state = lock(&shared);
+                    pending_for_stream(&state, stream_id).is_some()
+                        || pending_question_for_stream(&state, stream_id).is_some()
+                };
+                if !has_prompt {
+                    Shared::append(
+                        &shared,
+                        stream_id,
+                        "status",
+                        obj_state("running"),
+                        false,
+                        Some(StreamState::Running),
+                    );
+                }
+            }
+            if admission.committed
+                && let Some(notify) = &shared.options.notify_chat_changed
+            {
+                notify(&chat_id);
+            }
+            let mut out = base();
+            out.insert("status", if admission.admitted { "admitted" } else { "rejected" }.into());
+            if let Some(queue) = admission.queue {
+                let queue = match queue {
+                    StreamInputQueue::Steer => "steer",
+                    StreamInputQueue::FollowUp => "follow-up",
+                };
+                out.insert("queue", queue.into());
+            }
+            if let Some(reason) = admission.reason {
+                let reason = match reason {
+                    StreamInputRejection::RunNotActive => "run_not_active",
+                    StreamInputRejection::Cancelled => "cancelled",
+                    StreamInputRejection::Capacity => "capacity",
+                    StreamInputRejection::Invalid => "invalid",
+                };
+                out.insert("reason", reason.into());
+            }
+            out.insert("committed", admission.committed.into());
+            if let Some(message_id) = admission.message_id {
+                out.insert("messageId", message_id.into());
+            }
+            Ok(Value::Object(out))
+        })
+        .await
+        .map_err(status_error)?;
+        aiden_remote_proto::dto::parse_stream_input_result(&result)
+            .map_err(|_| HostError::msg("The stream input outcome is unknown."))?;
+        Ok(result)
     }
 
     /// `respondApproval(deviceId, approvalId, decision, key, scope?)`. The server checks chat
@@ -843,6 +1230,20 @@ impl StreamService {
             lock(&self.shared).approvals.shift_remove(&id);
             if let Some(notify) = &self.shared.options.notify_approval_changed {
                 notify(&chat);
+            }
+        }
+        let revoked_questions: Vec<(String, Question)> = {
+            let mut state = lock(&self.shared);
+            let ids: Vec<String> =
+                state.questions.iter().filter(|(_, q)| q.device_id == device_id).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| state.questions.shift_remove(&id).map(|q| (id, q))).collect()
+        };
+        for (id, question) in revoked_questions {
+            if let Some(respond) = &self.shared.options.respond_question {
+                respond(&id, &cancelled_question(&id), &question.owner_document_id);
+            }
+            if let Some(notify) = &self.shared.options.notify_approval_changed {
+                notify(&question.chat_id);
             }
         }
         for stream_id in cancels {
@@ -1004,6 +1405,18 @@ fn pending_for_stream(state: &State, stream_id: &str) -> Option<PendingApproval>
     })
 }
 
+fn pending_question_for_stream(state: &State, stream_id: &str) -> Option<PendingQuestion> {
+    let (id, question) = state.questions.iter().find(|(_, q)| q.stream_id == stream_id)?;
+    Some(PendingQuestion {
+        prompt_id: id.clone(),
+        stream_id: question.stream_id.clone(),
+        chat_id: question.chat_id.clone(),
+        tool_call_id: question.tool_call_id.clone(),
+        questions: question.questions.clone(),
+        expires_at: iso(question.expires_at),
+    })
+}
+
 fn stream_bytes(stream: &Stream) -> usize {
     let header = stream_value(
         &stream.stream_id,
@@ -1089,6 +1502,12 @@ impl Shared {
         for id in expired {
             Self::resolve_approval(this, &id, ApprovalDecision::Deny, None);
         }
+        let expired_questions: Vec<String> =
+            lock(this).questions.iter().filter(|(_, q)| q.expires_at <= now).map(|(id, _)| id.clone()).collect();
+        for id in expired_questions {
+            let response = cancelled_question(&id);
+            Self::resolve_question(this, &id, Some(response));
+        }
         let mut state = lock(this);
         state.streams.retain(|_, s| {
             let keep = !(s.state.is_terminal() && s.updated_at + TERMINAL_RETENTION_MS <= now);
@@ -1119,12 +1538,25 @@ impl Shared {
             for (id, _) in &denials {
                 state.approvals.shift_remove(id);
             }
-            (document, denials)
+            let question_ids: Vec<String> =
+                state.questions.iter().filter(|(_, q)| q.stream_id == stream_id).map(|(id, _)| id.clone()).collect();
+            let questions: Vec<(String, Question)> =
+                question_ids.into_iter().filter_map(|id| state.questions.shift_remove(&id).map(|q| (id, q))).collect();
+            (document, (denials, questions))
         };
+        let (denials, questions) = denials;
         for (id, approval) in denials {
             (this.options.approve)(&id, ApprovalDecision::Deny, &approval.owner_document_id, None);
             if let Some(notify) = &this.options.notify_approval_changed {
                 notify(&approval.chat_id);
+            }
+        }
+        for (id, question) in questions {
+            if let Some(respond) = &this.options.respond_question {
+                respond(&id, &cancelled_question(&id), &question.owner_document_id);
+            }
+            if let Some(notify) = &this.options.notify_approval_changed {
+                notify(&question.chat_id);
             }
         }
         (this.options.cancel)(stream_id, &document);
@@ -1144,10 +1576,13 @@ impl Shared {
                 && approval.scopes.as_ref().is_some_and(|o| o.contains(s))
         });
         let resolved = (this.options.approve)(approval_id, decision, &approval.owner_document_id, effective);
-        let (live, next) = {
+        let (live, next, next_question) = {
             let state = lock(this);
             let live = state.streams.get(&approval.stream_id).is_some_and(|s| !s.state.is_terminal());
-            (live, pending_for_stream(&state, &approval.stream_id))
+            let next = pending_for_stream(&state, &approval.stream_id);
+            let next_question =
+                if next.is_none() { pending_question_for_stream(&state, &approval.stream_id) } else { None };
+            (live, next, next_question)
         };
         if live {
             if !resolved {
@@ -1172,6 +1607,17 @@ impl Shared {
                     false,
                     Some(StreamState::WaitingForApproval),
                 );
+            } else if let Some(next_question) = next_question {
+                // A question may share the stream's waiting_for_approval state; resolving the
+                // approval must not drop the surviving prompt.
+                Self::append(
+                    this,
+                    &approval.stream_id,
+                    "question_required",
+                    question_payload(&next_question),
+                    false,
+                    Some(StreamState::WaitingForApproval),
+                );
             } else {
                 Self::append(
                     this,
@@ -1189,6 +1635,171 @@ impl Shared {
         resolved
     }
 
+    fn require_question(this: &Arc<Self>, device_id: &str, prompt_id: &str) -> HostResult<Question> {
+        Self::prune(this);
+        let now = (this.options.now)();
+        match lock(this).questions.get(prompt_id) {
+            Some(q) if q.device_id == device_id && q.expires_at > now => Ok(q.clone()),
+            _ => Err(question_expired()),
+        }
+    }
+
+    /// `resolveQuestion(promptId, response | "settled_by_host")`: `None` is the host's own
+    /// settlement, which never calls the responder again.
+    fn resolve_question(this: &Arc<Self>, prompt_id: &str, response: Option<AskUserQuestionResponse>) -> bool {
+        let Some(question) = lock(this).questions.get(prompt_id).cloned() else { return false };
+        let resolved = match &response {
+            None => true,
+            Some(response) => this
+                .options
+                .respond_question
+                .as_ref()
+                .is_some_and(|respond| respond(prompt_id, response, &question.owner_document_id)),
+        };
+        let (live, next_question, next_approval) = {
+            let mut state = lock(this);
+            state.questions.shift_remove(prompt_id);
+            let live = state.streams.get(&question.stream_id).is_some_and(|s| !s.state.is_terminal());
+            let next_question = pending_question_for_stream(&state, &question.stream_id);
+            let next_approval =
+                if next_question.is_none() { pending_for_stream(&state, &question.stream_id) } else { None };
+            (live, next_question, next_approval)
+        };
+        if live {
+            if !resolved {
+                Self::append(
+                    this,
+                    &question.stream_id,
+                    "status",
+                    obj_state("reconciling"),
+                    false,
+                    Some(StreamState::Reconciling),
+                );
+            } else if let Some(next) = next_question {
+                Self::append(
+                    this,
+                    &question.stream_id,
+                    "question_required",
+                    question_payload(&next),
+                    false,
+                    Some(StreamState::WaitingForApproval),
+                );
+            } else if let Some(next) = next_approval {
+                // An approval may share the stream's waiting_for_approval state; resolving the
+                // question must not drop the surviving prompt.
+                let mut payload = Object::new();
+                payload.insert("approvalId", next.approval_id.as_str().into());
+                payload.insert("summary", next.summary.as_str().into());
+                payload.insert("expiresAt", next.expires_at.as_str().into());
+                Self::append(
+                    this,
+                    &question.stream_id,
+                    "approval_required",
+                    payload,
+                    false,
+                    Some(StreamState::WaitingForApproval),
+                );
+            } else {
+                Self::append(
+                    this,
+                    &question.stream_id,
+                    "status",
+                    obj_state("running"),
+                    false,
+                    Some(StreamState::Running),
+                );
+            }
+        }
+        if let Some(notify) = &this.options.notify_approval_changed {
+            notify(&question.chat_id);
+        }
+        resolved
+    }
+
+    /// The `chat:questionnaire` publish: binds the main-owned prompt to this stream and
+    /// re-validates the bounded question grammar (the full prompt parser needs the renderer's
+    /// `s-` stream ids).
+    fn publish_question(this: &Arc<Self>, stream_id: &str, document_id: &str, payload: &Object) -> HostResult<()> {
+        let unbound = || HostError::msg("The questionnaire prompt is not bound to this stream.");
+        let prompt_id = bounded_text(payload.get("promptId"), 128);
+        let questions = payload.get("questions").and_then(parse_ask_user_questions);
+        let tool_call_id = bounded_text(payload.get("toolCallId"), 128);
+        let bound = payload.get("streamId").and_then(Value::as_str) == Some(stream_id);
+        let (Some(questions), false, true, false) = (questions, prompt_id.is_empty(), bound, tool_call_id.is_empty())
+        else {
+            return Err(unbound());
+        };
+        let now = (this.options.now)();
+        let (device_id, chat_id) = {
+            let state = lock(this);
+            if state.questions.contains_key(&prompt_id) || pending_question_for_stream(&state, stream_id).is_some() {
+                return Err(HostError::msg("A questionnaire is already pending on this stream."));
+            }
+            let s = state.streams.get(stream_id).ok_or_else(inactive)?;
+            (s.device_id.clone(), s.chat_id.clone())
+        };
+        // The coordinator stamps the agent-facing deadline on the prompt: the phone card expires
+        // when the agent stops waiting, never past the Remote question lifetime.
+        let lifetime = if (this.options.is_chat_audience)(&device_id) {
+            CHAT_AUDIENCE_PROMPT_LIFETIME_MS
+        } else {
+            QUESTION_LIFETIME_MS
+        };
+        let agent_deadline = payload
+            .get("expiresAt")
+            .and_then(Value::as_str)
+            .and_then(|value| aiden_remote_proto::time::parse_rfc3339(value, "Question expiry").ok());
+        let expires_at = agent_deadline.map_or(now + lifetime, |deadline| deadline.max(now).min(now + lifetime));
+        let question = Question {
+            stream_id: stream_id.into(),
+            device_id,
+            owner_document_id: document_id.into(),
+            chat_id: chat_id.clone(),
+            tool_call_id,
+            questions,
+            expires_at,
+        };
+        let pending = PendingQuestion {
+            prompt_id: prompt_id.clone(),
+            stream_id: stream_id.into(),
+            chat_id: chat_id.clone(),
+            tool_call_id: question.tool_call_id.clone(),
+            questions: question.questions.clone(),
+            expires_at: iso(expires_at),
+        };
+        lock(this).questions.insert(prompt_id.clone(), question);
+        Self::schedule_question_expiry(this, &prompt_id, expires_at, expires_at - now);
+        Self::append(
+            this,
+            stream_id,
+            "question_required",
+            question_payload(&pending),
+            false,
+            Some(StreamState::WaitingForApproval),
+        );
+        if let Some(notify) = &this.options.notify_approval_changed {
+            notify(&chat_id);
+        }
+        Ok(())
+    }
+
+    fn schedule_question_expiry(this: &Arc<Self>, prompt_id: &str, expires_at: i64, delay: i64) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let weak = Arc::downgrade(this);
+        let id = prompt_id.to_owned();
+        handle.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(u64::try_from(delay).unwrap_or(0))).await;
+            if let Some(shared) = weak.upgrade() {
+                let current = lock(&shared).questions.get(&id).map(|q| q.expires_at);
+                if current == Some(expires_at) {
+                    // The host settles a past-deadline prompt as timed out, not closed.
+                    let response = cancelled_question(&id);
+                    Self::resolve_question(&shared, &id, Some(response));
+                }
+            }
+        });
+    }
+
     fn project_notification(
         this: &Arc<Self>,
         stream_id: &str,
@@ -1202,6 +1813,9 @@ impl Shared {
                 Some(s) if !s.invalidated && s.document_id == document_id => {}
                 _ => return Err(inactive()),
             }
+        }
+        if channel == "chat:questionnaire" {
+            return Self::publish_question(this, stream_id, document_id, payload);
         }
         if channel == "chat:approval" {
             let approval_id = bounded_text(payload.get("approvalId"), 128);
@@ -1379,6 +1993,10 @@ impl Shared {
                     .map(|(_, a)| a.chat_id.clone())
                     .collect();
                 state.approvals.retain(|_, a| a.stream_id != stream_id);
+                let mut removed = removed;
+                removed
+                    .extend(state.questions.values().filter(|q| q.stream_id == stream_id).map(|q| q.chat_id.clone()));
+                state.questions.retain(|_, q| q.stream_id != stream_id);
                 terminal_cleanup = Some((chat_id, removed));
             }
             enforce_budget(&mut state, stream_id);

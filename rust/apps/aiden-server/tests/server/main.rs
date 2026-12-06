@@ -9,9 +9,11 @@
 mod client;
 mod core_flow;
 mod lease;
+mod mcp_turn;
 mod prompt;
 mod remote_service;
 mod revocation;
+mod startup_reaping;
 mod support;
 mod turn_admission;
 mod usage_and_models;

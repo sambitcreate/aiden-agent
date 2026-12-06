@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{EnvSnapshot, OpenRequest, Opener, Platform};
 use aiden_shell::top_bar_presence::{Editor, EditorAccess};
 
@@ -669,7 +670,7 @@ pub fn open_folder_in_editor(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()
+                .spawn_locked()
                 .and_then(|mut child| child.wait())
                 .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label))?;
             if status.success() { Ok(()) } else { Err(format!("Could not open workspace in {}.", editor.label)) }
@@ -680,7 +681,7 @@ pub fn open_folder_in_editor(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()
+                .spawn_locked()
                 .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label))?;
             Ok(())
         }
@@ -691,7 +692,7 @@ pub fn open_folder_in_editor(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()
+                .spawn_locked()
                 .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label))?;
             Ok(())
         }

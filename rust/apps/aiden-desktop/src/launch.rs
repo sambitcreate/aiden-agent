@@ -11,8 +11,17 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 8] =
-    ["HOME", "XDG_CONFIG_HOME", "AIDEN_CONFIG_DIR", "AIDEN_RUNTIME_PROFILE", "PATH", "LANG", "SHELL", "USER"];
+pub const ENV_NAMES: [&str; 9] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "AIDEN_CONFIG_DIR",
+    "AIDEN_RUNTIME_PROFILE",
+    "AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS",
+    "PATH",
+    "LANG",
+    "SHELL",
+    "USER",
+];
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,7 +80,7 @@ pub fn bootstrap(paths: &AppPaths) -> Result<(), String> {
 
 /// The launch environment for the running app.
 pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -> LaunchEnv {
-    let child_env = aiden_tools::bounded_shell::run_command_base_env(env);
+    let child_env = aiden_tools::bounded_shell::agent_run_command_env(env);
     LaunchEnv {
         platform,
         env_snapshot: env.clone(),

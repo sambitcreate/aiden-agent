@@ -36,10 +36,13 @@ members = [
     "crates/aiden-approvals",
     "crates/aiden-tools",
     "crates/aiden-web",
+    "crates/aiden-mcp",
+    "crates/aiden-mcp-oauth",
     # w1-integrations
     "crates/aiden-git",
     "crates/aiden-analytics",
     "crates/aiden-updater",
+    "crates/aiden-terminal",
     # w1-remote-foundation
     "crates/aiden-remote-proto",
     "crates/aiden-remote-crypto",
@@ -49,9 +52,12 @@ members = [
     # w2-providers
     "crates/aiden-providers",
     "crates/aiden-limits",
+    # w2-skills
+    "crates/aiden-skills",
     # w2-agent
     "crates/aiden-agent-core",
     "crates/aiden-agent-runtime",
+    "crates/aiden-extensions",
     "crates/aiden-compaction",
     "crates/aiden-chat-orchestration",
     "crates/aiden-agent-testkit",
@@ -76,6 +82,7 @@ members = [
     "features/onboarding",
     "features/models",
     "features/providers",
+    "features/terminal",
     # Tier 4: apps.
     "apps/aiden-desktop",
     "apps/aiden-server",
@@ -106,6 +113,7 @@ aiden-json = { path = "crates/aiden-json" }
 aiden-protocol = { path = "crates/aiden-protocol" }
 aiden-shared = { path = "crates/aiden-shared" }
 aiden-net-trust = { path = "crates/aiden-net-trust" }
+aiden-secrets = { path = "crates/aiden-secrets" }
 aiden-testkit = { path = "crates/aiden-testkit" }
 aiden-fs = { path = "crates/aiden-fs" }
 aiden-profile = { path = "crates/aiden-profile" }
@@ -128,15 +136,21 @@ aiden-slash = { path = "crates/aiden-slash" }
 aiden-approvals = { path = "crates/aiden-approvals" }
 aiden-tools = { path = "crates/aiden-tools" }
 aiden-web = { path = "crates/aiden-web" }
+aiden-mcp = { path = "crates/aiden-mcp" }
+aiden-mcp-oauth = { path = "crates/aiden-mcp-oauth" }
 aiden-updater = { path = "crates/aiden-updater" }
+aiden-terminal = { path = "crates/aiden-terminal" }
 aiden-remote-proto = { path = "crates/aiden-remote-proto" }
 aiden-remote-crypto = { path = "crates/aiden-remote-crypto" }
 aiden-remote-tls = { path = "crates/aiden-remote-tls" }
 aiden-generation-core = { path = "crates/aiden-generation-core" }
 aiden-providers = { path = "crates/aiden-providers" }
 aiden-limits = { path = "crates/aiden-limits" }
+aiden-skills = { path = "crates/aiden-skills" }
 aiden-agent-core = { path = "crates/aiden-agent-core" }
 aiden-agent-runtime = { path = "crates/aiden-agent-runtime" }
+aiden-extensions = { path = "crates/aiden-extensions" }
+aiden-analytics = { path = "crates/aiden-analytics" }
 aiden-compaction = { path = "crates/aiden-compaction" }
 aiden-chat-orchestration = { path = "crates/aiden-chat-orchestration" }
 aiden-agent-testkit = { path = "crates/aiden-agent-testkit" }
@@ -154,6 +168,7 @@ aiden-feature-settings = { path = "features/settings" }
 aiden-feature-onboarding = { path = "features/onboarding" }
 aiden-feature-models = { path = "features/models" }
 aiden-feature-providers = { path = "features/providers" }
+aiden-feature-terminal = { path = "features/terminal" }
 aiden-desktop = { path = "apps/aiden-desktop" }
 
 # Serialization. serde_json keeps object keys in insertion order, as JavaScript does.
@@ -209,6 +224,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem", "crypto"] }
 rustls-pki-types = "1.16.0"
+# In-process mDNS (Linux; macOS uses `/usr/bin/dns-sd`). No async runtime.
+mdns-sd = { version = "0.22.1", default-features = false }
 p256 = { version = "0.14.0", features = ["ecdsa", "pem", "pkcs8"] }
 x509-parser = "0.18.1"
 

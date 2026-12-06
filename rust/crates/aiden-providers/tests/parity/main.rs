@@ -6,11 +6,13 @@ mod support;
 
 mod custom_model_options;
 mod generation_runtime;
+mod model_picker_data_artwork;
 mod model_runtime_core;
 mod models;
 mod models_dev_cache_core;
 mod models_dev_live_app_policy;
 mod onboarding_provider_validation;
+mod pi_credential_store_oauth;
 mod pi_provider_contract;
 mod pi_remote_catalog;
 mod provider_list_core;

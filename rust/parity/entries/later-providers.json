@@ -4,8 +4,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_provider_auth.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: both actions are implemented by the desktop settings hosts over the ported aiden_mcp_oauth::handlers logic, which requires the live trusted document and returns only the approval state. SettingsHost::mcp_provider_auth checks the saved config snapshot, disconnects, fences the configuration leases and writes the grant; ProvidersHost::set_connector_key_sharing records or forgets the provider opt-in and answers connectorKeySharing. Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_provider_auth.rs through Settings → Providers and Settings → Connectors. aiden serve rejects authProvider servers, matching the TS CLI.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "fad1734bf6391d1265966045eacff40fb7e3786da9521cc8147de2492c199e3b"
+    }
   },
   {
     "ts": "main/handlers/spending.test.ts",
@@ -116,24 +124,48 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_credential_cleanup_core.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: the durable pending-cleanup journal is wired end to end. A save writes pending_mcp_credential_cleanup_for_save to <userData>/pending-mcp-credential-cleanup.json before the portable-config publication (McpManager::save_with_field_secrets, inside the credential snapshot lock) and reconciles afterwards; Remove journals pending_mcp_credential_cleanup_for_remove before publishing the removal and reconciles afterwards (McpSettingsControls::remove); and App::new replays whatever a crash left behind (McpManager::reconcile_pending_credential_cleanup: parse_pending_mcp_credential_cleanup, mcp_credential_cleanup_after_config, clear the OAuth sign-in/provider grant/preset key, prune unreferenced field secrets, then clear the journal). Driven by rust/apps/aiden-desktop/tests/e2e/mcp_credential_cleanup.rs (a crash between the config publication and the deletion is finished at the next launch; a Settings Remove leaves no journal) and rust/crates/aiden-chat-orchestration/tests/mcp_credential_cleanup_journal.rs (journal written inside the publication; replay of an interrupted replace/remove). The file is in aiden-profile's write allowlist and plan 4.7. aiden serve has no journal, matching TS (desktop main only).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "b15be3087fbb05e5f7f171111c47cd6389193b5f3633271ef0c725c91b6020dd"
+    }
   },
   {
     "ts": "main/services/mcp-field-secrets-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_field_secrets_core.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: Settings → Connectors save seals header/env values into aiden-secrets (McpManager::save_configured_server over aiden_mcp::secrets) and turn connections resolve them (ManagerCredentialDeps::resolve_field_secrets → resolve_stored_field_secrets). Save/Remove now clear stale credentials through the durable journal: the save writes the pending cleanup before publishing and reconciles after, Remove journals the removal, and App::new replays a journal left by a crash; the reconciliation prunes stored field values the configured record no longer references (all of them once the server is gone). Driven by rust/apps/aiden-desktop/tests/e2e/mcp_credential_cleanup.rs (sealed value removed by the launch replay and by a Settings Remove) and rust/crates/aiden-chat-orchestration/tests/mcp_credential_cleanup_journal.rs.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "cc216d5a2976abda137b8cca8a630de11f9b19819ff438524bf13532f96d6e29"
+    }
   },
   {
     "ts": "main/services/mcp-provider-auth-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_provider_auth_core.rs"
+    ],
+    "reason": "Every v0.2 case is ported and passes. App path: browser sign-in is wired, and provider-key sharing is now wired too. aiden_chat_orchestration::mcp::provider_auth::McpProviderAuthService (installed by App::new over aiden_mcp_oauth::provider_auth) reads and writes the device-local opt-in record and the per-connection grant in aiden-secrets; Settings → Providers opts the exact saved key in (ProvidersHost::set_connector_key_sharing), Settings → Connectors approves the connection (SettingsHost::mcp_provider_auth), and McpManager::make_transport connects an authProvider server over McpHttpTransport::with_auth(ProviderAuthHeader), which re-checks the grant and resolves the key on every request. Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_provider_auth.rs (UI opt-in plus Allow the key, Bearer <key> on the wire, then Stop sharing / key replacement / opt-out stop it before any request) and rust/crates/aiden-chat-orchestration/tests/mcp_provider_auth_wiring.rs. A built-in provider logout action is not ported yet; the fingerprint and key checks already stop sharing when the key is replaced or removed.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5ceca1ba381b20f02531fc71206173bd991ccedd8a5e7226b59956ef105112e1"
+    }
   },
   {
     "ts": "main/services/models-dev-cache-core.test.ts",
@@ -186,8 +218,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/portable_credential_snapshot.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "34058c3c50ad4579b0268a0abd4e04e562710fdfb01595193d53805082bd4825"
+    },
+    "reason": "Ported in aiden_config::credential_snapshot::PortableCredentialSnapshot (3/3 parity cases, plus 3 portable-config-watch-core cases and mcp-field-secrets listener case). App reach: aiden-desktop/src/credential_snapshot.rs installs the LastSafeSnapshotReload::sync_current listener on Services::credential_snapshot (reconciling external provider key quarantine via ProviderKeyStore::reconcile_provider_key_quarantine and external MCP server disconnects + MCP field secret pruning via McpManager::disconnect and prune_mcp_field_secret_record); desktop skills save/remove (turns/skills.rs) and MCP save/remove (hosts/settings.rs) run through PortableCredentialSnapshot::mutate_and_sync; aiden-server/src/host.rs Host::open installs the LastSafeSnapshotReload::sync_current listener on Host::credential_snapshot (reconciling external MCP disconnects). Verified by desktop unit test skill_save_and_remove_reconcile_external_mcp_field_secret_removal, desktop e2e portable_credential_snapshot_reconciles_on_desktop_skill_and_mcp_mutations, and server unit test host_open_installs_portable_credential_snapshot_listener."
   },
   {
     "ts": "main/services/prompt-section-secret.test.ts",
@@ -234,8 +274,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/provider_config_migration_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "53fc060946cb6c7c3b9a3b6c5effba1d78de0cc7e9c7b08fc14f425576965820"
+    },
+    "reason": "migratePiProviderConfig is aiden_config::provider_migration; ConfigStore::ensure_seeded (aiden-settings-service) runs it at every launch from aiden-desktop Services::new and aiden-server Host::open."
   },
   {
     "ts": "main/services/provider-credential-rotation-core.test.ts",
@@ -274,16 +322,65 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_credential_core.rs",
+      "rust/crates/aiden-web/src/extract_keys.rs"
+    ],
+    "reason": "All 12 TS cases pass against aiden_web::web_search_credentials::WebSearchCredentialAccess, now wired into desktop SettingsHost (hosts/web_search.rs + hosts/settings.rs) via ProviderKeyStoreWebSearchPort over aiden-secrets ProviderKeyStore and driven by desktop unit and e2e tests.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "72e578ab60ab7eaac8b2d7215b34b3cea00429c55bebbf9fd8aab48775afc888"
+    }
   },
   {
     "ts": "main/services/web-search-provider-registry.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_provider_registry.rs"
+    ],
+    "reason": "Release map and fixed-origin policy enforced by aiden_web::search::adapters (shipped_provider_ids/provider_adapter) and the registry; app code builds the shipped table. The streaming-body cleanup timing cases are excluded: ureq reads the body to its bound before parsing.",
+    "excludedCases": [
+      {
+        "title": "${label} body ${failure} settles and unlocks while source cancellation is pending",
+        "milestone": "v0.3",
+        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
+      },
+      {
+        "title": "${label} preserves the bounded error when source cancellation rejects",
+        "milestone": "v0.3",
+        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
+      },
+      {
+        "title": "${label} accepts exact-byte-limit chunks without cancelling a completed body",
+        "milestone": "v0.3",
+        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
+      },
+      {
+        "title": "${providerId} HTTP quota errors do not wait for discarded body cleanup",
+        "milestone": "v0.3",
+        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
+      },
+      {
+        "title": "${providerId} service reports ${failure} while body cleanup is pending",
+        "milestone": "v0.3",
+        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
+      },
+      {
+        "title": "a stalled discarded body does not block the explicitly configured fallback",
+        "milestone": "v0.3",
+        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "ef6413d6264dec46faa70824938a3b83bb143c24c7a0a9226ea162ec9a15fe37"
+    }
   },
   {
     "ts": "renderer/components/image-model-logo.test.tsx",
@@ -434,8 +531,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/skill_catalog_workspace.rs"
+    ],
+    "reason": "aiden-skills workspace selection (renderer/lib/skill-catalog-workspace.ts): a valid stored workspace else the first; reached by the skills catalog projection consumers.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "574702539f12ed160368a5b97a043ab363b3a8b6f1a27463cde77fceb0908548"
+    }
   },
   {
     "ts": "renderer/lib/slow-model-load.test.ts",
@@ -475,7 +580,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/xtask/tests/model_catalog_check.rs"
+    ],
+    "reason": "cargo xtask model-catalog-check (rust/xtask/src/model_catalog_check.rs) renders the advisory catalog report",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0cc3b3355d440fe155a74ce42db39e53e6840e7609267ec2fc1b5dbff1b27270"
+    }
   },
   {
     "ts": "scripts/model-snapshot-core.test.mjs",
@@ -483,7 +596,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/xtask/tests/model_snapshot.rs"
+    ],
+    "reason": "cargo xtask catalog validates resources/model-capabilities.json through rust/xtask/src/model_snapshot.rs",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "c2f2c7dc1c2f6d4ca0b0259cb92b7c2f391f9729e5cfb50e20430b023568f3e6"
+    }
   },
   {
     "ts": "scripts/patch-electron-builder-keychain.test.mjs",
@@ -515,7 +636,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/xtask/tests/update_model_capabilities.rs"
+    ],
+    "reason": "cargo xtask catalog update fetches the fixed models.dev endpoint and writes the snapshot atomically via rust/xtask/src/update_model_capabilities.rs",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5db39a229de6d52616cab24053d13e1dee6ec8a048ceb383d5c3e99ccc978fe9"
+    }
   },
   {
     "ts": "tests/e2e/custom-model-options.spec.ts",
@@ -523,7 +652,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/custom_model_options.rs"
+    ],
+    "reason": "All 3 cases ported on AppHarness. The Configure dialog's Model options (features/providers/src/model_options.rs, desktop providers/mod.rs save/load) and the composer thinking radiogroup (App::active_thinking_levels) are reached from Settings -> Providers -> Manage and New Agent.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "687c16089322e00a4afa851a134d1836a2f53436d49c9d36b1c34daf788ec00b"
+    }
   },
   {
     "ts": "tests/e2e/provider-artwork.spec.ts",
@@ -531,7 +668,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/provider_artwork.rs"
+    ],
+    "reason": "Save-time artwork recovery (apps/aiden-desktop/src/providers/artwork.rs) runs inside save_with_key/save_provider, the providers:save path; load_custom_providers re-validates on relaunch.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "887cfe68fadbf34b35c7640f27a1e147038e9593c026e30f2f58096e2444b83f"
+    }
   },
   {
     "ts": "tests/e2e/usage-limit-wait.spec.ts",
@@ -539,6 +684,14 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/usage_limit_wait.rs"
+    ],
+    "reason": "PiRuntime (turns/generation.rs UsageLimitWaitBridge) waits provider requests on the aiden-limits UsageLimitGate (429 classify/decide, held limits, Retry now, spending re-check before each retry); desktop admission refuses only spending limits.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "39abaf67672714dd3c53c33c0a22d696961486eaaf04cf0d1426bd2e88b943f0"
+    }
   }
 ]

@@ -84,6 +84,84 @@
                   ]
                 },
                 {
+                  "role": "button",
+                  "name": "Context & Limits",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Context & Limits",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Capabilities",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Skills",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Skills",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Connectors",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Connectors",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Web Search",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Web Search",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Memory",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Memory",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
                   "role": "generic",
                   "name": "",
                   "states": [],
@@ -104,6 +182,32 @@
                     {
                       "role": "StaticText",
                       "name": "Approvals",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Voice & Channels",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Control this device",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Control this device",
                       "states": [],
                       "children": []
                     }
@@ -317,6 +421,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Focus composer",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⌥Space",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Focus composer",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Toggle Quick Chat",
                       "states": [],
@@ -346,6 +471,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Toggle Quick Chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧Space",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Toggle Quick Chat",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -379,6 +525,25 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Start or stop dictation",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Start or stop dictation",
+                      "states": [],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open Aiden",
                       "states": [],
@@ -408,6 +573,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open Aiden",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⌥A",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open Aiden",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     }
                   ]
                 },
@@ -461,6 +647,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open command palette",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘K",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open command palette",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "New chat",
                       "states": [],
@@ -490,6 +697,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for New chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘N",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable New chat",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -523,6 +751,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Search chats",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧F",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Search chats",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "New chat in…",
                       "states": [],
@@ -552,6 +801,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for New chat in…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧N",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable New chat in…",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -585,6 +855,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Previous chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧[",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Previous chat",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Next chat",
                       "states": [],
@@ -614,6 +905,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Next chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧]",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Next chat",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -647,6 +959,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 1",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘1",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 1",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open chat 2",
                       "states": [],
@@ -676,6 +1009,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 2",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘2",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 2",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -709,6 +1063,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 3",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘3",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 3",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open chat 4",
                       "states": [],
@@ -738,6 +1113,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 4",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘4",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 4",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -771,6 +1167,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 5",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘5",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 5",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open chat 6",
                       "states": [],
@@ -800,6 +1217,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 6",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘6",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 6",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -833,6 +1271,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 7",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘7",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 7",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open chat 8",
                       "states": [],
@@ -862,6 +1321,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 8",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘8",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 8",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -895,6 +1375,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open chat 9",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘9",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open chat 9",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Change model",
                       "states": [],
@@ -924,6 +1425,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Change model",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧M",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Change model",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -957,6 +1479,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Previous Agent Slider stop",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⌥[",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Previous Agent Slider stop",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Next Agent Slider stop",
                       "states": [],
@@ -986,6 +1529,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Next Agent Slider stop",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⌥]",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Next Agent Slider stop",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1019,6 +1583,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Manage providers",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Manage providers",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Search settings",
                       "states": [],
@@ -1048,6 +1633,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Search settings",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Search settings",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1081,6 +1687,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open Settings",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘,",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open Settings",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open workspace in preferred editor",
                       "states": [],
@@ -1110,6 +1737,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open workspace in preferred editor",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘O",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open workspace in preferred editor",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1143,6 +1791,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open folder…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧O",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Open folder…",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Toggle sidebar",
                       "states": [],
@@ -1172,6 +1841,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Toggle sidebar",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘B",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Toggle sidebar",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1205,6 +1895,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Toggle terminal",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘J",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Toggle terminal",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Toggle Environment",
                       "states": [],
@@ -1234,6 +1945,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Toggle Environment",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧E",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Toggle Environment",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1267,6 +1999,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Toggle Quick View",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Toggle Quick View",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Show running subagents",
                       "states": [],
@@ -1296,6 +2049,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Show running subagents",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧S",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Show running subagents",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1329,6 +2103,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Save file",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘S",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Save file",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Go back",
                       "states": [],
@@ -1358,6 +2153,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Go back",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘[",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Go back",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1391,6 +2207,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Go forward",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘]",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Go forward",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Go to Bots",
                       "states": [],
@@ -1420,6 +2257,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Go to Bots",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Go to Bots",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1453,6 +2311,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open a Bot…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open a Bot…",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Bubble this Bot",
                       "states": [],
@@ -1482,6 +2361,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Bubble this Bot",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⌥B",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Bubble this Bot",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1515,6 +2415,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Go to Scheduled",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Go to Scheduled",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Go to Profile",
                       "states": [],
@@ -1544,6 +2465,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Go to Profile",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Go to Profile",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1577,6 +2519,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Focus sidebar",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Focus sidebar",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Focus conversation",
                       "states": [],
@@ -1606,6 +2569,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Focus conversation",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Focus conversation",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1639,6 +2623,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Focus side panel",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Focus side panel",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open Changes",
                       "states": [],
@@ -1668,6 +2673,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open Changes",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Changes",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1701,6 +2727,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open Files",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Files",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open Browser",
                       "states": [],
@@ -1730,6 +2777,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open Browser",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Browser",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1763,6 +2831,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open Device",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Device",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open Context",
                       "states": [],
@@ -1792,6 +2881,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open Context",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Context",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1825,6 +2935,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Open Subagents",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Subagents",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Open Artifacts",
                       "states": [],
@@ -1854,6 +2985,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Open Artifacts",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Open Artifacts",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1887,6 +3039,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Rename chat…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Rename chat…",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Duplicate chat",
                       "states": [],
@@ -1916,6 +3089,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Duplicate chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Duplicate chat",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -1949,6 +3143,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Delete chat…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Delete chat…",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Export chat",
                       "states": [],
@@ -1978,6 +3193,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Export chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Export chat",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -2011,6 +3247,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Compact chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Compact chat",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Fork chat…",
                       "states": [],
@@ -2040,6 +3297,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Fork chat…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Fork chat…",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -2073,6 +3351,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Move to workspace…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Move to workspace…",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Copy last reply",
                       "states": [],
@@ -2102,6 +3401,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Copy last reply",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Copy last reply",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -2135,6 +3455,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Chat details",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Chat details",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Change folder access",
                       "states": [],
@@ -2164,6 +3505,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Change folder access",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Unassigned",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Enable Change folder access",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -2197,6 +3559,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Stop reply",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘.",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Stop reply",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Find in chat",
                       "states": [],
@@ -2226,6 +3609,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Find in chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘F",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Find in chat",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     },
                     {
                       "role": "StaticText",
@@ -2259,6 +3663,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Workspace settings",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘⇧,",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Workspace settings",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Keyboard shortcuts",
                       "states": [],
@@ -2290,6 +3715,27 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Change shortcut for Keyboard shortcuts",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘/",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Keyboard shortcuts",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
+                    },
+                    {
                       "role": "StaticText",
                       "name": "Attach files…",
                       "states": [],
@@ -2319,6 +3765,27 @@
                           "children": []
                         }
                       ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Change shortcut for Attach files…",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "⌘U",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "switch",
+                      "name": "Disable Attach files…",
+                      "states": [
+                        "checked"
+                      ],
+                      "children": []
                     }
                   ]
                 },

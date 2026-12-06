@@ -1,135 +1,258 @@
 {
-  "role": "generic",
-  "name": "",
+  "role": "dialog",
+  "name": "Choose a workspace",
   "states": [],
   "children": [
-    {
-      "role": "StaticText",
-      "name": "What should we build in",
-      "states": [],
-      "children": []
-    },
-    {
-      "role": "button",
-      "name": "api",
-      "states": [],
-      "children": [
-        {
-          "role": "StaticText",
-          "name": "api",
-          "states": [],
-          "children": []
-        }
-      ]
-    },
-    {
-      "role": "StaticText",
-      "name": "?",
-      "states": [],
-      "children": []
-    },
     {
       "role": "generic",
       "name": "",
       "states": [],
       "children": [
         {
-          "role": "group",
-          "name": "Composer workspace bar",
+          "role": "LabelText",
+          "name": "",
           "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Search workspaces",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "combobox",
+          "name": "Search workspaces",
+          "states": [
+            "expanded",
+            "focused"
+          ],
           "children": [
             {
               "role": "generic",
               "name": "",
               "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "listbox",
+          "name": "Suggestions",
+          "states": [],
+          "children": [
+            {
+              "role": "group",
+              "name": "Recent",
+              "states": [],
               "children": [
                 {
-                  "role": "button",
-                  "name": "api. Choose a workspace.",
+                  "role": "option",
+                  "name": "web 12 days ago",
                   "states": [
-                    "expanded"
+                    "selected"
                   ],
                   "children": [
                     {
                       "role": "StaticText",
-                      "name": "api",
+                      "name": "web",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "12 days ago",
                       "states": [],
                       "children": []
                     }
                   ]
                 },
                 {
-                  "role": "status",
-                  "name": "",
+                  "role": "option",
+                  "name": "api Current workspace",
                   "states": [],
-                  "children": []
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "api",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "image",
+                      "name": "Current workspace",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "option",
+                  "name": "docs 14 days ago",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "docs",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "14 days ago",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "option",
+                  "name": "infra 15 days ago",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "infra",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "15 days ago",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "option",
+                  "name": "mobile 16 days ago",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "mobile",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "16 days ago",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
-            }
-          ]
-        },
-        {
-          "role": "generic",
-          "name": "",
-          "states": [],
-          "children": [
+            },
             {
-              "role": "generic",
-              "name": "",
+              "role": "option",
+              "name": "All workspaces (7)",
               "states": [],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+                  "name": "All workspaces (",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "7",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": ")",
                   "states": [],
                   "children": []
                 }
               ]
             },
             {
-              "role": "status",
+              "role": "separator",
               "name": "",
               "states": [],
               "children": []
             },
             {
-              "role": "textbox",
-              "name": "Let’s build…",
+              "role": "option",
+              "name": "Open folder… ⌘⇧O",
               "states": [],
               "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open folder…",
+                  "states": [],
+                  "children": []
+                },
                 {
                   "role": "generic",
                   "name": "",
                   "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "⌘⇧O",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Clone repository…",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Clone repository…",
+                  "states": [],
                   "children": []
                 }
               ]
             },
             {
-              "role": "status",
-              "name": "",
+              "role": "option",
+              "name": "Scratch chat Uses a new folder in ~/aiden",
               "states": [],
-              "children": []
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Scratch chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Uses a new folder in ~/aiden",
+                  "states": [],
+                  "children": []
+                }
+              ]
             },
             {
-              "role": "button",
-              "name": "Attach files or images",
+              "role": "option",
+              "name": "No workspace Just chat, with your global settings",
               "states": [],
-              "children": []
-            },
-            {
-              "role": "status",
-              "name": "",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "button",
-              "name": "Send message",
-              "states": [
-                "disabled"
-              ],
-              "children": []
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "No workspace",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Just chat, with your global settings",
+                  "states": [],
+                  "children": []
+                }
+              ]
             }
           ]
         }

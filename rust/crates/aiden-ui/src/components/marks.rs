@@ -1,6 +1,6 @@
 //! `ProviderIcon`, `AidenIcon`, `MemoryCardIcon`.
 
-use rune::{El, icon};
+use rune::{El, el, icon};
 
 use crate::pal::Pal;
 
@@ -9,6 +9,12 @@ pub fn provider_icon(slug: &str, size: f32, p: &Pal) -> Option<El> {
     let logo = aiden_icons::provider_logo(slug)?;
     let e = icon(&logo.icon, size);
     Some(if logo.multicolor { e } else { e.color(p.text) })
+}
+
+/// Custom provider artwork (`ProviderIcon` with `artwork`): keeps its original RGBA pixels instead
+/// of becoming a monochrome mask (`data-provider-icon="custom"`).
+pub fn custom_provider_artwork(pixels: &rune::Pixels, size: f32) -> El {
+    el().key("provider-icon-custom").size(size, size).pixels(pixels).a11y_hidden()
 }
 
 /// The Aiden mark.

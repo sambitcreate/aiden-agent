@@ -314,3 +314,85 @@ async fn a_running_lan_listener_serves_a_renewed_certificate_without_a_restart_o
     assert_eq!(running.local_addr, addr, "the listener was not restarted");
     host.stop(running, Duration::from_secs(1)).await;
 }
+
+/// ts: Remote discovery selects the Node Bonjour backend on Linux
+#[test]
+fn remote_discovery_selects_the_node_bonjour_backend_on_linux() {
+    use aiden_remote_server::bonjour::{BonjourBackend, aiden_remote_bonjour_backend};
+    assert_eq!(aiden_remote_bonjour_backend("darwin"), BonjourBackend::DnsSd);
+    assert_eq!(aiden_remote_bonjour_backend("linux"), BonjourBackend::InProcess);
+}
+
+/// ts: Bonjour labels disambiguate duplicate Mac names with a stable bounded instance suffix
+#[test]
+fn bonjour_labels_disambiguate_duplicate_mac_names_with_a_stable_bounded_instance_suffix() {
+    use aiden_remote_server::bonjour::aiden_remote_bonjour_service_name;
+    let first = aiden_remote_bonjour_service_name("Studio Mac", "instance_aaaaaa");
+    let second = aiden_remote_bonjour_service_name("Studio Mac", "instance_bbbbbb");
+    let pattern = |name: &str| -> bool {
+        name.strip_prefix("Studio Mac [")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .is_some_and(|suffix| suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    };
+    assert!(pattern(&first), "{first}");
+    assert!(pattern(&second), "{second}");
+    assert_ne!(first, second);
+    assert!(aiden_remote_bonjour_service_name(&"🖥️".repeat(80), "instance_cccccc").len() <= 63);
+}
+
+/// A Bonjour publisher that records instead of announcing.
+#[derive(Default)]
+struct RecordingBonjour(std::sync::Mutex<Vec<u16>>);
+
+impl aiden_remote_server::access::BonjourPublisher for RecordingBonjour {
+    fn start(
+        &self,
+        input: aiden_remote_server::access::BonjourInput,
+        _failure: aiden_remote_server::access::BonjourFailure,
+    ) -> aiden_remote_host::util::BoxFut<'_, Result<(), String>> {
+        self.0.lock().unwrap().push(input.port);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stop(&self) {}
+}
+
+/// rust-only: the profile's Remote Access manager serves this host's API on the committed LAN
+/// port and its loopback companion (Tailscale's stripped base path), advertises that port, and
+/// releases both when Remote Access is turned off.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_remote_access_manager_serves_the_lan_pair_only_while_enabled() {
+    let (port, hold) = reserve_even_pair();
+    drop(hold);
+    let profile = profile();
+    seed_state(&profile, port, false, "both");
+    let host = open_with_candidates(&profile, &[port]).await;
+    let bonjour = Arc::new(RecordingBonjour::default());
+    let access = host.remote_access(bonjour.clone());
+    access.initialize().await.unwrap();
+    assert!(!access.status().await.unwrap().running, "disabled startup binds nothing");
+
+    access.set_enabled(true).await.unwrap();
+    let status = access.status().await.unwrap();
+    assert!(status.running);
+    assert_eq!(status.lan_port, u32::from(port));
+    assert_eq!(health(&host, port).await, (200, json!({"ok": true, "protocolVersion": 1})));
+    let mut companion =
+        tokio::net::TcpStream::connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port + 1)).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut companion,
+        b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut response = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut companion, &mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.ends_with(r#"{"ok":true,"protocolVersion":1}"#), "{response}");
+    assert_eq!(*bonjour.0.lock().unwrap(), [port]);
+
+    access.set_enabled(false).await.unwrap();
+    assert!(!access.status().await.unwrap().running);
+    assert!(can_bind(port) && can_bind(port + 1), "both listeners are released");
+    access.stop_and_settle().await;
+}

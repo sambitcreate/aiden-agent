@@ -6,6 +6,7 @@
 // `chat_generation_start` keeps `let _ =` for the same reason.
 #![allow(clippy::let_underscore_must_use, reason = "ignored refusals are part of the generated sequence")]
 
+mod background_job_tool;
 mod chat_generation_owner;
 mod chat_generation_start;
 mod chat_owed_turns;
@@ -18,5 +19,10 @@ mod chat_turn_admission_lifecycle;
 mod generation_context;
 mod generation_emergency_outcome;
 mod generation_initialization_terminal;
+mod generation_messages_provenance;
+mod mcp_server_instructions;
+mod mcp_tool_result;
+mod memory_surface_matrix;
 mod pi_thinking_disclosure_integration;
+mod pi_turn_boundary;
 mod prompt_prefix_stability;

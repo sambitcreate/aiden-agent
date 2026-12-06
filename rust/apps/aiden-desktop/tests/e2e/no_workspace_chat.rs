@@ -257,9 +257,72 @@ fn no_workspace_chats_each_run_in_their_own_hidden_folder_and_share_one_chats_gr
     assert!(third_folder.is_dir());
 }
 
-// ts: a selected skill reaches the first turn after allocating a fresh private folder
-//
-// Excluded: Skills (`$ ` picker and `skills:save`) are plan section 8.2 (v0.2).
+/// ts: a selected skill reaches the first turn after allocating a fresh private folder
+#[test]
+fn a_selected_skill_reaches_the_first_turn_after_allocating_a_fresh_private_folder() {
+    let mut app = launched();
+    let user_data = app.paths().user_data.clone();
+    app.h.update(|s, _| {
+        aiden_desktop::turns::skills::save_skill(
+            s,
+            &aiden_json::json!({
+                "id": "private-handoff-fixture",
+                "name": "Private handoff fixture",
+                "description": "A skill selected before its private folder exists.",
+                "instructions": "PRIVATE_HANDOFF_INSTRUCTION: Apply the chosen review checklist.",
+                "enabled": true,
+            }),
+        )
+        .expect("skills:save succeeds");
+        s.sync();
+    });
+    let mut app = app.relaunch();
+
+    app.send("Populate the original private home");
+    app.wait_until("first regular chat", |a| {
+        regular_chats(&a.paths().user_data).len() == 1 && chat_title_menu_visible(a)
+    });
+    let source = regular_chats(&user_data).into_iter().next().expect("source chat");
+    let source_id = str_field(&source, "id").to_owned();
+    let source_ws_id = str_field(&source, "workspaceId").to_owned();
+    app.wait_until("source saved reply", |a| saved_replies(&a.paths().user_data, &source_id) == 1);
+
+    app.click_button("New Agent");
+    app.wait_until("composer visible", |a| a.h.by_key(aiden_desktop::view::COMPOSER_INPUT_KEY).is_some());
+    app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, "$");
+    app.wait_until("Skills listbox", |a| a.role("listbox", "Skills").is_some());
+    let listbox = app.role("listbox", "Skills").expect("Skills listbox");
+    let option = app
+        .within(&listbox.info.path, "option")
+        .into_iter()
+        .find(|n| n.name().is_some_and(|name| name.contains("Private handoff fixture")))
+        .expect("Private handoff fixture option");
+    app.h.click_node(&option);
+    app.pump();
+
+    let prompt = "Apply my selected checklist in the new private chat";
+    app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, prompt);
+    app.h.rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+    app.pump();
+
+    app.wait_until("second regular chat", |a| regular_chats(&a.paths().user_data).len() == 2);
+    let target = regular_chats(&user_data)
+        .into_iter()
+        .find(|c| c.get("id").and_then(Value::as_str) != Some(source_id.as_str()))
+        .expect("target chat");
+    let target_id = str_field(&target, "id").to_owned();
+    let target_ws_id = str_field(&target, "workspaceId").to_owned();
+    assert_ne!(target_ws_id, source_ws_id);
+    app.wait_until("target saved reply", |a| saved_replies(&a.paths().user_data, &target_id) == 1);
+
+    assert!(
+        app.provider.requests().iter().any(|req| {
+            let body = aiden_json::to_string(&req.body);
+            body.contains(prompt) && body.contains("PRIVATE_HANDOFF_INSTRUCTION")
+        }),
+        "provider request for the new private chat must include both the prompt and the selected skill instruction"
+    );
+}
 
 /// ts: an older install's folderless default workspace becomes the home of its chats on the next start
 #[test]

@@ -820,3 +820,365 @@ async fn concurrent_turns_on_one_chat_admit_one_and_save_one_user_message() {
     assert_eq!(users, 2);
     assert_eq!(calls_with(&app.calls, "turn:").len(), 1);
 }
+
+/// ts: stream inputs advertise the run-input feature and gate on chat:write
+#[tokio::test]
+async fn stream_inputs_advertise_the_run_input_feature_and_gate_on_chat_write() {
+    let app = App::new(Options {
+        capabilities: vec!["server:read", "chat:read", "chat:write"],
+        submit_input: true,
+        ..Options::default()
+    })
+    .await;
+    let server = app.get("/server").await.json().unwrap();
+    let features: Vec<&str> =
+        server.get("features").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(features.contains(&"chat-run-input-v1"));
+    let stream = app.start_turn("input-turn-key-0001").await;
+
+    let missing_key = app
+        .send(
+            App::authed("POST", &format!("/streams/{stream}/inputs")).json(&json!({ "mode": "steer", "text": "Now." })),
+        )
+        .await;
+    assert_eq!(missing_key.status, 400);
+    assert!(calls_with(&app.calls, "input:").is_empty());
+
+    let admitted = app
+        .send(
+            App::authed("POST", &format!("/streams/{stream}/inputs"))
+                .header("idempotency-key", "input-steer-key-0001")
+                .json(&json!({ "mode": "steer", "text": "Prefer the cached path." })),
+        )
+        .await;
+    assert_eq!(admitted.status, 200, "{:?}", admitted.json());
+    let receipt = admitted.json().unwrap();
+    assert_eq!(text(&receipt, "status"), "admitted");
+    assert_eq!(text(&receipt, "queue"), "steer");
+    assert_eq!(receipt.get("committed"), Some(&Value::Bool(true)));
+    assert_eq!(calls_with(&app.calls, "input:").len(), 1);
+
+    let read_only =
+        App::new(Options { capabilities: vec!["server:read", "chat:read"], submit_input: true, ..Options::default() })
+            .await;
+    let denied = read_only
+        .send(
+            App::authed("POST", "/streams/stream-1/inputs")
+                .header("idempotency-key", "input-readonly-key-01")
+                .json(&json!({ "mode": "steer", "text": "Denied." })),
+        )
+        .await;
+    assert_eq!(denied.status, 403);
+    assert!(calls_with(&read_only.calls, "input:").is_empty());
+
+    let unavailable = App::new(Options::with(&["server:read", "chat:read", "chat:write"])).await;
+    let server = unavailable.get("/server").await.json().unwrap();
+    let features: Vec<&str> =
+        server.get("features").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!features.contains(&"chat-run-input-v1"));
+    let missing = unavailable
+        .send(
+            App::authed("POST", "/streams/stream-1/inputs")
+                .header("idempotency-key", "input-absent-key-0001")
+                .json(&json!({ "mode": "queue", "text": "Not wired." })),
+        )
+        .await;
+    assert_eq!(missing.status, 404);
+}
+
+/// ts: oversized JSON projections fail safely before success headers are committed
+#[tokio::test]
+async fn oversized_json_projections_fail_safely_before_success_headers_are_committed() {
+    let app = App::new(Options::with(&["chat:read"])).await;
+    let meta = || aiden_chats::store::AppendMeta { auto_title: false, ..Default::default() };
+    for index in 0..6 {
+        app.store
+            .append_message(
+                &app.chat_id,
+                &json!({
+                    "id": format!("message-huge-{index}"),
+                    "role": "user",
+                    "content": "x".repeat(200_000),
+                    "createdAt": 4_000.0 + index as f64,
+                }),
+                meta(),
+            )
+            .unwrap();
+    }
+    let response = app.get(&format!("/chats/{}", app.chat_id)).await;
+    let body = response.body_bytes();
+    assert_eq!(response.status, 413);
+    let error = aiden_json::parse(std::str::from_utf8(&body).unwrap()).unwrap();
+    assert_eq!(error.get("error").and_then(|e| e.get("code")).and_then(Value::as_str), Some("payload_too_large"));
+    assert!(body.len() < aiden_remote_proto::MAX_JSON_RESPONSE_BYTES);
+    assert_eq!(response.header("content-length"), Some(body.len().to_string().as_str()));
+}
+
+/// ts: chat classification failures normalize retained chat, stream, SSE, and approval identifiers
+#[tokio::test]
+async fn chat_classification_failures_normalize_retained_chat_stream_sse_and_approval_identifiers() {
+    use crate::support::Classification;
+    for chat_classification in [Classification::Missing, Classification::Error] {
+        let app = App::new(Options {
+            classification_gate: true,
+            ..Options::with(&["chat:read", "chat:write", "approval:respond"])
+        })
+        .await;
+        // The retained stream and its approval exist; then the chat stops classifying.
+        let stream = app.start_turn("classification-turn-key-01").await;
+        publish_approval(&app, &stream, None);
+        *app.classification.as_ref().unwrap().mode.lock().unwrap() = chat_classification;
+        let label = format!("{chat_classification:?}");
+
+        let chat = app.send(App::authed("GET", &format!("/chats/{}", app.chat_id))).await;
+        assert_eq!(chat.status, 404, "{label}");
+        assert_eq!(error_code(&chat), "not_found", "{label}");
+
+        let status = app.send(App::authed("GET", &format!("/streams/{stream}"))).await;
+        assert_eq!(status.status, 404, "{label}");
+        assert_eq!(error_code(&status), "not_found", "{label}");
+
+        let events = app.send(App::authed("GET", &format!("/streams/{stream}/events"))).await;
+        assert_eq!(events.status, 404, "{label}");
+        assert_eq!(error_code(&events), "not_found", "{label}");
+
+        let approval_snapshot = app.send(App::authed("GET", &format!("/streams/{stream}/approval"))).await;
+        assert_eq!(approval_snapshot.status, 404, "{label}");
+        assert_eq!(error_code(&approval_snapshot), "not_found", "{label}");
+
+        let cancel = app
+            .send(
+                App::authed("POST", &format!("/streams/{stream}/cancel"))
+                    .header("idempotency-key", &format!("classification-{label}-cancel")),
+            )
+            .await;
+        assert_eq!(cancel.status, 404, "{label}");
+        assert_eq!(error_code(&cancel), "not_found", "{label}");
+
+        let approval = app
+            .send(
+                App::authed("POST", "/approvals/approval-1/respond")
+                    .header("idempotency-key", &format!("classification-{label}-approval"))
+                    .json(&json!({"decision": "deny"})),
+            )
+            .await;
+        assert_eq!(approval.status, 409, "{label}");
+        assert_eq!(error_code(&approval), "approval_expired", "{label}");
+
+        let calls = app.calls.lock().unwrap().clone();
+        for prefix in ["chat-get:", "events:", "cancel:", "approval:"] {
+            assert!(!calls.iter().any(|call| call.starts_with(prefix)), "{label}: {prefix} in {calls:?}");
+        }
+    }
+}
+
+/// The `/server` feature tokens.
+async fn features(app: &App) -> Vec<String> {
+    let server = app.get("/server").await.json().unwrap();
+    server
+        .get("features")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The chat's current revision (`If-Match`).
+async fn revision_of(app: &App) -> String {
+    let chat = app.get(&format!("/chats/{}", app.chat_id)).await.json().unwrap();
+    chat.get("revision").and_then(Value::as_str).unwrap().to_owned()
+}
+
+/// ts: forking is advertised with the host wiring and needs a revision and an idempotency key
+#[tokio::test]
+async fn forking_is_advertised_with_the_host_wiring_and_needs_a_revision_and_an_idempotency_key() {
+    use crate::support::ForkMode;
+    let fork_body = json!({"messageId": "message-assistant-1", "position": "after"});
+    let key = "fork-key-000000000001";
+    let fork = |app: &App, revision: Option<&str>, key: Option<&str>| {
+        let mut request = App::authed("POST", &format!("/chats/{}/fork", app.chat_id)).json(&fork_body);
+        if let Some(revision) = revision {
+            request = request.header("if-match", revision);
+        }
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        request
+    };
+    let writer = ["server:read", "chat:read", "chat:write"];
+
+    let none = App::new(Options::with(&writer)).await;
+    let tokens = features(&none).await;
+    assert!(!tokens.iter().any(|t| t == "chat-fork-v1"));
+    assert!(!tokens.iter().any(|t| t == "chat-fork-summary-v1"));
+    let revision = revision_of(&none).await;
+    let reply = none.send(fork(&none, Some(&revision), Some(key))).await;
+    assert_eq!(reply.status, 404);
+
+    let plain = App::new(Options { forks: Some(ForkMode::Plain), ..Options::with(&writer) }).await;
+    let tokens = features(&plain).await;
+    assert!(tokens.iter().any(|t| t == "chat-fork-v1"));
+    assert!(!tokens.iter().any(|t| t == "chat-fork-summary-v1"));
+    let revision = revision_of(&plain).await;
+    for (missing_revision, missing_key) in [(Some(revision.as_str()), None), (None, Some(key))] {
+        let reply = plain.send(fork(&plain, missing_revision, missing_key)).await;
+        assert_eq!(reply.status, 400);
+        assert_eq!(error_code(&reply), "invalid_request");
+    }
+    let created = plain.send(fork(&plain, Some(&revision), Some(key))).await;
+    assert_eq!(created.status, 201, "{:?}", created.json());
+    let body = created.json().unwrap();
+    let forked = body.get("chat").unwrap();
+    assert_ne!(text(forked, "id"), plain.chat_id);
+    assert_eq!(
+        forked.get("forkedFrom").and_then(|f| f.get("chatId")).and_then(Value::as_str),
+        Some(plain.chat_id.as_str())
+    );
+    assert_eq!(
+        calls_with(&plain.calls, "chat-fork:"),
+        [format!("chat-fork:{}:message-assistant-1:after", plain.chat_id)]
+    );
+    // Summary actions exist only where summaries do.
+    let retry = plain.send(App::authed("POST", &format!("/chats/{}/fork-summary/retry", plain.chat_id))).await;
+    assert_eq!(retry.status, 404);
+
+    let read_only =
+        App::new(Options { forks: Some(ForkMode::Summary), ..Options::with(&["server:read", "chat:read"]) }).await;
+    let revision = revision_of(&read_only).await;
+    let reply = read_only.send(fork(&read_only, Some(&revision), Some(key))).await;
+    assert_eq!(reply.status, 403);
+    assert!(calls_with(&read_only.calls, "chat-fork:").is_empty());
+
+    let summary = App::new(Options { forks: Some(ForkMode::Summary), ..Options::with(&writer) }).await;
+    assert!(features(&summary).await.iter().any(|t| t == "chat-fork-summary-v1"));
+    for action in ["retry", "skip", "cancel"] {
+        let reply =
+            summary.send(App::authed("POST", &format!("/chats/{}/fork-summary/{action}", summary.chat_id))).await;
+        assert_eq!(reply.status, 200, "{action}: {:?}", reply.json());
+    }
+    let cancelled = summary.send(App::authed("POST", &format!("/chats/{}/fork-summary/cancel", summary.chat_id))).await;
+    assert_eq!(cancelled.json().unwrap(), json!({"cancelled": true}));
+    let restart = summary.send(App::authed("POST", &format!("/chats/{}/fork-summary/restart", summary.chat_id))).await;
+    assert_eq!(restart.status, 404);
+    let chat = &summary.chat_id;
+    assert_eq!(
+        calls_with(&summary.calls, "fork-summary-"),
+        [
+            format!("fork-summary-retry:{chat}"),
+            format!("fork-summary-skip:{chat}"),
+            format!("fork-summary-cancel:{chat}"),
+            format!("fork-summary-cancel:{chat}"),
+        ]
+    );
+}
+
+/// Publishes the TS fixture's pending question (`q-prompt-1`, one two-option question) on `stream`.
+fn publish_question(app: &App, stream: &str) {
+    app.turns
+        .owner(stream)
+        .send(
+            "chat:questionnaire",
+            &json!({
+                "version": 1,
+                "promptId": "q-prompt-1",
+                "streamId": stream,
+                "toolCallId": "tool-2",
+                "questions": [{
+                    "question": "Which chamfer?",
+                    "header": "Chamfer",
+                    "multiSelect": false,
+                    "options": [
+                        { "label": "0.5 mm", "description": "Standard." },
+                        { "label": "1.0 mm", "description": "Heavy." },
+                    ],
+                }],
+            }),
+        )
+        .unwrap();
+}
+
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// ts: question prompts negotiate, project, and respond under the device grant
+#[tokio::test]
+async fn question_prompts_negotiate_project_and_respond_under_the_device_grant() {
+    let app = App::new(Options {
+        accepts_progress: true,
+        questions: true,
+        ..Options::with(&["server:read", "chat:read", "chat:write", "questions:respond"])
+    })
+    .await;
+    let server = app.get("/server").await.json().unwrap();
+    assert!(strings(server.get("features")).contains(&"chat-question-prompts-v1".to_owned()));
+    assert!(strings(server.get("capabilities")).contains(&"questions:respond".to_owned()));
+
+    let stream = app.start_turn("turn-start-key-question").await;
+    publish_question(&app, &stream);
+    let snapshot = app.get(&format!("/streams/{stream}/question")).await;
+    assert_eq!(snapshot.status, 200);
+    let question = snapshot.json().unwrap().get("question").cloned().unwrap();
+    assert_eq!(text(&question, "promptId"), "q-prompt-1");
+    let first = question.get("questions").and_then(Value::as_array).unwrap()[0].clone();
+    assert_eq!(first.get("options").and_then(Value::as_array).unwrap().len(), 2);
+
+    app.now.store(6_000, Ordering::SeqCst);
+    let resolved = app
+        .send(
+            App::authed("POST", "/questions/q-prompt-1/respond")
+                .header("idempotency-key", "question-answer-key-01")
+                .json(&json!({
+                    "cancelled": false,
+                    "answers": [{ "questionIndex": 0, "kind": "option", "answer": "0.5 mm" }],
+                })),
+        )
+        .await;
+    assert_eq!(resolved.status, 200, "{:?}", resolved.json());
+    assert_eq!(resolved.json().unwrap(), json!({ "promptId": "q-prompt-1", "resolvedAt": "1970-01-01T00:00:06.000Z" }));
+    // TS's fake records the device id; the real stream service hands the responder the owner
+    // document that names this device and stream.
+    assert_eq!(
+        calls_with(&app.calls, "question:"),
+        vec![format!("question:{}:q-prompt-1:false", owner_document(DEVICE, &stream))]
+    );
+}
+
+/// ts: question routes fail closed without the grant or the host surface
+#[tokio::test]
+async fn question_routes_fail_closed_without_the_grant_or_the_host_surface() {
+    let no_grant =
+        App::new(Options { questions: true, ..Options::with(&["server:read", "chat:read", "chat:write"]) }).await;
+    let server = no_grant.get("/server").await.json().unwrap();
+    assert!(strings(server.get("features")).contains(&"chat-question-prompts-v1".to_owned()));
+    let denied = no_grant
+        .send(
+            App::authed("POST", "/questions/q-prompt-1/respond")
+                .header("idempotency-key", "question-answer-key-02")
+                .json(&json!({ "cancelled": true, "answers": [] })),
+        )
+        .await;
+    assert_eq!(denied.status, 403);
+
+    let no_surface = App::new(Options {
+        accepts_progress: true,
+        questions: false,
+        ..Options::with(&["server:read", "chat:read", "chat:write", "questions:respond"])
+    })
+    .await;
+    let server = no_surface.get("/server").await.json().unwrap();
+    assert!(!strings(server.get("features")).contains(&"chat-question-prompts-v1".to_owned()));
+    let stream = no_surface.start_turn("turn-start-key-question").await;
+    let missing = no_surface.get(&format!("/streams/{stream}/question")).await;
+    assert_eq!(missing.status, 404);
+    let respond_missing = no_surface
+        .send(
+            App::authed("POST", "/questions/q-prompt-1/respond")
+                .header("idempotency-key", "question-answer-key-03")
+                .json(&json!({ "cancelled": true, "answers": [] })),
+        )
+        .await;
+    assert_eq!(respond_missing.status, 404);
+}

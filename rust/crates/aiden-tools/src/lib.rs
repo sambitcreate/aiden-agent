@@ -5,7 +5,13 @@
 
 pub mod bounded_shell;
 pub mod coding;
+pub mod foreground;
 pub mod image_save;
+pub mod mcp_tool_result;
 pub mod seam;
+pub mod share_image;
 pub mod side_by_side;
+pub mod tool_output_context;
+pub mod tool_output_store;
 pub mod web;
+pub mod web_extract;

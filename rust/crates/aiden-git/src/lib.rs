@@ -21,6 +21,7 @@ pub mod parse;
 pub mod redact;
 pub mod runner;
 pub mod service;
+pub mod worktrees;
 
 pub use crate::cancel::CancelToken;
 pub use crate::error::{GitError, GitErrorCode};
@@ -31,3 +32,8 @@ pub use crate::parse::{
     parse_git_review_status, parse_git_status, parse_remote_refs,
 };
 pub use crate::service::{GitBranches, GitInfo, GitService, GitServiceOptions, WorkspaceSummary};
+pub use crate::worktrees::{
+    AUTO_WORKTREE_BRANCH_PREFIX, AUTO_WORKTREE_FALLBACK_SLUG, AUTO_WORKTREE_SLUG_MAX_LENGTH, CreatedWorktree,
+    WORKTREE_FOLDER_ALREADY_EXISTS, WorktreeListEntry, auto_worktree_branch_name, is_valid_branch_name,
+    parse_worktree_list_porcelain, unique_branch_name, worktree_branch_slug,
+};

@@ -19,12 +19,14 @@ pub struct FetchRequest {
     pub timeout_ms: u64,
     /// Refuse a body larger than this.
     pub max_bytes: usize,
+    /// `redirect` (`"error"` for a credential-bearing catalog request).
+    pub redirect: Option<&'static str>,
 }
 
 impl FetchRequest {
     /// A GET.
     pub fn get(url: impl Into<String>, headers: Vec<(String, String)>, timeout_ms: u64, max_bytes: usize) -> Self {
-        Self { method: "GET", url: url.into(), headers, body: None, timeout_ms, max_bytes }
+        Self { method: "GET", url: url.into(), headers, body: None, timeout_ms, max_bytes, redirect: None }
     }
 }
 

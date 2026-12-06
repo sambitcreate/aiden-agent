@@ -279,6 +279,24 @@ fn the_ci_gate_fails_on_a_case_excluded_to_the_milestone_itself() {
 }
 
 #[test]
+fn the_ci_gate_fails_on_an_earlier_entry_case_deferred_to_the_milestone() {
+    let fixture = Fixture::new("ledger");
+    fixture.edit(
+        "rust/parity/entries/foundation.json",
+        "\"status\": \"ported\",\n    \"rust\": [\n      \"rust/features",
+        "\"status\": \"ported\",\n    \"excludedCases\": [{\"title\": \"shows the view\", \"reason\": \"soon\", \"milestone\": \"v0.2\"}],\n    \"rust\": [\n      \"rust/features",
+    );
+    let ctx = Context::load(&fixture.repo()).unwrap();
+    assert_eq!(parity::milestone_gate(&ctx, "v0.1"), Ok(()), "a v0.2 deferral does not block v0.1");
+    let errors = parity::milestone_gate(&ctx, "v0.2").expect_err("the v0.2 gate owns the deferred case");
+    assert!(
+        errors.iter().any(|p| p.path == "renderer/view.test.tsx" && p.detail.contains("due by v0.2")),
+        "{errors:?}"
+    );
+    assert_eq!(parity::milestone_gate(&ctx, "v0.3").map_err(|e| !e.is_empty()), Err(true), "later gates still owe it");
+}
+
+#[test]
 fn the_ci_gate_rejects_an_unknown_milestone() {
     let fixture = Fixture::new("ledger");
     let ctx = Context::load(&fixture.repo()).unwrap();

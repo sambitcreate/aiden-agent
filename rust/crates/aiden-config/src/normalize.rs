@@ -4,7 +4,7 @@
 //!
 //! Deviations, all in the "keep" direction so the Electron app re-normalizes on its next load
 //! and nothing is lost: the settings sub-documents whose parsers belong to the settings and
-//! providers specs (`webSearch`, `webFetch`, `onboarding`, `hiddenModelsByProvider`) are kept raw when they have the right outer shape instead of
+//! providers specs (`webSearch`, `webFetch`, `onboarding`) are kept raw when they have the right outer shape instead of
 //! being re-parsed, and a model-cache entry with `overrides` is kept without
 //! `parseCustomModelOptions`.
 
@@ -276,9 +276,19 @@ pub fn normalize_settings_shape(value: &Value) -> Value {
     if settings.get("childChats") != Some(&Value::Bool(false)) {
         n.remove("childChats");
     }
-    if !settings.get("hiddenModelsByProvider").is_some_and(Value::is_object) {
-        n.remove("hiddenModelsByProvider");
-    }
+    // `normalizedSettingsVisibility`: Gemini usage scope is the sole authority for the Google
+    // policy gate, so an imported or hand-edited rule is repaired on the next write.
+    let hidden = aiden_shared::model_visibility::with_provider_policy_hidden(
+        settings.get("hiddenModelsByProvider"),
+        aiden_shared::google_provider::GOOGLE_PROVIDER_ID,
+        settings.get("geminiUsageScope").and_then(Value::as_str) == Some("transcription_only"),
+    )
+    .ok()
+    .flatten();
+    match hidden {
+        Some(hidden) => n.insert("hiddenModelsByProvider", Value::Object(hidden)),
+        None => n.remove("hiddenModelsByProvider"),
+    };
     for (key, cap) in [("pinnedModels", MAX_PINNED_MODELS), ("recentModels", MAX_RECENT_MODELS)] {
         match normalize_model_keys(settings.get(key), cap) {
             Some(list) => {
@@ -423,6 +433,12 @@ pub fn normalize_model_ids(value: Option<&Value>) -> Option<Vec<Value>> {
         }
     }
     Some(out)
+}
+
+/// `normalizeProviderModelMetadataMap`: a map with only the safe entries, or `None` when a
+/// non-empty map has none.
+pub fn normalize_provider_model_metadata_map(value: Option<&Value>) -> Option<Value> {
+    normalize_model_metadata_map(value)
 }
 
 fn normalize_model_metadata_map(value: Option<&Value>) -> Option<Value> {

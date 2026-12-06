@@ -13,12 +13,15 @@
 pub mod address;
 pub mod bounded;
 pub mod charset;
+pub mod extract_keys;
+pub mod extract_model;
 pub mod html;
 pub mod image;
 pub mod page_text;
 pub mod public_only;
 pub mod search;
 pub mod transport;
+pub mod web_search_credentials;
 
 pub use address::{is_private_ip_address, is_public_address};
 

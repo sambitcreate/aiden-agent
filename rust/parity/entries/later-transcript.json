@@ -60,8 +60,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/display_image_extension.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5a334edfa395661a2a514f1a3d83720e8f6f2c3863b07b694f6a3df92aa0b8f6"
+    },
+    "reason": "Ported in aiden-extensions::display_image. App reach: aiden-desktop registers it per turn (turns/extensions.rs DesktopExtensions::display_image_extension) with response limits (dedupe, 20 images, 16 MB) and stages each image with its pixels into DisplayImageArtifactStore; turns/mod.rs streams displayed images into LiveTurn::displayed_images (TranscriptSnapshot::streaming_artifacts) and on finish_turn drains take_pending_images, attaches them to the persisted assistant reply (even when text is empty), and clears committed records from DisplayImageArtifactStore; app.rs reload_transcript projects via chat_for_renderer and hosts/transcript.rs decodes inline and aiden-attachment:// images through TranscriptHost::attachment_image into the existing transcript attachment component. Verified by desktop e2e display_image_extension_stages_workspace_png_through_real_turn (persisted reply, staging cleanup, inline transcript render before and after relaunch). aiden-server does not register display_image (headless)."
   },
   {
     "ts": "main/services/generative-ui-draft.test.ts",
@@ -550,8 +558,26 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.2",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "pending",
+    "excludedCases": [
+      {
+        "title": "snapshots run guest HTML offline and keep everything down to its last margin",
+        "milestone": "v0.4",
+        "reason": "Requires render_artifact sandboxed HTML iframe, bundled Chart.js library injection, and offscreen Chromium PNG snapshot capture (CEF browser sidecar, plan §10 v0.4)."
+      },
+      {
+        "title": "a runaway visual is abandoned at the snapshot timeout and the next visual still gets its snapshot",
+        "milestone": "v0.4",
+        "reason": "Requires render_artifact guest JS execution and hidden BrowserWindow/CEF snapshot capture timeout queue (plan §10 v0.4)."
+      },
+      {
+        "title": "a visual's Actions menu keeps a native visual in Artifacts and sends an HTML visual to the canvas",
+        "milestone": "v0.6",
+        "reason": "Requires render_ui native visuals (v0.3), Artifacts tab / workspace-artifacts persistence (v0.4), and Design mode canvas (v0.6)."
+      }
+    ],
+    "reason": "Milestone v0.2 -> v0.3 (REVIEW-V2-transcript): no case is v0.2. Every case draws visuals through render_ui (generative UI, plan section 10 v0.3) and/or render_artifact sandboxed HTML + snapshot capture (artifacts/browser, v0.4); the Actions-menu case also needs Design mode canvas (v0.6). The first case is the v0.3 work; the other three stay excluded to v0.4/v0.6."
   },
   {
     "ts": "tests/e2e/interrupted-question-resume.spec.ts",

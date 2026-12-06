@@ -5,12 +5,19 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+use aiden_xtask::model_catalog_check::{
+    LiveCatalog, ProviderCatalogCheck, check_provider_catalog, format_catalog_report,
+};
+use aiden_xtask::model_snapshot::validate_models_dev_snapshot;
 use aiden_xtask::parity::{self, CheckOptions, Context, Severity};
 use aiden_xtask::paths::Repo;
-use aiden_xtask::{arch, ledger, runner, seed};
+use aiden_xtask::update_model_capabilities::{
+    UpdateOptions, UreqFetch, default_destination, update_model_capabilities,
+};
+use aiden_xtask::{aiden_rules, arch, ledger, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
-const GATE_MILESTONE: &str = "v0.1";
+const GATE_MILESTONE: &str = "v0.2";
 
 /// Gate errors `ci` prints before pointing at `parity check --milestone`.
 const GATE_SUMMARY_LINES: usize = 50;
@@ -26,7 +33,15 @@ const USAGE: &str = "usage: cargo xtask <command>
   parity fixtures <shard>               run rust/tools/ts-fixtures/<shard>/*.mjs (dev only)
   test --profile <p> [-p <crate>]... [--fallback]
   arch-check
-  ci                                    every check above, then the v0.1 milestone gate (fails until met)
+  aiden-rules [--staged]                the AGENTS.md/DESIGN.md source rules
+  catalog [check|update] [--destination <path>]
+                                        validate resources/model-capabilities.json (offline), or
+                                        `update`: refresh it from models.dev (manual only)
+  model-catalog-check --live <path> --bundled <path> --pi <version>
+                                        compare the pinned Pi catalog's model ids with a saved
+                                        live list (offline; never fetches)
+  ci                                    fmt, clippy, arch-check, aiden-rules, catalog check, parity
+                                        check, tests, then the v0.1 milestone gate (fails until met)
 
 Global: --root <repo> runs against another checkout (tests use fixture trees).";
 
@@ -45,6 +60,9 @@ fn main() -> ExitCode {
         Some("parity") => parity_cmd(&repo, &args[1..]),
         Some("test") => test_cmd(&repo, &args[1..]),
         Some("arch-check") => arch_check(&repo),
+        Some("aiden-rules") => aiden_rules_cmd(&repo, &args[1..]),
+        Some("catalog") => catalog_cmd(&repo, &args[1..]),
+        Some("model-catalog-check") => model_catalog_check_cmd(&args[1..]),
         Some("ci") => ci(&repo),
         _ => {
             eprintln!("{USAGE}");
@@ -220,6 +238,118 @@ fn test_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
     }
 }
 
+fn aiden_rules_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
+    let staged = flag(args, "--staged");
+    if let Some(unknown) = args.iter().find(|arg| arg.as_str() != "--staged") {
+        return Err(fail(format!("aiden-rules: unknown argument {unknown}\n{USAGE}")));
+    }
+    let result = if staged { aiden_rules::check_staged(repo) } else { aiden_rules::check_repo(repo) }
+        .map_err(|error| fail(format!("aiden-rules: {error}")))?;
+    for problem in &result.problems {
+        println!("{}:{} {} {}", problem.file, problem.line, problem.rule, problem.message);
+    }
+    if result.problems.is_empty() {
+        let scope = if staged { " for staged changes" } else { "" };
+        println!(
+            "Aiden design rules pass{scope} ({} allowlist entries, {} inline allowances).",
+            result.allowlist_count, result.allowances
+        );
+        Ok(())
+    } else {
+        println!(
+            "\n{} problem(s). Fix them, or add an entry with a reason to {} (see docs/design-guide.md \"Enforced rules\").",
+            result.problems.len(),
+            aiden_rules::ALLOWLIST_PATH
+        );
+        Err(1)
+    }
+}
+
+/// `catalog [check]` only reads the checked-in snapshot (what `ci` runs); `catalog update` is the
+/// one path that contacts models.dev, and only when a person types it (AGENTS.md: manual-only).
+fn catalog_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
+    let (mode, rest) = match args.first().map(String::as_str) {
+        None => ("check", args),
+        Some(mode @ ("check" | "update")) => (mode, &args[1..]),
+        Some(other) => return Err(fail(format!("catalog: unknown subcommand {other}\n{USAGE}"))),
+    };
+    match rest {
+        [] => {}
+        [flag, _] if flag == "--destination" => {}
+        _ => return Err(fail(format!("catalog: unexpected arguments {}\n{USAGE}", rest.join(" ")))),
+    }
+    let path = value(rest, "--destination").map(PathBuf::from).unwrap_or_else(|| default_destination(&repo.root));
+    if mode == "update" {
+        let options = UpdateOptions::new(std::sync::Arc::new(UreqFetch), path);
+        update_model_capabilities(&options).map_err(|error| fail(format!("catalog update: {error}")))?;
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|error| fail(format!("catalog: {}: {error}", path.display())))?;
+    let payload: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| fail(format!("catalog: {}: {error}", path.display())))?;
+    validate_models_dev_snapshot(&payload).map_err(|error| fail(format!("catalog: {}: {error}", path.display())))?;
+    let providers = payload.as_object().map_or(0, serde_json::Map::len);
+    let models: usize = payload
+        .as_object()
+        .into_iter()
+        .flat_map(serde_json::Map::values)
+        .filter_map(|provider| provider.get("models"))
+        .filter_map(serde_json::Value::as_object)
+        .map(serde_json::Map::len)
+        .sum();
+    println!("model catalog: {providers} providers, {models} models");
+    Ok(())
+}
+
+fn model_catalog_check_cmd(args: &[String]) -> Result<(), u8> {
+    // The bundled side is the pinned Pi catalog (`{provider: {models: {id: ...}}}`), not the
+    // models.dev snapshot, and the Pi version is the pin; neither has a safe default here.
+    let live_path =
+        value(args, "--live").ok_or_else(|| fail(format!("model-catalog-check needs --live <path>\n{USAGE}")))?;
+    let bundled_path = value(args, "--bundled")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail(format!("model-catalog-check needs --bundled <path>\n{USAGE}")))?;
+    let pi_version =
+        value(args, "--pi").ok_or_else(|| fail(format!("model-catalog-check needs --pi <version>\n{USAGE}")))?;
+    let read = |path: &std::path::Path| -> Result<serde_json::Value, u8> {
+        let text = std::fs::read_to_string(path).map_err(|error| fail(format!("{}: {error}", path.display())))?;
+        serde_json::from_str(&text).map_err(|error| fail(format!("{}: {error}", path.display())))
+    };
+    let bundled = read(&bundled_path)?;
+    let live = read(std::path::Path::new(&live_path))?;
+    let live_by_provider = live.as_object().ok_or_else(|| fail("--live must be an object keyed by provider id"))?;
+    let mut checks: Vec<ProviderCatalogCheck> = Vec::new();
+    for (provider_id, provider) in bundled.as_object().into_iter().flatten() {
+        let bundled_ids: Vec<String> = provider
+            .get("models")
+            .and_then(serde_json::Value::as_object)
+            .map(|models| models.keys().cloned().collect())
+            .unwrap_or_default();
+        let catalog = match live_by_provider.get(provider_id) {
+            Some(serde_json::Value::Array(ids)) => {
+                LiveCatalog::Models(ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect())
+            }
+            Some(serde_json::Value::Object(entry)) => {
+                if let Some(version) = entry.get("needs-pi").and_then(serde_json::Value::as_str) {
+                    LiveCatalog::NeedsPi(version.to_owned())
+                } else if let Some(message) = entry.get("error").and_then(serde_json::Value::as_str) {
+                    LiveCatalog::Error(message.to_owned())
+                } else {
+                    LiveCatalog::None
+                }
+            }
+            _ => LiveCatalog::None,
+        };
+        checks.push(check_provider_catalog(provider_id, &bundled_ids, &catalog));
+    }
+    let report = format_catalog_report(&checks, &pi_version);
+    print!("{}", report.markdown);
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
 fn arch_check(repo: &Repo) -> Result<(), u8> {
     let errors = arch::run(repo).map_err(fail)?;
     for e in &errors {
@@ -240,6 +370,11 @@ fn ci(repo: &Repo) -> Result<(), u8> {
     cargo(repo, &["fmt", "--all", "--check"])?;
     cargo(repo, &["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])?;
     arch_check(repo)?;
+    // The TS-tree source rules and the packaged models.dev snapshot (read from disk; no network).
+    println!("+ xtask aiden-rules");
+    aiden_rules_cmd(repo, &[])?;
+    println!("+ xtask catalog check");
+    catalog_cmd(repo, &["check".to_owned()])?;
     parity_cmd(repo, &["check".to_owned()])?;
     test_cmd(repo, &["--profile".to_owned(), "ci".to_owned()])?;
     // E2E specs are ported `/// ts:` tests too, so `verify` reads both reports. They render

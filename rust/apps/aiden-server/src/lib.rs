@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod cli;
+pub mod extensions;
 pub mod guard;
 pub mod host;
 pub mod runtime;

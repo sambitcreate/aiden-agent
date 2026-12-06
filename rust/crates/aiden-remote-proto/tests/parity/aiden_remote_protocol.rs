@@ -8,7 +8,9 @@
 use aiden_json::{JsString, Object, Value, json};
 use aiden_remote_proto::contract::parse_contract_core;
 use aiden_remote_proto::dto::{parse_chat_projection, parse_stream_input_request, parse_stream_input_result};
-use aiden_remote_proto::sse::{SseFrame, parse_sse_frames, parse_stream_event, reconcile_sse_frames};
+use aiden_remote_proto::sse::{
+    SseFrame, assert_ordered_events, parse_sse_frames, parse_stream_event, reconcile_sse_frames,
+};
 use aiden_remote_proto::{BASE_PATH, ErrorCode, MAX_SAFE_INTEGER, MAX_SSE_FRAME_BYTES};
 
 fn json_file(relative: &str) -> Value {
@@ -967,4 +969,1459 @@ fn stream_input_contracts_reject_unknown_modes_oversized_text_and_unknown_reason
         "queue",
         "queue",
     );
+}
+
+// ---------------------------------------------------------------------------
+// v0.2: the OpenAPI document and the revision 28/46/50/62/65/70 contracts
+// ---------------------------------------------------------------------------
+
+fn openapi_json() -> serde_json::Value {
+    serde_json::from_str(&aiden_testkit::repo_file("protocol/aiden-remote/v1/openapi.json")).unwrap()
+}
+
+/// Ajv's `{ $ref, components }` wrapper: the published document resolves every `$ref`.
+fn schema_validator(spec: &serde_json::Value, schema: serde_json::Value) -> jsonschema::Validator {
+    let mut root = schema;
+    root["components"] = spec["components"].clone();
+    jsonschema::validator_for(&root).unwrap()
+}
+
+fn named_validator(spec: &serde_json::Value, name: &str) -> jsonschema::Validator {
+    schema_validator(spec, serde_json::json!({ "$ref": format!("#/components/schemas/{name}") }))
+}
+
+fn path_validator(spec: &serde_json::Value, route: &str, method: &str) -> jsonschema::Validator {
+    let schema = spec["paths"][route][method]["requestBody"]["content"]["application/json"]["schema"].clone();
+    schema_validator(spec, schema)
+}
+
+fn validates(validator: &jsonschema::Validator, value: &Value) -> bool {
+    validator.is_valid(&serde_json::to_value(value).unwrap())
+}
+
+fn object_with(base: &Value, fields: &[(&str, Value)]) -> Value {
+    let mut value = base.clone();
+    let record = value.as_object_mut().unwrap();
+    for (key, field) in fields {
+        record.insert(*key, field.clone());
+    }
+    value
+}
+
+/// ts: mutation contracts require idempotency or revision preconditions
+#[test]
+fn mutation_contracts_require_idempotency_or_revision_preconditions() {
+    let document = openapi_json();
+    let parameter_refs = |route: &str, method: &str| -> Vec<String> {
+        document["paths"][route][method]
+            .get("parameters")
+            .and_then(serde_json::Value::as_array)
+            .map(|parameters| {
+                parameters
+                    .iter()
+                    .filter_map(|parameter| parameter.get("$ref").and_then(serde_json::Value::as_str))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (route, method) in [
+        ("/workspaces", "post"),
+        ("/chats/{chatId}/triage", "post"),
+        ("/chats", "post"),
+        ("/chats/{chatId}/move", "post"),
+        ("/chats/{chatId}/fork", "post"),
+        ("/chats/{chatId}/turns", "post"),
+        ("/bots", "post"),
+        ("/bots/{botId}/chats", "post"),
+        ("/bots/{botId}/avatar", "put"),
+        ("/streams/{streamId}/cancel", "post"),
+        ("/streams/{streamId}/inputs", "post"),
+        ("/approvals/{approvalId}/respond", "post"),
+        ("/questions/{promptId}/respond", "post"),
+        ("/workspaces/{workspaceId}/git/branches", "post"),
+        ("/workspaces/{workspaceId}/git/checkout", "post"),
+        ("/workspaces/{workspaceId}/git/commit", "post"),
+        ("/workspaces/{workspaceId}/git/push", "post"),
+        ("/workspaces/{workspaceId}/git/worktrees", "post"),
+        ("/workspaces/{workspaceId}/git/managed-worktree", "delete"),
+        ("/scheduled-tasks", "post"),
+        ("/scheduled-tasks/{taskId}/pause", "post"),
+        ("/scheduled-tasks/{taskId}/resume", "post"),
+        ("/scheduled-tasks/{taskId}/run", "post"),
+        ("/bots/{botId}/handoffs/{waitId}/answer", "post"),
+        ("/bots/{botId}/handoffs/{waitId}/open-on-mac", "post"),
+        ("/bots/{botId}/issues/{issueId}/act", "post"),
+        ("/bots/{botId}/pause", "post"),
+        ("/bots/{botId}/pause", "delete"),
+    ] {
+        assert!(
+            parameter_refs(route, method).iter().any(|reference| reference == "#/components/parameters/IdempotencyKey"),
+            "{method} {route}"
+        );
+    }
+    for (route, method) in [
+        ("/workspaces/{workspaceId}", "patch"),
+        ("/workspaces/{workspaceId}", "delete"),
+        ("/chats/{chatId}", "patch"),
+        ("/chats/{chatId}", "delete"),
+        ("/chats/{chatId}/fork", "post"),
+        ("/bots/{botId}", "patch"),
+        ("/bots/{botId}", "delete"),
+        ("/bots/{botId}/capabilities", "patch"),
+        ("/bots/{botId}/avatar", "put"),
+        ("/bots/{botId}/avatar", "delete"),
+        ("/scheduled-tasks/{taskId}", "patch"),
+        ("/scheduled-tasks/{taskId}", "delete"),
+        ("/scheduled-tasks/settings", "patch"),
+        ("/scheduled-tasks/{taskId}/pause", "post"),
+        ("/scheduled-tasks/{taskId}/resume", "post"),
+        ("/chats/{chatId}/spending/allow-more", "post"),
+        ("/bots/{botId}/spending/allow-more", "post"),
+    ] {
+        assert!(
+            parameter_refs(route, method).iter().any(|reference| reference == "#/components/parameters/IfMatch"),
+            "{method} {route}"
+        );
+    }
+}
+
+/// ts: produced-file OpenAPI constraints agree with runtime path and provenance validation
+#[test]
+fn produced_file_openapi_constraints_agree_with_runtime_path_and_provenance_validation() {
+    let spec = openapi_json();
+    let validate = named_validator(&spec, "GenerationToolStep");
+    let base = json!({
+        "id": "tool-1", "order": 0, "kind": "tool", "toolCallId": "call-1", "toolName": "write_file",
+        "label": "Write file", "status": "completed", "startedAt": 1, "updatedAt": 1,
+    });
+    let mut paths = Vec::new();
+    for separator in ["\u{2028}", "\u{2029}"] {
+        for suffix in ["/b", "/../b", "/./b", "//b", "/"] {
+            paths.push(format!("a/{separator}{suffix}"));
+        }
+    }
+    for path in [
+        "out/report.txt",
+        "foo:bar.txt",
+        "a:b/c.txt",
+        "K:/secret",
+        &"😀".repeat(121),
+        &"😀".repeat(241),
+        "/abs",
+        "../secret",
+        "a/../b",
+        "a/./b",
+        "a\\b",
+        "a//b",
+        "a/",
+        "~file",
+        "C:/secret",
+        "bad\nname",
+    ] {
+        paths.push(path.to_owned());
+    }
+    for relative_path in paths {
+        let file = json!({ "relativePath": relative_path, "operation": "written", "bytes": 12 });
+        let expected = aiden_generation_core::recaps::parse_produced_file(Some(&file), "write_file").is_some();
+        assert_eq!(validates(&validate, &object_with(&base, &[("producedFile", file)])), expected, "{relative_path}");
+    }
+    let produced_file = json!({ "relativePath": "report.txt", "operation": "written", "bytes": 12 });
+    assert!(!validates(
+        &validate,
+        &object_with(&base, &[("producedFile", produced_file.clone()), ("status", Value::from("failed"))])
+    ));
+    assert!(!validates(
+        &validate,
+        &object_with(&base, &[("producedFile", produced_file.clone()), ("toolName", Value::from("mcp_write"))])
+    ));
+    assert!(!validates(
+        &validate,
+        &object_with(&base, &[("producedFile", produced_file.clone()), ("toolName", Value::from("edit_file"))])
+    ));
+    let edited = json!({ "relativePath": "report.txt", "operation": "edited", "bytes": 12 });
+    assert!(validates(
+        &validate,
+        &object_with(&base, &[("producedFile", edited), ("toolName", Value::from("edit_file"))])
+    ));
+}
+
+struct HostRecaps;
+
+impl aiden_generation_core::recaps::StepRecaps for HostRecaps {
+    fn questionnaire(&self, value: &Value) -> Option<Value> {
+        aiden_composer_core::ask_user_question::parse_ask_user_question_recap(value).map(|recap| recap.to_value())
+    }
+    fn extraction(&self, value: &Value) -> Option<Value> {
+        aiden_tools::web_extract::parse_web_extract_recap(value)
+    }
+}
+
+fn timeline_step(step: Value, overrides: &[(&str, Value)]) -> Value {
+    object_with(&step, overrides)
+}
+
+fn generation_timeline(step: Value) -> Value {
+    json!({
+        "version": 3,
+        "generationId": "gen-1",
+        "status": "completed",
+        "startedAt": 1,
+        "finishedAt": 1,
+        "steps": [step],
+    })
+}
+
+/// ts: questionnaire recap OpenAPI constraints agree with the runtime timeline parser
+#[test]
+fn questionnaire_recap_openapi_constraints_agree_with_the_runtime_timeline_parser() {
+    let spec = openapi_json();
+    let validate = named_validator(&spec, "GenerationTimeline");
+    let step = json!({
+        "id": "tool-1", "order": 0, "kind": "tool", "toolCallId": "call-1", "toolName": "ask_user_question",
+        "label": "Ask a question", "status": "completed", "startedAt": 1, "updatedAt": 1, "finishedAt": 1,
+        "contentOffset": 0,
+    });
+    let item = |kind: &str, answers: &[&str], question: &str, header: &str| {
+        json!({
+            "question": question,
+            "header": header,
+            "kind": kind,
+            "answers": answers.iter().map(|answer| Value::from(*answer)).collect::<Vec<_>>(),
+        })
+    };
+    let timeline = |questionnaire: Value, overrides: &[(&str, Value)]| {
+        generation_timeline(timeline_step(object_with(&step, &[("questionnaire", questionnaire)]), overrides))
+    };
+    let answered = |items: Vec<Value>| json!({ "version": 1, "outcome": "answered", "items": items });
+    let cases: Vec<(&str, Value, bool)> = vec![
+        (
+            "option and skipped",
+            timeline(
+                answered(vec![
+                    item("option", &["Plain text"], "Which format?", "Format"),
+                    item("skipped", &[], "Which format?", "Format"),
+                ]),
+                &[],
+            ),
+            true,
+        ),
+        (
+            "multi and multi-line custom",
+            timeline(
+                answered(vec![
+                    item("multi", &["A", "B"], "Which format?", "Format"),
+                    item("custom", &["line one\n\tline two"], "Which format?", "Format"),
+                ]),
+                &[],
+            ),
+            true,
+        ),
+        (
+            "dismissed, all skipped",
+            timeline(
+                json!({ "version": 1, "outcome": "dismissed", "items": [item("skipped", &[], "Which format?", "Format")] }),
+                &[],
+            ),
+            true,
+        ),
+        (
+            "expired, all skipped",
+            timeline(
+                json!({
+                    "version": 1, "outcome": "expired",
+                    "items": [item("skipped", &[], "Which format?", "Format"), item("skipped", &[], "Which format?", "Format")],
+                }),
+                &[],
+            ),
+            true,
+        ),
+        (
+            "four items",
+            timeline(answered((0..4).map(|_| item("skipped", &[], "Which format?", "Format")).collect()), &[]),
+            true,
+        ),
+        (
+            "60 astral code points in a label",
+            timeline(answered(vec![item("option", &[&"😀".repeat(60)], "Which format?", "Format")]), &[]),
+            true,
+        ),
+        (
+            "61 code points in a label",
+            timeline(answered(vec![item("option", &[&"x".repeat(61)], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "1000 astral code points of custom text",
+            timeline(answered(vec![item("custom", &[&"😀".repeat(1000)], "Which format?", "Format")]), &[]),
+            true,
+        ),
+        (
+            "1001 code points of custom text",
+            timeline(answered(vec![item("custom", &[&"x".repeat(1001)], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "16 astral code points in a header",
+            timeline(answered(vec![item("skipped", &[], "Which?", &"😀".repeat(16))]), &[]),
+            true,
+        ),
+        (
+            "17 code points in a header",
+            timeline(answered(vec![item("skipped", &[], "Which?", &"x".repeat(17))]), &[]),
+            false,
+        ),
+        ("line separator in a question", timeline(answered(vec![item("skipped", &[], "a b", "Format")]), &[]), true),
+        (
+            "duplicate multi labels",
+            timeline(answered(vec![item("multi", &["A", "A"], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "six multi labels",
+            timeline(answered(vec![item("multi", &["A", "B", "C", "D", "E", "F"], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        ("empty multi", timeline(answered(vec![item("multi", &[], "Which format?", "Format")]), &[]), false),
+        (
+            "two option labels",
+            timeline(answered(vec![item("option", &["A", "B"], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "two custom answers",
+            timeline(answered(vec![item("custom", &["A", "B"], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "skipped with an answer",
+            timeline(answered(vec![item("skipped", &["A"], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "dismissed with an option answer",
+            timeline(
+                json!({ "version": 1, "outcome": "dismissed", "items": [item("option", &["A"], "Which format?", "Format")] }),
+                &[],
+            ),
+            false,
+        ),
+        (
+            "expired with a custom answer",
+            timeline(
+                json!({ "version": 1, "outcome": "expired", "items": [item("custom", &["A"], "Which format?", "Format")] }),
+                &[],
+            ),
+            false,
+        ),
+        ("bell in a question", timeline(answered(vec![item("skipped", &[], "ring\u{0007}", "Format")]), &[]), false),
+        (
+            "carriage return in an answer",
+            timeline(answered(vec![item("custom", &["a\rb"], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        ("DEL in a header", timeline(answered(vec![item("skipped", &[], "Which?", "Fo\u{007F}rmat")]), &[]), false),
+        ("blank question", timeline(answered(vec![item("skipped", &[], " \n\t ", "Format")]), &[]), false),
+        (
+            "no-break-space header",
+            timeline(answered(vec![item("skipped", &[], "Which?", " \u{00A0}\u{FEFF}")]), &[]),
+            false,
+        ),
+        (
+            "blank option label",
+            timeline(answered(vec![item("option", &["  "], "Which format?", "Format")]), &[]),
+            false,
+        ),
+        (
+            "five items",
+            timeline(answered((0..5).map(|_| item("skipped", &[], "Which format?", "Format")).collect()), &[]),
+            false,
+        ),
+        ("no items", timeline(answered(Vec::new()), &[]), false),
+        (
+            "unknown recap version",
+            timeline(
+                json!({ "version": 2, "outcome": "answered", "items": [item("skipped", &[], "Which format?", "Format")] }),
+                &[],
+            ),
+            false,
+        ),
+        (
+            "unknown outcome",
+            timeline(
+                json!({ "version": 1, "outcome": "cancelled", "items": [item("skipped", &[], "Which format?", "Format")] }),
+                &[],
+            ),
+            false,
+        ),
+        ("unknown kind", timeline(answered(vec![item("text", &["A"], "Which format?", "Format")]), &[]), false),
+        (
+            "wrong tool",
+            timeline(
+                answered(vec![item("option", &["A"], "Which format?", "Format")]),
+                &[("toolName", Value::from("read_file")), ("label", Value::from("Read file"))],
+            ),
+            false,
+        ),
+        (
+            "failed step",
+            timeline(
+                answered(vec![item("option", &["A"], "Which format?", "Format")]),
+                &[("status", Value::from("failed"))],
+            ),
+            false,
+        ),
+        (
+            "running step",
+            timeline(
+                answered(vec![item("option", &["A"], "Which format?", "Format")]),
+                &[("status", Value::from("running")), ("finishedAt", Value::Null)],
+            ),
+            false,
+        ),
+    ];
+    let mut cases = cases;
+    let version_two_step = {
+        let mut step = step.clone();
+        step.as_object_mut().unwrap().remove("contentOffset");
+        step
+    };
+    cases.push((
+        "version 2 timeline",
+        json!({
+            "version": 2, "generationId": "gen-1", "status": "completed", "startedAt": 1, "finishedAt": 1,
+            "steps": [object_with(&version_two_step, &[
+                ("questionnaire", answered(vec![item("option", &["A"], "Which format?", "Format")])),
+            ])],
+        }),
+        false,
+    ));
+    for (name, candidate, expected) in cases {
+        // `finishedAt: undefined` is dropped by `JSON.stringify`, and so is `finishedAt: null`.
+        let wire = if name == "running step" {
+            let object = candidate.as_object().unwrap();
+            let steps = object.get("steps").unwrap().as_array().unwrap();
+            let mut step = steps[0].as_object().unwrap().clone();
+            step.remove("finishedAt");
+            let mut timeline = object.clone();
+            timeline.insert("steps", Value::Array(vec![Value::Object(step)]));
+            Value::Object(timeline)
+        } else {
+            candidate
+        };
+        assert_eq!(validates(&validate, &wire), expected, "schema: {name}");
+        let parsed = aiden_generation_core::timeline::parse_generation_timeline_value(&wire, None, None, &HostRecaps);
+        assert_eq!(parsed.is_some(), expected, "runtime: {name}");
+    }
+    // Without the recap the base step is valid on both sides, so each rejection above is the
+    // questionnaire rule rather than the surrounding step.
+    let mut bare = step.clone();
+    bare.as_object_mut().unwrap().remove("questionnaire");
+    for overrides in [
+        Vec::new(),
+        vec![("toolName", Value::from("read_file")), ("label", Value::from("Read file"))],
+        vec![("status", Value::from("failed"))],
+    ] {
+        let plain = generation_timeline(object_with(&bare, &overrides));
+        assert!(validates(&validate, &plain), "{overrides:?}");
+        assert!(
+            aiden_generation_core::timeline::parse_generation_timeline_value(&plain, None, None, &HostRecaps).is_some(),
+            "{overrides:?}"
+        );
+    }
+    let version_two = json!({
+        "version": 2, "generationId": "gen-1", "status": "completed", "startedAt": 1, "finishedAt": 1,
+        "steps": [version_two_step],
+    });
+    assert!(validates(&validate, &version_two));
+    assert!(
+        aiden_generation_core::timeline::parse_generation_timeline_value(&version_two, None, None, &HostRecaps)
+            .is_some()
+    );
+}
+
+/// ts: web page extract recap OpenAPI constraints agree with the runtime timeline parser
+#[test]
+fn web_page_extract_recap_openapi_constraints_agree_with_the_runtime_timeline_parser() {
+    let spec = openapi_json();
+    let validate = named_validator(&spec, "GenerationTimeline");
+    let step = json!({
+        "id": "tool-1", "order": 0, "kind": "tool", "toolCallId": "call-1", "toolName": "web_fetch",
+        "label": "Fetch web page", "status": "completed", "startedAt": 1, "updatedAt": 1, "finishedAt": 1,
+        "contentOffset": 0, "detail": "acme.example",
+    });
+    let timeline = |extraction: Value, overrides: &[(&str, Value)]| {
+        let mut with = overrides.to_vec();
+        with.push(("extraction", extraction));
+        generation_timeline(object_with(&step, &with))
+    };
+    let read = json!({
+        "name": "pro_monthly", "status": "extracted", "value": "20", "confidence": 0.97,
+        "sourceLine": "Pro is $20 per month.",
+    });
+    let recap = |fields: Vec<Value>, extra: &[(&str, Value)]| {
+        object_with(&json!({ "version": 1, "host": "acme.example", "cut": false, "fields": fields }), extra)
+    };
+    let with_read = |overrides: &[(&str, Value)]| object_with(&read, overrides);
+    let nulls =
+        |count: usize| (0..count).map(|index| json!({ "name": format!("f{index}"), "status": "null" })).collect();
+    let mut cases: Vec<(&str, Value, bool)> = vec![
+        (
+            "extracted, uncertain and null",
+            timeline(
+                recap(
+                    vec![
+                        read.clone(),
+                        json!({"name": "seats", "status": "uncertain", "value": "50", "confidence": 0.4, "sourceLine": "Up to 50 seats."}),
+                        json!({"name": "enterprise", "status": "null"}),
+                    ],
+                    &[],
+                ),
+                &[],
+            ),
+            true,
+        ),
+        (
+            "a guess that is not on the page",
+            timeline(
+                recap(vec![json!({"name": "team", "status": "uncertain", "value": "1399", "notFound": true})], &[]),
+                &[],
+            ),
+            true,
+        ),
+        (
+            "an uncertain field with nothing to show",
+            timeline(recap(vec![json!({"name": "team", "status": "uncertain"})], &[]), &[]),
+            true,
+        ),
+        ("cut page", timeline(recap(vec![read.clone()], &[("cut", Value::Bool(true))]), &[]), true),
+        ("failed extraction", timeline(recap(Vec::new(), &[("error", Value::from("quota"))]), &[]), true),
+        ("sixteen fields", timeline(recap(nulls(16), &[]), &[]), true),
+        (
+            "200 astral code points in a value",
+            timeline(recap(vec![with_read(&[("value", Value::from("😀".repeat(200)))])], &[]), &[]),
+            true,
+        ),
+        (
+            "201 code points in a source line",
+            timeline(recap(vec![with_read(&[("sourceLine", Value::from("x".repeat(201)))])], &[]), &[]),
+            false,
+        ),
+        ("seventeen fields", timeline(recap(nulls(17), &[]), &[]), false),
+        ("no fields and no error", timeline(recap(Vec::new(), &[]), &[]), false),
+        ("an error with fields", timeline(recap(vec![read.clone()], &[("error", Value::from("quota"))]), &[]), false),
+        ("unknown error", timeline(recap(Vec::new(), &[("error", Value::from("teapot"))]), &[]), false),
+        (
+            "extracted without its page line",
+            timeline(
+                recap(vec![json!({"name": "pro", "status": "extracted", "value": "20", "confidence": 0.9})], &[]),
+                &[],
+            ),
+            false,
+        ),
+        (
+            "extracted without confidence",
+            timeline(
+                recap(
+                    vec![json!({"name": "pro", "status": "extracted", "value": "20", "sourceLine": "Pro is $20."})],
+                    &[],
+                ),
+                &[],
+            ),
+            false,
+        ),
+        (
+            "extracted marked not found",
+            timeline(recap(vec![with_read(&[("notFound", Value::Bool(true))])], &[]), &[]),
+            false,
+        ),
+        (
+            "null with a value",
+            timeline(recap(vec![json!({"name": "pro", "status": "null", "value": "20"})], &[]), &[]),
+            false,
+        ),
+        (
+            "notFound false",
+            timeline(recap(vec![json!({"name": "pro", "status": "uncertain", "notFound": false})], &[]), &[]),
+            false,
+        ),
+        (
+            "confidence above one",
+            timeline(recap(vec![with_read(&[("confidence", Value::from(1.2))])], &[]), &[]),
+            false,
+        ),
+        (
+            "field name with a space",
+            timeline(recap(vec![json!({"name": "pro monthly", "status": "null"})], &[]), &[]),
+            false,
+        ),
+        (
+            "field name starting with a digit",
+            timeline(recap(vec![json!({"name": "1price", "status": "null"})], &[]), &[]),
+            false,
+        ),
+        (
+            "newline in a source line",
+            timeline(recap(vec![with_read(&[("sourceLine", Value::from("Pro is\n$20"))])], &[]), &[]),
+            false,
+        ),
+        (
+            "double space in a value",
+            timeline(recap(vec![with_read(&[("value", Value::from("20  USD"))])], &[]), &[]),
+            false,
+        ),
+        (
+            "trailing space in the host",
+            timeline(recap(vec![read.clone()], &[("host", Value::from("acme.example "))]), &[]),
+            false,
+        ),
+        (
+            "no-break space in a value",
+            timeline(recap(vec![with_read(&[("value", Value::from("20\u{a0}USD"))])], &[]), &[]),
+            false,
+        ),
+        ("unknown status", timeline(recap(vec![json!({"name": "pro", "status": "maybe"})], &[]), &[]), false),
+        ("unknown recap version", timeline(recap(vec![read.clone()], &[("version", Value::from(2))]), &[]), false),
+        (
+            "wrong tool",
+            timeline(
+                recap(vec![read.clone()], &[]),
+                &[("toolName", Value::from("web_search")), ("label", Value::from("Search the web"))],
+            ),
+            false,
+        ),
+        ("failed step", timeline(recap(vec![read.clone()], &[]), &[("status", Value::from("failed"))]), false),
+    ];
+    let mut version_two_step = step.clone();
+    version_two_step.as_object_mut().unwrap().remove("contentOffset");
+    version_two_step.as_object_mut().unwrap().insert("extraction", recap(vec![read.clone()], &[]));
+    cases.push((
+        "version 2 timeline",
+        json!({
+            "version": 2, "generationId": "gen-1", "status": "completed", "startedAt": 1, "finishedAt": 1,
+            "steps": [version_two_step],
+        }),
+        false,
+    ));
+    for (name, candidate, expected) in cases {
+        assert_eq!(validates(&validate, &candidate), expected, "schema: {name}");
+        let parsed =
+            aiden_generation_core::timeline::parse_generation_timeline_value(&candidate, None, None, &HostRecaps);
+        assert_eq!(parsed.is_some(), expected, "runtime: {name}");
+    }
+    // The wire refuses keys it does not name; the runtime parser rebuilds the recap, so a stray
+    // key never reaches what the host sends.
+    let stray = timeline(recap(vec![read.clone()], &[("page", Value::from("the whole page"))]), &[]);
+    assert!(!validates(&validate, &stray));
+    let rebuilt = aiden_generation_core::timeline::parse_generation_timeline_value(&stray, None, None, &HostRecaps)
+        .expect("the runtime parser rebuilds the recap");
+    assert!(validates(&validate, &rebuilt));
+    // Without the recap the base step is valid on both sides, so each rejection above comes from
+    // the extraction rule rather than the surrounding step.
+    for overrides in [
+        Vec::new(),
+        vec![("toolName", Value::from("web_search")), ("label", Value::from("Search the web"))],
+        vec![("status", Value::from("failed"))],
+    ] {
+        let plain = generation_timeline(object_with(&step, &overrides));
+        assert!(validates(&validate, &plain), "{overrides:?}");
+        assert!(
+            aiden_generation_core::timeline::parse_generation_timeline_value(&plain, None, None, &HostRecaps).is_some(),
+            "{overrides:?}"
+        );
+    }
+}
+
+/// ts: approval scope schemas accept the shared fixture and only allow-with-scope requests
+#[test]
+fn approval_scope_schemas_accept_the_shared_fixture_and_only_allow_with_scope_requests() {
+    let spec = openapi_json();
+    let pending = named_validator(&spec, "PendingApproval");
+    let request = path_validator(&spec, "/approvals/{approvalId}/respond", "post");
+    let fixture = contract();
+    let approval = at(&fixture, &["streamApproval", "approval"]).clone();
+    assert!(validates(&pending, &approval));
+    let mut legacy = approval.clone();
+    legacy.as_object_mut().unwrap().remove("scopes");
+    assert!(validates(&pending, &legacy), "revision 16 servers omit scopes");
+    assert!(
+        !validates(&pending, &object_with(&approval, &[("scopes", json!(["once"]))])),
+        "a once-only offer is omitted, not listed"
+    );
+    assert!(!validates(&pending, &object_with(&approval, &[("scopes", json!(["once", "forever"]))])));
+    assert!(validates(&request, &json!({ "decision": "allow" })));
+    assert!(validates(&request, &json!({ "decision": "allow", "scope": "always" })));
+    assert!(!validates(&request, &json!({ "decision": "deny", "scope": "chat" })));
+    assert!(!validates(&request, &json!({ "decision": "allow", "scope": "workspace" })));
+}
+
+/// ts: chat visuals arrive in revision 28 and a malformed visual never costs its message
+#[test]
+fn chat_visuals_arrive_in_revision_28_and_a_malformed_visual_never_costs_its_message() {
+    let raw = contract();
+    let fixture = parse_contract_core(&raw).unwrap();
+    let message = fixture
+        .chat
+        .messages
+        .iter()
+        .find(|message| message.visuals.as_ref().is_some_and(|visuals| !visuals.is_empty()))
+        .expect("the fixture chat carries visuals");
+    let kinds: Vec<(&str, &str)> = message
+        .visuals
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|visual| (visual.kind.as_str(), visual.tool_call_id.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(kinds, vec![("html", "call-1"), ("ui", "call-2")]);
+    for visual in message.visuals.as_ref().unwrap() {
+        let attachment = message.attachments.as_ref().and_then(|attachments| {
+            attachments
+                .iter()
+                .find(|attachment| Some(attachment.id.as_str()) == visual.snapshot_attachment_id.as_deref())
+        });
+        assert_eq!(attachment.map(|attachment| attachment.kind.as_str()), Some("image"));
+    }
+
+    let mut chat = at(&raw, &["chat"]).clone();
+    let messages = chat.as_object_mut().unwrap().get_mut("messages").unwrap().as_array_mut().unwrap();
+    let index = messages.iter().position(|message| message.get("visuals").is_some_and(Value::is_array)).unwrap();
+    let target = messages[index].clone();
+    let visuals = at(&target, &["visuals"]).as_array().unwrap();
+    let (html, ui) = (visuals[0].clone(), visuals[1].clone());
+    messages[index].as_object_mut().unwrap().insert(
+        "visuals",
+        Value::Array(vec![
+            object_with(&html, &[("snapshotAttachmentId", Value::from("attachment-that-is-not-here"))]),
+            object_with(&ui, &[("kind", Value::from("video"))]),
+            object_with(&ui, &[("id", Value::from("ui_fixture_02")), ("title", Value::from(" padded "))]),
+            object_with(&ui, &[("id", Value::from("ui_fixture_03")), ("toolCallId", Value::from("tool_fixture_01"))]),
+            object_with(&ui, &[("id", Value::from("ui_fixture_04")), ("privateTree", json!({}))]),
+            ui.clone(),
+        ]),
+    );
+    let target_id = at(&target, &["id"]).as_str().unwrap().to_owned();
+    let target_text = at(&target, &["text"]).clone();
+    let parsed = parse_chat_projection(&chat).unwrap();
+    let kept = parsed.messages.iter().find(|message| message.id == target_id).unwrap();
+    assert_eq!(Some(kept.text.as_str()), target_text.as_str());
+    assert_eq!(
+        kept.visuals.as_ref().unwrap().iter().map(|visual| visual.id.as_str()).collect::<Vec<_>>(),
+        vec!["ui_fixture_01"]
+    );
+
+    let mut revision27 = raw.clone();
+    revision27.as_object_mut().unwrap().insert("contractRevision", json!(27));
+    record_mut(&mut revision27, "hostHealth").insert("contractRevision", json!(27));
+    assert_err(parse_contract_core(&revision27), "require contract revision 28", "visuals revision");
+}
+
+/// ts: raw upload fixtures need their own revision, and every client spells a picture's name the same way
+#[test]
+fn raw_upload_fixtures_need_their_own_revision_and_every_client_spells_a_pictures_name_the_same_way() {
+    let raw = contract();
+    let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
+    let uploads = sections.raw_uploads.as_ref().expect("the fixture carries raw uploads");
+    assert_eq!(at(&uploads.request, &["encodedName"]).as_str(), Some("Caf%C3%A9%20photo.png"));
+    let body = at(&uploads.request, &["bodyBase64"]).as_str().unwrap();
+    let decoded = aiden_remote_proto::fixture::decode_base64(body);
+    assert_eq!(at(&uploads.response, &["size"]).as_f64(), Some(decoded.len() as f64));
+    assert_eq!(uploads.without_grant.error.code, aiden_remote_proto::ErrorCode::CapabilityDenied);
+
+    assert_eq!(aiden_remote_proto::fixture::encode_attachment_name("it's (1)*!.png"), "it%27s%20%281%29%2A%21.png");
+    assert_eq!(aiden_remote_proto::fixture::encode_attachment_name("a-b_c.d~e.jpg"), "a-b_c.d~e.jpg");
+    assert_eq!(
+        aiden_remote_proto::fixture::encode_attachment_name("写真 📷.jpeg"),
+        "%E5%86%99%E7%9C%9F%20%F0%9F%93%B7.jpeg"
+    );
+
+    let mut older = raw.clone();
+    for key in [
+        "botAccessRequests",
+        "botPlans",
+        "botAllowed",
+        "voiceInput",
+        "stoppedSteps",
+        "backgroundJobsChatSettled",
+        "continueInNewChat",
+        "streamRecovery",
+        "agentSlider",
+        "phoneDirection",
+        "liveVoice",
+        "agentWorktrees",
+        "agentBackground",
+        "agentControl",
+        "agentQuestions",
+        "agentAcceptance",
+        "agentCustom",
+        "agentUsage",
+        "agentWatchdog",
+        "agentWorkflows",
+        "agentWorkflowResume",
+        "chatNewWorktree",
+    ] {
+        older.as_object_mut().unwrap().remove(key);
+    }
+    older.as_object_mut().unwrap().insert("contractRevision", json!(49));
+    record_mut(&mut older, "hostHealth").insert("contractRevision", json!(49));
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&older),
+        "require contract revision 50",
+        "raw uploads revision",
+    );
+    older.as_object_mut().unwrap().remove("rawUploads");
+    assert!(
+        aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().raw_uploads.is_none(),
+        "an older fixture carries no raw uploads"
+    );
+
+    let bad = |change: &dyn Fn(&mut Value)| {
+        let mut copy = raw.clone();
+        let uploads = copy.as_object_mut().unwrap().get_mut("rawUploads").unwrap();
+        change(uploads);
+        aiden_remote_proto::fixture::parse_fixture_sections(&copy)
+    };
+    assert_err(
+        bad(&|uploads| {
+            record_mut(uploads, "request").insert("encodedName", Value::from("Caf%C3%A9+photo.png"));
+        }),
+        "percent-encoded",
+        "encoded name",
+    );
+    assert_err(
+        bad(&|uploads| {
+            let request = record_mut(uploads, "request");
+            request.insert(
+                "contentLength",
+                json!(request.get("contentLength").and_then(Value::as_f64).unwrap() as u64 + 1),
+            );
+        }),
+        "exact length",
+        "content length",
+    );
+    assert_err(
+        bad(&|uploads| {
+            record_mut(uploads, "request").insert("contentType", Value::from("image/gif"));
+        }),
+        "PNG or JPEG",
+        "content type",
+    );
+    assert_err(
+        bad(&|uploads| {
+            let response = record_mut(uploads, "response");
+            response.insert("size", json!(response.get("size").and_then(Value::as_f64).unwrap() as u64 + 1));
+        }),
+        "describes the picture",
+        "size",
+    );
+    assert_err(
+        bad(&|uploads| {
+            record_mut(uploads, "withoutGrant").insert(
+                "error",
+                json!({
+                    "code": "not_found",
+                    "message": "x",
+                    "requestId": "request_fixture_50",
+                    "retryable": false,
+                }),
+            );
+        }),
+        "capability_denied",
+        "grant",
+    );
+}
+
+/// ts: browser recordings need their own revision, and a recording step carries only a playable recap
+#[test]
+fn browser_recordings_need_their_own_revision_and_a_recording_step_carries_only_a_playable_recap() {
+    let spec = openapi_json();
+    let step_schema = named_validator(&spec, "GenerationToolStep");
+    let raw = contract();
+    let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
+    let recordings = sections.browser_recordings.as_ref().expect("the fixture carries browser recordings");
+    let recording_id = at(&recordings.step, &["recording", "id"]).as_str().unwrap();
+    assert!(recordings.recording_path.ends_with(&format!("/{recording_id}")));
+
+    let mut older = raw.clone();
+    for key in [
+        "botAccessRequests",
+        "botPlans",
+        "botAllowed",
+        "voiceInput",
+        "stoppedSteps",
+        "backgroundJobsChatSettled",
+        "continueInNewChat",
+        "streamRecovery",
+        "agentSlider",
+        "phoneDirection",
+        "liveVoice",
+        "agentWorktrees",
+        "agentBackground",
+        "agentControl",
+        "agentQuestions",
+        "agentAcceptance",
+        "agentCustom",
+        "agentUsage",
+        "agentWatchdog",
+        "agentWorkflows",
+        "agentWorkflowResume",
+    ] {
+        older.as_object_mut().unwrap().remove(key);
+    }
+    older.as_object_mut().unwrap().insert("contractRevision", json!(45));
+    record_mut(&mut older, "hostHealth").insert("contractRevision", json!(45));
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&older),
+        "require contract revision 46",
+        "recording revision",
+    );
+    for key in ["browserRecordings", "spending", "backgroundJobs", "rawUploads", "chatNewWorktree"] {
+        older.as_object_mut().unwrap().remove(key);
+    }
+    assert!(aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().browser_recordings.is_none());
+
+    let sample = at(&raw, &["browserRecordings", "step"]).clone();
+    assert!(validates(&step_schema, &sample));
+    let recording = at(&sample, &["recording"]).clone();
+    let refused = [
+        object_with(
+            &sample,
+            &[("recording", object_with(&recording, &[("path", Value::from("/Users/me/recording.mp4"))]))],
+        ),
+        object_with(&sample, &[("recording", object_with(&recording, &[("mimeType", Value::from("image/gif"))]))]),
+        object_with(&sample, &[("toolName", Value::from("browser_screenshot"))]),
+        object_with(&sample, &[("status", Value::from("running"))]),
+    ];
+    for refused in refused {
+        assert!(!validates(&step_schema, &refused), "{}", aiden_json::to_string(&refused));
+        let timeline = json!({
+            "version": 3, "generationId": "g", "status": "completed", "startedAt": 0, "finishedAt": 0,
+            "steps": [refused.clone()],
+        });
+        let parsed = aiden_generation_core::timeline::parse_generation_timeline_value(
+            &timeline,
+            None,
+            None,
+            &aiden_generation_core::recaps::NoRecaps,
+        );
+        assert_eq!(
+            parsed
+                .as_ref()
+                .and_then(|timeline| at(timeline, &["steps"]).as_array())
+                .and_then(|steps| steps.first())
+                .and_then(|step| step.get("recording")),
+            None
+        );
+    }
+
+    let mut mismatched = raw.clone();
+    record_mut(&mut mismatched, "browserRecordings").insert(
+        "recordingPath",
+        Value::from("/chats/chat_fixture_01/recordings/recording-11111111-2222-4333-8444-555555555555"),
+    );
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&mismatched),
+        "must name the recording",
+        "recording path",
+    );
+}
+
+/// ts: revision 62 reads only the steps Stop cancelled as stopped, and every other cancelled step stays an issue
+#[test]
+fn revision_62_reads_only_the_steps_stop_cancelled_as_stopped_and_every_other_cancelled_step_stays_an_issue() {
+    assert_eq!(aiden_remote_proto::STOPPED_BY_USER_CONTRACT_REVISION, 62);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 73);
+    let raw = contract();
+    let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
+    let stopped = sections.stopped_steps.as_ref().expect("the fixture carries stopped steps");
+    assert_eq!(stopped.stopped_step_ids, vec!["tool-3".to_owned()]);
+    assert_eq!(
+        stopped.issue_step_ids,
+        vec!["tool-2".to_owned(), "tool-4".to_owned()],
+        "a step cancelled before Stop is still an issue"
+    );
+    let flags: Vec<Option<bool>> = at(&stopped.timeline, &["steps"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            (step.get("kind").and_then(Value::as_str) == Some("tool"))
+                .then(|| step.get("stoppedByUser").and_then(Value::as_bool))
+                .flatten()
+        })
+        .collect();
+    assert_eq!(flags, vec![None, None, Some(true), None], "the mark survives the shared timeline parser");
+
+    let mut wrong = raw.clone();
+    {
+        let section = record_mut(&mut wrong, "stoppedSteps");
+        section.insert("stoppedStepIds", json!(["tool-2", "tool-3"]));
+        section.insert("issueStepIds", json!(["tool-4"]));
+    }
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&wrong),
+        "marks different steps",
+        "wrong stopped set",
+    );
+    let mut marked = raw.clone();
+    record_mut(&mut marked, "stoppedSteps")
+        .get_mut("timeline")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .get_mut("steps")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()[3]
+        .as_object_mut()
+        .unwrap()
+        .insert("stoppedByUser", Value::Bool(true));
+    assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&marked), "valid timeline", "mark on a failed step");
+    let mut older = raw.clone();
+    for key in [
+        "backgroundJobsChatSettled",
+        "continueInNewChat",
+        "streamRecovery",
+        "agentSlider",
+        "phoneDirection",
+        "liveVoice",
+        "agentWorktrees",
+        "agentBackground",
+        "agentControl",
+        "agentQuestions",
+        "agentAcceptance",
+        "agentCustom",
+        "agentUsage",
+        "agentWatchdog",
+        "agentWorkflows",
+        "agentWorkflowResume",
+    ] {
+        older.as_object_mut().unwrap().remove(key);
+    }
+    older.as_object_mut().unwrap().insert("contractRevision", json!(61));
+    record_mut(&mut older, "hostHealth").insert("contractRevision", json!(61));
+    assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&older), "revision 62", "stopped steps revision");
+    older.as_object_mut().unwrap().remove("stoppedSteps");
+    assert!(aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().stopped_steps.is_none());
+
+    let spec = openapi_json();
+    let step_schema = named_validator(&spec, "GenerationToolStep");
+    let steps = at(&raw, &["stoppedSteps", "timeline", "steps"]).as_array().unwrap();
+    let cancelled = steps[1].clone();
+    let stopped_step = steps[2].clone();
+    let failed = steps[3].clone();
+    assert!(validates(&step_schema, &stopped_step));
+    assert!(validates(&step_schema, &cancelled), "the field is optional, so older hosts stay valid");
+    assert!(
+        !validates(&step_schema, &object_with(&failed, &[("stoppedByUser", Value::Bool(true))])),
+        "only a cancelled step can carry the mark"
+    );
+    assert!(!validates(&step_schema, &object_with(&stopped_step, &[("status", Value::from("completed"))])));
+    assert!(
+        !validates(&step_schema, &object_with(&stopped_step, &[("stoppedByUser", Value::Bool(false))])),
+        "hosts send only the true marker"
+    );
+
+    let timeline_schema = named_validator(&spec, "GenerationTimeline");
+    let mut older_stopped = stopped_step.clone();
+    older_stopped.as_object_mut().unwrap().remove("contentOffset");
+    let mut older_plain = older_stopped.clone();
+    older_plain.as_object_mut().unwrap().remove("stoppedByUser");
+    let timeline_of = |version: u8, step: &Value| {
+        json!({
+            "version": version, "generationId": "gen-1", "status": "cancelled", "startedAt": 1, "finishedAt": 2,
+            "steps": [object_with(step, &[("order", json!(0))])],
+        })
+    };
+    let current = timeline_of(3, &stopped_step);
+    assert!(validates(&timeline_schema, &current));
+    assert!(
+        aiden_generation_core::timeline::parse_generation_timeline_value(
+            &current,
+            None,
+            None,
+            &aiden_generation_core::recaps::NoRecaps
+        )
+        .is_some()
+    );
+    for version in [1, 2] {
+        let marked = timeline_of(version, &older_stopped);
+        assert!(!validates(&timeline_schema, &marked), "schema: version {version} with the mark");
+        assert_eq!(
+            aiden_generation_core::timeline::parse_generation_timeline_value(
+                &marked,
+                None,
+                None,
+                &aiden_generation_core::recaps::NoRecaps
+            ),
+            None,
+            "runtime: version {version} with the mark"
+        );
+        let plain = timeline_of(version, &older_plain);
+        assert!(validates(&timeline_schema, &plain), "schema: version {version} without the mark");
+        assert!(
+            aiden_generation_core::timeline::parse_generation_timeline_value(
+                &plain,
+                None,
+                None,
+                &aiden_generation_core::recaps::NoRecaps
+            )
+            .is_some(),
+            "runtime: version {version} without the mark"
+        );
+    }
+}
+
+/// ts: revision 65 distinguishes gap recovery snapshots from provider resets and gates stream:snapshot-reasons
+#[test]
+fn revision_65_distinguishes_gap_recovery_snapshots_from_provider_resets_and_gates_stream_snapshot_reasons() {
+    assert_eq!(aiden_remote_proto::STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION, 65);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 73);
+    let raw = contract();
+    let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
+    let recovery = sections.stream_recovery.as_ref().expect("the fixture carries stream recovery");
+    let raw_gaps = at(&raw, &["streamRecovery", "gapEvents"]).as_array().unwrap();
+    assert_eq!(recovery.gap_events.iter().map(|event| event.to_value()).collect::<Vec<_>>(), raw_gaps.clone());
+    assert_eq!(at(&raw, &["streamRecovery", "capability"]).as_str(), Some("stream:snapshot-reasons"));
+    let negotiated: aiden_remote_proto::dto::DeviceCapabilitiesUpdateRequest =
+        aiden_remote_proto::dto::from_value(&json!({ "accepts": ["stream:snapshot-reasons"] })).unwrap();
+    assert_eq!(negotiated.accepts, vec![aiden_remote_proto::Capability::StreamSnapshotReasons]);
+
+    assert_ordered_events(&recovery.gap_events).unwrap();
+    let mut legacy_first = vec![recovery.legacy_gap_snapshot.clone()];
+    legacy_first.extend(recovery.gap_events.iter().skip(1).cloned());
+    assert_ordered_events(&legacy_first).unwrap();
+    assert_ordered_events(&recovery.reset_events).unwrap();
+
+    let mut jumped = recovery.reset_events[1].clone();
+    jumped.sequence = 5;
+    jumped.payload.insert("nextSequence", json!(6));
+    assert_err(assert_ordered_events(&[jumped]), "expected sequence 1, received 5", "reset jump");
+    let mut bad_next = recovery.gap_events[0].clone();
+    bad_next.payload.insert("nextSequence", json!(4099));
+    assert_err(assert_ordered_events(&[bad_next]), "nextSequence must equal sequence + 1", "gap next");
+    assert_err(assert_ordered_events(&recovery.gap_events[1..]), "expected sequence 1, received 4098", "gap tail");
+
+    let first_gap = recovery.gap_events[0].to_value();
+    for invalid_reason in [Value::from(""), Value::from("other"), Value::Null, json!(1), Value::Bool(true)] {
+        let mut payload = at(&first_gap, &["payload"]).clone();
+        payload.as_object_mut().unwrap().insert("reason", invalid_reason.clone());
+        assert_err(
+            parse_stream_event(&object_with(&first_gap, &[("payload", payload)])),
+            "snapshot reason is invalid",
+            "reason",
+        );
+    }
+    let mut payload = at(&first_gap, &["payload"]).clone();
+    payload.as_object_mut().unwrap().insert("extra", Value::Bool(true));
+    assert_err(parse_stream_event(&object_with(&first_gap, &[("payload", payload)])), "unsupported field", "extra");
+
+    let mut older = raw.clone();
+    older.as_object_mut().unwrap().insert("contractRevision", json!(64));
+    record_mut(&mut older, "hostHealth").insert("contractRevision", json!(64));
+    assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&older), "revision 65", "stream recovery revision");
+    for key in [
+        "streamRecovery",
+        "agentSlider",
+        "phoneDirection",
+        "liveVoice",
+        "agentWorktrees",
+        "agentBackground",
+        "agentControl",
+        "agentQuestions",
+        "agentAcceptance",
+        "agentCustom",
+        "agentUsage",
+        "agentWatchdog",
+        "agentWorkflows",
+        "agentWorkflowResume",
+    ] {
+        older.as_object_mut().unwrap().remove(key);
+    }
+    assert!(aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().stream_recovery.is_none());
+
+    let spec = openapi_json();
+    let stream_event = named_validator(&spec, "StreamEvent");
+    for event in recovery.gap_events.iter().chain([&recovery.legacy_gap_snapshot]).chain(recovery.reset_events.iter()) {
+        assert!(validates(&stream_event, &event.to_value()), "{}", aiden_json::to_string(&event.to_value()));
+    }
+    let mut unknown = at(&first_gap, &["payload"]).clone();
+    unknown.as_object_mut().unwrap().insert("reason", Value::from("unknown"));
+    assert!(!validates(&stream_event, &object_with(&first_gap, &[("payload", unknown)])));
+}
+
+fn slider_with_stop(slider: &Value, index: usize, patch: &[(&str, Value)]) -> Value {
+    let mut slider = slider.clone();
+    let stops = slider.as_object_mut().unwrap().get_mut("stops").unwrap().as_array_mut().unwrap();
+    let stop = stops[index].clone();
+    stops[index] = object_with(&stop, patch);
+    slider
+}
+
+fn slider_without_stop_key(slider: &Value, index: usize, key: &str) -> Value {
+    let mut slider = slider.clone();
+    let stops = slider.as_object_mut().unwrap().get_mut("stops").unwrap().as_array_mut().unwrap();
+    let mut stop = stops[index].clone();
+    stop.as_object_mut().unwrap().remove(key);
+    stops[index] = stop;
+    slider
+}
+
+/// ts: revision 70 carries the Agent Slider on /models and the chat's own level, and gates chat:agent-slider
+#[test]
+fn revision_70_carries_the_agent_slider_on_models_and_the_chats_own_level_and_gates_chat_agent_slider() {
+    assert_eq!(aiden_remote_proto::AGENT_SLIDER_CONTRACT_REVISION, 70);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 73);
+    let raw = contract();
+    let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
+    let section = sections.agent_slider.as_ref().expect("the fixture carries the Agent Slider");
+    assert_eq!(at(&raw, &["agentSlider", "capability"]).as_str(), Some("chat:agent-slider"));
+    assert_eq!(
+        at(&section.models, &["agentSlider"]).clone(),
+        at(&raw, &["agentSlider", "models", "agentSlider"]).clone()
+    );
+    assert_eq!(section.chat.thinking_level, Some(aiden_remote_proto::dto::ThinkingLevel::High));
+    let negotiated: aiden_remote_proto::dto::DeviceCapabilitiesUpdateRequest =
+        aiden_remote_proto::dto::from_value(&json!({ "accepts": ["chat:agent-slider"] })).unwrap();
+    assert_eq!(negotiated.accepts, vec![aiden_remote_proto::Capability::ChatAgentSlider]);
+
+    let slider = at(&raw, &["agentSlider", "models", "agentSlider"]).clone();
+    let stops = at(&slider, &["stops"]).as_array().unwrap();
+    let stop = |index: usize, patch: &[(&str, Value)]| slider_with_stop(&slider, index, patch);
+    let without = |index: usize, key: &str| slider_without_stop_key(&slider, index, key);
+    let mut eight: Vec<Value> = stops.clone();
+    eight.extend(stops.iter().take(3).cloned());
+    for (index, entry) in eight.iter_mut().enumerate() {
+        entry.as_object_mut().unwrap().insert("id", Value::from(format!("stop_{index}")));
+    }
+    let provider_missing: Vec<Value> = stops
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            if index == 3 {
+                json!({
+                    "id": entry.get("id").unwrap().clone(),
+                    "label": entry.get("label").unwrap().clone(),
+                    "providerLabel": "Other Provider",
+                    "availability": "provider-missing",
+                })
+            } else {
+                entry.clone()
+            }
+        })
+        .collect();
+    let refused: Vec<(&str, Value)> = vec![
+        ("two stops", object_with(&slider, &[("stops", Value::Array(stops.iter().take(2).cloned().collect()))])),
+        ("eight stops", object_with(&slider, &[("stops", Value::Array(eight))])),
+        ("repeated id", stop(1, &[("id", stops[0].get("id").unwrap().clone())])),
+        ("home outside the stops", object_with(&slider, &[("homeStopId", Value::from("stop_ffffffff"))])),
+        ("provider without model", without(1, "modelId")),
+        ("level without model", stop(5, &[("thinkingLevel", Value::from("low"))])),
+        ("model on an unassigned stop", stop(1, &[("availability", Value::from("unassigned"))])),
+        ("ready without a model", stop(5, &[("availability", Value::from("ready"))])),
+        (
+            "ids on an unavailable stop",
+            stop(
+                3,
+                &[
+                    ("providerId", Value::from("provider_fixture_other")),
+                    ("modelId", Value::from("model_fixture_other")),
+                ],
+            ),
+        ),
+        ("level on an unavailable stop", stop(3, &[("thinkingLevel", Value::from("max"))])),
+        (
+            "ids on a computer-only stop",
+            stop(4, &[("providerId", Value::from("antigravity")), ("modelId", Value::from("agent"))]),
+        ),
+        ("labels on a computer-only stop", stop(4, &[("providerLabel", Value::from("Agent Provider"))])),
+        ("provider label on an unassigned stop", stop(5, &[("providerLabel", Value::from("Fixture Provider"))])),
+        ("model label on a model-missing stop", stop(3, &[("availability", Value::from("model-missing"))])),
+        (
+            "provider label on a provider-missing stop",
+            object_with(&slider, &[("stops", Value::Array(provider_missing))]),
+        ),
+        ("provider label over 256 characters", stop(0, &[("providerLabel", Value::from("x".repeat(257)))])),
+        ("empty model label", stop(0, &[("modelLabel", Value::from(""))])),
+        ("unknown availability", stop(0, &[("availability", Value::from("busy"))])),
+        ("unknown level", stop(1, &[("thinkingLevel", Value::from("extreme"))])),
+        ("extra stop field", stop(0, &[("price", json!(1))])),
+        ("control character label", stop(0, &[("label", Value::from("Fast\u{0007}"))])),
+        ("label over 24 characters", stop(0, &[("label", Value::from("x".repeat(25)))])),
+        ("padded label", stop(0, &[("label", Value::from(" Instant"))])),
+    ];
+    for (name, value) in refused {
+        assert_err(aiden_remote_proto::agent_slider::parse_agent_slider(&value, "Agent Slider"), "", name);
+    }
+
+    let with_section = |patch: &[(&str, Value)]| {
+        let mut fixture = raw.clone();
+        let section = fixture.as_object_mut().unwrap().get_mut("agentSlider").unwrap().as_object_mut().unwrap();
+        for (key, value) in patch {
+            section.insert(*key, value.clone());
+        }
+        fixture
+    };
+    let turn = at(&raw, &["agentSlider", "turnRequest"]).clone();
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&with_section(&[(
+            "turnRequest",
+            object_with(&turn, &[("thinkingLevel", Value::from("low"))]),
+        )])),
+        "exactly a ready stop",
+        "wrong level",
+    );
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&with_section(&[(
+            "turnRequest",
+            json!({
+                "text": "x", "providerId": "provider_fixture_other", "modelId": "model_fixture_other",
+                "saveSelection": true,
+            }),
+        )])),
+        "exactly a ready stop",
+        "wrong model",
+    );
+    let mut unsaved = turn.clone();
+    unsaved.as_object_mut().unwrap().remove("saveSelection");
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&with_section(&[("turnRequest", unsaved)])),
+        "saveSelection",
+        "saveSelection",
+    );
+    let parsed_stops = &section.slider.stops;
+    let not_signed_in = parsed_stops.iter().find(|stop| stop.availability == "not-signed-in").unwrap();
+    assert_eq!(
+        aiden_json::to_value(not_signed_in).unwrap(),
+        json!({
+            "id": "stop_3d4e5f6a", "label": "Elsewhere", "providerLabel": "Other Provider",
+            "modelLabel": "Other Model", "availability": "not-signed-in",
+        })
+    );
+    let computer_only = parsed_stops.iter().find(|stop| stop.availability == "computer-only").unwrap();
+    assert_eq!(
+        aiden_json::to_value(computer_only).unwrap(),
+        json!({ "id": "stop_5f6a7b8c", "label": "Agent", "availability": "computer-only" })
+    );
+    let chat_section = at(&raw, &["agentSlider", "chat"]).clone();
+    assert_err(
+        aiden_remote_proto::fixture::parse_fixture_sections(&with_section(&[(
+            "chat",
+            object_with(&chat_section, &[("thinkingLevel", Value::from("medium"))]),
+        )])),
+        "sent stop's selection",
+        "chat level",
+    );
+
+    let chat = chat_section.clone();
+    let mut modelless = chat.clone();
+    {
+        let record = modelless.as_object_mut().unwrap();
+        record.remove("providerId");
+        record.remove("modelId");
+    }
+    assert_err(parse_chat_projection(&modelless), "thinkingLevel needs a model", "modelless");
+    assert_err(
+        parse_chat_projection(&object_with(&chat, &[("botId", Value::from("bot_fixture_01"))])),
+        "regular-chat-only",
+        "bot chat",
+    );
+    assert_err(
+        parse_chat_projection(&object_with(&chat, &[("thinkingLevel", Value::from("turbo"))])),
+        "thinkingLevel is invalid",
+        "level",
+    );
+    let mut legacy_chat = chat.clone();
+    legacy_chat.as_object_mut().unwrap().remove("thinkingLevel");
+    assert_eq!(parse_chat_projection(&legacy_chat).unwrap().thinking_level, None);
+
+    let mut older = raw.clone();
+    older.as_object_mut().unwrap().insert("contractRevision", json!(69));
+    record_mut(&mut older, "hostHealth").insert("contractRevision", json!(69));
+    assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&older), "revision 70", "agent slider revision");
+    for key in [
+        "agentSlider",
+        "phoneDirection",
+        "liveVoice",
+        "agentWorktrees",
+        "agentBackground",
+        "agentControl",
+        "agentQuestions",
+        "agentAcceptance",
+        "agentCustom",
+        "agentUsage",
+        "agentWatchdog",
+        "agentWorkflows",
+        "agentWorkflowResume",
+    ] {
+        older.as_object_mut().unwrap().remove(key);
+    }
+    assert!(aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().agent_slider.is_none());
+
+    let spec = openapi_json();
+    let models_schema = schema_validator(
+        &spec,
+        spec["paths"]["/models"]["get"]["responses"]["200"]["content"]["application/json"]["schema"].clone(),
+    );
+    let models = at(&raw, &["agentSlider", "models"]).clone();
+    assert!(validates(&models_schema, &models));
+    let mut legacy_models = models.clone();
+    legacy_models.as_object_mut().unwrap().remove("agentSlider");
+    assert!(validates(&models_schema, &legacy_models), "a host without a slider still validates");
+    assert!(!validates(
+        &models_schema,
+        &object_with(&models, &[("agentSlider", stop(0, &[("availability", Value::from("busy"))]))])
+    ));
+    assert!(!validates(&models_schema, &object_with(&models, &[("agentSlider", without(1, "modelId"))])));
+    assert!(
+        !validates(
+            &models_schema,
+            &object_with(
+                &models,
+                &[(
+                    "agentSlider",
+                    stop(4, &[("providerId", Value::from("antigravity")), ("modelId", Value::from("agent"))])
+                )]
+            )
+        ),
+        "ids only on ready stops"
+    );
+    let defaults = at(&models, &["defaults"]).clone();
+    assert!(!validates(
+        &models_schema,
+        &object_with(&models, &[("defaults", object_with(&defaults, &[("thinkingLevel", Value::from("turbo"))]),)])
+    ));
+    let chat_schema = named_validator(&spec, "Chat");
+    assert!(validates(&chat_schema, &chat));
+    assert!(!validates(&chat_schema, &modelless), "a level without a model is refused");
+    assert!(
+        !validates(&chat_schema, &object_with(&chat, &[("botId", Value::from("bot_fixture_01"))])),
+        "a Bot chat carries no level"
+    );
+    assert!(validates(&chat_schema, &object_with(&legacy_chat, &[("botId", Value::from("bot_fixture_01"))])));
+    let window_schema = named_validator(&spec, "ChatMessagesWindow");
+    let window = json!({
+        "chatId": chat.get("id").unwrap().clone(),
+        "revision": chat.get("revision").unwrap().clone(),
+        "messages": chat.get("messages").unwrap().clone(),
+        "hasOlder": false,
+        "workspaceId": chat.get("workspaceId").unwrap().clone(),
+        "title": chat.get("title").unwrap().clone(),
+        "providerId": chat.get("providerId").unwrap().clone(),
+        "modelId": chat.get("modelId").unwrap().clone(),
+        "thinkingLevel": chat.get("thinkingLevel").unwrap().clone(),
+        "createdAt": chat.get("createdAt").unwrap().clone(),
+        "updatedAt": chat.get("updatedAt").unwrap().clone(),
+    });
+    assert!(validates(&window_schema, &window));
+    assert!(
+        !validates(&window_schema, &object_with(&window, &[("botId", Value::from("bot_fixture_01"))])),
+        "a Bot chat's window carries no level"
+    );
+    let mut levelless_window = window.clone();
+    levelless_window.as_object_mut().unwrap().remove("thinkingLevel");
+    assert!(validates(&window_schema, &object_with(&levelless_window, &[("botId", Value::from("bot_fixture_01"))])));
+    let turn_schema = named_validator(&spec, "TurnStartRequest");
+    assert!(validates(&turn_schema, &turn));
+    assert!(!validates(&turn_schema, &object_with(&turn, &[("saveSelection", Value::from("yes"))])));
 }

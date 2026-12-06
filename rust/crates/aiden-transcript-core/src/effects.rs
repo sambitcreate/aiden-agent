@@ -10,6 +10,16 @@ pub enum ForkPosition {
     Before,
 }
 
+/// An action on an image stored in a settled assistant reply (`message-attachments.tsx`
+/// `copyImage` / `saveImageToDownloads`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageAction {
+    /// "Copy" / "Copy image".
+    Copy,
+    /// "Save" / "Save to Downloads".
+    SaveToDownloads,
+}
+
 /// One effect for the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptEffect {
@@ -32,6 +42,15 @@ pub enum TranscriptEffect {
         message_id: String,
         /// Where the fork starts.
         position: ForkPosition,
+    },
+    /// Copy or save an image stored in a chat (`chats:copyImage`, `chats:saveImageToDownloads`).
+    Image {
+        /// Chat id.
+        chat_id: String,
+        /// The image attachment's id.
+        attachment_id: String,
+        /// What to do with it.
+        action: ImageAction,
     },
     /// Scroll the transcript to its bottom.
     ScrollToBottom {

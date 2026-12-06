@@ -5,7 +5,9 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
+use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, alert_dialog, dialog_footer};
 use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
 use aiden_updater::{
     AppUpdateCheckOutcome, AppUpdateSnapshot, RELEASES_URL, REPOSITORY_URL, software_update_description,
     update_restart_error,
@@ -13,7 +15,7 @@ use aiden_updater::{
 use rune::{El, Tx, col, el, icon, row, text};
 
 use crate::Look;
-use crate::host::{AppInfoState, SettingsHost};
+use crate::host::{AppInfoState, DiagnosticsAction, DiagnosticsStatusView, SettingsHost};
 
 /// The page's copy, verbatim.
 pub mod copy {
@@ -48,6 +50,28 @@ pub mod copy {
     pub const USAGE_DATA_ENV_DISABLED: &str = "Turned off by your environment (DO_NOT_TRACK or AIDEN_ANALYTICS)";
     pub const USAGE_DATA_NO_KEY: &str = "This build of Aiden doesn’t send usage data.";
     pub const USAGE_DATA_SAVE_FAILED: &str = "Aiden could not save the usage data setting.";
+    pub const DIAGNOSTICS: &str = "Diagnostics";
+    pub const LOCAL_EVIDENCE: &str = "Local evidence";
+    pub const REVEAL: &str = "Reveal";
+    pub const EXPORT: &str = "Export…";
+    pub const DELETE_FIELD: &str = "Delete diagnostic data";
+    pub const DELETE_DESCRIPTION: &str = "Removes journals, aggregates, and crash dumps only. Chats, settings, credentials, projects, and models stay untouched.";
+    pub const DELETE: &str = "Delete…";
+    pub const DELETING: &str = "Deleting…";
+    pub const DELETE_DIALOG_TITLE: &str = "Delete local diagnostic data?";
+    pub const DELETE_DIALOG_DESCRIPTION: &str = "This permanently removes Aiden’s bounded local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, projects, or downloaded models.";
+    pub const DELETE_CONFIRM: &str = "Delete diagnostic data";
+    pub const DIAGNOSTICS_CHECKING: &str = "Checking the bounded, device-local diagnostic journal…";
+    pub const INSPECT_FAILED: &str =
+        "Aiden could not inspect local diagnostic storage. Existing app data is unaffected.";
+    pub const SINK_FAILED: &str =
+        "Some diagnostic evidence could not be retained. Product data and normal app behavior are unaffected.";
+    pub const NOTHING_UPLOADED: &str = "Nothing is uploaded automatically.";
+    pub const TOAST_EXPORTED: &str = "Diagnostics exported. Aiden did not send the file anywhere.";
+    pub const TOAST_EXPORT_FAILED: &str = "Aiden could not build a privacy-safe diagnostics export.";
+    pub const TOAST_DELETED: &str = "Local diagnostic data deleted.";
+    pub const TOAST_DELETE_FAILED: &str = "Aiden could not delete all local diagnostic data.";
+    pub const TOAST_REVEAL_FAILED: &str = "Aiden could not reveal the diagnostics folder.";
 
     /// `toast.success` after an up-to-date check.
     pub fn up_to_date(version: Option<&str>) -> String {
@@ -66,6 +90,16 @@ pub const ONBOARDING_KEY: &str = "about-show-onboarding";
 pub const UPDATE_KEY: &str = "about-update";
 pub const RELEASES_KEY: &str = "about-open-releases";
 pub const USAGE_SWITCH_KEY: &str = "about-usage-data-switch";
+pub const WHATS_SENT_VIEW_KEY: &str = "about-usage-whats-sent-view";
+pub const WHATS_SENT_DIALOG_KEY: &str = "about-usage-whats-sent-dialog";
+/// The sheet's Close button (`dialog_footer`'s `{key}-cancel`).
+pub const WHATS_SENT_CLOSE_KEY: &str = "about-usage-whats-sent-dialog-cancel";
+pub const DIAGNOSTICS_KEY: &str = "about-diagnostics";
+pub const DIAGNOSTICS_EVIDENCE_KEY: &str = "about-diagnostics-evidence";
+pub const REVEAL_KEY: &str = "about-diagnostics-reveal";
+pub const EXPORT_KEY: &str = "about-diagnostics-export";
+pub const DELETE_KEY: &str = "about-diagnostics-delete";
+pub const DELETE_DIALOG_KEY: &str = "about-diagnostics-delete-dialog";
 
 /// The version line under the app name.
 pub fn version_line(info: &AppInfoState) -> String {
@@ -166,6 +200,225 @@ pub fn set_usage_data<H: SettingsHost>(host: &mut H, enabled: bool) {
     if host.set_usage_data_enabled(enabled).is_err() {
         host.toast_error(copy::USAGE_DATA_SAVE_FAILED, None);
     }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1_024 {
+        format!("{bytes} B")
+    } else if bytes < 1_024 * 1_024 {
+        format!("{:.1} KB", bytes as f64 / 1_024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1_024.0 * 1_024.0))
+    }
+}
+
+fn status_description(status: Option<&DiagnosticsStatusView>, failed: bool) -> String {
+    if failed {
+        return copy::INSPECT_FAILED.to_owned();
+    }
+    let Some(status) = status else {
+        return copy::DIAGNOSTICS_CHECKING.to_owned();
+    };
+    let range = status
+        .oldest_at
+        .as_deref()
+        .and_then(|at| at.get(..10))
+        .map_or_else(String::new, |date| format!(" Oldest retained event: {date}."));
+    format!(
+        "{} across {} local file{}.{range} {}",
+        format_bytes(status.retained_bytes),
+        status.file_count,
+        if status.file_count == 1 { "" } else { "s" },
+        copy::NOTHING_UPLOADED
+    )
+}
+
+/// `reveal`.
+pub fn reveal_diagnostics<H: SettingsHost>(host: &mut H) {
+    if host.settings_ui().about.diagnostics_action.is_some() {
+        return;
+    }
+    host.settings_ui_mut().about.diagnostics_action = Some(DiagnosticsAction::Reveal);
+    if host.reveal_diagnostics().is_err() {
+        host.toast_error(copy::TOAST_REVEAL_FAILED, None);
+    }
+    host.settings_ui_mut().about.diagnostics_action = None;
+    host.refresh_diagnostics();
+}
+
+/// `exportDiagnostics(false)`: ask for a destination, then build the privacy-safe bundle.
+pub fn export_diagnostics<H: SettingsHost + 'static>(host: &mut H, tx: &mut Tx) {
+    if host.settings_ui().about.diagnostics_action.is_some() {
+        return;
+    }
+    host.settings_ui_mut().about.diagnostics_action = Some(DiagnosticsAction::Export);
+    let options = rune::FileDialogOptions {
+        title: "Export Aiden diagnostics".to_owned(),
+        directory: None,
+        file_name: Some(format!("Aiden-Diagnostics-{}.json.gz", host.now_ms())),
+        filters: vec![("Compressed JSON".to_owned(), vec!["gz".to_owned()])],
+    };
+    tx.save_file(options, |s: &mut H, result, _tx: &mut Tx| {
+        s.settings_ui_mut().about.diagnostics_action = None;
+        match result {
+            Ok(Some(path)) => match s.export_diagnostics(&path) {
+                Ok(()) => s.toast_success(copy::TOAST_EXPORTED, None),
+                Err(_) => s.toast_error(copy::TOAST_EXPORT_FAILED, None),
+            },
+            Ok(None) => {}
+            Err(_) => s.toast_error(copy::TOAST_EXPORT_FAILED, None),
+        }
+        s.refresh_diagnostics();
+    });
+}
+
+fn open_delete<H: SettingsHost>(host: &mut H) {
+    if host.settings_ui().about.diagnostics_action.is_some() {
+        return;
+    }
+    let ui = host.settings_ui_mut();
+    ui.about.diagnostics_delete.open(&mut ui.layers, Some(DELETE_KEY));
+}
+
+fn close_delete<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+    let ui = host.settings_ui_mut();
+    ui.about.diagnostics_delete.close(&mut ui.layers);
+    tx.focus(DELETE_KEY, true);
+}
+
+fn confirm_delete<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+    if host.settings_ui().about.diagnostics_action.is_some() {
+        return;
+    }
+    host.settings_ui_mut().about.diagnostics_action = Some(DiagnosticsAction::Delete);
+    match host.delete_diagnostics() {
+        Ok(()) => {
+            host.toast_success(copy::TOAST_DELETED, None);
+            close_delete(host, tx);
+        }
+        Err(_) => host.toast_error(copy::TOAST_DELETE_FAILED, None),
+    }
+    host.settings_ui_mut().about.diagnostics_action = None;
+    host.refresh_diagnostics();
+}
+
+fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let action = host.settings_ui().about.diagnostics_action;
+    let busy = action.is_some();
+    let status = host.diagnostics_status();
+    let description = status_description(status.as_ref(), host.diagnostics_load_failed());
+    let mut reveal = Button::new(REVEAL_KEY, copy::REVEAL)
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .icon(&aiden_icons::lucide::FOLDER_OPEN)
+        .disabled(busy)
+        .on_press(|s: &mut H, _tx: &mut Tx| reveal_diagnostics(s));
+    if action == Some(DiagnosticsAction::Reveal) {
+        reveal = Button::new(REVEAL_KEY, copy::REVEAL)
+            .variant(Variant::Filled)
+            .size(Size::Small)
+            .icon(&aiden_icons::lucide::LOADER_CIRCLE)
+            .disabled(true)
+            .on_press(|s: &mut H, _tx: &mut Tx| reveal_diagnostics(s));
+    }
+    let mut export = Button::new(EXPORT_KEY, copy::EXPORT)
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .icon(&aiden_icons::lucide::FILE_ARCHIVE)
+        .disabled(busy)
+        .on_press(|s: &mut H, tx: &mut Tx| export_diagnostics(s, tx));
+    if action == Some(DiagnosticsAction::Export) {
+        export = Button::new(EXPORT_KEY, copy::EXPORT)
+            .variant(Variant::Filled)
+            .size(Size::Small)
+            .icon(&aiden_icons::lucide::LOADER_CIRCLE)
+            .disabled(true)
+            .on_press(|s: &mut H, tx: &mut Tx| export_diagnostics(s, tx));
+    }
+    let local = crate::widgets::field(
+        DIAGNOSTICS_EVIDENCE_KEY,
+        copy::LOCAL_EVIDENCE,
+        Some(&description),
+        row().items_center().justify_end().gap(8.0).child(reveal.build(p, t)).child(export.build(p, t)),
+        FieldLayout::Split,
+        look,
+    );
+    let deleting = action == Some(DiagnosticsAction::Delete);
+    let delete = Button::new(DELETE_KEY, if deleting { copy::DELETING } else { copy::DELETE })
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .icon(if deleting { &aiden_icons::lucide::LOADER_CIRCLE } else { &aiden_icons::lucide::TRASH_2 })
+        .disabled(busy)
+        .on_press(|s: &mut H, _tx: &mut Tx| open_delete(s))
+        .build(p, t);
+    let destroy = crate::widgets::field(
+        "about-diagnostics-delete-field",
+        copy::DELETE_FIELD,
+        Some(copy::DELETE_DESCRIPTION),
+        row().items_center().justify_end().child(delete),
+        FieldLayout::Split,
+        look,
+    );
+    let mut rows = vec![local, destroy];
+    if status.as_ref().is_some_and(|status| status.sink_failed || status.dropped_writes > 0) {
+        rows.push(
+            text(copy::SINK_FAILED)
+                .key("about-diagnostics-sink-status")
+                .role("status")
+                .font(t.small)
+                .color(p.text2)
+                .px(16.0)
+                .py(12.0)
+                .wrap(),
+        );
+    }
+    crate::widgets::settings_group(DIAGNOSTICS_KEY, copy::DIAGNOSTICS, None, rows, look)
+}
+
+/// The delete confirmation (`AlertDialog`), at the app root while open.
+pub fn diagnostics_overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> Vec<El> {
+    if !host.diagnostics_supported() {
+        return Vec::new();
+    }
+    let ui = host.settings_ui();
+    if !ui.about.diagnostics_delete.open {
+        return Vec::new();
+    }
+    let busy = ui.about.diagnostics_action == Some(DiagnosticsAction::Delete);
+    let mut state = ui.about.diagnostics_delete.clone();
+    state.busy = busy;
+    let footer = dialog_footer(
+        DialogActions {
+            key: DELETE_DIALOG_KEY,
+            cancel_label: None,
+            confirm_label: Some(if busy { copy::DELETING } else { copy::DELETE_CONFIRM }),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: true,
+            on_cancel: Box::new(close_delete::<H>),
+            on_confirm: Box::new(confirm_delete::<H>),
+        },
+        &state,
+        &look.p,
+        &look.t,
+    );
+    vec![alert_dialog(
+        AlertFrame {
+            key: DELETE_DIALOG_KEY,
+            title: copy::DELETE_DIALOG_TITLE,
+            description: Some(copy::DELETE_DIALOG_DESCRIPTION),
+            layer: DialogLayer::Modal,
+            viewport,
+        },
+        &state,
+        None,
+        footer,
+        close_delete::<H>,
+        &look.m,
+        &look.p,
+        &look.t,
+    )]
 }
 
 /// The page.
@@ -272,7 +525,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         ],
         look,
     );
-    col().key(PAGE_KEY).w_full().child(application).child(usage_data(host, look))
+    let mut page = col().key(PAGE_KEY).w_full().child(application).child(usage_data(host, look));
+    if host.diagnostics_supported() {
+        page = page.child(diagnostics_group(host, look));
+    }
+    page
 }
 
 /// `UsageDataSettings`: the switch, its description and any caption.
@@ -308,5 +565,47 @@ pub fn usage_data<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             look,
         ),
     };
-    crate::widgets::settings_group("about-usage-data", copy::USAGE_DATA, None, vec![row_el], look)
+    let whats_sent_row = crate::widgets::field(
+        "about-usage-whats-sent",
+        "What’s sent",
+        Some("Every event and field Aiden can send, straight from the app’s own list."),
+        Button::new(WHATS_SENT_VIEW_KEY, "View")
+            .variant(Variant::Filled)
+            .size(Size::Small)
+            .on_press(|s: &mut H, _tx: &mut Tx| {
+                s.settings_ui_mut().about.usage_sheet_open = true;
+            })
+            .build(p, &look.t),
+        FieldLayout::Trailing,
+        look,
+    );
+    crate::widgets::settings_group("about-usage-data", copy::USAGE_DATA, None, vec![row_el, whats_sent_row], look)
+}
+
+fn close_whats_sent<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+    host.settings_ui_mut().about.usage_sheet_open = false;
+    let ring = tx.by_keys();
+    tx.focus(WHATS_SENT_VIEW_KEY, ring);
+}
+
+/// The "What's sent" (`UsageDataSheet`) modal overlay at the settings shell root while open.
+pub fn usage_sheet_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> Option<El> {
+    if !host.settings_ui().about.usage_sheet_open {
+        return None;
+    }
+    let registry = aiden_analytics::commands::analytics_registry_view();
+    Some(usage_data_sheet(
+        UsageDataSheetProps {
+            dialog_key: WHATS_SENT_DIALOG_KEY,
+            opener_key: WHATS_SENT_VIEW_KEY,
+            layer: DialogLayer::Modal,
+            viewport,
+        },
+        &registry,
+        close_whats_sent::<H>,
+        None,
+        &look.m,
+        &look.p,
+        &look.t,
+    ))
 }

@@ -5,12 +5,14 @@
 
 mod approvals;
 mod composer;
+pub(crate) mod mcp_controls;
 mod models;
 mod onboarding;
 mod providers;
 mod settings;
 mod shell;
 mod transcript;
+pub(crate) mod web_search;
 
 use aiden_core::Platform;
 use aiden_feature_composer::WorkspaceEntry;
@@ -20,6 +22,8 @@ use aiden_shell::host::ShellUiAccess;
 use aiden_ui::{Motion, Pal, Type};
 
 use crate::app::{App, ToastKind};
+
+pub(crate) use settings::settings_capabilities;
 
 /// The palette, type and motion of the applied appearance.
 pub fn kit(s: &App) -> (Pal, Type, Motion) {

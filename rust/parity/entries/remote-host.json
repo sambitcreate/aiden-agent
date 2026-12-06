@@ -5,8 +5,17 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending",
-    "reason": "chat, message-window and summary projections over the ChatStorePort port with the phone core loop; v0.1 ships the port and its aiden-chats adapter"
+    "status": "ported",
+    "reason": "aiden-remote-host::chats::summarize_rows/safe_summary_rows/host_feed_chats are what ChatService::list_summaries serves (one metadata read, revision-52 times, shared read markers, triage fields, host Inbox bucket) with signed snapshot cursor pages; the aiden-server router serves GET /chat-summaries, POST /chats/{id}/read, POST /chats/{id}/triage (ChatService::set_triage over the shared aiden-chats ChatTriageStore) and DELETE /chats/{id}, whose ChatService::remove drops the read marker and triage. 18 of 18 cases ported.",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_summaries.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chat_summaries_service.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chat_summaries_routes.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "9de14521d2f3199528b3fee3b6ea8d1050acf773681943817f09c28c7836f008"
+    }
   },
   {
     "ts": "main/services/aiden-remote-chats.test.ts",
@@ -14,8 +23,220 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending",
-    "reason": "chat, message-window and summary projections over the ChatStorePort port with the phone core loop; v0.1 ships the port and its aiden-chats adapter"
+    "status": "ported",
+    "reason": "aiden-remote-host::{chats,attachments} and aiden-remote-server::chats serve create (with No workspace folders)/rename/move/delete/triage/turn admission (attachments, Agent Slider)/summaries/attachment upload+content/fork, and chat skills (GET /chats/{id}/skills, chat-skills-v1, negotiated skills:invoke turns resolved fresh through the desktop lease behind the workspace-mutation gate; aiden-server wires ChatService::with_skills over its HostSkills registry); 70 of 110 cases ported (question-prompt refusal closed by R-C-extensions via aiden-server ServerExtensions::turn_tool_refusal); every remaining exclusion is a later milestone with a plan quote. Later exclusions: inline visuals (generative UI v0.3 / artifacts v0.4), Bots/spending/visual documents/browser recordings/Bot image preflight v0.5, child chats v0.4, context pressure/worktrees/workspace CRUD/usage analytics/outside MCP apps v0.3.",
+    "excludedCases": [
+      {
+        "title": "retained Bot chat authorization is absent-by-default and fails closed",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "Bot policy narrowing between preflight and the lifecycle gate prevents the effect",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "ordinary workspace moves always reject Bot chats and preserve managed-home binding",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "New worktree moves an empty chat into the worktree made for it, once per chat, and leaves a chat with messages alone",
+        "milestone": "v0.3",
+        "reason": "Managed worktrees are v0.3 (plan section 10 v0.3 'git mutations, managed worktrees')."
+      },
+      {
+        "title": "a worktree made for a chat that then can't move into it is removed again, and a failed removal still answers",
+        "milestone": "v0.3",
+        "reason": "Managed worktrees are v0.3 (plan section 10 v0.3 'git mutations, managed worktrees')."
+      },
+      {
+        "title": "Bot chat classification fails closed when its authoritative Bot is unavailable",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "visual documents open the projected HTML and native visuals with the images they show",
+        "milestone": "v0.5",
+        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
+      },
+      {
+        "title": "visual documents read a stored picture back from its file",
+        "milestone": "v0.5",
+        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
+      },
+      {
+        "title": "visual documents open a visual from a later message, past messages that cannot project it",
+        "milestone": "v0.5",
+        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
+      },
+      {
+        "title": "visual documents only open the visuals a message's capped projection lists",
+        "milestone": "v0.5",
+        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
+      },
+      {
+        "title": "visual documents refuse visuals the chat does not project and hosts without a viewer",
+        "milestone": "v0.5",
+        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
+      },
+      {
+        "title": "a chat's browser recordings are read only by the id its own timeline names",
+        "milestone": "v0.5",
+        "reason": "Browser recordings and visual viewer documents are v0.5 (plan 5.2)."
+      },
+      {
+        "title": "a recording a still-running turn has shown can be played before the reply is saved",
+        "milestone": "v0.5",
+        "reason": "Browser recordings and visual viewer documents are v0.5 (plan 5.2)."
+      },
+      {
+        "title": "once Bots run in their durable session, a workspace-chat turn to a Bot is refused with an update hint",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "remote Bot turn rejects a provider-model override before durable append",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "remote Bot turn preflights protected runtime authority before reserving or consuming",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "a paused Bot's chat refuses a phone turn before anything is written, and the same request runs once it is resumed",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "a chat over its spending limit refuses a phone turn with the limit's line, and the same request runs once more is allowed",
+        "milestone": "v0.5",
+        "reason": "Remote spending limits are v0.5 (remote.md section 7 v0.5: 'webhooks, spending')."
+      },
+      {
+        "title": "a phone turn in a workspace whose folder moved is refused before it is stored, and the same request runs once it is back",
+        "milestone": "v0.3",
+        "reason": "Remote workspace folder lifecycle is v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
+      },
+      {
+        "title": "a pause that lands while a phone turn is being admitted refuses it before anything is written",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan section 10 'Bots and Bot computers', 'Remote Bots routes'): Bot pause during admission needs the Bot pause store."
+      },
+      {
+        "title": "an outside MCP app's turns are never offered child_chats; a phone's are",
+        "milestone": "v0.4",
+        "reason": "Outside MCP apps are v0.3 ('Apps using Aiden') and child chats v0.4 (plan section 10 v0.4 'child chats')."
+      },
+      {
+        "title": "a phone that negotiated it hears why the folder is gone and continues the whole chat in another workspace, leaving the original as it is",
+        "milestone": "v0.3",
+        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
+      },
+      {
+        "title": "an older phone hears only the missing-folder sentence, and may not continue in a new chat",
+        "milestone": "v0.3",
+        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
+      },
+      {
+        "title": "a chat with no reply yet hears it cannot be continued, and a host that cannot continue refuses the route",
+        "milestone": "v0.3",
+        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
+      },
+      {
+        "title": "Continue in a new chat refuses malformed bodies, a present folder, the same or a missing workspace, and Bot chats",
+        "milestone": "v0.3",
+        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
+      },
+      {
+        "title": "context pressure sends the host's own projection as counts, priced with a configured model",
+        "milestone": "v0.3",
+        "reason": "The desktop-only chat-context-pressure-v1 route is v0.3 (remote.md section 7 v0.3: 'context pressure'; plan section 10 v0.3 'full desktop Remote host parity')."
+      },
+      {
+        "title": "context pressure is null when the host cannot project, and Bot chats and unwired hosts have none",
+        "milestone": "v0.3",
+        "reason": "The desktop-only chat-context-pressure-v1 route is v0.3 (remote.md section 7 v0.3: 'context pressure'; plan section 10 v0.3 'full desktop Remote host parity')."
+      },
+      {
+        "title": "a phone's message counts once for the turn it started, and a turn that never starts counts nothing",
+        "milestone": "v0.3",
+        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds')."
+      },
+      {
+        "title": "a paired Mac's message is not counted as a phone's",
+        "milestone": "v0.3",
+        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds')."
+      },
+      {
+        "title": "an outside MCP app's new chat and turns send no usage data, and a phone's still do",
+        "milestone": "v0.3",
+        "reason": "Outside MCP apps ('Apps using Aiden') and PostHog in distribution builds are v0.3 (plan section 10)."
+      },
+      {
+        "title": "a lead chat's started chat records its lead, sends no usage data and can ask questions",
+        "milestone": "v0.4",
+        "reason": "Lead chats starting chats are child chats, v0.4 (plan section 10 v0.4 'subagents, child chats')."
+      },
+      {
+        "title": "a chat a Bot's conversation starts records the Bot, and a lead chat's records the chat",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "a phone's message outside a real workspace is not counted as in one",
+        "milestone": "v0.3",
+        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds')."
+      },
+      {
+        "title": "a phone's skill turn counts its skill once",
+        "milestone": "v0.3",
+        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds'); the skill turn itself is a v0.2 exclusion."
+      },
+      {
+        "title": "a phone's message to a Bot counts as a Bot message, outside any workspace",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
+      },
+      {
+        "title": "remote turns reject images for text-only models without consuming the attachment",
+        "milestone": "v0.5",
+        "reason": "Bots are v0.5 (plan section 10 v0.5 \"Bots and Bot computers ..., Remote Bots routes\"): the case runs a retained-authorized Bot chat whose companion image route comes from botTurnAuthorityPreflight. The regular-chat image refusal it shares is implemented in aiden-remote-server ChatService::start_turn (requires_image_input + supportsImages)."
+      },
+      {
+        "title": "chat projection lists each inline visual with its snapshot and no private markup",
+        "milestone": "v0.3",
+        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
+      },
+      {
+        "title": "chat projection drops a damaged visual but keeps its message and neighbours",
+        "milestone": "v0.3",
+        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
+      },
+      {
+        "title": "a new snapshot changes the chat revision so phones refetch",
+        "milestone": "v0.3",
+        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
+      },
+      {
+        "title": "a remote turn draws visuals by the Mac's Appearance setting and knows they arrive as images",
+        "milestone": "v0.3",
+        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chats.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chats_attachments.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_service.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_fork.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "589e650bdae25f7d1c5868a122df9db01d80fc1d5a1dfab18dee1a01bcce486d"
+    }
   },
   {
     "ts": "main/services/aiden-remote-durable-operation.test.ts",
@@ -30,104 +251,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "9e512fc2a52b18bb4f1c235fa2b75a41c2fa2a41022ef8e5c39ff97860a42b0a"
-    },
-    "excludedCases": [
-      {
-        "title": "a request joined to a running action reports that action's result, whatever its own disk does",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a join or replay during the outcome write learns what the owner learns",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a replay of a rejection waits for the owner to record it",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a request with other input still conflicts while a rejection is being recorded",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an earlier owner finishing cannot expose a later owner's unrecorded outcome",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an outcome still being written does not expire into a second execution",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a result that cannot be recorded is unknown to its caller, as it is on disk",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an earlier owner's failed write leaves a later owner's recorded outcome alone",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a failed outcome write published by another scope's save restarts as the true outcome",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a failed admission published by another scope's save restarts unknown and never runs",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a replay reports the settled outcome and writes nothing",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an outcome that could not be written stays unknown past the replay window in the same process",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a falsy action failure still reaches the caller after its outcome is written",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an action that owns its own receipt frees the key, on disk too, so its retry can reconcile",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "generated request, failure and restart orders never run a key twice or forget an unknown",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "only reconciliation leaves unknown, and only a failed write unsettles an outcome",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "mutation-failure-ambiguity fixture matches executeAidenDurableOperation, AidenRemoteServiceError, and bot-outbox-delivery",
-        "reason": "canonical contract fixture parsing is owned by aiden-remote-proto; these cases port with the contract fixture parser",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a 409 revision_conflict proves nothing was written, so the client drops the key and a fresh one commits",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a same-key retry after an unknown outcome stays in flight and never turns into revision_conflict",
-        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
-        "milestone": "v0.2"
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/aiden-remote-lan-hostname.test.ts",
@@ -152,73 +276,14 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_operation_contract.rs"
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_operation_contract.rs",
+      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_operation_contract.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "8d250aab5a30d03ab4cb41d3e517ebf24aeef344d79856468509b15abca038a5"
     },
     "excludedCases": [
-      {
-        "title": "non-durable fulfilled results retain an unknown operation instead of becoming retryable",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a rejection that cannot fit the snapshot budget remains durably in flight",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "invalid runtime error codes are canonicalized before durable rejection storage",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "idempotency rejects overflow while every bounded entry is still in flight",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "restarted in-flight entries retain a safe operation reference until authoritative reconciliation",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "restarted in-flight entries survive a clock rollback when created in the future",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "restart rejects malformed timestamps instead of silently reopening idempotency scopes",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "restart rejects idempotency entries with state-incompatible or non-durable terminal fields",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "restart enforces exact snapshot and state-specific entry allowlists",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "restart refuses to evict active idempotency entries when a snapshot exceeds capacity",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "durable operation registry restores only exact bounded identities and rejects duplicate IDs",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "canonical revision-14 fixtures parse into explicit bounded contract views",
-        "reason": "canonical contract fixture parsing is owned by aiden-remote-proto; these cases port with the contract fixture parser",
-        "milestone": "v0.2"
-      },
       {
         "title": "Bot fixture parsing tolerates response additions and rejects authority-shaping ambiguity",
         "reason": "Bot contract fixtures arrive with Bots",
@@ -240,21 +305,12 @@
         "milestone": "v0.5"
       },
       {
-        "title": "canonical Chat fixtures validate bounded classification and every known Message field",
-        "reason": "canonical contract fixture parsing is owned by aiden-remote-proto; these cases port with the contract fixture parser",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "replay-safe failures reconcile their durable receipt after ledger reconstruction without another effect",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "plan_expired pre-effect refusals leave no rejected receipt across ledger reconstruction",
-        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
-        "milestone": "v0.2"
+        "title": "canonical revision-14 fixtures parse into explicit bounded contract views",
+        "milestone": "v0.5",
+        "reason": "Bot contract fixtures are v0.5: plan section 10 puts \"Remote Bots routes\" in v0.5 and remote.md line 549 lists Bots over Remote as v0.5; aiden-remote-proto covers the chat/server/stream DTOs only (remote.md line 535: \"not Bots, files, git, schedules, speech, simulators yet\")."
       }
-    ]
+    ],
+    "reason": "31 of 32 cases ported against the real AidenIdempotencyLedger/executeAidenDurableOperation equivalents: scoping, replay, TTL/capacity/restart bounds, snapshot budgets (tight rejection, aggregate overflow), malformed-state restarts, registry bounds, replay-safe receipts and plan_expired pre-effect refusals. The canonical Chat case ports in aiden-remote-proto: parse_chat_projection_labelled now validates attachments (20 items, id grammar, safe names, mime/kind/size), message outcome (failed|cancelled, category/attempts/retryExhausted) and the generation timeline, bounds providerId/modelId, and parse_contract_core agrees the chat with the canonical Bot id. Remaining: canonical Bot and revision-14 fixtures (v0.5)."
   },
   {
     "ts": "main/services/aiden-remote-pairing.test.ts",
@@ -271,31 +327,6 @@
       "sha256": "cab63031dadb23f197a9cd1b7c5fc728338787fedbe6efc549fa8b49e1573daf"
     },
     "excludedCases": [
-      {
-        "title": "manual bootstrap follows pairing expiry, replacement, consumption, and exact code grammar",
-        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "closing or replacing a consumed window fences deferred credential issuance",
-        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a window closed while the device record is being written leaves no working device",
-        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a revocation that fails after a closed window still reports the window as closed",
-        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a credential issued before bootstrap expiry remains finishing after the scan deadline",
-        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
-        "milestone": "v0.2"
-      },
       {
         "title": "a paired phone counts once with its route and the phones in use; a desktop or a failed issue does not",
         "reason": "phone_paired analytics bucketing is owned by the analytics registry, which arrives with headless serve and analytics",
@@ -361,18 +392,14 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_streams.rs"
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_streams.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_streams.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "f326b3b4b788ea0233dcc1f0fd09653c76415c4ab242508a5ac6f071cc763992"
     },
     "excludedCases": [
-      {
-        "title": "remote stream forwards the renderer-safe chronological timeline without raw tool data",
-        "reason": "forwarding the renderer-safe generation timeline needs the full generation-timeline parser parity; the projection is wired but this case is not ported yet",
-        "milestone": "v0.2"
-      },
       {
         "title": "privileged approval details remain host-only and mobile can deny but cannot allow",
         "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
@@ -409,168 +436,8 @@
         "milestone": "v0.5"
       },
       {
-        "title": "legacy label-only timeline journals load into the current safe timeline shape",
-        "reason": "legacy and unreadable journal recovery (single-file journal split, quarantine, legacy timeline migration) is not ported yet",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "legacy timeline migration strips only label and still rejects unknown payload fields",
-        "reason": "legacy and unreadable journal recovery (single-file journal split, quarantine, legacy timeline migration) is not ported yet",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a single-file journal from an earlier build restores and is split on the next write",
-        "reason": "legacy and unreadable journal recovery (single-file journal split, quarantine, legacy timeline migration) is not ported yet",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "SSE replay waits for drain and delivers terminal completion in order",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a blocked subscriber does not buffer live events or stall healthy subscribers",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "stalled SSE output skips heartbeats and times out without cancelling generation",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "heartbeat backpressure pauses live delivery until drain",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "disconnect and response errors release blocked SSE delivery",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a subscriber overtaken by journal retention disconnects for snapshot recovery",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "terminal replay drains each accepted frame exactly once before ending",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "revocation destroys blocked delivery and removes drain ownership",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a synchronous socket write failure cannot interrupt generation publication",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "aggregate pressure preserves blocked terminal delivery until ${settlement}",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "stream capacity does not reclaim genuinely active generations",
-        "reason": "active-generation capacity accounting is exercised with the server's run admission in the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run input admission binds to the stream owner and returns an accepted receipt",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
         "title": "input a lead chat sends to a chat it started reaches the host as the lead's, and a phone's as the person's",
         "reason": "lead-chat (agent) attribution of run input arrives with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "run input admission rejects terminal and cancelled streams without calling the host",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run input admission replays the original outcome and rejects conflicting reuse",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run input admission reports committed rejections and stays hidden when unwired",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run input admission validates the body and binds to the owning device",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run input admission replays settled outcomes across a durable ledger restore",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "run input admission reports an unknown outcome when outcome persistence fails",
-        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "queued run input while a question is pending keeps the waiting state",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "remote question prompts bind to their stream and resolve once",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "desktop can recover and answer a phone question without crossing chats or settling twice",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "remote question responses are semantically validated against the stored prompt",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "remote questions expire and are dropped on terminal state",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "remote questions expire at the agent deadline, never later than the Remote lifetime",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "questionnaire publishes reject unbound prompts and duplicate stream prompts",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "question prompts stay unadvertised without a host responder",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "resolving one pending surface keeps the other's waiting prompt",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revocation settles a revoked device's pending question without waiting for expiry",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "cancellation settles a pending question with a cancelled response",
-        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
         "milestone": "v0.3"
       },
       {
@@ -584,21 +451,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "lagging-cursor reconnect on a live stream stays connection-local without disturbing healthy subscribers or persistence",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "snapshot reason field is projected only for devices that negotiated stream:snapshot-reasons across reset and aggregate pressure",
-        "reason": "the stream:snapshot-reasons audience projection across reset and live delivery is tested through the server transport; openEvents already takes the negotiated flag",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "blocked synthetic gap snapshot drains retained tail in order or disconnects cleanly if retention overtakes it again",
-        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
-        "milestone": "v0.2"
-      },
-      {
         "title": "a lead chat's started chat keeps approvals and questions open 30 minutes; a phone keeps 5",
         "reason": "lead-chat (agent) audiences arrive with desktop host parity; the 30-minute chat-audience lifetime is implemented behind is_chat_audience",
         "milestone": "v0.3"
@@ -608,6 +460,7 @@
         "reason": "approval plain words (approval:plain-words opt-in) arrive with desktop host parity",
         "milestone": "v0.3"
       }
-    ]
+    ],
+    "reason": "25/25 v0.2 cases ported: renderer-safe timeline forwarding, legacy label-only timeline migration, the single-file journal split, capacity, run-input admission (7), the SSE drain/timeout/heartbeat/disconnect/retention/revocation/write-failure pump cases, lagging-cursor reconnect, snapshot reasons and the synthetic gap snapshot, plus the six-way aggregate-pressure settlement matrix in aiden-remote-server/tests/parity/aiden_remote_streams.rs over the channel-backed pump (a client that stops reading is the blocked writer, dropping the body is abort, and a blocked end past the 30 s drain timeout now aborts the body exactly as the TS response.destroy does)."
   }
 ]

@@ -14,13 +14,23 @@
 
 #![forbid(unsafe_code)]
 
+pub mod credential_snapshot;
 pub mod guards;
 pub mod normalize;
+pub mod portable;
 pub mod profile_name;
+pub(crate) mod protect;
+pub mod provider_migration;
 pub mod stores;
 pub mod watch;
 pub mod workspaces;
 
+pub use credential_snapshot::{CredentialSnapshotError, PortableCredentialSnapshot, SnapshotListener};
+pub use portable::{
+    LegacyArchiveState, append_missing_by_id, append_missing_settings, ensure_complete_legacy_archive,
+    is_portable_provider, is_portable_provider_list, legacy_archive_state, merge_provider_model_cache_entries,
+    normalize_provider_artwork, normalize_stored_provider, retired_mcp_server_ids, without_retired_mcp_servers,
+};
 pub use profile_name::{
     MAX_PROFILE_NAME_LENGTH, ProfileNameError, SetProfileNameError, default_profile_name, normalize_profile_name,
     title_case_username, validate_profile_name,

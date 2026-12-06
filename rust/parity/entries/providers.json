@@ -61,13 +61,7 @@
       "commit": "bdb4b26c6",
       "sha256": "63585db3f1f2e7e4ed0dd3e1ff48ccf4db02dcb47fe6680221eb147afb308c0c"
     },
-    "excludedCases": [
-      {
-        "title": "Google discovery validates the native endpoint and returns only Pi-supported models",
-        "reason": "Filters discovered Google ids against Pi's bundled Google catalog (pi-ai getModels), which lands with the Pi runtime bridge.",
-        "milestone": "v0.2"
-      }
-    ]
+    "reason": "Google discovery reads the paged native endpoint with redirect=error and intersects it with Pi's bundled Google catalog (aiden_providers::discovery + pi_remote_catalog::google_provider_models)."
   },
   {
     "ts": "main/services/onboarding-provider-validation.test.ts",

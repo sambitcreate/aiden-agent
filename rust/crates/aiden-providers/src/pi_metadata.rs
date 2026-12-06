@@ -3,6 +3,7 @@
 
 use aiden_pi_ai::types::Model;
 use aiden_provider_prefs::thinking::{ANTHROPIC, CODEX, GOOGLE, ThinkingModel};
+use aiden_provider_prefs::types::ProviderModelMetadata;
 
 use crate::generation_runtime::pi_thinking_levels_for_model;
 
@@ -39,6 +40,28 @@ pub fn codex_thinking_levels_for_model(model: &Model) -> Vec<&'static str> {
 /// `piThinkingLevelsForModel` for a Pi model.
 pub fn pi_levels_for_model(model: &Model) -> Vec<&'static str> {
     pi_thinking_levels_for_model(&thinking(model))
+}
+
+/// `googleProviderModelMetadata`: Pi's bundled Google catalog as provider metadata.
+pub fn google_provider_model_metadata() -> Vec<(String, ProviderModelMetadata)> {
+    aiden_pi_ai::catalog::pinned_models("google")
+        .into_iter()
+        .map(|model| {
+            let metadata = pi_model_metadata_for("google", &model);
+            let value = ProviderModelMetadata {
+                source: metadata.source.to_owned(),
+                name: Some(metadata.name),
+                model_type: Some(metadata.model_type.to_owned()),
+                vision: Some(metadata.vision),
+                reasoning: Some(metadata.reasoning),
+                thinking_levels: metadata.thinking_levels.map(|levels| levels.into_iter().map(str::to_owned).collect()),
+                thinking_can_disable: metadata.thinking_can_disable,
+                context_length: Some(metadata.context_length),
+                ..ProviderModelMetadata::default()
+            };
+            (model.id, value)
+        })
+        .collect()
 }
 
 /// `piModelMetadataFor`.

@@ -45,7 +45,16 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_image_actions.rs",
+      "rust/crates/aiden-chats/src/chat_image_actions.rs"
+    ],
+    "reason": "7/7 cases (aiden_chats::chat_image_actions). Production caller: settled assistant images in the Rust transcript (features/transcript attachments.rs caption Copy/Save) emit TranscriptEffect::Image, which apps/aiden-desktop/src/image_actions.rs runs against the chat store, the chat image store and ~/Downloads, with Image copied / Saved to Downloads + Show in Finder toasts (show_saved). Expand and the right-click menu are not drawn yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0ec8b71e96c9e4d6bcbc0ca2b2fdfd4080c9f4573b63345291a1bcec4dd3247f"
+    }
   },
   {
     "ts": "main/services/chat-pull-request-store.test.ts",
@@ -61,7 +70,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "source-contract",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/diagnostic_journal.rs"
+    ],
+    "reason": "Journal + contract in aiden-analytics (diagnostic_journal.rs / diagnostic_contract.rs); the desktop opens it at <userData>/logs on launch (Services::new), writes session-started, and Settings → About exports/deletes through it.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "df20c9cd20439ec10cd2e23d4e071ba1d71c5bdbdc078e55ea2b72821dc56276"
+    }
   },
   {
     "ts": "main/services/display-image-artifact-store.test.ts",
@@ -69,7 +86,36 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "generation stages an artifact before announcing or retaining it in memory",
+        "reason": "Greps Electron main-process source (llm-client.ts) for a statement order; the Rust generation path has no equivalent source to grep, and staging order is covered behaviourally by the staging/recovery cases.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "main blocks new sends and copies until staged artifacts are recovered",
+        "reason": "Greps Electron handlers and the chat application service for source text; the Rust app has no IPC handlers or chat application service to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "generated images use the existing staged-artifact recovery and dedup lifecycle",
+        "reason": "Driven by display-image-extension.ts (generated-image runtime, dedup, Generated image.png naming), which plan agent.md schedules with the everyday extensions after v0.2; the store/recovery lifecycle it drives is ported.",
+        "milestone": "later"
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/display_image_artifact_store.rs",
+      "rust/crates/aiden-chats/src/display_image_store.rs",
+      "rust/crates/aiden-chats/src/chat_artifacts.rs"
+    ],
+    "reason": "Launch wiring in apps/aiden-desktop/src/startup_artifacts.rs initializes the store, checks availability and runs recover() into ChatStore::append_message; the store API (stage/remove/delete_chat/has_pending/usage_by_chat) is the same surface the generation path uses.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "386e5ac17d8a3202347e0f8bf9b6c1417e5b42ca5582c127baf36767524a0b68"
+    }
   },
   {
     "ts": "main/services/durable-jobs/service.test.ts",
@@ -101,7 +147,17 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/empty_chat_migration.rs",
+      "rust/crates/aiden-chats/src/empty_chat_migration.rs",
+      "rust/apps/aiden-desktop/src/startup_artifacts.rs"
+    ],
+    "reason": "11/11 cases. Desktop launch (apps/aiden-desktop/src/startup_artifacts.rs) runs migrate_empty_workspace_chats over ChatStore list/get/remove_if with the receipt in empty-workspace-chats-migration-v1.json (0600, isSafe). Eligibility context (display-image availability, schedules.json/schedule-runs.json read as regular files) is read lazily after the snapshot; display-image pending and Pi runtime effects are checked, and chats the Electron-only stores may reference (generative-ui-artifacts.json records, subagent-runs*, pi-compaction-sessions) are preserved fail-closed.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "88aafcf732cd28121044e1120052eee2f93c9329808587da8e25cd3031ea7648"
+    }
   },
   {
     "ts": "main/services/folder-memory-moves.test.ts",
@@ -125,7 +181,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/parity/memory_context.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "56892cb432bae71c9e99ce9bf4c9d66bfd8ac1e1a972c171c49431af2d3ff108"
+    },
+    "reason": "turns/mod.rs index_chat_memory calls memory_metadata_for_chat + replace_chat_metadata; aiden-chat-orchestration start_turn calls ToolCatalog::tools_for_turn with the turn id and owner, and desktop turns/tools.rs builds memory_tools with memory_provenance_for_generation (model_proposal + live turn id, attended renderer only) and a live memory_enabled_for_chat check; memory_tool_approval_summary drives the approval gate; tests/e2e/memory_list.rs runs remember_fact end to end."
   },
   {
     "ts": "main/services/memory-shared.test.ts",
@@ -133,7 +197,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/parity/memory_shared.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "d50245d3d2d49fca433a99f0e54f1ab6c789ab0c0464888c3be22d6aa7ad9ec8"
+    },
+    "reason": "apps/aiden-desktop/src/app.rs opens aiden_memory::MemoryStore with userData imports and workspace scope aliases; turns/generation.rs shared_workspace_scope_id and turns/tools.rs memory_scope_for_chat use the shared canonical folder hash. shared_memory_root/legacy_cli_workspace_scope_id serve the TS CLI, which is not part of the Rust port in v0.2, and are covered by the ported cases."
   },
   {
     "ts": "main/services/memory-store.perf.test.ts",
@@ -141,7 +213,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/perf.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "965f423b53cbb14bf16a9dbfe39aa05753296161357efa27ce43d2933fc833d5"
+    },
+    "reason": "turns/mod.rs index_chat_memory runs MemoryStore::replace_chat_metadata on every turn and app.rs delete_chat_entry runs delete_source_chat; the timed suite exercises the same prepared-document and stored-row caches."
   },
   {
     "ts": "main/services/memory-surface-matrix.test.ts",
@@ -149,7 +229,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/memory_surface_matrix.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "503ffc734ef95c5a08a527b5bfee9e475ad945481eb457eb50b951aad4fd59d5"
+    },
+    "reason": "runs the production memory tools through an aiden_agent_runtime harness gate wired to authorize_memory_proposal; context budgeting uses estimate_static_context_tokens/assert_generation_context_capacity."
   },
   {
     "ts": "main/services/pi-journal-fork.test.ts",
@@ -181,7 +269,16 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-fs/tests/parity/sqlite_reclamation.rs",
+      "rust/crates/aiden-fs/src/sqlite.rs"
+    ],
+    "reason": "3/3 cases. Production: aiden_memory::writer::MemoryStore (the desktop Services.memory store) calls initialize_sqlite_reclamation before creating its schema in open_database, and reclaim_sqlite_pages after opening and in close().",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "51c90729d9257e1e68dd8f4885e8501b71acb6de442ae6ea2d284f7b01e617b9"
+    }
   },
   {
     "ts": "main/services/staged-artifact-startup-recovery.test.ts",
@@ -189,7 +286,16 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "unit",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/staged_artifact_startup_recovery.rs",
+      "rust/crates/aiden-chats/src/staged_recovery.rs"
+    ],
+    "reason": "Desktop startup (startup_artifacts.rs) calls recover_staged_artifacts_at_startup with the display-image store and ChatStore::append_message.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "ec2869974fe82efbf5d3be6d4f0133db290535e23e0570ffceb55b27bcdb0f12"
+    }
   },
   {
     "ts": "main/services/storage-usage-core.test.ts",
@@ -213,7 +319,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "source-contract",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-terminal/tests/parity/terminal_history.rs"
+    ],
+    "reason": "19/19 cases. aiden_terminal::history ports sanitizeTerminalHistoryChunk, capHistory and TerminalHistoryStore (the store class carries the TS read/append/flush/clear contract its cases pin). Production: LocalPty::spawn_deferred replays read_history (sanitized, capped 5,000 lines / 200,000 chars) into each new tab with replies discarded, and each PTY reader sanitizes output (UTF-8 split reads carried) into HistoryLog at <userData>/terminal-history/<sha256>.log, which rewrites itself capped once it outgrows twice the char cap (TS caps on write). The path is on the desktop write allowlist (ProfileFile::TerminalHistory).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "c1fa2460c184e9e26d06f50fa05a5281293dee1e7e54b9f190f62c06cd0d790b"
+    }
   },
   {
     "ts": "main/services/tool-output-store.test.ts",
@@ -221,7 +335,17 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tools/tests/parity/tool_output_store.rs",
+      "rust/crates/aiden-tools/src/tool_output_store.rs",
+      "rust/crates/aiden-tools/src/tool_output_context.rs"
+    ],
+    "reason": "9/9 cases. Production: apps/aiden-desktop turns/tools.rs WorkspaceTools::tools attaches ToolOutputRetention (attachWorkspaceToolOutputs) to ordinary workspace chats: run_command retains oversized output through CodingToolsOptions.output_sink into Services.tool_outputs (<userData>/tool-output-spills.json, 0600) and the generation gets read_tool_output bound to the chat and a workspace/credential/MCP-config scope hash; delete_chat_entry calls delete_by_chat and launch runs prune_expired. Not yet: hourly prune timer and late-MCP adopt() (no MCP client in the desktop yet).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "aa6a55c4bec3fa13144d50a7c324df982c96a86594f7f9b9c3f6b237ce7393c8"
+    }
   },
   {
     "ts": "main/services/workflow-evidence-store.test.ts",
@@ -237,7 +361,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/parity/workspace_memory_facts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0e167f202512de5d658154df5925f663a7d55b05ef0642362cb38d0dca0fbc9f"
+    },
+    "reason": "hosts/settings.rs SettingsHost::memory_facts/delete_memory_fact use aiden_memory::WorkspaceMemoryFacts over the desktop workspace registry; Settings -> Memory lists facts for the selected workspace (Select incl. No workspace chats home) and deletes them; its Workspaces group saves workspace memoryEnabled."
   },
   {
     "ts": "renderer/lib/chat-deletion-cache.test.ts",

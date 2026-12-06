@@ -44,6 +44,19 @@ pub fn agent_command_environment(parent: &EnvSnapshot, platform: ExecPlatform) -
     env
 }
 
+/// `agentShellCommandEnvironment`: the environment for shell commands the agent runs. Aiden's own
+/// credentials (`AIDEN_*` names containing KEY, SECRET, TOKEN, PASSWORD or CREDENTIAL, any case)
+/// authorize only Aiden, so they are withheld; tooling credentials such as `GH_TOKEN` stay.
+pub fn agent_shell_command_environment(parent: &EnvSnapshot, platform: ExecPlatform) -> Environment {
+    let mut env = agent_command_environment(parent, platform);
+    env.retain(|name, _| {
+        let upper = name.to_uppercase();
+        !(upper.starts_with("AIDEN_")
+            && ["KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL"].iter().any(|word| upper.contains(word)))
+    });
+    env
+}
+
 fn is_config_key_var(name: &str) -> bool {
     ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
         .iter()

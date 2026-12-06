@@ -178,15 +178,43 @@ pub struct Router {
     deps: RouterDeps,
 }
 
-/// `AIDEN_REMOTE_CHAT_SUMMARY_FEATURE` and friends: the feature tokens this host announces.
-pub fn server_features(deps: &RouterDeps) -> Vec<&'static str> {
+/// `aidenRemoteServerFeatures(device, support)`: the feature tokens this host announces to
+/// `device`, in the TS order. Host-wide Inbox signals are desktop-only; phones decode the
+/// summary fields without the token.
+pub fn server_features(deps: &RouterDeps, device: &Device) -> Vec<&'static str> {
+    let desktop = device.is_desktop();
     let mut out = Vec::new();
-    let chats = deps.chats.is_some();
-    if chats {
-        out.push("chat-summaries-v1");
-        out.push("chat-messages-window-v1");
-        out.push("chat-messages-window-metadata-v1");
-        out.push("chat-visuals-v1");
+    let Some(chats) = deps.chats.as_ref() else {
+        return out;
+    };
+    out.push("chat-summaries-v1");
+    if chats.supports_read_markers() {
+        out.push("chat-read-state-v1");
+    }
+    // Inbox triage (revision 52): every device type; the route still needs `chat:write`.
+    if chats.supports_triage() {
+        out.push("chat-triage-v1");
+    }
+    if desktop {
+        out.push("inbox-signals-v1");
+    }
+    if deps.streams.as_ref().is_some_and(StreamService::supports_run_input) {
+        out.push("chat-run-input-v1");
+    }
+    if deps.streams.as_ref().is_some_and(StreamService::supports_question_prompts) {
+        out.push("chat-question-prompts-v1");
+    }
+    if chats.supports_skills() {
+        out.push("chat-skills-v1");
+    }
+    out.push("chat-messages-window-v1");
+    out.push("chat-messages-window-metadata-v1");
+    out.push("chat-visuals-v1");
+    if chats.supports_forks() {
+        out.push("chat-fork-v1");
+    }
+    if chats.supports_fork_summaries() {
+        out.push("chat-fork-summary-v1");
     }
     out
 }
@@ -200,6 +228,53 @@ struct Ctx {
 
 fn header_value<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     request.headers.get(name)
+}
+
+/// `requiredHeader(request, "if-match" | "idempotency-key")`: one printable value, 1–128 bytes.
+fn required_header(request: &Request, name: &str) -> HostResult<String> {
+    let label = if name == "if-match" { "If-Match" } else { "Idempotency-Key" };
+    match header_value(request, name) {
+        Some(value) if (1..=128).contains(&value.len()) && value.bytes().all(|b| (0x21..=0x7e).contains(&b)) => {
+            Ok(value.to_owned())
+        }
+        _ => Err(HostError::service(ErrorCode::InvalidRequest, format!("{label} is required and invalid."), 400)),
+    }
+}
+
+/// `parseMarkRead`: exactly `{}` or `{ throughMessageId }`.
+fn parse_mark_read(body: &Value) -> HostResult<Option<String>> {
+    let invalid = || HostError::service(ErrorCode::InvalidRequest, "The read request is invalid.", 400);
+    let record = body.as_object().ok_or_else(invalid)?;
+    if record.keys().any(|key| key != "throughMessageId") {
+        return Err(invalid());
+    }
+    match record.get("throughMessageId") {
+        None => Ok(None),
+        Some(value) => {
+            let id = value.as_str().ok_or_else(invalid)?;
+            if !is_safe_id(id) {
+                return Err(invalid());
+            }
+            Ok(Some(id.to_owned()))
+        }
+    }
+}
+
+/// `writeAttachmentContent`: the image, its content security policy, and a hash ETag.
+fn attachment_reply(content: &chats::AttachmentContent, if_none_match: Option<&str>) -> Reply {
+    let etag = content.sha256.as_ref().map(|sha256| format!("\"{sha256}\""));
+    let mut headers = http::response_headers(&content.mime_type);
+    headers.push(("content-security-policy".into(), "default-src 'none'; sandbox".into()));
+    if let Some(etag) = &etag {
+        headers.push(("etag".into(), etag.clone()));
+        if http::if_none_match_satisfied(if_none_match, etag) {
+            headers.retain(|(name, _)| name != "content-type" && name != "etag");
+            headers.push(("etag".into(), etag.clone()));
+            return Reply { status: 304, headers, body: http::ReplyBody::Empty };
+        }
+    }
+    headers.push(("content-length".into(), content.bytes.len().to_string()));
+    Reply { status: 200, headers, body: http::ReplyBody::Full(content.bytes.clone()) }
 }
 
 fn negotiation(request: &Request) -> Negotiation {
@@ -443,6 +518,64 @@ fn unavailable_resource(resource: &str) -> HostError {
 
 /// `requireChatAccess(chats, device, chatId, access, resource)`. No Bot chat is reachable on a
 /// v0.1 host: retained Bot authority is not wired, so a Bot chat reads as unavailable.
+/// `parseAidenRemoteQuestionRespondRequest`: the structural shape only; answer semantics are
+/// checked against the stored prompt before the questionnaire settles.
+fn question_respond_request(value: &Value) -> HostResult<()> {
+    // `renderer/shared/ask-user-question.ts` bounds (`aiden_composer_core::ask_user_question`).
+    const ASK_USER_MAX_QUESTIONS: usize = 4;
+    const ASK_USER_MAX_OPTIONS: usize = 5;
+    const ASK_USER_MAX_LABEL_LENGTH: usize = 60;
+    const ASK_USER_MAX_CUSTOM_ANSWER_LENGTH: usize = 4_000;
+    let invalid = || HostError::service(ErrorCode::InvalidRequest, "The question response is invalid.", 400);
+    let exact = |object: &Object, keys: &[&str]| object.keys().all(|key| keys.contains(&key.as_str()));
+    let text = |value: Option<&Value>, maximum: usize| {
+        value.and_then(Value::as_str).is_some_and(|text| !text.is_empty() && text.chars().count() <= maximum)
+    };
+    let body = value.as_object().ok_or_else(invalid)?;
+    if !exact(body, &["cancelled", "answers"]) || !body.get("cancelled").and_then(Value::as_bool).is_some() {
+        return Err(invalid());
+    }
+    let answers = body.get("answers").and_then(Value::as_array).ok_or_else(invalid)?;
+    if answers.len() > ASK_USER_MAX_QUESTIONS {
+        return Err(invalid());
+    }
+    for answer in answers {
+        let answer = answer.as_object().ok_or_else(invalid)?;
+        let index_ok = answer
+            .get("questionIndex")
+            .and_then(Value::as_f64)
+            .is_some_and(|index| index >= 0.0 && index.fract() == 0.0 && index <= 9_007_199_254_740_991.0);
+        if !index_ok {
+            return Err(invalid());
+        }
+        let ok = match answer.get("kind").and_then(Value::as_str) {
+            Some("option") => {
+                exact(answer, &["questionIndex", "kind", "answer"])
+                    && text(answer.get("answer"), ASK_USER_MAX_LABEL_LENGTH)
+            }
+            Some("custom") => {
+                exact(answer, &["questionIndex", "kind", "answer"])
+                    && text(answer.get("answer"), ASK_USER_MAX_CUSTOM_ANSWER_LENGTH)
+            }
+            Some("multi") => {
+                exact(answer, &["questionIndex", "kind", "selected"])
+                    && answer.get("selected").and_then(Value::as_array).is_some_and(|selected| {
+                        let unique: std::collections::HashSet<&str> =
+                            selected.iter().filter_map(Value::as_str).collect();
+                        (1..=ASK_USER_MAX_OPTIONS).contains(&selected.len())
+                            && unique.len() == selected.len()
+                            && selected.iter().all(|entry| text(Some(entry), ASK_USER_MAX_LABEL_LENGTH))
+                    })
+            }
+            _ => false,
+        };
+        if !ok {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn require_chat_access(chats: &ChatService, chat_id: &str, resource: &str) -> HostResult<()> {
     match chats.classify(chat_id) {
         Ok(classification) if classification.bot_id.is_none() => Ok(()),
@@ -617,7 +750,12 @@ impl Router {
     }
 
     fn support(&self) -> HostSupport {
-        HostSupport { stream_replay: self.deps.streams.is_some() && self.deps.chats.is_some(), bots: false }
+        HostSupport {
+            stream_replay: self.deps.streams.is_some() && self.deps.chats.is_some(),
+            bots: false,
+            skills: self.deps.chats.as_ref().is_some_and(|chats| chats.supports_skills()),
+            questions: self.deps.streams.as_ref().is_some_and(StreamService::supports_question_prompts),
+        }
     }
 
     fn request_id(&self) -> String {
@@ -888,6 +1026,123 @@ impl Router {
                 let chat = chats.get(&first_param)?;
                 self.json(request, 200, &chat)
             }
+            RouteLabel::Chat if request.method == "PATCH" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let revision = required_header(request, "if-match")?;
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let renamed = chats.rename(&first_param, &revision, &body)?;
+                self.json(request, 200, &renamed)
+            }
+            RouteLabel::Chat if request.method == "DELETE" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let revision = required_header(request, "if-match")?;
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                chats.remove(&first_param, &revision)?;
+                Ok(http::empty_reply(204))
+            }
+            RouteLabel::ChatMove if request.method == "POST" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let chats = self.chats()?;
+                let revision = required_header(request, "if-match")?;
+                let key = idempotency_key(header_value(request, "idempotency-key"))?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let moved = chats.move_chat(&device.id, &first_param, &revision, &key, &body).await?;
+                self.json(request, 200, &moved)
+            }
+            RouteLabel::ChatRead => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, 1_024).await?;
+                let through = parse_mark_read(&body)?;
+                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                chats.mark_read(&first_param, through.as_deref())?;
+                Ok(http::empty_reply(204))
+            }
+            RouteLabel::ChatAttachment if request.method == "POST" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                // Raw picture bodies need `attachments:raw` (v0.5), which this host never grants.
+                let content_type = header_value(request, "content-type").unwrap_or_default().to_ascii_lowercase();
+                let mime = content_type.split(';').next().unwrap_or_default().trim().to_owned();
+                if matches!(mime.as_str(), "image/png" | "image/jpeg") {
+                    self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                    return Err(crate::devices::capability_denied());
+                }
+                let body =
+                    read_json_body(request, aiden_remote_host::attachments::MAX_ATTACHMENT_REQUEST_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let uploaded = chats.upload_attachment(&device.id, &first_param, &body)?;
+                self.json(request, 201, &uploaded)
+            }
+            RouteLabel::ChatAttachment
+                if request.method == "DELETE"
+                    && found.param("attachmentId").is_some_and(aiden_remote_host::attachments::is_attachment_id) =>
+            {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let chats = self.chats()?;
+                let chat_id = found.param("chatId").unwrap_or_default().to_owned();
+                let attachment_id = found.param("attachmentId").unwrap_or_default().to_owned();
+                require_chat_access(chats, &chat_id, "chat")?;
+                chats.remove_attachment(&device.id, &chat_id, &attachment_id)?;
+                Ok(http::empty_reply(204))
+            }
+            RouteLabel::ChatAttachment if request.method == "GET" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let chats = self.chats()?;
+                let chat_id = found.param("chatId").unwrap_or_default();
+                let attachment_id = found.param("attachmentId").unwrap_or_default();
+                require_chat_access(chats, chat_id, "chat")?;
+                let content = chats.attachment_content(chat_id, attachment_id)?;
+                Ok(attachment_reply(&content, header_value(request, "if-none-match")))
+            }
+            RouteLabel::ChatTriage => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, 1_024).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let chats = self.chats()?;
+                if !chats.supports_triage() {
+                    return Err(endpoint_unavailable());
+                }
+                let key = idempotency_key(header_value(request, "idempotency-key"))?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let triage = chats.set_triage(&device.id, &first_param, &key, &body).await?;
+                self.json(request, 200, &triage)
+            }
+            RouteLabel::StreamInputs => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                // TS order: authenticate, then the key, then the body, then whether input is wired.
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let key = idempotency_key(header_value(request, "idempotency-key"))?;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                let (streams, chats) = self.streams()?;
+                if !streams.supports_run_input() {
+                    return Err(endpoint_unavailable());
+                }
+                let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
+                require_chat_access(chats, &chat_id, "stream")?;
+                let result = streams.submit_input(&device.id, &first_param, &body, &key).await?;
+                self.json(request, 200, &result)
+            }
             RouteLabel::Turns => {
                 require_no_query(&query)?;
                 ctx.route = label;
@@ -962,6 +1217,42 @@ impl Router {
                 let status = streams.cancel(&device.id, &first_param, &key).await?;
                 self.json(request, 202, &status.to_value())
             }
+            RouteLabel::StreamQuestion => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let (streams, chats) = self.streams()?;
+                if !streams.supports_question_prompts() {
+                    return Err(endpoint_unavailable());
+                }
+                let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
+                require_chat_access(chats, &chat_id, "stream")?;
+                let view = streams.question_view(&device.id, &first_param)?;
+                self.json(request, 200, &view)
+            }
+            RouteLabel::QuestionRespond => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                // TS order: the body's structural shape, then authentication, then the key, then
+                // whether the host answers questions.
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                question_respond_request(&body)?;
+                let device = self.authenticate(request, ctx, &[Capability::QuestionsRespond], &path).await?;
+                let key = idempotency_key(header_value(request, "idempotency-key"))?;
+                let (streams, chats) = self.streams()?;
+                if !streams.supports_question_prompts() {
+                    return Err(endpoint_unavailable());
+                }
+                let prompt_id = first_param.clone();
+                // As with approvals: chat access is checked while the question is live; once it
+                // is gone, `respond_question` replays this key's outcome or answers
+                // `question_expired` itself.
+                if let Ok(chat_id) = streams.question_chat_id(&device.id, &prompt_id) {
+                    require_chat_access(chats, &chat_id, "stream")?;
+                }
+                let answer = streams.respond_question(&device.id, &prompt_id, &body, &key).await?;
+                self.json(request, 200, &answer)
+            }
             RouteLabel::ApprovalRespond => {
                 require_no_query(&query)?;
                 ctx.route = label;
@@ -987,6 +1278,57 @@ impl Router {
                 }
                 let answer = streams.respond_approval(&device.id, &approval_id, decision, &key, scope).await?;
                 self.json(request, 200, &answer)
+            }
+            RouteLabel::ChatFork if request.method == "POST" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, 4_096).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let chats =
+                    self.deps.chats.as_ref().filter(|chats| chats.supports_forks()).ok_or_else(endpoint_unavailable)?;
+                let revision = required_header(request, "if-match")?;
+                let key = idempotency_key(header_value(request, "idempotency-key"))?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let forked = chats.fork(&device.id, &first_param, &revision, &key, &body).await?;
+                self.json(request, 201, &forked)
+            }
+            RouteLabel::ChatForkSummary if request.method == "POST" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let action = found.params.get(1).map(|(_, value)| value.as_str()).unwrap_or_default();
+                let chats = self
+                    .deps
+                    .chats
+                    .as_ref()
+                    .filter(|chats| chats.supports_fork_summaries() && matches!(action, "retry" | "skip" | "cancel"))
+                    .ok_or_else(endpoint_unavailable)?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let settled = match action {
+                    "retry" => chats.retry_fork_summary(&first_param)?,
+                    "skip" => chats.skip_fork_summary(&first_param)?,
+                    _ => chats.cancel_fork_summary(&first_param)?,
+                };
+                self.json(request, 200, &settled)
+            }
+            RouteLabel::ChatSkills if request.method == "GET" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let chats = self
+                    .deps
+                    .chats
+                    .as_ref()
+                    .filter(|chats| chats.supports_skills())
+                    .ok_or_else(endpoint_unavailable)?;
+                // `requireNegotiatedProgressCapability(device, "skills:invoke")`.
+                if !(device.accepts_progress && device.has(Capability::SkillsInvoke)) {
+                    return Err(devices::capability_denied());
+                }
+                require_chat_access(chats, &first_param, "chat")?;
+                let catalog =
+                    chats.chat_skill_catalog(&device.id, &first_param, device.has(Capability::AppControlsRead)).await?;
+                self.json(request, 200, &catalog)
             }
             RouteLabel::ChatMessages => {
                 ctx.route = label;
@@ -1029,7 +1371,10 @@ impl Router {
             );
         }
         body.insert("connectionMode", (self.deps.connection_mode)().into());
-        body.insert("features", Value::Array(server_features(&self.deps).into_iter().map(Value::from).collect()));
+        body.insert(
+            "features",
+            Value::Array(server_features(&self.deps, device).into_iter().map(Value::from).collect()),
+        );
         body.insert("serverTime", aiden_remote_proto::time::iso_millis((self.deps.now)()).unwrap_or_default().into());
         let mut host = Object::new();
         host.insert("platform", self.deps.host_platform.into());

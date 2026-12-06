@@ -1,7 +1,10 @@
 //! port-of: renderer/components/markdown-math.test.tsx
 //!
-//! v0.1 has no TeX layout (master plan 8.3): formulas show as typed, the TS presentation before
-//! KaTeX loads. The typesetting and formula-cache cases are excluded to v0.2 in the ledger.
+//! The engine's own rules run here; the three typesetting cases that ask for view-level
+//! behaviour are ported through the transcript view in
+//! `features/transcript/tests/parity/markdown_math.rs` (`ChatMarkdown::math`).
+
+use aiden_markdown::math::{MathTypesetter, TYPESET_FORMULA_CACHE_LIMIT, content_may_contain_math};
 
 use crate::support::{Doc, mount, texts};
 
@@ -28,11 +31,71 @@ fn ordinary_chat_markdown_requires_image_consent_while_links_retain_their_target
     assert_eq!(h.state().events, vec![aiden_markdown::MarkdownEvent::OpenLink("https://example.test/docs".into())]);
 }
 
+/// An engine that never loaded leaves formulas as typed, and `render_content` is a no-op.
 #[test]
-fn formulas_show_as_typed_until_typesetting_ships() {
+fn an_unloaded_engine_leaves_formulas_as_typed() {
     let h = mount(Doc { source: "Euler: $e^{i\\pi} + 1 = 0$\n\n$$\n\\int_0^1 x\\,dx\n$$\n".into(), ..Doc::default() });
     let all = texts(&h).join("\n");
     assert!(all.contains("e^{i\\pi} + 1 = 0"), "{all}");
     // CommonMark drops the backslash of `\,`, as remark does before KaTeX loads.
     assert!(all.contains("\\int_0^1 x,dx"), "{all}");
+
+    let mut engine = MathTypesetter::new();
+    assert_eq!(engine.render_content("Euler: $e^{i\\pi}$", false), "Euler: $e^{i\\pi}$");
+    assert!(engine.typeset_document("Euler: $e^{i\\pi}$", false).is_none());
+    assert!(!content_may_contain_math("no formulas here"));
+}
+
+/// A loaded engine replaces the whole delimited formula, display delimiters included.
+#[test]
+fn a_loaded_engine_replaces_display_delimiters_too() {
+    let mut engine = MathTypesetter::new();
+    engine.load();
+    let rendered = engine.render_content("Euler: $e^{i\\pi}$\n\n$$\n\\int_0^1 x\\,dx\n$$", false);
+    assert!(!rendered.contains('$'), "{rendered}");
+    assert!(rendered.contains('π'), "{rendered}");
+    assert!(rendered.contains('∫'), "{rendered}");
+
+    // The cache holds each formula once and a re-parse typesets nothing.
+    assert_eq!(engine.typeset_calls(), 2);
+    engine.render_content("Euler: $e^{i\\pi}$\n\n$$\n\\int_0^1 x\\,dx\n$$", false);
+    assert_eq!(engine.typeset_calls(), 2);
+    assert_eq!(TYPESET_FORMULA_CACHE_LIMIT, 500);
+}
+
+/// Code is never math: `$` in a fenced block or an inline code span stays as typed (remark-math
+/// never reads inside code), while the prose formula beside it still typesets.
+#[test]
+fn a_loaded_engine_leaves_dollars_in_code_as_typed() {
+    let mut engine = MathTypesetter::new();
+    engine.load();
+    let source = "Run `echo $HOME $PATH` then $\\pi$.\n\n```sh\nexport A=$HOME B=$PATH\n```\n\n~~~\n$$\\alpha$$\n~~~\n";
+    let rendered = engine.render_content(source, false);
+    assert!(rendered.contains("`echo $HOME $PATH`"), "inline code keeps its dollars: {rendered}");
+    assert!(rendered.contains("export A=$HOME B=$PATH"), "a fenced block keeps its dollars: {rendered}");
+    assert!(rendered.contains("$$\\alpha$$"), "a tilde fence keeps its formula as typed: {rendered}");
+    assert!(rendered.contains('π') && !rendered.contains("$\\pi$"), "the prose formula typesets: {rendered}");
+    assert_eq!(engine.typeset_calls(), 1, "only the prose formula typesets");
+
+    // A streaming reply's open fence is code to the end too.
+    let open = engine.render_content("```sh\necho $A $B", true);
+    assert_eq!(open, "```sh\necho $A $B");
+}
+
+/// Typeset output reads as typeset: Markdown punctuation inside a formula never becomes a link,
+/// emphasis or an image (KaTeX output is never re-read as Markdown).
+#[test]
+fn a_typeset_formula_is_never_re_read_as_markdown() {
+    let mut engine = MathTypesetter::new();
+    engine.load();
+    let mut h = mount(Doc { source: "Inline $[x](https://example.test/x) a*b*c$ end".into(), ..Doc::default() });
+    // Unloaded: the view renders the text as typed Markdown (a link), as TS does before KaTeX.
+    assert_eq!(h.all_by_role("link").len(), 1);
+    h = mount(Doc {
+        source: engine.render_content("Inline $[x](https://example.test/x) a*b*c$ end", false),
+        ..Doc::default()
+    });
+    assert!(h.all_by_role("link").is_empty(), "a formula is never a link");
+    let all = texts(&h).join("\n");
+    assert!(all.contains("[x](https://example.test/x) a*b*c"), "the formula reads as typeset: {all}");
 }

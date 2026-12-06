@@ -35,6 +35,8 @@ pub struct PopoverUi {
     pub list: ModelListUi,
     pub saving: bool,
     pub seed_attempted: bool,
+    /// Stop index previewed while dragging along the slider track (committed on release).
+    pub drag_stop: Option<usize>,
 }
 
 /// The Bot `ModelPicker`'s state.

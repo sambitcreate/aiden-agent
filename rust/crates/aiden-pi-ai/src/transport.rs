@@ -9,16 +9,22 @@ use std::time::Duration;
 
 use aiden_core::Clock;
 
-use crate::api::{self, HttpRequest, ProtocolStream, anthropic_messages, openai_completions, openai_responses};
+use crate::api::{
+    self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, openai_completions, openai_responses,
+};
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
 use crate::types::{
-    API_ANTHROPIC_MESSAGES, API_FAUX, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, Context, Model, SimpleStreamOptions,
+    API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, Context,
+    Model, SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
 const READ_CHUNK: usize = 16 * 1024;
+
+/// Callback invoked with each HTTP response's status code and lowercased headers.
+pub type ResponseObserver = dyn Fn(u16, Vec<(String, String)>) + Send + Sync;
 
 /// What `streamSimple` needs from the host: a clock for timestamps and, for tests, the faux
 /// provider.
@@ -26,6 +32,7 @@ const READ_CHUNK: usize = 16 * 1024;
 pub struct Client {
     clock: Arc<dyn Clock>,
     faux: Option<FauxProvider>,
+    on_response: Option<Arc<ResponseObserver>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -37,12 +44,18 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// A client stamping messages with `clock`.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { clock, faux: None }
+        Self { clock, faux: None, on_response: None }
     }
 
     /// Route `api: "faux"` models to `faux`.
     pub fn with_faux(mut self, faux: FauxProvider) -> Self {
         self.faux = Some(faux);
+        self
+    }
+
+    /// Observe every HTTP response status and headers (for usage-limit header classification).
+    pub fn with_response_observer(mut self, observer: Arc<ResponseObserver>) -> Self {
+        self.on_response = Some(observer);
         self
     }
 }
@@ -66,6 +79,10 @@ pub fn prepare(
         API_OPENAI_RESPONSES => Ok((
             openai_responses::build_request(model, context, options)?,
             Box::new(openai_responses::Parser::new(model, options, now)),
+        )),
+        API_GOOGLE_GENERATIVE_AI => Ok((
+            google_generative_ai::build_request(model, context, options)?,
+            Box::new(google_generative_ai::Parser::new(model, now)),
         )),
         other => Err(format!("No API provider registered for api: {other}")),
     }
@@ -109,12 +126,13 @@ pub fn stream_simple_with_payload(
     let (sender, receiver) = mpsc::channel();
     let (request, mut parser) = prepare_with_payload(model, context, options, now, on_payload)?;
     let worker_abort = abort.clone();
+    let on_response = client.on_response.clone();
     std::thread::spawn(move || {
         let mut sink = |event: AssistantMessageEvent| {
             // The consumer may have dropped the stream; nothing is left to tell.
             sender.send(event).ok();
         };
-        run(&request, parser.as_mut(), &worker_abort, &mut sink);
+        run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
     });
     Ok(EventStream::new(receiver, abort))
 }
@@ -146,12 +164,13 @@ pub fn stream_simple(
     }
     let (request, mut parser) = prepare(model, context, options, now)?;
     let worker_abort = abort.clone();
+    let on_response = client.on_response.clone();
     std::thread::spawn(move || {
         let mut sink = |event: AssistantMessageEvent| {
             // The consumer may have dropped the stream; nothing is left to tell.
             sender.send(event).ok();
         };
-        run(&request, parser.as_mut(), &worker_abort, &mut sink);
+        run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
     });
     Ok(EventStream::new(receiver, abort))
 }
@@ -192,6 +211,16 @@ pub fn run(
     abort: &AbortHandle,
     sink: &mut dyn FnMut(AssistantMessageEvent),
 ) {
+    run_observed(request, parser, abort, None, sink);
+}
+
+fn run_observed(
+    request: &HttpRequest,
+    parser: &mut dyn ProtocolStream,
+    abort: &AbortHandle,
+    on_response: Option<&ResponseObserver>,
+    sink: &mut dyn FnMut(AssistantMessageEvent),
+) {
     if abort.is_aborted() {
         sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
         return;
@@ -204,6 +233,17 @@ pub fn run(
         }
     };
     let status = response.status().as_u16();
+    if let Some(observer) = on_response {
+        let headers: Vec<(String, String)> = response
+            .headers()
+            .iter()
+            .filter_map(|(name, val)| {
+                let v = val.to_str().ok()?;
+                if v.len() <= 512 { Some((name.as_str().to_ascii_lowercase(), v.to_owned())) } else { None }
+            })
+            .collect();
+        observer(status, headers);
+    }
     let mut body = response.into_body();
     if !(200..300).contains(&status) {
         let mut text = String::new();

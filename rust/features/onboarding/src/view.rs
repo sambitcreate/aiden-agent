@@ -7,7 +7,10 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::overlay::DialogLayer;
 use aiden_ui::components::shell::scroll_area;
+use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
+use aiden_ui::focus::FocusExt;
 use aiden_ui::pal::to_shadow;
 use rune::{Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
 
@@ -82,9 +85,18 @@ pub const SKIP_KEY: &str = "onboarding-skip";
 pub const NAME_KEY: &str = "onboarding-name";
 pub const USAGE_ROW_KEY: &str = "onboarding-usage";
 pub const USAGE_SWITCH_KEY: &str = "onboarding-usage-switch";
+pub const USAGE_SHEET_LINK_KEY: &str = "onboarding-usage-whats-sent";
+pub const USAGE_SHEET_DIALOG_KEY: &str = "onboarding-usage-whats-sent-dialog";
+/// The sheet's Close (`dialog_footer`'s `{key}-cancel`).
+pub const USAGE_SHEET_CLOSE_KEY: &str = "onboarding-usage-whats-sent-dialog-cancel";
 pub const EXPLORE_KEY: &str = "onboarding-explore";
 pub const OTHER_KEY: &str = "onboarding-other";
 pub const TTS_PRIVACY_KEY: &str = "onboarding-tts-privacy";
+pub const NOTICE_KEY: &str = "usage-data-notice";
+pub const NOTICE_OK_KEY: &str = "usage-data-notice-ok";
+pub const NOTICE_TURN_OFF_KEY: &str = "usage-data-notice-turn-off";
+pub const NOTICE_DISMISS_KEY: &str = "usage-data-notice-dismiss";
+pub const CHECKING_KEY: &str = "onboarding-checking";
 
 /// The panel size for a window (`min(860, w−32) × min(600, h−60)`).
 pub fn panel_size((w, h): (f32, f32)) -> (f32, f32) {
@@ -92,15 +104,118 @@ pub fn panel_size((w, h): (f32, f32)) -> (f32, f32) {
 }
 
 /// The overlay: `view(host, cx)` for the app's root while onboarding is open.
-pub fn view<H: OnboardingHost + 'static>(host: &H, _cx: &Cx<H>) -> El {
-    overlay(host, &host.onboarding_look())
+pub fn view<H: OnboardingHost + 'static>(host: &H, cx: &Cx<H>) -> El {
+    view_with_window_controls(host, cx, None)
+}
+
+/// [`view`] with the Aiden-drawn window controls mounted inside the topmost open modal (setup,
+/// or the "What’s sent" sheet over it), so a press on them reaches the window while either is
+/// open, as `linux-window-controls.spec.ts` requires.
+pub fn view_with_window_controls<H: OnboardingHost + 'static>(
+    host: &H,
+    _cx: &Cx<H>,
+    window_controls: Option<El>,
+) -> El {
+    overlay_with_window_controls(host, &host.onboarding_look(), window_controls)
+}
+
+/// The one-time usage-data notice (`UsageDataNotice` in `usage-data.tsx`).
+pub fn usage_data_notice<H: OnboardingHost + 'static>(host: &H, look: &Look) -> Option<El> {
+    let ui = host.onboarding_ui();
+    if ui.open || !ui.state_ready || ui.notice_answered {
+        return None;
+    }
+    let status = host.usage_data()?;
+    if !status.notice_pending {
+        return None;
+    }
+    let (p, t) = (&look.p, &look.t);
+    let mut card = col()
+        .key(NOTICE_KEY)
+        .role("region")
+        .label("Aiden now shares anonymous usage data")
+        .w(360.0)
+        .radius(RADII.card)
+        .fill(p.popover)
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            row()
+                .items_start()
+                .gap(12.0)
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .gap(4.0)
+                        .child(
+                            text("Aiden now shares anonymous usage data")
+                                .role("heading")
+                                .level(2)
+                                .font(t.strong)
+                                .color(p.text),
+                        )
+                        .child(
+                            text(format!(
+                                "{} You can turn it off anytime in Settings → About.",
+                                copy::USAGE_DATA_SUMMARY
+                            ))
+                            .font(t.small)
+                            .color(p.text2)
+                            .wrap(),
+                        ),
+                )
+                .child(
+                    Button::new(NOTICE_DISMISS_KEY, "Dismiss")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::X)
+                        .icon_only()
+                        .on_press(|s: &mut H, _tx: &mut Tx| machine::answer_usage_notice(s, "ok"))
+                        .build(p, t),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(
+                    Button::new(NOTICE_TURN_OFF_KEY, "Turn off")
+                        .variant(Variant::Filled)
+                        .size(Size::Small)
+                        .on_press(|s: &mut H, _tx: &mut Tx| machine::answer_usage_notice(s, "turn-off"))
+                        .build(p, t),
+                )
+                .child(
+                    Button::new(NOTICE_OK_KEY, "OK")
+                        .variant(Variant::Accent)
+                        .size(Size::Small)
+                        .on_press(|s: &mut H, _tx: &mut Tx| machine::answer_usage_notice(s, "ok"))
+                        .build(p, t),
+                ),
+        );
+    for s in p.elevation.modal {
+        card = card.box_shadow(to_shadow(s));
+    }
+    Some(card)
 }
 
 /// The overlay with an explicit look.
 pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    overlay_with_window_controls(host, look, None)
+}
+
+fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Look, window_controls: Option<El>) -> El {
+    let ui = host.onboarding_ui();
+    if !ui.open && ui.state_ready {
+        return match usage_data_notice(host, look) {
+            Some(notice) => col().w_full().h_full().items_end().justify_end().padding(16.0).child(notice),
+            None => el().key("onboarding-idle"),
+        };
+    }
     let p = &look.p;
     let (w, h) = panel_size(host.viewport());
-    let ui = host.onboarding_ui();
     // `overflow-hidden rounded-dialog bg-popover shadow-onboarding`: CSS `overflow: hidden` clips
     // the children but never the box's own shadow, whereas Rune's `clip_rounded` clips the
     // element's shadows too. The shadow therefore sits on an unclipped box behind the clipped
@@ -120,7 +235,7 @@ pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     for s in p.elevation.onboarding {
         panel = panel.box_shadow(to_shadow(s));
     }
-    col()
+    let mut overlay = col()
         .key(OVERLAY_KEY)
         .role("dialog")
         .label(copy::TITLE)
@@ -146,7 +261,13 @@ pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
                 .clip_rounded(0.0)
                 .opacity(0.0),
         )
-        .child(panel)
+        .child(panel);
+    if ui.usage_sheet_open {
+        overlay = overlay.child(usage_sheet(host, look, window_controls));
+    } else if let Some(controls) = window_controls {
+        overlay = overlay.child(controls);
+    }
+    overlay
 }
 
 fn aside<H: OnboardingHost>(host: &H, look: &Look) -> El {
@@ -247,6 +368,7 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     if !ui.state_ready && ui.load_error.is_none() {
         content = content.child(
             row()
+                .key(CHECKING_KEY)
                 .role("status")
                 .min_h(192.0)
                 .w_full()
@@ -558,9 +680,48 @@ pub fn usage_row<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
                 .min_w(0.0)
                 .grow(1.0)
                 .child(text(copy::USAGE_DATA_LABEL).font(t.small_strong).color(p.text))
-                .child(text(summary).font(t.small).color(p.text2).mt(2.0).wrap()),
+                .child(text(summary).font(t.small).color(p.text2).mt(2.0).wrap())
+                // `UsageDataSheetLink layer="onboarding"`: a link-styled trigger that keeps the
+                // shared focus-visible ring.
+                .child(
+                    el().key(USAGE_SHEET_LINK_KEY)
+                        .role("button")
+                        .label("What’s sent")
+                        .focusable(true)
+                        .focus_default(p)
+                        .mt(4.0)
+                        .on_press(|s: &mut H| s.onboarding_ui_mut().usage_sheet_open = true)
+                        .child(text("What’s sent").font(t.small_strong).color(p.accent_text)),
+                ),
         )
         .child(control)
+}
+
+fn close_usage_sheet<H: OnboardingHost>(s: &mut H, tx: &mut Tx) {
+    s.onboarding_ui_mut().usage_sheet_open = false;
+    // `returnFocus={() => triggerRef.current}`: back to the row's link, ringed only when the sheet
+    // was dismissed from the keyboard.
+    let ring = tx.by_keys();
+    tx.focus(USAGE_SHEET_LINK_KEY, ring);
+}
+
+/// `UsageDataSheet` with `layer="onboarding"`, delegating to the shared `aiden-ui` dialog frame.
+fn usage_sheet<H: OnboardingHost + 'static>(host: &H, look: &Look, window_controls: Option<El>) -> El {
+    let registry = aiden_analytics::commands::analytics_registry_view();
+    usage_data_sheet(
+        UsageDataSheetProps {
+            dialog_key: USAGE_SHEET_DIALOG_KEY,
+            opener_key: USAGE_SHEET_LINK_KEY,
+            layer: DialogLayer::Onboarding,
+            viewport: host.viewport(),
+        },
+        &registry,
+        close_usage_sheet::<H>,
+        window_controls,
+        &look.m,
+        &look.p,
+        &look.t,
+    )
 }
 
 fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
@@ -593,8 +754,28 @@ fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         paragraph(copy::PROMPT_CACHE.to_owned(), None),
         paragraph(copy::IMAGE_KEYS.to_owned(), None),
     ];
+    let features_body = if ui.features_open {
+        let caps = crate::provider::FeatureCapabilities {
+            computer_use: host.platform() == aiden_core::Platform::MacOs,
+            bots: false,
+            bot_computers: false,
+            platform: host.platform(),
+            design_mode: Some(false),
+            design_live: Some(false),
+            mcp_server: Some(true),
+            child_chats: Some(false),
+        };
+        let shown = crate::gallery::visible_gallery_features(&caps);
+        // The gallery lays out inside the main column: the panel less its 220 pt aside and the
+        // content's `px-6` (`main_column`).
+        let (panel_w, _) = panel_size(host.viewport());
+        let gallery_w = (panel_w - 220.0 - 48.0).max(0.0);
+        vec![crate::gallery::gallery_view(&shown, host.platform(), gallery_w, look)]
+    } else {
+        Vec::new()
+    };
     step.child(step_heading(Step::Tour, &aiden_icons::lucide::CHECK, copy::TOUR_TITLE, None, look))
         .child(usage_row(host, look))
-        .child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, Vec::new(), look))
+        .child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, features_body, look))
         .child(disclosure(OTHER_KEY, copy::OTHER, ui.privacy_open, toggle_privacy::<H>, privacy, look))
 }

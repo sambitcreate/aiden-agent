@@ -46,4 +46,18 @@ impl Base {
     pub fn stores_with(&self, hooks: StoreHooks) -> PortableConfigStores {
         PortableConfigStores::new(self.roots(), hooks)
     }
+
+    /// Stores over an injectable filesystem (private-storage uid/race/syscall seams).
+    pub fn stores_with_io(&self, io: std::sync::Arc<dyn aiden_fs::StorageIo>) -> PortableConfigStores {
+        PortableConfigStores::with_storage_io(self.roots(), StoreHooks::default(), io)
+    }
+
+    /// Stores over an injectable filesystem and hooks (publication-in-flight seams).
+    pub fn stores_with_hooks_and_io(
+        &self,
+        hooks: StoreHooks,
+        io: std::sync::Arc<dyn aiden_fs::StorageIo>,
+    ) -> PortableConfigStores {
+        PortableConfigStores::with_storage_io(self.roots(), hooks, io)
+    }
 }

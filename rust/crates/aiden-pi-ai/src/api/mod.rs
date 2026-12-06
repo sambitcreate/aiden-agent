@@ -10,6 +10,7 @@ use crate::sse::SseFrame;
 use crate::types::{AssistantMessage, CacheRetention, Model, SimpleStreamOptions, StopReason};
 
 pub mod anthropic_messages;
+pub mod google_generative_ai;
 pub mod openai_completions;
 pub mod openai_responses;
 

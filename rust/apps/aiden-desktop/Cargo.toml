@@ -23,6 +23,7 @@ aiden-json.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
 aiden-fs.workspace = true
+aiden-git = { path = "../../crates/aiden-git" }
 aiden-profile.workspace = true
 aiden-config.workspace = true
 aiden-chats.workspace = true
@@ -50,10 +51,19 @@ aiden-updater.workspace = true
 aiden-generation-core.workspace = true
 aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
+aiden-extensions.workspace = true
 aiden-compaction.workspace = true
 aiden-chat-orchestration.workspace = true
+aiden-mcp.workspace = true
+aiden-mcp-oauth.workspace = true
+aiden-skills.workspace = true
 aiden-settings-core.workspace = true
 aiden-settings-service.workspace = true
+aiden-remote-proto.workspace = true
+aiden-remote-crypto.workspace = true
+aiden-remote-tls.workspace = true
+aiden-remote-host.workspace = true
+aiden-remote-server.workspace = true
 aiden-secrets = { path = "../../crates/aiden-secrets" }
 aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-feature-transcript.workspace = true
@@ -63,6 +73,8 @@ aiden-feature-settings.workspace = true
 aiden-feature-onboarding.workspace = true
 aiden-feature-models.workspace = true
 aiden-feature-providers.workspace = true
+aiden-terminal.workspace = true
+aiden-feature-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -71,6 +83,7 @@ zeroize.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures-util.workspace = true
+async-trait.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

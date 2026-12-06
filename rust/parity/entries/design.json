@@ -98,19 +98,13 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-ui/tests/parity/dialog_motion_contract.rs"
+      "rust/crates/aiden-ui/tests/parity/dialog_motion_contract.rs",
+      "rust/apps/aiden-desktop/tests/e2e/dialog_motion.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "f221a93def6236cda06556413292341fd8f19e526fcdf50f05ac01b51b8d7c72"
-    },
-    "excludedCases": [
-      {
-        "title": "provider editor focus targets are path-specific, connected, and one-shot",
-        "reason": "ProviderEditorFocusTarget belongs to the provider settings editor, which ports with Settings",
-        "milestone": "v0.2"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/focus-return.test.tsx",

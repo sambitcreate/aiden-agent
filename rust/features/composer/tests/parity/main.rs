@@ -6,6 +6,7 @@
 mod ask_user_question_composer;
 mod ask_user_question_composer_keys;
 mod ask_user_question_expiry_notice;
+mod btw_card;
 mod composer;
 mod composer_attachments_mounted;
 mod composer_behaviours;

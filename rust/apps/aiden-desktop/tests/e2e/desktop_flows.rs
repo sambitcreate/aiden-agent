@@ -281,7 +281,7 @@ fn judged_path(path: &std::path::Path) -> std::path::PathBuf {
 /// Every file under userData and the portable root is one `WriteAllowlist::desktop()` grants,
 /// apart from `known` (paths relative to the portable root, each a reported gap).
 #[track_caller]
-fn assert_profile_within_allowlist(paths: &aiden_desktop::AppPaths, known: &[&str]) {
+pub(crate) fn assert_profile_within_allowlist(paths: &aiden_desktop::AppPaths, known: &[&str]) {
     let mut files = Vec::new();
     files_under(&paths.user_data, &mut files);
     files_under(&paths.config_dir, &mut files);

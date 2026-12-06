@@ -22,6 +22,7 @@ url.workspace = true
 [dev-dependencies]
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true
+aiden-tools.workspace = true
 
 [lints]
 workspace = true

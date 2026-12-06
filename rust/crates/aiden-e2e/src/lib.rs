@@ -78,6 +78,8 @@ pub struct Options {
     /// The first seeded workspace's `permission` (`None` keeps the fixture's `"full"`), as a TS
     /// spec's `workspaces:update` before it sends.
     pub workspace_permission: Option<String>,
+    /// Extra environment variable overrides merged into `LaunchEnv::env_snapshot` (`appEnvironment`).
+    pub env_vars: Vec<(String, String)>,
 }
 
 impl Default for Options {
@@ -92,6 +94,7 @@ impl Default for Options {
             platform: None,
             loopback_transcript_images: false,
             workspace_permission: None,
+            env_vars: Vec::new(),
         }
     }
 }
@@ -131,6 +134,12 @@ impl Options {
     /// `"ask"` with `workspaces:update` first).
     pub fn with_workspace_permission(mut self, permission: &str) -> Self {
         self.workspace_permission = Some(permission.to_owned());
+        self
+    }
+
+    /// Overrides one environment variable in `LaunchEnv::env_snapshot` (TS `appEnvironment`).
+    pub fn with_env(mut self, key: &str, value: &str) -> Self {
+        self.env_vars.push((key.to_owned(), value.to_owned()));
         self
     }
 }
@@ -320,16 +329,24 @@ impl AppHarness {
             .loopback_transcript_images
             .then(|| Arc::new(|address: &str| address == "127.0.0.1") as AllowAddressPredicate);
         let home = profile.paths.home.to_string_lossy().into_owned();
+        let mut env_pairs = vec![
+            ("HOME".to_owned(), home.clone()),
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("LANG".to_owned(), "C".to_owned()),
+            // A Linux test's Secure Storage selects the GNOME (Secret Service) backend, which
+            // the harness backs with its in-memory keyring.
+            ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
+        ];
+        for (k, v) in &options.env_vars {
+            if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == k) {
+                existing.1 = v.clone();
+            } else {
+                env_pairs.push((k.clone(), v.clone()));
+            }
+        }
         let env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
-            env_snapshot: aiden_core::EnvSnapshot::from_pairs([
-                ("HOME".to_owned(), home.clone()),
-                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-                ("LANG".to_owned(), "C".to_owned()),
-                // A Linux test's Secure Storage selects the GNOME (Secret Service) backend, which
-                // the harness backs with its in-memory keyring.
-                ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
-            ]),
+            env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
             ids: Arc::new(SequentialIds::new(0, 7)),
             child_env: vec![
@@ -376,9 +393,33 @@ impl AppHarness {
 
     /// Quits and launches again over the same profile and fake provider (`aiden.relaunch()`).
     pub fn relaunch(self) -> Self {
+        self.relaunch_with(|_| {})
+    }
+
+    /// Quits, runs `between` on the profile directory, and launches again (`aiden.relaunch(fn)`).
+    pub fn relaunch_with(self, between: impl FnOnce(&Profile)) -> Self {
         let Self { h, provider, clock, profile, options, lease, .. } = self;
         drop(h);
-        drop(lease);
+        if let Some(l) = lease {
+            drop(l.release());
+        }
+        between(&profile);
+        Self::start(provider, profile, options, clock)
+    }
+
+    /// Simulates a crash (`SIGKILL`: skips graceful shutdown of live runs and checks), runs
+    /// `between` on the profile directory, and launches again.
+    pub fn relaunch_after_crash(mut self, between: impl FnOnce(&Profile)) -> Self {
+        self.h.update(|s, _| {
+            s.goals.suppress_graceful_shutdown = true;
+            s.suppress_graceful_shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let Self { h, provider, clock, profile, options, lease, .. } = self;
+        drop(h);
+        if let Some(l) = lease {
+            drop(l.release());
+        }
+        between(&profile);
         Self::start(provider, profile, options, clock)
     }
 
@@ -527,15 +568,7 @@ impl AppHarness {
     /// Whether a click at `node`'s centre lands on it (no closing layer or overlay above it),
     /// as Playwright's actionability check requires.
     pub fn hittable(&self, node: &Node) -> bool {
-        let (x, y) = node.center();
-        let (w, h) = self.options.viewport;
-        if x < 0.0 || y < 0.0 || x > w || y > h {
-            return false;
-        }
-        self.h
-            .rt
-            .element_at(x, y)
-            .is_some_and(|hit| hit.path() == node.info.path || hit.path().starts_with(&format!("{}/", node.info.path)))
+        self.h.hittable(node)
     }
 
     /// Clicks the live button `name`, waiting for it to appear.
@@ -646,14 +679,28 @@ impl AppHarness {
             s.sync();
         });
         self.pump();
-        self.click_button("Choose a workspace");
+        // Playwright's `getByRole("button", { name: "Choose a workspace" })` matches a substring:
+        // the trigger reads "<workspace>. Choose a workspace."
+        self.wait_until("the workspace picker", |a| {
+            a.all("button").iter().any(|b| b.name().is_some_and(|n| n.contains("Choose a workspace")))
+        });
+        if let Some(picker) =
+            self.all("button").into_iter().find(|b| b.name().is_some_and(|n| n.contains("Choose a workspace")))
+        {
+            self.h.click_node(&picker);
+        }
         self.wait_until("the workspace option", |a| a.starting_with("option", &name).is_some());
         if let Some(option) = self.starting_with("option", &name) {
             self.h.click_node(&option);
         }
         self.pump();
+        // The headline reads "What should we build in {name}?" with the name as its own button.
         let headline = format!("What should we build in {name}?");
-        self.wait_until(&headline, |a| a.has_text(&headline) && a.starting_with("option", &name).is_none());
+        self.wait_until(&headline, |a| {
+            a.has_text("What should we build in ")
+                && a.role("button", &name).is_some()
+                && a.starting_with("option", &name).is_none()
+        });
         self.h.focus(aiden_feature_composer_input_key());
         self.pump();
     }
@@ -731,7 +778,7 @@ impl AppHarness {
     /// Resizes the window (the harness's viewport) and pumps.
     pub fn resize(&mut self, size: (f32, f32)) {
         let scale = if self.options.golden { aiden_rune_test::RENDER_SCALE } else { 1.0 };
-        self.h.rt.set_viewport(size, scale);
+        self.h.set_viewport(size, scale);
         self.options.viewport = size;
         self.pump();
         self.pump();

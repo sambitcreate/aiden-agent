@@ -601,6 +601,9 @@ basics. In this area v0.1 ships, UX-identical:
    hidden until the profile route exists, D10). The "Add workspace" menu and "New chat
    in…" ship (master plan D26); the chat top bar (`chat-top-bar.tsx`: title menu with
    Rename… and Copy title, display-only workspace chip, 52 px band) is owned here.
+   `ChatTopBarHost` adds defaulted `title_reveal` (auto-title reveal on the sidebar row), `top_bar_editors`,
+   `open_preferred_editor` and `open_editor_menu` (the Open in editor control); hosts that do
+   not override them show no reveal and no `Open` control.
 5. Routes `/`, `/chat/:id`, `/settings` (content from settings spec), not-found;
    `ChatIndex` behaviour; memory history with guards; ⌘[ / ⌘].
 6. `aiden-keymap` complete (all 69 commands, overrides, migration, conflicts) and

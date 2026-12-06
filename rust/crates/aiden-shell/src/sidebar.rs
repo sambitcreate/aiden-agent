@@ -46,6 +46,7 @@ pub const SIDEBAR_KEY: &str = "sidebar";
 pub const SEARCH_KEY: &str = "sidebar-search";
 /// The roving chat list.
 pub const LIST_KEY: &str = "sidebar-list";
+pub const INBOX_VIEW_KEY: &str = "sidebar-inbox-view";
 /// The Organize and Add workspace triggers.
 pub const ORGANIZE_KEY: &str = "sidebar-organize";
 pub const ADD_WORKSPACE_KEY: &str = "sidebar-add-workspace";
@@ -229,6 +230,94 @@ impl SidebarModel {
                     chats: visible,
                     hidden,
                 });
+            }
+        } else if ui.view == SidebarView::Inbox {
+            let query = search.trim().to_ascii_lowercase();
+            let matching: Vec<&SidebarChat> = saved
+                .iter()
+                .copied()
+                .filter(|c| query.is_empty() || c.title.to_ascii_lowercase().contains(&query))
+                .collect();
+            let by_id: BTreeMap<&str, &SidebarChat> = matching.iter().map(|c| (c.id.as_str(), *c)).collect();
+            let live_sections = || {
+                let mut needs_you: Vec<SidebarChat> = matching
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        matches!(
+                            c.state,
+                            aiden_shared::chat_row_state::ChatRowState::NeedsApproval
+                                | aiden_shared::chat_row_state::ChatRowState::NeedsInput
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                needs_you.sort_by(|a, b| {
+                    let rank = |s: aiden_shared::chat_row_state::ChatRowState| match s {
+                        aiden_shared::chat_row_state::ChatRowState::NeedsApproval => 0u8,
+                        aiden_shared::chat_row_state::ChatRowState::NeedsInput => 1u8,
+                        _ => 2u8,
+                    };
+                    rank(a.state).cmp(&rank(b.state)).then_with(|| b.last_activity_at.total_cmp(&a.last_activity_at))
+                });
+                let mut earlier: Vec<SidebarChat> = matching
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        !matches!(
+                            c.state,
+                            aiden_shared::chat_row_state::ChatRowState::NeedsApproval
+                                | aiden_shared::chat_row_state::ChatRowState::NeedsInput
+                                | aiden_shared::chat_row_state::ChatRowState::Working
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                earlier.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
+                let mut working: Vec<SidebarChat> = matching
+                    .iter()
+                    .copied()
+                    .filter(|c| c.state == aiden_shared::chat_row_state::ChatRowState::Working)
+                    .cloned()
+                    .collect();
+                working.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
+                let mut out = Vec::new();
+                if !needs_you.is_empty() {
+                    out.push(SectionModel {
+                        id: "needs-you".to_owned(),
+                        label: "Needs you".to_owned(),
+                        chats: needs_you,
+                    });
+                }
+                if !earlier.is_empty() {
+                    out.push(SectionModel { id: "earlier".to_owned(), label: "Earlier".to_owned(), chats: earlier });
+                }
+                if !working.is_empty() {
+                    out.push(SectionModel { id: "working".to_owned(), label: "Working".to_owned(), chats: working });
+                }
+                out
+            };
+            let built = if ui.inbox_frozen
+                && let Some(frozen) = &ui.inbox_frozen_sections
+            {
+                let mut out = Vec::new();
+                for (id, label, chat_ids) in frozen {
+                    let chats: Vec<SidebarChat> =
+                        chat_ids.iter().filter_map(|cid| by_id.get(cid.as_str()).map(|c| (*c).clone())).collect();
+                    if !chats.is_empty() {
+                        out.push(SectionModel { id: id.clone(), label: label.clone(), chats });
+                    }
+                }
+                out
+            } else {
+                live_sections()
+            };
+            for s in built {
+                for c in &s.chats {
+                    rows.push(RovingItem::new(chat_key(&c.id), c.title.clone()).current(open == Some(c.id.as_str())));
+                    selectable.push(c.id.clone());
+                }
+                sections.push(s);
             }
         } else {
             for s in &organized.chat_sections {
@@ -584,7 +673,16 @@ fn chat_row_el<H: SidebarHost>(
     r.draft = chat.draft;
     r.forked_from = chat.forked_from.clone();
     r.started_by_chat = chat.started_by_chat.as_deref().map(started_by_chat_label);
-    r.context = chat_row_context(&key, chat.worktree_branch.as_deref(), chat.pull_request.as_ref(), look);
+    r.context = if model.view == SidebarView::Inbox {
+        let status = match chat.state {
+            aiden_shared::chat_row_state::ChatRowState::NeedsApproval => Some("Approval"),
+            aiden_shared::chat_row_state::ChatRowState::NeedsInput => Some("Question"),
+            _ => None,
+        };
+        status.map(|label| (text(label).font(look.t.small).color(look.p.text3), vec![label.to_owned()]))
+    } else {
+        chat_row_context(&key, chat.worktree_branch.as_deref(), chat.pull_request.as_ref(), look)
+    };
     r.shortcut_hint = model.hints.get(&chat.id).cloned();
     r.shortcuts_revealed = ui.shortcuts_revealed;
     r.in_selection = ui.selection.contains(&chat.id);
@@ -1124,6 +1222,9 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         .pt(if i == 0 { 0.0 } else { 20.0 })
                         .px(10.0)
                         .child(head);
+                    if model.view == SidebarView::Inbox {
+                        c = c.role("group").label(s.label.clone());
+                    }
                     let mut rows_col = col().w_full().gap(2.0);
                     for chat in &s.chats {
                         rows_col =
@@ -1141,13 +1242,33 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let build_blocks = blocks.clone();
     let rows = Rc::new(model.rows.clone());
     let mut list = col()
-        .key(LIST_KEY)
+        .key(if model.view == SidebarView::Inbox { INBOX_VIEW_KEY } else { LIST_KEY })
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .focusable(ui.recovery.container_focusable())
         .tab_index(-1)
-        .no_focus_ring()
+        .no_focus_ring();
+    if model.view == SidebarView::Inbox {
+        let snapshot: Vec<(String, String, Vec<String>)> = model
+            .sections
+            .iter()
+            .map(|s| (s.id.clone(), s.label.clone(), s.chats.iter().map(|c| c.id.clone()).collect()))
+            .collect();
+        list = list.on_hover_change(move |s: &mut H, entered: bool, _tx: &mut Tx| {
+            let ui = s.ui_mut();
+            if entered {
+                if !ui.inbox_frozen {
+                    ui.inbox_frozen = true;
+                    ui.inbox_frozen_sections = Some(snapshot.clone());
+                }
+            } else {
+                ui.inbox_frozen = false;
+                ui.inbox_frozen_sections = None;
+            }
+        });
+    }
+    list = list
         .on_key(list_keys::<H>(rows, shared.selectable.clone()))
         .on_focus_within_change({
             let keys = shared.keys.clone();
@@ -1375,7 +1496,7 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             }
             Some(m)
         }
-        OpenMenu::Title => None,
+        OpenMenu::Title | OpenMenu::WorkspaceChip | OpenMenu::WorkspaceTools => None,
     }
 }
 

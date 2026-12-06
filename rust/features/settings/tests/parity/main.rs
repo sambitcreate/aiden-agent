@@ -7,11 +7,20 @@ mod about_settings;
 mod appearance_settings;
 mod approval_mode_settings;
 mod chat_sidebar_settings;
+mod mcp_preset_icons;
+mod mcp_settings;
+mod remote_access_settings;
+mod remote_pairing_lifecycle;
+mod remote_pairing_request_sheet;
+mod remote_settings_polling;
 mod settings_design;
 mod settings_page;
 mod settings_unification;
 mod shortcut_settings;
 mod usage_data;
+mod web_page_settings;
+mod web_search_key_pool;
+mod web_search_settings;
 
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::{SettingsHost, about, appearance, approvals, shortcuts};
@@ -115,4 +124,18 @@ pub fn radios_in<S>(h: &Harness<S>, group: &str) -> Vec<String> {
         .filter(|n| n.key().contains(&format!("{group}-")))
         .map(|n| n.name().unwrap_or_default().to_owned())
         .collect()
+}
+mod skills_settings;
+
+/// The text runs under `node` (itself and its descendants by tree path), joined by spaces:
+/// `within(node).textContent`.
+pub fn text_under<S>(h: &Harness<S>, node: &aiden_rune_test::Node) -> String {
+    let path = node.info.path.clone();
+    let nested = format!("{path}/");
+    h.elements()
+        .into_iter()
+        .filter(|e| e.path == path || e.path.starts_with(&nested))
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join(" ")
 }

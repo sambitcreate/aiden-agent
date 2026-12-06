@@ -37,6 +37,71 @@ pub mod mcp_servers_section_limits {
 pub const MAX_JOURNALED_SECTION_BYTES: usize =
     mcp_servers_section_limits::TOTAL_BYTES + mcp_servers_section_limits::GUIDANCE_BYTES;
 
+/// Limits for one server's initialize instructions (`MCP_INSTRUCTION_LIMITS`).
+pub mod mcp_instruction_limits {
+    /// The whole instruction text.
+    pub const INSTRUCTION_BYTES: usize = 8_192;
+    /// Server id and name.
+    pub const IDENTITY_BYTES: usize = 256;
+    /// Tool names carried by the snapshot.
+    pub const TOOL_NAMES: usize = 256;
+    /// One tool name.
+    pub const TOOL_NAME_BYTES: usize = 128;
+}
+
+/// One successfully discovered server's initialize instructions (`McpServerInstructionSnapshot`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerInstructionSnapshot {
+    /// Configured server id.
+    pub server_id: String,
+    /// Display name.
+    pub server_name: String,
+    /// Tool names the snapshot covers.
+    pub tool_names: Vec<String>,
+    /// The server's initialize instructions (untrusted service content).
+    pub instructions: String,
+}
+
+/// `snapshotMcpServerInstructions`: bound one successfully discovered server's initialize
+/// instructions. The text is held on the server's discovery record: codemode turns read it in full
+/// through `describeNamespace`; turns that declare MCP tools directly get it in the `mcp_servers`
+/// section.
+pub fn snapshot_mcp_server_instructions(
+    server_id: &str,
+    server_name: &str,
+    tool_names: &[String],
+    instructions: Option<&str>,
+) -> Option<McpServerInstructionSnapshot> {
+    let instructions = instructions?;
+    if instructions.trim().is_empty() || instructions.len() > mcp_instruction_limits::INSTRUCTION_BYTES {
+        return None;
+    }
+    if server_id.is_empty()
+        || server_id.len() > mcp_instruction_limits::IDENTITY_BYTES
+        || server_name.len() > mcp_instruction_limits::IDENTITY_BYTES
+    {
+        return None;
+    }
+    if tool_names.is_empty() || tool_names.len() > mcp_instruction_limits::TOOL_NAMES {
+        return None;
+    }
+    let mut unique: Vec<String> = Vec::new();
+    for name in tool_names {
+        if name.is_empty() || name.len() > mcp_instruction_limits::TOOL_NAME_BYTES {
+            return None;
+        }
+        if !unique.contains(name) {
+            unique.push(name.clone());
+        }
+    }
+    Some(McpServerInstructionSnapshot {
+        server_id: server_id.to_owned(),
+        server_name: server_name.to_owned(),
+        tool_names: unique,
+        instructions: instructions.to_owned(),
+    })
+}
+
 /// What a turn that withholds the chat's connectors tells the model after its prompt.
 pub const CONNECTORS_WITHHELD_TURN_NOTE: &str = "The connectors listed in mcp_servers are not connected for this follow-up: nobody started it, so their servers are not reached and their tools cannot be called. Say what you would check with them instead.";
 
@@ -695,6 +760,48 @@ fn assert_agents_root(root: &AgentsRoot) -> Result<(), String> {
     }
 }
 
+/// `AGENTS_INSTRUCTION_READ_BYTES`: the largest `AGENTS.md` the refresher reads.
+const AGENTS_INSTRUCTION_READ_LIMIT: u64 = 512 * 1024;
+
+#[cfg(unix)]
+fn agents_link_count(meta: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::nlink(meta)
+}
+
+#[cfg(not(unix))]
+fn agents_link_count(_meta: &fs::Metadata) -> u64 {
+    1
+}
+
+/// The opened handle is the file whose metadata was checked (no swap between check and open).
+#[cfg(unix)]
+fn same_agents_file(checked: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    checked.dev() == opened.dev() && checked.ino() == opened.ino()
+}
+
+#[cfg(not(unix))]
+fn same_agents_file(_checked: &fs::Metadata, _opened: &fs::Metadata) -> bool {
+    true
+}
+
+/// Reads at most the reader's cap from an already-checked `AGENTS.md`, and refuses a file that was
+/// swapped (for a link or another file) between the check and the open, or grew past the cap.
+fn read_agents_file_bounded(file: &Path, checked: &fs::Metadata) -> Result<String, String> {
+    use std::io::Read as _;
+    let handle = fs::File::open(file).map_err(|e| e.to_string())?;
+    let opened = handle.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || agents_link_count(&opened) != 1 || !same_agents_file(checked, &opened) {
+        return Err("AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.".into());
+    }
+    let mut bytes = Vec::new();
+    handle.take(AGENTS_INSTRUCTION_READ_LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > AGENTS_INSTRUCTION_READ_LIMIT {
+        return Err("AGENTS.md changed while it was read. Start a new response.".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "AGENTS.md is not valid UTF-8.".to_owned())
+}
+
 /// `createChatAgentsInstructions` refresher for `AGENTS.md` sections.
 pub struct AgentsInstructionRefresher {
     nonce: String,
@@ -739,13 +846,16 @@ impl AgentsInstructionRefresher {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.to_string()),
             };
-            if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+            if !meta.file_type().is_file() || meta.file_type().is_symlink() || agents_link_count(&meta) != 1 {
                 return Err(
                     "AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.".into()
                 );
             }
-            let full =
-                if meta.len() == 0 { String::new() } else { fs::read_to_string(&file).map_err(|e| e.to_string())? };
+            // The reader's cap (`AGENTS_INSTRUCTION_READ_BYTES`): a larger file is skipped, never read.
+            if meta.len() > AGENTS_INSTRUCTION_READ_LIMIT {
+                continue;
+            }
+            let full = if meta.len() == 0 { String::new() } else { read_agents_file_bounded(&file, &meta)? };
             let instructions = truncate_agents_instructions(&full, AGENTS_INSTRUCTION_BYTES);
             let truncated = instructions.len() != full.len();
             if truncated {

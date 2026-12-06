@@ -14,12 +14,17 @@ name = "aiden-xtask"
 path = "src/main.rs"
 
 [dependencies]
+aiden-net-trust.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+ureq.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+aiden-json.workspace = true
+aiden-providers.workspace = true
 jsonschema.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true

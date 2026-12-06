@@ -16,6 +16,7 @@ mod env;
 mod ids;
 mod opener;
 mod platform;
+pub mod spawn_lock;
 mod utf16;
 
 pub use capabilities::{HostCapabilities, HostIntegrations};

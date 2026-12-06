@@ -133,7 +133,7 @@ pub fn run_process(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
+    let mut child = match aiden_core::spawn_lock::spawn(&mut command) {
         Ok(child) => child,
         Err(error) => return ProcessEnd::SpawnFailed(error.to_string()),
     };

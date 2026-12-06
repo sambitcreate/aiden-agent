@@ -66,6 +66,10 @@ pub struct OnboardingUi {
     /// The two disclosures on the last step.
     pub features_open: bool,
     pub privacy_open: bool,
+    /// The usage-data row's "What’s sent" sheet is open (`UsageDataSheet layer="onboarding"`).
+    pub usage_sheet_open: bool,
+    /// The one-time usage-data notice was answered or closed in this session.
+    pub notice_answered: bool,
 }
 
 impl Default for OnboardingUi {
@@ -86,6 +90,8 @@ impl Default for OnboardingUi {
             attempt: 0,
             features_open: false,
             privacy_open: false,
+            usage_sheet_open: false,
+            notice_answered: false,
         }
     }
 }
@@ -145,6 +151,10 @@ pub trait OnboardingHost: AppEnv + AppFeedback + AppOverlays {
     fn set_usage_data_enabled(&mut self, enabled: bool) -> Result<(), String>;
     /// `analytics:markNoticeShown("ok")`.
     fn mark_usage_notice_shown(&mut self) -> Result<(), String>;
+    /// `analytics:markNoticeShown(choice)` (`"ok"` or `"turn-off"`).
+    fn mark_usage_notice_choice(&mut self, choice: &str) -> Result<(), String> {
+        if choice == "turn-off" { self.set_usage_data_enabled(false) } else { self.mark_usage_notice_shown() }
+    }
 
     /// Onboarding closed: the composer takes focus once shown.
     fn onboarding_closed(&mut self, _tx: &mut rune::Tx) {}

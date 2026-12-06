@@ -9,17 +9,98 @@ use aiden_composer_core::ask_user_question::{
 use aiden_protocol::Attachment;
 use rune::TextEdit;
 
+/// Inspection result for a typed path (`WorkspacePathInspection`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspacePathInspection {
+    /// Existing folder on disk.
+    Folder { path: String, is_git_repo: bool },
+    /// Missing folder whose parent exists and can be created.
+    Creatable { path: String },
+    /// Folder is already registered as a workspace.
+    ExistingWorkspace { workspace_id: String, path: String },
+    /// Path is invalid; show `reason` as a message, not a choice.
+    Invalid { code: String, reason: String },
+}
+
+/// Preview result for a typed clone URL (`workspaces:clonePreview`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceClonePreview {
+    /// Valid URL with resolved default destination.
+    Ok { url: String, repo_name: String, destination: String },
+    /// Invalid URL; `reason` describes the URL field.
+    Invalid { code: String, reason: String },
+}
+
+/// Request sent to `ComposerHost::start_workspace_clone` (`workspaces:clone`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceCloneRequest {
+    pub clone_id: String,
+    pub url: String,
+    pub destination: Option<String>,
+}
+
+/// Progress notification for an in-flight clone (`workspaces:clone-progress`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceCloneProgress {
+    pub clone_id: String,
+    pub phase: String,
+    pub percent: Option<u8>,
+}
+
+/// Outcome of a clone operation (`workspaces:clone`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceCloneOutcome {
+    Ok { workspace: crate::WorkspaceEntry, destination: String },
+    Err { code: String, reason: String },
+}
+
+/// Which view the workspace picker popover shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PickerMode {
+    #[default]
+    List,
+    Clone,
+}
+
 /// The workspace picker's state.
 #[derive(Debug, Clone, Default)]
 pub struct PickerState {
     /// The popover is open.
     pub open: bool,
+    /// Current view (`List` or `Clone`).
+    pub mode: PickerMode,
     /// The search field.
     pub query: TextEdit,
     /// "All workspaces (N)" was chosen.
     pub expanded: bool,
     /// The row the keys are on.
     pub highlighted: usize,
+    /// Monotonic sequence number for typed-path inspections.
+    pub inspect_seq: u64,
+    /// Last query string dispatched to `inspect_workspace_path`.
+    pub inspected_query: String,
+    /// Latest accepted typed-path inspection result.
+    pub path_inspection: Option<WorkspacePathInspection>,
+    /// Clone view URL input.
+    pub clone_url: TextEdit,
+    /// Clone view Destination input.
+    pub clone_destination: TextEdit,
+    /// True once the user edits the Destination field (otherwise main's default is used).
+    pub clone_destination_edited: bool,
+    /// Last URL string dispatched to `preview_workspace_clone`.
+    pub clone_preview_url: String,
+    /// Latest clone URL preview result.
+    pub clone_preview: Option<WorkspaceClonePreview>,
+    /// Active clone id while a clone is running.
+    pub clone_id: Option<String>,
+    /// Monotonic counter for generating clone ids.
+    pub clone_seq: u64,
+    /// Latest progress `(phase, percent)` for the active clone.
+    pub clone_progress: Option<(String, Option<u8>)>,
+    /// Inline failure message from the last clone attempt.
+    pub clone_error: Option<String>,
+    /// True after a clone finishes while waiting for the draft to move to the new workspace.
+    pub clone_selecting: bool,
 }
 
 /// The slash palette's state.
@@ -154,6 +235,8 @@ pub struct PendingSend {
     pub raw_text: String,
     /// Staged `@` mention chips, restored on failed send.
     pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
+    /// Revision after `SendStarted` cleared the selected skill, for `SendFailed` restoration.
+    pub optimistic_skill_revision: u64,
 }
 
 /// Everything the composer view keeps.
@@ -177,6 +260,8 @@ pub struct ComposerState {
     pub send_error: Option<String>,
     /// The slash palette.
     pub slash: SlashUi,
+    /// Explicitly selected `$skill` for the next message (`selectedSkillComposerReducer`).
+    pub skill_selection: aiden_slash::core::SelectedSkillComposerState,
     /// The workspace picker.
     pub picker: PickerState,
     /// The waiting question's answers.

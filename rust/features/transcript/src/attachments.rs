@@ -3,16 +3,39 @@
 
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{Attachment, AttachmentKind, ChatMessage};
+use aiden_transcript_core::effects::{ImageAction, TranscriptEffect};
+use aiden_ui::Motion;
 use aiden_ui::ShapeExt;
-use rune::{El, col, icon, row, text};
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::overlay::{
+    DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, dialog, menu,
+};
+use rune::{El, Key, KeyEvent, PointerEvent, Tx, col, el, icon, row, text};
 
 use crate::host::{AttachmentImage, TranscriptHost};
 use crate::strings::open_preview;
+use crate::ui::{ExpandedImage, ImageContextMenu};
 
 /// `VISUAL_SNAPSHOT_ID_PREFIX` (`renderer/shared/visual-snapshots.ts`).
 pub const VISUAL_SNAPSHOT_ID_PREFIX: &str = "visual-snapshot_";
 /// `GRABBED_ELEMENT_THUMBNAIL_ID_PREFIX`: grab thumbnails show on their chips, not here.
 pub const GRABBED_ELEMENT_THUMBNAIL_ID_PREFIX: &str = "grabbed-element-";
+
+/// `resolveAttachmentPreviewTrigger` (`renderer/components/message-attachments.tsx`):
+/// returns the original trigger key when it is still mounted, or falls back to the mounted
+/// preview trigger for the same `attachment_id` after a live-to-persisted handoff.
+pub fn resolve_attachment_preview_trigger(
+    attachment_id: &str,
+    current_key: Option<&str>,
+    current_connected: bool,
+    mounted_keys: &[String],
+) -> Option<String> {
+    if current_connected && let Some(key) = current_key {
+        return Some(key.to_owned());
+    }
+    let suffix = format!("-attachment-{attachment_id}-preview");
+    mounted_keys.iter().find(|k| k.ends_with(&suffix)).cloned()
+}
 
 /// `isCanonicalRasterImageMimeType`.
 pub fn is_raster_image_mime(mime: &str) -> bool {
@@ -82,12 +105,42 @@ fn card(key: String, attachment: &Attachment, theme: &MarkdownTheme) -> El {
         )
 }
 
+/// `ImageCaptionAction`: a quiet icon action under an assistant image, shown on hover or focus.
+fn caption_action<H: TranscriptHost + 'static>(
+    key: String,
+    label: &'static str,
+    glyph: &'static rune::Icon,
+    chat_id: &str,
+    attachment_id: &str,
+    action: ImageAction,
+    theme: &MarkdownTheme,
+) -> El {
+    let (chat_id, attachment_id) = (chat_id.to_owned(), attachment_id.to_owned());
+    Button::<H>::new(key, label)
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .icon(glyph)
+        .icon_only()
+        .reduced(theme.reduced_motion)
+        .on_press(move |h: &mut H, tx| {
+            let effect =
+                TranscriptEffect::Image { chat_id: chat_id.clone(), attachment_id: attachment_id.clone(), action };
+            h.transcript_effect(effect, tx);
+        })
+        .build(&theme.pal, &theme.ty)
+        .help(label)
+        .group_opacity(0.0, 1.0)
+}
+
 /// The attachments of one message, keyed `{key}-attachments`; `None` when none show.
-pub fn view<H: TranscriptHost>(
+/// `image_chat` is the chat of a settled assistant response whose images are stored in it
+/// (`MessageImageActions`): its images get Copy and Save under them.
+pub fn view<H: TranscriptHost + 'static>(
     host: &H,
     key: &str,
     attachments: &[Attachment],
     user: bool,
+    image_chat: Option<&str>,
     theme: &MarkdownTheme,
 ) -> Option<El> {
     let visible: Vec<&Attachment> =
@@ -116,14 +169,103 @@ pub fn view<H: TranscriptHost>(
                     let scale = (max_h / h).min(1.0);
                     e = e.w(w * scale).h(h * scale);
                 }
-                let trigger = row()
-                    .key(format!("{item_key}-preview"))
+                let preview_key = format!("{item_key}-preview");
+                let full_view = ExpandedImage {
+                    chat_id: image_chat.filter(|_| !user).map(str::to_owned),
+                    attachment_id: a.id.clone(),
+                    name: a.name.as_str().to_owned(),
+                    size: a.size,
+                    image: image.clone(),
+                };
+                let open_view = full_view.clone();
+                let menu_view = full_view.clone();
+                let anchor_key = format!("{preview_key}-menu-anchor");
+                let menu_anchor = anchor_key.clone();
+                let mut trigger = row()
+                    .key(preview_key)
                     .role("button")
                     .label(open_preview(a.name.as_str()))
+                    .focusable(true)
+                    .press_on_return()
                     .squircle(aiden_theme::generated::RADII.card)
                     .fill(p.control)
+                    .on_press(move |h: &mut H| open_full_view(h, open_view.clone()))
+                    .on_secondary_press_local(move |h: &mut H, at: PointerEvent, tx: &mut Tx| {
+                        h.transcript_ui_mut().image_context_menu = Some(ImageContextMenu {
+                            image: menu_view.clone(),
+                            anchor_key: menu_anchor.clone(),
+                            x: at.x,
+                            y: at.y,
+                            highlighted: None,
+                        });
+                        tx.focus(IMAGE_MENU_KEY, false);
+                    })
                     .child(e);
-                images = images.child(trigger);
+                if let Some(ctx) =
+                    host.transcript_ui().image_context_menu.as_ref().filter(|c| c.anchor_key == anchor_key)
+                {
+                    trigger = trigger.child(el().key(anchor_key).absolute(ctx.x, ctx.y).size(0.0, 0.0));
+                }
+                match image_chat.filter(|_| !user) {
+                    // `AssistantImage`: the image, then a caption row with its name and actions.
+                    Some(chat_id) => {
+                        let t = &theme.ty;
+                        let expand_view = full_view.clone();
+                        let expand_btn = Button::<H>::new(format!("{item_key}-expand"), "Expand")
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .icon(&aiden_icons::lucide::EXPAND)
+                            .icon_only()
+                            .reduced(theme.reduced_motion)
+                            .on_press(move |h: &mut H, _| open_full_view(h, expand_view.clone()))
+                            .build(&theme.pal, &theme.ty)
+                            .help("Expand")
+                            .group_opacity(0.0, 1.0);
+                        let caption = row()
+                            .key(format!("{item_key}-caption"))
+                            .w_full()
+                            .items_center()
+                            .gap(2.0)
+                            .pl(4.0)
+                            .mt(4.0)
+                            .child(
+                                text(format!("{} · {}", a.name.as_str(), file_size(a.size)))
+                                    .font(t.mini)
+                                    .color(p.text3)
+                                    .truncate()
+                                    .grow(1.0)
+                                    .min_w(0.0),
+                            )
+                            .child(caption_action::<H>(
+                                format!("{item_key}-copy"),
+                                "Copy",
+                                &aiden_icons::lucide::COPY,
+                                chat_id,
+                                &a.id,
+                                ImageAction::Copy,
+                                theme,
+                            ))
+                            .child(caption_action::<H>(
+                                format!("{item_key}-save"),
+                                "Save",
+                                &aiden_icons::lucide::DOWNLOAD,
+                                chat_id,
+                                &a.id,
+                                ImageAction::SaveToDownloads,
+                                theme,
+                            ))
+                            .child(expand_btn);
+                        images = images.child(
+                            col()
+                                .key(format!("{item_key}-figure"))
+                                .hover_group()
+                                .min_w(0.0)
+                                .child(trigger)
+                                .child(caption),
+                        );
+                    }
+                    None => images = images.child(trigger),
+                }
                 any_image = true;
             }
             Some(AttachmentImage::Pending) => {
@@ -154,4 +296,244 @@ pub fn view<H: TranscriptHost>(
         out = out.child(if user { files.justify_end() } else { files });
     }
     Some(out)
+}
+
+/// The image context menu's key (`ContextMenuContent`).
+pub const IMAGE_MENU_KEY: &str = "transcript-image-context-menu";
+/// The full-view dialog's key (`MessageAttachmentPreviewProvider`'s `Dialog`).
+pub const IMAGE_FULL_VIEW_KEY: &str = "transcript-image-full-view";
+
+/// Opens the full view of an image and closes its context menu.
+fn open_full_view<H: TranscriptHost>(h: &mut H, image: ExpandedImage) {
+    let ui = h.transcript_ui_mut();
+    ui.image_context_menu = None;
+    ui.expanded_image = Some(image);
+}
+
+/// The context menu's rows: Save to Downloads and Copy image only for a stored assistant image.
+fn image_menu_entries(stored: bool) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    if stored {
+        entries.push(MenuEntry::item(MenuItem::new("save", "Save to Downloads")));
+        entries.push(MenuEntry::item(MenuItem::new("copy", "Copy image")));
+    }
+    entries.push(MenuEntry::item(MenuItem::new("open", "Open full view")));
+    entries
+}
+
+fn image_menu_select<H: TranscriptHost>(h: &mut H, id: &str, tx: &mut Tx) {
+    let Some(ctx) = h.transcript_ui_mut().image_context_menu.take() else { return };
+    let image = ctx.image;
+    let action = match id {
+        "save" => ImageAction::SaveToDownloads,
+        "copy" => ImageAction::Copy,
+        _ => {
+            open_full_view(h, image);
+            return;
+        }
+    };
+    if let Some(chat_id) = image.chat_id {
+        h.transcript_effect(TranscriptEffect::Image { chat_id, attachment_id: image.attachment_id, action }, tx);
+    }
+}
+
+/// Arrow keys, Home/End move the highlight; Enter picks it; Escape closes.
+fn image_menu_key<H: TranscriptHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(ctx) = h.transcript_ui().image_context_menu.as_ref() else { return false };
+    let ids: Vec<String> =
+        image_menu_entries(ctx.image.chat_id.is_some()).iter().map(|e| e.label().to_owned()).collect();
+    let last = ids.len().saturating_sub(1);
+    let current = ctx.highlighted;
+    let next = match &ev.key {
+        Key::Down => Some(current.map_or(0, |i| (i + 1).min(last))),
+        Key::Up => Some(current.map_or(last, |i| i.saturating_sub(1))),
+        Key::Home => Some(0),
+        Key::End => Some(last),
+        Key::Escape => {
+            h.transcript_ui_mut().image_context_menu = None;
+            return true;
+        }
+        Key::Enter => {
+            if let Some(i) = current {
+                let entries = image_menu_entries(ctx.image.chat_id.is_some());
+                if let Some(MenuEntry::Item(item)) = entries.get(i) {
+                    let id = item.id.clone();
+                    image_menu_select(h, &id, tx);
+                }
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    if let Some(menu) = h.transcript_ui_mut().image_context_menu.as_mut() {
+        menu.highlighted = next;
+    }
+    true
+}
+
+/// Right-click menu on a transcript image (`message-attachments.tsx` `ContextMenuContent`),
+/// drawn with the shared menu at the pointer.
+pub fn image_context_menu_overlay<H: TranscriptHost + 'static>(host: &H, theme: &MarkdownTheme) -> Option<El> {
+    let ctx = host.transcript_ui().image_context_menu.as_ref()?;
+    let entries = image_menu_entries(ctx.image.chat_id.is_some());
+    let handlers = MenuHandlers {
+        select: std::rc::Rc::new(|h: &mut H, id: &str, tx: &mut Tx| image_menu_select(h, id, tx)),
+        highlight: std::rc::Rc::new(|h: &mut H, row: Option<usize>| {
+            if let Some(menu) = h.transcript_ui_mut().image_context_menu.as_mut() {
+                menu.highlighted = row;
+            }
+        }),
+        dismiss: Box::new(|h: &mut H, _tx: &mut Tx| h.transcript_ui_mut().image_context_menu = None),
+    };
+    Some(
+        menu::<H>(
+            IMAGE_MENU_KEY,
+            &ctx.anchor_key,
+            &entries,
+            ctx.highlighted,
+            handlers,
+            &Motion::new(theme.reduced_motion),
+            &theme.pal,
+            &theme.ty,
+        )
+        .label("Image actions")
+        .focusable(true)
+        .no_focus_ring()
+        .on_key(|h: &mut H, ev, tx| image_menu_key(h, ev, tx)),
+    )
+}
+
+/// The full view of an image (`MessageAttachmentPreviewProvider`'s `Dialog`): titled with the
+/// image's name, its size as the description, no confirm button, full size; the image keeps its
+/// natural size up to the dialog's body and is never upscaled.
+pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
+    host: &H,
+    theme: &MarkdownTheme,
+    viewport: (f32, f32),
+) -> Option<El> {
+    let exp = host.transcript_ui().expanded_image.as_ref()?;
+    let description = file_size(exp.size);
+    let frame = DialogFrame {
+        key: IMAGE_FULL_VIEW_KEY,
+        title: &exp.name,
+        description: Some(&description),
+        size: DialogSize::Full,
+        layer: DialogLayer::Modal,
+        viewport,
+    };
+    // The body's room inside a full dialog: its width less the 24 pt sides and the scroll gutter,
+    // its height less the title, description and their margins.
+    let max_w =
+        (DialogSize::Full.width(viewport.0) - 48.0 - 4.0 - aiden_ui::components::shell::SCROLLBAR_GUTTER).max(0.0);
+    let max_h = (viewport.1 * 0.94 - 40.0 - 120.0).max(0.0);
+    let mut img = el()
+        .key(format!("{IMAGE_FULL_VIEW_KEY}-image"))
+        .role("image")
+        .label(exp.name.clone())
+        .squircle(aiden_theme::generated::RADII.card)
+        .pixels(exp.image.pixels());
+    if let Some([w, h]) = exp.image.size() {
+        let (w, h) = (w as f32, h as f32);
+        let scale = (max_w / w).min(max_h / h).min(1.0);
+        img = img.w(w * scale).h(h * scale);
+    }
+    let body = col().w_full().h_full().min_h(0.0).items_center().justify_center().child(img);
+    Some(dialog::<H>(
+        frame,
+        &DialogState::new(),
+        body,
+        None,
+        |h: &mut H, _tx: &mut Tx| h.transcript_ui_mut().expanded_image = None,
+        &Motion::new(theme.reduced_motion),
+        &theme.pal,
+        &theme.ty,
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "tests fail loudly")]
+mod tests {
+    use aiden_rune_test::Harness;
+    use serde_json::json;
+
+    use aiden_transcript_core::effects::{ImageAction, TranscriptEffect};
+
+    use crate::fakes::{FakeHost, solid_image};
+
+    #[test]
+    fn assistant_image_expand_and_context_menu_open_lightbox() {
+        let mut host = FakeHost::new(
+            "img-chat",
+            FakeHost::messages(json!([
+                {
+                    "id": "m1",
+                    "role": "assistant",
+                    "content": "Here is the chart.",
+                    "createdAt": 1,
+                    "attachments": [{
+                        "id": "att-1",
+                        "kind": "image",
+                        "name": "chart.png",
+                        "mimeType": "image/png",
+                        "size": 1024,
+                        "url": "aiden-attachment://att-1"
+                    }]
+                }
+            ])),
+        );
+        host.reduced = true;
+        host.images.insert("att-1".to_owned(), Some(solid_image(4, 4)));
+        crate::sync(&mut host);
+
+        let mut h = Harness::mount(host, |s, cx| crate::view(s, cx), (900.0, 600.0), false);
+        assert!(h.by_role("button", "Expand").is_some(), "Expand button rendered on assistant image");
+
+        // Expand opens the full view: the shared dialog titled with the name, its size described.
+        let expand = h.by_role("button", "Expand").expect("Expand button");
+        h.click_node(&expand);
+        h.settle();
+        let dialog = h.by_role("dialog", "chart.png").expect("full view opens");
+        assert_eq!(dialog.key(), super::IMAGE_FULL_VIEW_KEY);
+        assert!(h.by_key(&format!("{}-image", super::IMAGE_FULL_VIEW_KEY)).is_some(), "the image is shown");
+        assert!(h.by_role("button", "Copy image").is_none(), "the full view has no actions of its own");
+
+        // Escape closes it.
+        h.press("Escape");
+        h.settle();
+        assert!(h.by_role("dialog", "chart.png").is_none());
+
+        // A right-click on the image opens Save to Downloads, Copy image and Open full view.
+        let preview_label = crate::strings::open_preview("chart.png");
+        let preview = h.by_role("button", &preview_label).expect("preview trigger");
+        assert!(h.context_click(preview.key()));
+        h.settle();
+        let items: Vec<String> = h.all_by_role("menuitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+        assert_eq!(items, ["Save to Downloads", "Copy image", "Open full view"]);
+        assert!(h.by_role("menu", "Image actions").is_some());
+
+        // The keyboard reaches the last row and opens the full view from it.
+        h.press("End");
+        h.press("Enter");
+        h.settle();
+        assert!(h.by_role("menu", "Image actions").is_none());
+        assert!(h.by_role("dialog", "chart.png").is_some());
+        h.press("Escape");
+        h.settle();
+
+        // Save to Downloads asks the host to save that stored image (main writes it to Downloads).
+        assert!(h.context_click(preview.key()));
+        h.settle();
+        let save = h.by_role("menuitem", "Save to Downloads").expect("Save to Downloads");
+        h.click_node(&save);
+        h.settle();
+        assert!(h.by_role("menu", "Image actions").is_none());
+        assert!(
+            h.state().effects.iter().any(|e| matches!(
+                e,
+                TranscriptEffect::Image { chat_id, attachment_id, action: ImageAction::SaveToDownloads }
+                    if chat_id == "img-chat" && attachment_id == "att-1"
+            )),
+            "Save to Downloads dispatched"
+        );
+    }
 }

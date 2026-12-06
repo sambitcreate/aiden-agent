@@ -585,3 +585,265 @@ fn a_content_height_clamp_keeps_live_follow_armed() {
     port.rerender();
     assert_eq!(port.top(), port.bottom());
 }
+
+/// ts: a body replacement stays reachable while the transcript and footer behind it are hidden
+#[test]
+fn a_body_replacement_stays_reachable_while_the_transcript_and_footer_behind_it_are_hidden() {
+    use aiden_feature_transcript::{TranscriptChrome, view_with_chrome};
+
+    let mut fake = FakeHost::new(
+        "covered-chat",
+        FakeHost::messages(json!([{ "id": "m1", "role": "user", "content": "chunk 0", "createdAt": 1 }])),
+    );
+    fake.body_replacement = Some(std::rc::Rc::new(|| {
+        rune::el()
+            .key("back-to-main-chat")
+            .role("button")
+            .label("Back to main chat")
+            .focusable(true)
+            .child(rune::text("Back to main chat"))
+    }));
+    sync(&mut fake);
+    let mut h = Harness::mount(
+        fake,
+        |s, cx| {
+            view_with_chrome(
+                s,
+                cx,
+                TranscriptChrome {
+                    toolbar: None,
+                    footer: Some(
+                        rune::el()
+                            .key("send-msg-footer")
+                            .role("button")
+                            .label("Send message")
+                            .focusable(true)
+                            .child(rune::text("Send message")),
+                    ),
+                },
+            )
+        },
+        (800.0, 500.0),
+        false,
+    );
+    h.settle();
+
+    let back = h.by_role("button", "Back to main chat").expect("replacement is reachable");
+    assert!(!back.info.inert, "replacement is not inside an inert subtree");
+    h.focus(back.key());
+    assert_eq!(h.focused().as_deref(), Some("back-to-main-chat"));
+
+    let scroll = h
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(SCROLL_KEY))
+        .expect("transcript scrollport stays mounted behind the replacement");
+    assert!(scroll.inert, "the transcript scrollport behind the replacement is inert/hidden");
+    assert!(
+        h.by_role("log", "").is_none() && h.by_key(SCROLL_KEY).is_none(),
+        "scrollport hidden from a11y/interaction"
+    );
+    assert!(h.by_role("button", "Send message").is_none(), "the footer is hidden");
+}
+
+/// ts: hover cards and tooltips in a covered transcript stay closed, and the replacement's own still open
+#[test]
+fn hover_cards_and_tooltips_in_a_covered_transcript_stay_closed_and_replacements_open() {
+    use std::rc::Rc;
+
+    use aiden_feature_transcript::fakes::FakeHost;
+    use rune::{el, text};
+
+    let mut fake = FakeHost::new(
+        "covered-chat",
+        FakeHost::messages(json!([
+            { "id": "m1", "role": "assistant", "content": "Copy me.", "createdAt": 1 }
+        ])),
+    );
+    fake.reduced = true;
+    let mut h = Harness::mount(fake, crate::support::view, (900.0, 600.0), false);
+    // The open chat is synced before the reader reaches it, so later syncs keep hover state.
+    crate::support::change(&mut h, |_| {});
+    h.settle();
+
+    // Uncovered: focusing Copy opens its tooltip (a hover surface of the transcript).
+    let copy = h.by_role("button", "Copy message").expect("the Copy action");
+    let copy_key = copy.key().to_owned();
+    h.focus(&copy_key);
+    h.settle();
+    assert_eq!(help(&h, &copy_key).as_deref(), Some("Copy message"), "uncovered, the tooltip shows");
+    crate::support::change(&mut h, |_| {});
+    h.settle();
+    assert_eq!(help(&h, &copy_key).as_deref(), Some("Copy message"), "an ordinary sync keeps it open");
+
+    // Covered by a body replacement: the transcript's tooltip stays closed.
+    crate::support::change(&mut h, |s| {
+        s.body_replacement = Some(Rc::new(|| {
+            el().key("back-to-main-chat")
+                .role("button")
+                .label("Back to main chat")
+                .focusable(true)
+                .help("Back to main chat (Esc)")
+                .child(text("Back to main chat"))
+        }));
+    });
+    h.settle();
+    assert_eq!(help(&h, &copy_key), None, "the covered transcript's tooltip stays closed");
+
+    // The replacement is its own surface: its tooltip shows.
+    let back = raw(&h, "back-to-main-chat").expect("the replacement is reachable");
+    assert!(!back.inert, "the replacement is not inside an inert subtree");
+    assert_eq!(back.help.as_deref(), Some("Back to main chat (Esc)"), "the replacement's own tooltip shows");
+}
+
+/// ts: ${name} opened from a covered transcript is a surface of its own, and its tooltips show
+#[test]
+fn surface_opened_from_a_covered_transcript_is_a_surface_of_its_own_and_its_tooltips_show() {
+    use std::rc::Rc;
+
+    use aiden_feature_transcript::fakes::FakeHost;
+    use aiden_feature_transcript::hover_surfaces::HoverSurfaceScope;
+    use aiden_theme::Scheme;
+    use aiden_ui::Motion;
+    use aiden_ui::components::overlay::{self, AlertFrame, DialogFrame, DialogLayer, DialogSize, DialogState};
+    use aiden_ui::{Pal, Type};
+    use rune::{el, text};
+
+    // The transcript renders an overlay opened from it with `own_surface()`, so a hover surface
+    // inside it is uncovered even while the transcript behind it is covered.
+    fn surface_tip(key: &str, scope: HoverSurfaceScope, p: &Pal, t: &Type) -> El {
+        let button = el()
+            .key(key.to_owned())
+            .role("button")
+            .label("Copy reply")
+            .focusable(true)
+            .child(text("Copy reply").font(t.small).color(p.text));
+        if scope.suppressed { button } else { button.help("Copies the reply") }
+    }
+    fn surface(name: &'static str, scope: HoverSurfaceScope) -> El {
+        let (p, t) = (Pal::fallback(Scheme::Light), Type::at(14.0, 12.0));
+        let motion = Motion::new(true);
+        let viewport = (900.0, 600.0);
+        match name {
+            "a popover" => overlay::popover::<FakeHost>(
+                "surface-popover",
+                "back-to-main-chat",
+                surface_tip("surface-tip", scope, &p, &t),
+                4.0,
+                |_: &mut FakeHost, _tx| {},
+                &motion,
+                &p,
+            ),
+            "a dialog" => overlay::dialog::<FakeHost>(
+                DialogFrame {
+                    key: "surface-dialog",
+                    title: "Reply details",
+                    description: None,
+                    size: DialogSize::Default,
+                    layer: DialogLayer::Modal,
+                    viewport,
+                },
+                &DialogState::new(),
+                surface_tip("surface-tip", scope, &p, &t),
+                None,
+                |_: &mut FakeHost, _tx| {},
+                &motion,
+                &p,
+                &t,
+            ),
+            "an alert dialog" => overlay::alert_dialog::<FakeHost>(
+                AlertFrame {
+                    key: "surface-alert",
+                    title: "Delete reply?",
+                    description: None,
+                    layer: DialogLayer::Modal,
+                    viewport,
+                },
+                &DialogState::new(),
+                Some(surface_tip("surface-tip", scope, &p, &t)),
+                el().key("surface-alert-cancel").role("button").label("Delete").focusable(true),
+                |_: &mut FakeHost, _tx| {},
+                &motion,
+                &p,
+                &t,
+            ),
+            other => panic!("unknown surface {other}"),
+        }
+    }
+
+    for name in ["a popover", "a dialog", "an alert dialog"] {
+        let mut fake = FakeHost::new(
+            "covered-chat",
+            FakeHost::messages(json!([
+                { "id": "m1", "role": "assistant", "content": "Copy me.", "createdAt": 1 }
+            ])),
+        );
+        fake.reduced = true;
+        fake.body_replacement =
+            Some(Rc::new(|| el().key("back-to-main-chat").role("button").label("Back to main chat").focusable(true)));
+        fake.hover_surface = Some(Rc::new(move |scope| surface(name, scope)));
+        let mut h = Harness::mount(fake, crate::support::view, (900.0, 600.0), false);
+        h.settle();
+
+        // The transcript behind it is covered and its own Copy tooltip stays closed...
+        assert_eq!(help(&h, "reply:start-actions-copy"), None, "{name}: the transcript stays covered");
+        // ...while the surface's own tooltip shows.
+        let tip = raw(&h, "surface-tip").unwrap_or_else(|| panic!("{name}: the surface's control"));
+        assert_eq!(tip.help.as_deref(), Some("Copies the reply"), "{name}: tooltips inside its own surface still show");
+    }
+}
+
+/// ts: a side panel floating over the conversation closes its open cards once, and the visible strip shows them again
+#[test]
+fn a_side_panel_floating_over_the_conversation_closes_open_cards_once_and_strip_shows_them_again() {
+    use aiden_feature_transcript::fakes::FakeHost;
+
+    let mut fake = FakeHost::new(
+        "floating-chat",
+        FakeHost::messages(json!([
+            { "id": "m1", "role": "assistant", "content": "Copy me.", "createdAt": 1 }
+        ])),
+    );
+    fake.reduced = true;
+    fake.snapshot.can_fork = true;
+    let mut h = Harness::mount(fake, crate::support::view, (900.0, 600.0), false);
+    // The app syncs the transcript before the reader can reach it: the open chat is settled, so
+    // a later sync keeps its hover state unless a panel floats in.
+    crate::support::change(&mut h, |_| {});
+    h.settle();
+    let copy = h.by_role("button", "Copy message").expect("the Copy action");
+    let copy_key = copy.key().to_owned();
+    h.focus(&copy_key);
+    h.settle();
+    assert_eq!(help(&h, &copy_key).as_deref(), Some("Copy message"), "before the panel floats, the tooltip is open");
+    // An ordinary sync with nothing floating leaves the tooltip open.
+    crate::support::change(&mut h, |_| {});
+    h.settle();
+    assert_eq!(help(&h, &copy_key).as_deref(), Some("Copy message"), "nothing floats in, the tooltip stays");
+
+    // Quick View floats over the conversation: the entering edge closes the open tooltip once.
+    crate::support::change(&mut h, |s| s.floating_panel = true);
+    h.settle();
+    assert_eq!(help(&h, &copy_key), None, "the panel floating in closes the tooltip");
+
+    // With the panel still floating, blur then focus the visible strip: its tooltip opens again.
+    let fork = h.by_role("button", "Fork from here").expect("the Fork action");
+    h.focus(fork.key());
+    h.focus(&copy_key);
+    h.settle();
+    assert_eq!(
+        help(&h, &copy_key).as_deref(),
+        Some("Copy message"),
+        "with the panel still floating, the strip's tooltip opens again"
+    );
+}
+
+/// The tooltip (`help`) of the element keyed `key`, including inert ones.
+fn help<S>(h: &Harness<S>, key: &str) -> Option<String> {
+    raw(h, key).and_then(|e| e.help)
+}
+
+/// The element keyed `key` from the raw tree (inert elements included).
+fn raw<S>(h: &Harness<S>, key: &str) -> Option<rune::ElementInfo> {
+    h.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+}

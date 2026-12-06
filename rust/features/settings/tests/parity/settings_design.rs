@@ -2,7 +2,7 @@
 
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::shell::nav_icon;
-use aiden_settings_core::{SETTINGS_PAGES, SettingsSection};
+use aiden_settings_core::{SETTINGS_PAGES, SectionSet, SettingsCapabilities, SettingsSection};
 
 use crate::{a11y_node, mount_shell};
 
@@ -62,5 +62,33 @@ fn memory_uses_an_sd_card_silhouette_and_settings_onboarding_use_no_brain_icons(
     assert_eq!(nav_icon(memory.id).name, aiden_icons::MEMORY_CARD.name);
     for page in SETTINGS_PAGES {
         assert!(!nav_icon(page.id).name.contains("brain"), "{:?} uses no brain icon", page.id);
+    }
+}
+
+/// ts: Connectors, Providers, and Skills settings render their title inside the shared settings page heading
+#[test]
+fn connectors_providers_and_skills_settings_render_their_title_inside_the_shared_settings_page_heading() {
+    for (section, expected_title) in [
+        (SettingsSection::Mcp, "Connectors"),
+        (SettingsSection::Providers, "Providers"),
+        (SettingsSection::Skills, "Skills"),
+    ] {
+        let mut host = FakeSettingsHost::new(section);
+        host.capabilities = SettingsCapabilities {
+            ported: SectionSet::of(&[SettingsSection::Mcp, SettingsSection::Providers, SettingsSection::Skills]),
+            ..SettingsCapabilities::v0_1()
+        };
+        let h = mount_shell(host);
+        // Every level-1 heading the whole page draws (`document.querySelectorAll("h1")`), not
+        // only the ones inside the heading: a second page title anywhere fails.
+        let page = a11y_node(&h, "settings-page").expect("the shared settings page");
+        let mut page_h1 = Vec::new();
+        h1_names(&page, &mut page_h1);
+        assert_eq!(page_h1, [expected_title], "{expected_title} is the page's only h1");
+        let heading = a11y_node(&h, "settings-page-heading")
+            .unwrap_or_else(|| panic!("{expected_title} page title sits in the shared heading"));
+        let mut h1 = Vec::new();
+        h1_names(&heading, &mut h1);
+        assert_eq!(h1, [expected_title], "{expected_title} heading renders its title in settings-page-heading");
     }
 }

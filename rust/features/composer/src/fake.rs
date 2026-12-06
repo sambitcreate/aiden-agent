@@ -15,8 +15,18 @@ use rune::{Cx, El, Tx, row, text};
 
 use crate::{
     ApprovalMode, ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode,
-    SubmittedDraft, WorkspaceApprovals, WorkspaceEntry,
+    SubmittedDraft, WorkspaceApprovals, WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneRequest,
+    WorkspaceEntry, WorkspacePathInspection,
 };
+
+/// Scripted handler for `inspect_workspace_path`.
+pub type InspectPathHandler = Box<dyn Fn(&str, Option<&str>) -> Option<WorkspacePathInspection>>;
+/// Scripted handler for `open_workspace_path`.
+pub type OpenPathHandler = Box<dyn Fn(&str, bool, Option<&str>) -> Result<WorkspaceEntry, String>>;
+/// Scripted handler for `preview_workspace_clone`.
+pub type PreviewCloneHandler = Box<dyn Fn(&str) -> Option<WorkspaceClonePreview>>;
+/// Scripted handler for `start_workspace_clone`.
+pub type StartCloneHandler = Box<dyn Fn(&WorkspaceCloneRequest) -> Option<WorkspaceCloneOutcome>>;
 
 /// Builds the approval dock element another feature supplies (tests mount the real card).
 pub type ApprovalSlotBuilder = Box<dyn Fn(&Pal, &Type) -> El>;
@@ -108,10 +118,46 @@ pub struct FakeComposerHost {
     pub edited_queued: Vec<(String, String)>,
     /// Recorded `(id, delta)` reorder requests from the queue strip/editor.
     pub reordered_queued: Vec<(String, isize)>,
+    /// Optional "Open folder…" shortcut label (e.g. `⌘⇧O`).
+    pub open_folder_shortcut: Option<String>,
     /// Recorded queued-message ids sent immediately as Steer guidance.
     pub steered_queued: Vec<String>,
     /// The queued message the editor holds back (`queue.edit` .. `queue.closeEditor`).
     pub editing_queued: Option<String>,
+    /// Recorded `(query, relative_to_workspace_id)` calls to `inspect_workspace_path`.
+    pub inspected_paths: Vec<(String, Option<String>)>,
+    /// Scripted `inspect_workspace_path` handler.
+    pub inspect_path_handler: Option<InspectPathHandler>,
+    /// Recorded `(query, create, relative_to_workspace_id)` calls to `open_workspace_path`.
+    pub opened_paths: Vec<(String, bool, Option<String>)>,
+    /// Scripted `open_workspace_path` handler.
+    pub open_path_handler: Option<OpenPathHandler>,
+    /// Scripted `preview_workspace_clone` handler.
+    pub preview_clone_handler: Option<PreviewCloneHandler>,
+    /// Recorded `start_workspace_clone` requests.
+    pub clone_requests: Vec<WorkspaceCloneRequest>,
+    /// Scripted `start_workspace_clone` handler.
+    pub start_clone_handler: Option<StartCloneHandler>,
+    /// Recorded `cancel_workspace_clone` clone ids.
+    pub cancelled_clones: Vec<String>,
+    /// When true, `select_cloned_workspace` defers settling until `finish_clone_selection` is called.
+    pub defer_clone_select: bool,
+    /// A host without `workspaces:clone` (the desktop until it ports workspace intake).
+    pub clone_unsupported: bool,
+    /// Deferred workspace id waiting for `select_cloned_workspace` to finish.
+    pub pending_clone_select: Option<String>,
+    /// Whether `supports_history_fork` returns true.
+    pub supports_history_fork: bool,
+    /// Session slash/fork block reason.
+    pub slash_session_blocked_reason: Option<String>,
+    /// Recorded `(message_id, position)` forks triggered by Alt+Enter in history.
+    pub forks: Vec<(String, String)>,
+    /// Whether Aiden slash commands are enabled (`false` on remote chats).
+    pub slash_commands_enabled: bool,
+    /// Whether argument slash commands (`/visualize`, `/btw`) are enabled.
+    pub supports_argument_slash_commands: bool,
+    /// Visualize flag for each send (parallel to `sent`).
+    pub sent_visualize: Vec<bool>,
 }
 
 impl std::fmt::Debug for FakeComposerHost {
@@ -170,8 +216,26 @@ impl Default for FakeComposerHost {
             queue_paused: false,
             edited_queued: Vec::new(),
             reordered_queued: Vec::new(),
+            open_folder_shortcut: None,
             steered_queued: Vec::new(),
             editing_queued: None,
+            inspected_paths: Vec::new(),
+            inspect_path_handler: None,
+            opened_paths: Vec::new(),
+            open_path_handler: None,
+            preview_clone_handler: None,
+            clone_requests: Vec::new(),
+            start_clone_handler: None,
+            cancelled_clones: Vec::new(),
+            defer_clone_select: false,
+            clone_unsupported: false,
+            pending_clone_select: None,
+            supports_history_fork: false,
+            slash_session_blocked_reason: None,
+            forks: Vec::new(),
+            slash_commands_enabled: true,
+            supports_argument_slash_commands: false,
+            sent_visualize: Vec::new(),
         }
     }
 }
@@ -224,6 +288,9 @@ impl AppOverlays for FakeComposerHost {}
 impl ComposerHost for FakeComposerHost {
     fn composer(&self) -> &ComposerState {
         &self.state
+    }
+    fn supports_workspace_clone(&self) -> bool {
+        !self.clone_unsupported
     }
     fn composer_mut(&mut self) -> &mut ComposerState {
         &mut self.state
@@ -340,6 +407,9 @@ impl ComposerHost for FakeComposerHost {
     fn attachment_thumbnail(&self, attachment: &aiden_protocol::Attachment) -> Option<rune::Image> {
         self.thumbnails.get(&attachment.id).cloned()
     }
+    fn open_folder_shortcut(&self) -> Option<String> {
+        self.open_folder_shortcut.clone()
+    }
     fn workspace_approvals(&self) -> Option<WorkspaceApprovals> {
         self.workspace_approvals.clone()
     }
@@ -393,7 +463,8 @@ impl ComposerHost for FakeComposerHost {
         self.queue_paused = paused;
         if !paused && !self.snap.is_generating && !self.snap.queued.is_empty() {
             let next = self.snap.queued.remove(0);
-            self.sent.push((SubmittedDraft { text: next.text, attachments: next.attachments }, SendMode::Send));
+            self.sent
+                .push((SubmittedDraft { text: next.text, attachments: next.attachments, skill: None }, SendMode::Send));
         }
     }
     fn begin_queued_edit(&mut self, id: &str) -> bool {
@@ -423,8 +494,75 @@ impl ComposerHost for FakeComposerHost {
         self.steered_queued.push(id.to_owned());
         if let Some(pos) = self.snap.queued.iter().position(|m| m.id == id) {
             let item = self.snap.queued.remove(pos);
-            self.sent.push((SubmittedDraft { text: item.text, attachments: item.attachments }, SendMode::Steer));
+            self.sent.push((
+                SubmittedDraft { text: item.text, attachments: item.attachments, skill: None },
+                SendMode::Steer,
+            ));
         }
+    }
+    fn inspect_workspace_path(
+        &mut self,
+        query: &str,
+        relative_to_workspace_id: Option<&str>,
+    ) -> Option<WorkspacePathInspection> {
+        self.inspected_paths.push((query.to_owned(), relative_to_workspace_id.map(str::to_owned)));
+        self.inspect_path_handler.as_ref().and_then(|f| f(query, relative_to_workspace_id))
+    }
+    fn open_workspace_path(
+        &mut self,
+        query: &str,
+        create: bool,
+        relative_to_workspace_id: Option<&str>,
+    ) -> Result<WorkspaceEntry, String> {
+        self.opened_paths.push((query.to_owned(), create, relative_to_workspace_id.map(str::to_owned)));
+        match &self.open_path_handler {
+            Some(f) => f(query, create, relative_to_workspace_id),
+            None => Ok(WorkspaceEntry::new(query, query, self.now)),
+        }
+    }
+    fn preview_workspace_clone(&mut self, url: &str) -> Option<WorkspaceClonePreview> {
+        self.preview_clone_handler.as_ref().and_then(|f| f(url))
+    }
+    fn start_workspace_clone(&mut self, request: WorkspaceCloneRequest) -> Option<WorkspaceCloneOutcome> {
+        self.clone_requests.push(request.clone());
+        self.start_clone_handler.as_ref().and_then(|f| f(&request))
+    }
+    fn cancel_workspace_clone(&mut self, clone_id: &str) {
+        self.cancelled_clones.push(clone_id.to_owned());
+    }
+    fn register_cloned_workspace(&mut self, workspace: WorkspaceEntry) {
+        if !self.snap.workspaces.iter().any(|w| w.id == workspace.id) {
+            self.snap.workspaces.push(workspace);
+        }
+    }
+    fn select_cloned_workspace(&mut self, id: &str) -> bool {
+        if self.defer_clone_select {
+            self.pending_clone_select = Some(id.to_owned());
+            false
+        } else {
+            self.select_workspace(id);
+            true
+        }
+    }
+    fn supports_history_fork(&self) -> bool {
+        self.supports_history_fork
+    }
+    fn slash_session_blocked_reason(&self) -> Option<String> {
+        self.slash_session_blocked_reason.clone()
+    }
+    fn fork_chat_at(&mut self, message_id: &str, position: &str) {
+        self.forks.push((message_id.to_owned(), position.to_owned()));
+    }
+    fn slash_commands_enabled(&self) -> bool {
+        self.slash_commands_enabled
+    }
+    fn supports_argument_slash_commands(&self) -> bool {
+        self.supports_argument_slash_commands
+    }
+    fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
+        self.sent.push((draft, mode));
+        self.sent_visualize.push(visualize);
+        Ok(())
     }
 }
 

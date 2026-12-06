@@ -8,3 +8,4 @@ mod analytics_core;
 mod analytics_docs;
 mod analytics_handlers;
 mod analytics_service;
+mod diagnostic_journal;

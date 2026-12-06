@@ -430,6 +430,19 @@ impl StateRegistry {
         self.initialize().await
     }
 
+    /// `deviceSupports<Capability>`: a live device that negotiated `capability` (the grant check
+    /// `chat-skills-v1` and `chat-question-prompts-v1` read).
+    pub async fn device_has_capability(&self, device_id: &str, capability: Capability) -> bool {
+        self.snapshot().await.is_ok_and(|document| {
+            document.devices.iter().any(|device| {
+                device.id == device_id
+                    && device.revoked_at.is_none()
+                    && device.accepts_progress_capabilities
+                    && device.capabilities.contains(&capability)
+            })
+        })
+    }
+
     /// Test seam for the TS test that pokes the private cached document.
     #[doc(hidden)]
     pub async fn replace_cached_document_for_test(&self, document: StateDocument) {

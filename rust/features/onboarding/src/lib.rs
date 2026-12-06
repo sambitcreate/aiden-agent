@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fake;
+pub mod gallery;
 pub mod host;
 pub mod machine;
 pub mod provider;

@@ -316,3 +316,62 @@ async fn serving_the_core_loop_writes_only_what_the_server_allowlist_permits() {
     let server = reopened.client.get(&format!("{API}/server"), &credential, &[]).await;
     assert_eq!(server.status, 200, "the paired device survives a reopen");
 }
+
+/// `POST /chats/{chat}/fork` after the seeded assistant reply.
+async fn fork_request(client: &Client, credential: &str, chat: &str, revision: &str, key: &str) -> Response {
+    let auth = format!("Bearer {credential}");
+    let body = aiden_json::to_string(&json!({"messageId": "message-seed-assistant", "position": "after"}));
+    client
+        .send(
+            "POST",
+            &format!("{API}/chats/{chat}/fork"),
+            &[
+                ("authorization", auth.as_str()),
+                ("aiden-protocol-version", "1"),
+                ("content-type", "application/json"),
+                ("if-match", revision),
+                ("idempotency-key", key),
+            ],
+            Some(body.as_bytes()),
+        )
+        .await
+}
+
+/// The server host wires chat forks (`chat-fork-v1`, `createCliChatForks`): a phone forks a
+/// seeded chat after its reply, the copy carries the visible history and lineage, and a stale
+/// revision copies nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_forks_a_chat_through_the_server_host() {
+    let mut served = Served::start().await;
+    let seeded = seed_chat(&served);
+    let (_device, credential) = crate::revocation::pair_device(&served, "Fork iPhone").await;
+    let client = &served.client;
+    let server = ok(&get(client, "/server", &credential).await, 200, "server");
+    let features: Vec<&str> =
+        server.get("features").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(features.contains(&"chat-fork-v1"), "{features:?}");
+    assert!(!features.contains(&"chat-fork-summary-v1"), "this host does not summarize forks");
+
+    let chat = ok(&get(client, &format!("/chats/{seeded}"), &credential).await, 200, "chat");
+    let revision = text(&chat, "revision");
+    let stale = fork_request(client, &credential, &seeded, "rev_stale", "fork-stale-key-000001").await;
+    assert_eq!(stale.status, 409, "{}", String::from_utf8_lossy(&stale.decoded()));
+    let before = ok(&get(client, "/chats", &credential).await, 200, "chats");
+
+    let forked = ok(&fork_request(client, &credential, &seeded, &revision, "fork-server-key-00001").await, 201, "fork");
+    let copy = forked.get("chat").unwrap();
+    let copy_id = text(copy, "id");
+    assert_ne!(copy_id, seeded);
+    assert_eq!(copy.get("forkedFrom").and_then(|f| f.get("chatId")).and_then(Value::as_str), Some(seeded.as_str()));
+    assert_eq!(
+        copy.get("forkedFrom").and_then(|f| f.get("messageId")).and_then(Value::as_str),
+        Some("message-seed-assistant")
+    );
+    let read = ok(&get(client, &format!("/chats/{copy_id}"), &credential).await, 200, "forked chat");
+    let contents: Vec<String> = messages(&read).iter().map(|m| text(m, "text")).collect();
+    assert_eq!(contents, ["What is Aiden?", "A helper on your computer."]);
+    let after = ok(&get(client, "/chats", &credential).await, 200, "chats");
+    let count = |list: &Value| list.get("chats").and_then(Value::as_array).map_or(0, Vec::len);
+    assert_eq!(count(&after), count(&before) + 1, "the stale request copied nothing; the fork added one chat");
+    served.stop().await;
+}

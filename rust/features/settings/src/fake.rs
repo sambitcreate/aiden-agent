@@ -12,7 +12,10 @@ use aiden_theme::{AppearanceConfig, AppearanceMode};
 use aiden_updater::{AppUpdateCheckOutcome, AppUpdateSnapshot, UpdateCapabilities};
 
 use crate::Look;
-use crate::host::{AppInfo, AppInfoState, GlobalShortcutState, SettingsHost, SettingsUi, SidebarView, UsageDataStatus};
+use crate::host::{
+    AppInfo, AppInfoState, GlobalShortcutState, SettingsHost, SettingsUi, ShortcutMutation, SidebarView,
+    UsageDataStatus,
+};
 use crate::registry::PageRegistry;
 
 /// A toast the fake recorded.
@@ -49,6 +52,12 @@ pub struct FakeSettingsHost {
     pub usable: Option<bool>,
     pub capabilities_on: Vec<CommandCapability>,
     pub global_states: Vec<(CommandId, GlobalShortcutState)>,
+    /// Overridden effective bindings (`None` means disabled).
+    pub binding_overrides: std::collections::BTreeMap<CommandId, Option<String>>,
+    /// When true, `start_shortcut_mutation` holds the save open until `finish_shortcut_mutation` is called.
+    pub hold_shortcut_saves: bool,
+    /// Recorded shortcut mutations.
+    pub shortcut_mutations: Vec<ShortcutMutation>,
     pub info: AppInfoState,
     pub update: AppUpdateSnapshot,
     pub update_caps: Option<UpdateCapabilities>,
@@ -66,6 +75,12 @@ pub struct FakeSettingsHost {
     pub sidebar_persists: Vec<(String, String)>,
     /// What `app_icon` answers.
     pub app_icon: Option<rune::Pixels>,
+    /// Configured skills (`skills:list`), updated by `save_skill`/`remove_skill`.
+    pub skills: Vec<crate::skills::ConfiguredSkillView>,
+    /// Built-in and discovered skills (`skills:catalog`).
+    pub discovered: Vec<crate::skills::DiscoveredSkillView>,
+    /// `skills:save` rejects with this message.
+    pub fail_skill_save: Option<String>,
 }
 
 impl FakeSettingsHost {
@@ -93,6 +108,9 @@ impl FakeSettingsHost {
             usable: Some(true),
             capabilities_on: Vec::new(),
             global_states: Vec::new(),
+            binding_overrides: std::collections::BTreeMap::new(),
+            hold_shortcut_saves: false,
+            shortcut_mutations: Vec::new(),
             info: AppInfoState::Ready(AppInfo {
                 name: "Aiden Agent".to_owned(),
                 version: "0.67.0".to_owned(),
@@ -113,6 +131,9 @@ impl FakeSettingsHost {
             left: 0,
             sidebar_persists: Vec::new(),
             app_icon: None,
+            skills: Vec::new(),
+            discovered: Vec::new(),
+            fail_skill_save: None,
         };
         host.set_stored(Object::new());
         host
@@ -139,6 +160,64 @@ impl FakeSettingsHost {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Applies a shortcut mutation to `binding_overrides`.
+    pub fn apply_shortcut_mutation(&mut self, mutation: &ShortcutMutation) {
+        apply_to_overrides(&mut self.binding_overrides, mutation);
+    }
+
+    /// The effective map after `mutation`, checked with the real keymap rules
+    /// (`validateEffectiveBindings`: conflicts and reserved chords), as `shortcut:set` refuses.
+    fn validate_shortcut_mutation(&self, mutation: &ShortcutMutation) -> Result<(), String> {
+        let mut next = self.binding_overrides.clone();
+        apply_to_overrides(&mut next, mutation);
+        let mut bindings = aiden_keymap::overrides::effective_bindings(aiden_keymap::overrides::Undefined, None);
+        for command in aiden_keymap::COMMANDS {
+            bindings.set(command.id, effective_from_overrides(&next, command.id).as_deref());
+        }
+        aiden_keymap::overrides::validate_effective_bindings(&bindings).map_err(|error| error.message)
+    }
+}
+
+type FakeOverrides = std::collections::BTreeMap<CommandId, Option<String>>;
+
+/// The fake's `snapshot.effective[id]`: an override, else the default when enabled by default.
+fn effective_from_overrides(overrides: &FakeOverrides, id: CommandId) -> Option<String> {
+    if let Some(ov) = overrides.get(&id) {
+        return ov.clone();
+    }
+    let cmd = aiden_keymap::command(id);
+    if cmd.default_enabled == Some(false) { None } else { cmd.default_binding.map(str::to_owned) }
+}
+
+/// `applyKeybindingMutation` over the fake's override map.
+fn apply_to_overrides(overrides: &mut FakeOverrides, mutation: &ShortcutMutation) {
+    match mutation {
+        ShortcutMutation::SetBinding { command_id, binding } => {
+            overrides.insert(*command_id, binding.clone());
+        }
+        ShortcutMutation::SetDisabled { command_id, disabled } => {
+            let next =
+                if *disabled { None } else { aiden_keymap::command(*command_id).default_binding.map(str::to_owned) };
+            overrides.insert(*command_id, next);
+        }
+        ShortcutMutation::Replace { command_id, binding } => {
+            let owners: Vec<CommandId> = aiden_keymap::COMMANDS
+                .iter()
+                .map(|c| c.id)
+                .filter(|id| {
+                    *id != *command_id && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                })
+                .collect();
+            for owner in owners {
+                overrides.insert(owner, None);
+            }
+            overrides.insert(*command_id, Some(binding.clone()));
+        }
+        ShortcutMutation::Reset { command_id } => {
+            overrides.remove(command_id);
+        }
     }
 }
 
@@ -175,6 +254,26 @@ impl AppOverlays for FakeSettingsHost {}
 impl SettingsHost for FakeSettingsHost {
     fn settings_ui(&self) -> &SettingsUi {
         &self.ui
+    }
+    fn configured_skills(&self) -> Vec<crate::skills::ConfiguredSkillView> {
+        self.skills.clone()
+    }
+    fn discovered_skills(&self) -> Vec<crate::skills::DiscoveredSkillView> {
+        self.discovered.clone()
+    }
+    fn save_skill(&mut self, skill: &crate::skills::ConfiguredSkillView) -> Result<(), String> {
+        if let Some(message) = &self.fail_skill_save {
+            return Err(message.clone());
+        }
+        match self.skills.iter_mut().find(|s| s.id == skill.id) {
+            Some(existing) => *existing = skill.clone(),
+            None => self.skills.push(skill.clone()),
+        }
+        Ok(())
+    }
+    fn remove_skill(&mut self, id: &str) -> Result<(), String> {
+        self.skills.retain(|s| s.id != id);
+        Ok(())
     }
 
     fn settings_ui_mut(&mut self) -> &mut SettingsUi {
@@ -277,12 +376,32 @@ impl SettingsHost for FakeSettingsHost {
         self.usable
     }
 
+    fn effective_binding(&self, id: CommandId) -> Option<String> {
+        effective_from_overrides(&self.binding_overrides, id)
+    }
+
+    fn binding_overridden(&self, id: CommandId) -> bool {
+        self.binding_overrides.contains_key(&id)
+    }
+
     fn global_shortcut_state(&self, id: CommandId) -> GlobalShortcutState {
         self.global_states.iter().find(|(c, _)| *c == id).map(|(_, s)| s.clone()).unwrap_or_default()
     }
 
     fn command_capability(&self, capability: CommandCapability) -> bool {
         self.capabilities_on.contains(&capability)
+    }
+
+    fn start_shortcut_mutation(&mut self, mutation: ShortcutMutation) -> Option<Result<(), String>> {
+        self.shortcut_mutations.push(mutation.clone());
+        if self.hold_shortcut_saves {
+            return None;
+        }
+        if let Err(message) = self.validate_shortcut_mutation(&mutation) {
+            return Some(Err(message));
+        }
+        self.apply_shortcut_mutation(&mutation);
+        Some(Ok(()))
     }
 
     fn app_info(&self) -> AppInfoState {

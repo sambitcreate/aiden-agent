@@ -15,6 +15,8 @@ aiden-kernel.workspace = true
 aiden-core.workspace = true
 aiden-settings-core.workspace = true
 aiden-provider-prefs.workspace = true
+aiden-analytics.workspace = true
+aiden-json.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true

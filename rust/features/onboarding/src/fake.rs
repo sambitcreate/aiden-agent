@@ -17,6 +17,7 @@ pub enum FakeCall {
     Outcome(OnboardingOutcome, Option<String>),
     UsageEnabled(bool),
     MarkNoticeShown,
+    MarkNoticeChoice(String),
     PersistModel(String, String),
     Closed,
 }
@@ -192,12 +193,25 @@ impl OnboardingHost for FakeOnboardingHost {
         }
         if let Some(status) = &mut self.usage {
             status.enabled = enabled;
+            status.notice_pending = false;
         }
         Ok(())
     }
 
     fn mark_usage_notice_shown(&mut self) -> Result<(), String> {
         self.calls.push(FakeCall::MarkNoticeShown);
+        if let Some(status) = &mut self.usage {
+            status.notice_pending = false;
+        }
+        Ok(())
+    }
+
+    fn mark_usage_notice_choice(&mut self, choice: &str) -> Result<(), String> {
+        self.calls.push(FakeCall::MarkNoticeChoice(choice.to_owned()));
+        if let Some(status) = &mut self.usage {
+            status.enabled = choice != "turn-off";
+            status.notice_pending = false;
+        }
         Ok(())
     }
 

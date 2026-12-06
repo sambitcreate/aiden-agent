@@ -38,6 +38,80 @@ fn invalid() -> HostError {
     HostError::msg("Invalid Aiden Remote stream snapshot.")
 }
 
+/// `normalizeLegacyTimelineEvent`: an older build stored a `timeline` event's payload as
+/// `{ label }`. Normalize that one known local-storage shape without accepting it on the current
+/// wire contract or relaxing validation for any other field.
+fn normalize_legacy_timeline_event(value: &Value) -> Value {
+    let Some(event) = value.as_object() else { return value.clone() };
+    if event.get("type").and_then(Value::as_str) != Some("timeline") {
+        return value.clone();
+    }
+    let Some(payload) = event.get("payload").and_then(Value::as_object) else { return value.clone() };
+    if !payload.contains_key("label") {
+        return value.clone();
+    }
+    let label = payload.get("label").and_then(Value::as_str).unwrap_or_default();
+    let other_key = payload.keys().find(|key| !matches!(key.as_str(), "label" | "timeline"));
+    if other_key.is_some() || label.is_empty() || label.encode_utf16().count() > 120 {
+        return value.clone();
+    }
+    if let Some(timeline) = payload.get("timeline") {
+        let mut out = event.clone();
+        let mut normalized = Object::new();
+        normalized.insert("timeline", timeline.clone());
+        out.insert("payload", Value::Object(normalized));
+        return Value::Object(out);
+    }
+    let (Some(stream_id), Some(sequence), Some(timestamp)) = (
+        event.get("streamId").and_then(Value::as_str),
+        safe_timestamp(event.get("sequence")),
+        event.get("timestamp").and_then(Value::as_str),
+    ) else {
+        return value.clone();
+    };
+    if sequence < 1 {
+        return value.clone();
+    }
+    let Ok(millis) = aiden_remote_proto::time::parse_rfc3339(timestamp, "timestamp") else {
+        return value.clone();
+    };
+    let step = if label == "Thinking" {
+        aiden_json::json!({
+            "id": format!("think-{sequence}"),
+            "order": 0,
+            "kind": "thinking",
+            "startedAt": millis,
+            "updatedAt": millis,
+        })
+    } else {
+        aiden_json::json!({
+            "id": format!("tool-{sequence}"),
+            "order": 0,
+            "kind": "tool",
+            "toolCallId": format!("call-{sequence}"),
+            "toolName": "legacy_activity",
+            "label": label,
+            "status": "running",
+            "startedAt": millis,
+            "updatedAt": millis,
+        })
+    };
+    let mut out = event.clone();
+    let mut normalized = Object::new();
+    normalized.insert(
+        "timeline",
+        aiden_json::json!({
+            "version": 2,
+            "generationId": stream_id,
+            "status": "running",
+            "startedAt": millis,
+            "steps": [step],
+        }),
+    );
+    out.insert("payload", Value::Object(normalized));
+    Value::Object(out)
+}
+
 /// `/^[A-Za-z0-9._:-]{1,128}$/`.
 pub fn is_identifier(value: &str) -> bool {
     !value.is_empty()
@@ -50,6 +124,8 @@ fn id_at(record: &Object, key: &str) -> HostResult<String> {
 }
 
 fn parse_event(raw: &Value, stream_id: &str, previous: u64) -> HostResult<Value> {
+    let normalized = normalize_legacy_timeline_event(raw);
+    let raw = &normalized;
     let event = raw.as_object().ok_or_else(invalid)?;
     let sequence = safe_timestamp(event.get("sequence")).ok_or_else(invalid)?;
     let sequence = u64::try_from(sequence).map_err(|_| invalid())?;
@@ -67,11 +143,16 @@ fn parse_event(raw: &Value, stream_id: &str, previous: u64) -> HostResult<Value>
         || event_type.is_empty()
         || event_type.encode_utf16().count() > 80
         || event.get("terminal").and_then(Value::as_bool).is_none()
-        || !matches!(aiden_remote_proto::sse::parse_stream_event(raw), Ok(Some(_)))
     {
         return Err(invalid());
     }
-    Ok(raw.clone())
+    // A payload the wire reader refuses names the offending field, as the TS parser does.
+    match aiden_remote_proto::sse::parse_stream_event(raw) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(invalid()),
+        Err(error) => return Err(HostError::msg(error.message())),
+    }
+    Ok(normalized)
 }
 
 /// `parseSnapshot` / `normalizeAidenRemoteStreamSnapshot`: validated, with `turnIndex` present.

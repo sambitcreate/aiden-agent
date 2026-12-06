@@ -376,13 +376,14 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                     .map_or_else(|| "No chat model available".to_owned(), str::to_owned)
             };
             let target = provider.clone();
-            let action = Button::new(
-                format!("provider-manage-{}", provider.id),
-                if provider.has_key { "Manage" } else { "Reconnect" },
-            )
-            .size(Size::Small)
-            .on_press(move |s: &mut H, tx| dialogs::open_builtin_setup(s, &target, None, tx))
-            .build(p, t);
+            let opener_key = format!("provider-manage-{}", provider.id);
+            let button_key = opener_key.clone();
+            let action = Button::new(button_key, if provider.has_key { "Manage" } else { "Reconnect" })
+                .size(Size::Small)
+                .on_press(move |s: &mut H, tx| {
+                    dialogs::open_builtin_setup_from(s, &target, None, Some(&opener_key), tx)
+                })
+                .build(p, t);
             c = c.child(setup_row(provider, subtitle, action, p, t));
         }
         page = page.child(c);
@@ -642,7 +643,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
             advanced_body = advanced_body.child(choice_button(
                 "custom",
                 "Custom endpoint",
-                |s: &mut H, tx| dialogs::open_custom_editor(s, None, tx),
+                |s: &mut H, tx| dialogs::open_custom_editor_requiring_ready(s, None, tx),
                 p,
                 t,
             ));
@@ -716,18 +717,20 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
             } else {
                 provider.label.as_str()
             };
-            let (target, method_name) = (
+            let (target, method_name, opener_key) = (
                 provider.clone(),
                 match method {
                     ChooserMethod::OAuth => Some("oauth"),
                     ChooserMethod::ApiKey => Some("api_key"),
                     _ => None,
                 },
+                // The chooser row's own key (`choice_button`), so a dismissed dialog returns there.
+                format!("chooser-choice-{}", provider.id),
             );
             buttons.push(choice_button(
                 &provider.id,
                 label,
-                move |s: &mut H, tx| dialogs::choose_builtin(s, &target, method_name, tx),
+                move |s: &mut H, tx| dialogs::choose_builtin_from(s, &target, method_name, Some(&opener_key), tx),
                 p,
                 t,
             ));

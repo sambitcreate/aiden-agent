@@ -176,7 +176,7 @@ fn timeline_status(value: Option<&Value>) -> Option<String> {
         value?,
         None,
         None,
-        &aiden_generation_core::recaps::NoRecaps,
+        &crate::recaps::HostRecaps,
     )?;
     parsed.get("status").and_then(Value::as_str).map(str::to_owned)
 }
@@ -270,7 +270,7 @@ pub fn project_run_content_notification(
                     timeline,
                     None,
                     None,
-                    &aiden_generation_core::recaps::NoRecaps,
+                    &crate::recaps::HostRecaps,
                 )
             });
             parsed.map_or(RunContentProjection::Ignored, |timeline| {

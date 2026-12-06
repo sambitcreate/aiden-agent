@@ -701,3 +701,36 @@ fn runtime_metadata_stays_offline_and_only_models_dev_data_is_packaged() {
         limits(1_048_576.0, 65_536.0, true, &["text", "image"])
     );
 }
+
+/// ts: Google discovery validates the native endpoint and returns only Pi-supported models
+#[test]
+fn google_discovery_validates_the_native_endpoint_and_returns_only_pi_supported_models() {
+    let fetch = FakeFetch::new(|request| {
+        assert_eq!(request.headers, vec![("x-goog-api-key".to_owned(), "google-key".to_owned())]);
+        assert_eq!(request.redirect, Some("error"));
+        if request.url.ends_with("pageSize=1000") {
+            return ok(
+                r#"{"models":[{"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]},{"name":"models/unpinned-future-model","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"second page"}"#,
+            );
+        }
+        assert_eq!(
+            request.url,
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=second+page"
+        );
+        ok(
+            r#"{"models":[{"name":"models/gemini-3.5-flash","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-1.5-pro","supportedGenerationMethods":["generateContent"]}]}"#,
+        )
+    });
+    let result = discovery(&fetch)
+        .test_connection(
+            &DiscoveryProvider::new("google", "openai", "https://generativelanguage.googleapis.com/v1beta"),
+            Some("google-key"),
+        )
+        .unwrap();
+    assert_eq!(result.discovered.models, ["gemini-3.5-flash"]);
+    assert_eq!(result.model_count, 1);
+    let metadata = result.discovered.metadata("gemini-3.5-flash").unwrap();
+    assert_eq!(metadata.reasoning, Some(true));
+    assert_eq!(metadata.vision, Some(true));
+    assert_eq!(fetch.requests.lock().unwrap().len(), 2);
+}

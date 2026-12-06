@@ -39,6 +39,46 @@ pub const V0_1_COMMANDS: [CommandId; 29] = [
     CommandId::ChatNewIn,
 ];
 
+/// The commands that have a surface in v0.2 (v0.1 plus Environment, Quick View, Terminal and Command Palette).
+pub const V0_2_COMMANDS: [CommandId; 36] = [
+    CommandId::ChatNew,
+    CommandId::ChatPrevious,
+    CommandId::ChatNext,
+    CommandId::ChatJump1,
+    CommandId::ChatJump2,
+    CommandId::ChatJump3,
+    CommandId::ChatJump4,
+    CommandId::ChatJump5,
+    CommandId::ChatJump6,
+    CommandId::ChatJump7,
+    CommandId::ChatJump8,
+    CommandId::ChatJump9,
+    CommandId::SidebarToggle,
+    CommandId::NavigateBack,
+    CommandId::NavigateForward,
+    CommandId::SettingsOpen,
+    CommandId::ChatStop,
+    CommandId::ChatRename,
+    CommandId::ChatDelete,
+    CommandId::FocusSidebar,
+    CommandId::FocusChat,
+    CommandId::ShortcutsShow,
+    CommandId::ModelChange,
+    CommandId::ComposerAttach,
+    CommandId::AgentSliderPrevious,
+    CommandId::AgentSliderNext,
+    CommandId::WorkspaceOpenFolder,
+    CommandId::WorkspaceOpenPreferredEditor,
+    CommandId::ChatNewIn,
+    CommandId::EnvironmentToggle,
+    CommandId::QuickViewToggle,
+    CommandId::TerminalToggle,
+    CommandId::CommandPaletteToggle,
+    CommandId::ChatSearch,
+    CommandId::ProviderManage,
+    CommandId::SettingsSearch,
+];
+
 /// Which commands have a surface in this build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSurface {
@@ -50,6 +90,12 @@ impl CommandSurface {
     #[must_use]
     pub fn v0_1() -> Self {
         Self { commands: V0_1_COMMANDS.to_vec() }
+    }
+
+    /// The v0.2 surface.
+    #[must_use]
+    pub fn v0_2() -> Self {
+        Self { commands: V0_2_COMMANDS.to_vec() }
     }
 
     /// Every command (the Electron app's surface).

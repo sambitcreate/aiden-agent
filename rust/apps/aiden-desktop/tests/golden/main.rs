@@ -20,15 +20,7 @@ use aiden_rune_test::golden::{assert_pixels, assert_tree, reference_dir};
 const SHARD: &str = "desktop";
 
 /// Scenes whose React `reference.png` is not captured yet, so their pixels are unchecked.
-const PIXEL_REFERENCE_PENDING: &[&str] = &[
-    "first-launch",
-    "chat-history",
-    "streaming",
-    "approval-pending",
-    "workspace-picker",
-    "settings-appearance",
-    "onboarding",
-];
+const PIXEL_REFERENCE_PENDING: &[&str] = &[];
 
 /// Fails an unlisted scene with no `reference.png`, and a listed one that has gained it.
 #[track_caller]
@@ -62,6 +54,26 @@ fn ready(scene: &str, app: &AppHarness) -> bool {
     }
 }
 
+/// A clean repository on `main` with one empty commit.
+fn init_git_repo(dir: &std::path::Path) {
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git").arg("-C").arg(dir).args(args).status().expect("git should run");
+        assert!(status.success(), "git {args:?} failed in {}", dir.display());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.email=e2e@example.com",
+        "-c",
+        "user.name=Aiden E2E",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+}
+
 fn variant(dark: bool) -> &'static str {
     if dark { "aiden-dark-14-1280x800" } else { "aiden-light-14-1280x800" }
 }
@@ -73,8 +85,28 @@ fn render(scene: &str) {
         .unwrap_or_else(|| panic!("no scene {scene}"));
     let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
     for dark in [false, true] {
-        let mut app = AppHarness::launch(Options { dark, ..Options::default() });
-        app.h.update(|s, _| apply(s));
+        let mut opts = Options { dark, ..Options::default() }.golden();
+        if matches!(scene, "chat-history" | "streaming" | "approval-pending" | "workspace-picker") {
+            opts = opts.with_workspace("Aiden E2E workspace").with_workspace_permission("ask");
+        }
+        let workspace_scene = matches!(scene, "chat-history" | "streaming" | "approval-pending" | "workspace-picker");
+        let mut app = AppHarness::launch(opts);
+        if workspace_scene {
+            // The React fixture answers `workspaces:gitInfo` with `{ isRepo: true, branch: "main" }`.
+            init_git_repo(app.workspace_dir());
+        }
+        app.h.update(|s, _| {
+            // Match `appearanceSeed(variant)` in `rust/tools/reference-shots/lib/contract.mjs`,
+            // which seeds the variant's explicit Light/Dark mode (not System).
+            s.appearance.mode =
+                if dark { aiden_theme::AppearanceMode::Dark } else { aiden_theme::AppearanceMode::Light };
+            s.apply_appearance();
+            apply(s);
+            if workspace_scene {
+                s.refresh_workspace_git_probe();
+                s.sync();
+            }
+        });
         for _ in 0..8 {
             app.pump();
         }

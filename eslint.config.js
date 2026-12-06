@@ -33,6 +33,7 @@ export default [
       ".agents/**",
       "resources/generative-ui/**",
       "packages/cli/dist/**",
+      "rust/target/**",
       "**/node_modules/**",
     ],
   },
@@ -48,6 +49,20 @@ export default [
     ],
     languageOptions: {
       globals: { ...globals.node },
+    },
+  },
+  {
+    // Rust port fixture generators (Node scripts). Some name their globals in a `/* global */`
+    // header, which must not count as a redeclaration; byte-fixture templates hold deliberate
+    // irregular whitespace; `_` names follow the repo's unused-variable convention.
+    files: ["rust/tools/ts-fixtures/**/*.mjs"],
+    languageOptions: {
+      globals: { ...globals.node },
+    },
+    rules: {
+      "no-redeclare": ["error", { builtinGlobals: false }],
+      "no-irregular-whitespace": ["error", { skipStrings: true, skipTemplates: true }],
+      "no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
     },
   },
   {

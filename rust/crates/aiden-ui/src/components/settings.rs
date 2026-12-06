@@ -300,8 +300,12 @@ pub fn settings_disclosure<S: 'static>(
         .on_press(toggle);
     // `<div className="border-t border-separator">`: CSS's 1 pt top border takes layout space
     // (`El::border_sides` does not), so reserve it as padding.
-    let mut panel =
-        col().key(format!("{key}-body")).w_full().pt(1.0).border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(body);
+    let mut panel = col()
+        .key(format!("{key}-body-{}", if open { "open" } else { "closed" }))
+        .w_full()
+        .pt(1.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
+        .child(body);
     if !open {
         panel = panel.h(0.0).clip_rounded(0.0).opacity(0.0).inert().a11y_hidden();
     }

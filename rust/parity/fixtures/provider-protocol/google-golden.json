@@ -1,0 +1,1629 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/provider-protocol/google-golden.mjs",
+    "tsCommit": "fef272760",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
+  },
+  "piAi": "1.6.0",
+  "now": 1767225600000,
+  "cases": [
+    {
+      "name": "google-text",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Say hello.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "sessionId": "session-1"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Say hello.\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"You are Aiden.\"}],\"role\":\"user\"},\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJIZWwifV0sInJvbA==",
+          "ZSI6Im1vZGVsIn0sImluZGV4IjowfV0sInJlc3Bvbg==",
+          "c2VJZCI6InJlc3AtMSJ9CgpkYXRhOiB7ImNhbmRpZA==",
+          "YXRlcyI6W3siY29udGVudCI6eyJwYXJ0cyI6W3sidA==",
+          "ZXh0IjoibG8g4pyTIPCfmIAifV0sInJvbGUiOiJtbw==",
+          "ZGVsIn0sImluZGV4IjowfV19CgpkYXRhOiB7ImNhbg==",
+          "ZGlkYXRlcyI6W3siY29udGVudCI6eyJwYXJ0cyI6Ww==",
+          "eyJ0ZXh0IjoiISIsInRob3VnaHRTaWduYXR1cmUiOg==",
+          "ImMybG5ibUYwZFhKbCJ9XSwicm9sZSI6Im1vZGVsIg==",
+          "fSwiZmluaXNoUmVhc29uIjoiU1RPUCIsImluZGV4Ig==",
+          "OjB9XSwidXNhZ2VNZXRhZGF0YSI6eyJwcm9tcHRUbw==",
+          "a2VuQ291bnQiOjQwLCJjYW5kaWRhdGVzVG9rZW5Dbw==",
+          "dW50IjozLCJ0b3RhbFRva2VuQ291bnQiOjQzLCJjYQ==",
+          "Y2hlZENvbnRlbnRUb2tlbkNvdW50Ijo4LCJ0aG91Zw==",
+          "aHRzVG9rZW5Db3VudCI6Mn19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hel"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "lo ✓ 😀"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "!"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello ✓ 😀!"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello ✓ 😀!",
+                "textSignature": "c2lnbmF0dXJl"
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 32,
+              "output": 5,
+              "cacheRead": 8,
+              "cacheWrite": 0,
+              "reasoning": 2,
+              "totalTokens": 43,
+              "cost": {
+                "input": 0.0000096,
+                "output": 0.0000125,
+                "cacheRead": 2.4e-7,
+                "cacheWrite": 0,
+                "total": 0.000022340000000000003,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "resp-1",
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-tools",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "systemPrompt": "Use tools.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "List the readme.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading it now."
+              },
+              {
+                "type": "toolCall",
+                "id": "call_ab|fc_01",
+                "name": "read_file",
+                "arguments": {
+                  "path": "README.md"
+                }
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 100,
+              "output": 20,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 120,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_ab|fc_01",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "# Aiden\nA desktop agent."
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Summarize it in one line. Ünïcödé ✓ 😀"
+              }
+            ],
+            "timestamp": 4
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "maxTokens": 4096,
+        "temperature": 0.2,
+        "toolChoice": "auto"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"List the readme.\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Reading it now.\"},{\"functionCall\":{\"args\":{\"path\":\"README.md\"},\"name\":\"read_file\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"output\":\"# Aiden\\nA desktop agent.\"}}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Tool result image:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Summarize it in one line. Ünïcödé ✓ 😀\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Use tools.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"generationConfig\":{\"temperature\":0.2,\"maxOutputTokens\":4096,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJDYWxsaW5nICJ9XQ==",
+          "LCJyb2xlIjoibW9kZWwifSwiaW5kZXgiOjB9XX0KCg==",
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7ImZ1bmN0aW9uQ2FsbCI6eyJuYQ==",
+          "bWUiOiJiYXNoIiwiYXJncyI6eyJjb21tYW5kIjoiYw==",
+          "YXQgUkVBRE1FLm1kIn0sImlkIjoiY2FsbF85In19LA==",
+          "eyJmdW5jdGlvbkNhbGwiOnsibmFtZSI6InJlYWRfZg==",
+          "aWxlIiwiYXJncyI6eyJwYXRoIjoiYS50cyIsImxpbQ==",
+          "aXQiOjV9fX0seyJmdW5jdGlvbkNhbGwiOnsibmFtZQ==",
+          "IjoiYmFzaCIsImFyZ3MiOnsiY29tbWFuZCI6ImxzIg==",
+          "fSwiaWQiOiJjYWxsXzkifX1dLCJyb2xlIjoibW9kZQ==",
+          "bCJ9LCJpbmRleCI6MH1dfQoKZGF0YTogeyJjYW5kaQ==",
+          "ZGF0ZXMiOlt7ImNvbnRlbnQiOnsicGFydHMiOltdLA==",
+          "InJvbGUiOiJtb2RlbCJ9LCJmaW5pc2hSZWFzb24iOg==",
+          "IlNUT1AiLCJpbmRleCI6MH1dLCJ1c2FnZU1ldGFkYQ==",
+          "dGEiOnsicHJvbXB0VG9rZW5Db3VudCI6MzAwLCJjYQ==",
+          "bmRpZGF0ZXNUb2tlbkNvdW50IjozMCwidG90YWxUbw==",
+          "a2VuQ291bnQiOjMzMH19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Calling "
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Calling "
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{\"command\":\"cat README.md\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_9",
+            "name": "bash",
+            "arguments": {
+              "command": "cat README.md"
+            }
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"path\":\"a.ts\",\"limit\":5}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "read_file_1767225600000_1",
+            "name": "read_file",
+            "arguments": {
+              "path": "a.ts",
+              "limit": 5
+            }
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 3
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 3,
+          "delta": "{\"command\":\"ls\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 3,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "bash_1767225600000_2",
+            "name": "bash",
+            "arguments": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Calling "
+              },
+              {
+                "type": "toolCall",
+                "id": "call_9",
+                "name": "bash",
+                "arguments": {
+                  "command": "cat README.md"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "read_file_1767225600000_1",
+                "name": "read_file",
+                "arguments": {
+                  "path": "a.ts",
+                  "limit": 5
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "bash_1767225600000_2",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 300,
+              "output": 30,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 0,
+              "totalTokens": 330,
+              "cost": {
+                "input": 0.00008999999999999999,
+                "output": 0.00007500000000000001,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000165,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-thinking-level",
+      "model": {
+        "id": "gemini-3-flash-preview",
+        "name": "Gemini 3 Flash Preview",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 3,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": null,
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": null,
+          "max": null
+        }
+      },
+      "context": {
+        "systemPrompt": "Think first.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "2+2?",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "reasoning": "high",
+        "toolChoice": "auto"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"2+2?\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Think first.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJBZGRpbmciLCJ0aA==",
+          "b3VnaHQiOnRydWUsInRob3VnaHRTaWduYXR1cmUiOg==",
+          "ImRHaHZkV2RvZEE9PSJ9XSwicm9sZSI6Im1vZGVsIg==",
+          "fSwiaW5kZXgiOjB9XX0KCmRhdGE6IHsiY2FuZGlkYQ==",
+          "dGVzIjpbeyJjb250ZW50Ijp7InBhcnRzIjpbeyJ0ZQ==",
+          "eHQiOiIgMiBhbmQgMi4iLCJ0aG91Z2h0Ijp0cnVlfQ==",
+          "XSwicm9sZSI6Im1vZGVsIn0sImluZGV4IjowfV19Cg==",
+          "CmRhdGE6IHsiY2FuZGlkYXRlcyI6W3siY29udGVudA==",
+          "Ijp7InBhcnRzIjpbeyJ0ZXh0IjoiSXQgaXMgNC4iLA==",
+          "InRob3VnaHRTaWduYXR1cmUiOiJkR1Y0ZEE9PSJ9XQ==",
+          "LCJyb2xlIjoibW9kZWwifSwiaW5kZXgiOjB9XX0KCg==",
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOltdLCJyb2xlIjoibW9kZWwifSwiZg==",
+          "aW5pc2hSZWFzb24iOiJNQVhfVE9LRU5TIiwiaW5kZQ==",
+          "eCI6MH1dLCJ1c2FnZU1ldGFkYXRhIjp7InByb21wdA==",
+          "VG9rZW5Db3VudCI6MTIsImNhbmRpZGF0ZXNUb2tlbg==",
+          "Q291bnQiOjcsInRvdGFsVG9rZW5Db3VudCI6MTksIg==",
+          "dGhvdWdodHNUb2tlbkNvdW50Ijo1fX0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Adding"
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": " 2 and 2."
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Adding 2 and 2."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "It is 4."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "It is 4."
+        },
+        {
+          "type": "done",
+          "reason": "length",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Adding 2 and 2.",
+                "thinkingSignature": "dGhvdWdodA=="
+              },
+              {
+                "type": "text",
+                "text": "It is 4.",
+                "textSignature": "dGV4dA=="
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-3-flash-preview",
+            "usage": {
+              "input": 12,
+              "output": 12,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 5,
+              "totalTokens": 19,
+              "cost": {
+                "input": 0.000006,
+                "output": 0.000036,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000042000000000000004,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "length",
+            "timestamp": 1767225600000,
+            "rawStopReason": "MAX_TOKENS"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-budget-thinking",
+      "model": {
+        "id": "gemini-2.5-pro",
+        "name": "Gemini 2.5 Pro",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain it.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "reasoning": "minimal"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Explain it.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":128}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJCZWNhdXNlLiJ9XQ==",
+          "LCJyb2xlIjoibW9kZWwifSwiaW5kZXgiOjB9XX0KCg==",
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOltdLCJyb2xlIjoibW9kZWwifSwiZg==",
+          "aW5pc2hSZWFzb24iOiJTVE9QIiwiaW5kZXgiOjB9XQ==",
+          "fQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Because."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Because."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Because."
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-pro",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-gemini3-tool-history",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Gemini 3 Pro Preview",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": null,
+          "minimal": null,
+          "low": "low",
+          "medium": null,
+          "high": "high",
+          "xhigh": null,
+          "max": null
+        }
+      },
+      "context": {
+        "systemPrompt": "Use tools.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Look at the screenshot.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Need the file.",
+                "thinkingSignature": "dGhpbms="
+              },
+              {
+                "type": "text",
+                "text": "",
+                "textSignature": "dGV4dA=="
+              },
+              {
+                "type": "toolCall",
+                "id": "call_ab|fc_01",
+                "name": "read_file",
+                "arguments": {
+                  "path": "shot.png"
+                },
+                "thoughtSignature": "Y2FsbA=="
+              },
+              {
+                "type": "toolCall",
+                "id": "call_cd",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-3-pro-preview",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_ab|fc_01",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "  \n"
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_cd",
+            "toolName": "bash",
+            "content": [
+              {
+                "type": "text",
+                "text": "permission denied"
+              }
+            ],
+            "isError": true,
+            "timestamp": 4
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "reasoning": "low"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Look at the screenshot.\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Need the file.\",\"thought\":true,\"thoughtSignature\":\"dGhpbms=\"},{\"text\":\"\",\"thoughtSignature\":\"dGV4dA==\"},{\"functionCall\":{\"args\":{\"path\":\"shot.png\"},\"id\":\"call_ab|fc_01\",\"name\":\"read_file\"},\"thoughtSignature\":\"Y2FsbA==\"},{\"functionCall\":{\"args\":{\"command\":\"ls\"},\"id\":\"call_cd\",\"name\":\"bash\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"output\":\"(see attached image)\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"id\":\"call_ab|fc_01\"}},{\"functionResponse\":{\"name\":\"bash\",\"response\":{\"error\":\"permission denied\"},\"id\":\"call_cd\"}}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Use tools.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"LOW\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJTZWVuLiJ9XSwicg==",
+          "b2xlIjoibW9kZWwifSwiZmluaXNoUmVhc29uIjoiUw==",
+          "VE9QIiwiaW5kZXgiOjB9XSwidXNhZ2VNZXRhZGF0YQ==",
+          "Ijp7InByb21wdFRva2VuQ291bnQiOjUwLCJjYW5kaQ==",
+          "ZGF0ZXNUb2tlbkNvdW50IjoyLCJ0b3RhbFRva2VuQw==",
+          "b3VudCI6NTJ9fQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Seen."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Seen."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Seen."
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-3-pro-preview",
+            "usage": {
+              "input": 50,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 0,
+              "totalTokens": 52,
+              "cost": {
+                "input": 0.000014999999999999999,
+                "output": 0.000005,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000019999999999999998,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-gemini4-level",
+      "model": {
+        "id": "gemini-4-argon",
+        "name": "Gemini 4 Argon",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": null,
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": null,
+          "max": null
+        }
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "reasoning": "medium"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"MEDIUM\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJIZWxsby4ifV0sIg==",
+          "cm9sZSI6Im1vZGVsIn0sImZpbmlzaFJlYXNvbiI6Ig==",
+          "U1RPUCIsImluZGV4IjowfV19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hello."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello."
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-4-argon",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-prefixed-gemini3-off",
+      "model": {
+        "id": "preview/gemini-3-flash-latest",
+        "name": "Prefixed Gemini 3 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": null,
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": null,
+          "max": null
+        }
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/preview/gemini-3-flash-latest:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingLevel\":\"MINIMAL\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJIZWxsby4ifV0sIg==",
+          "cm9sZSI6Im1vZGVsIn0sImZpbmlzaFJlYXNvbiI6Ig==",
+          "U1RPUCIsImluZGV4IjowfV19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hello."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello."
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "preview/gemini-3-flash-latest",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-http-400",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 400,
+        "chunksBase64": [
+          "eyJlcnJvciI6eyJjb2RlIjo0MDAsIm1lc3NhZ2UiOg==",
+          "IkFQSSBrZXkgbm90IHZhbGlkLiBQbGVhc2UgcGFzcw==",
+          "IGEgdmFsaWQgQVBJIGtleS4iLCJzdGF0dXMiOiJJTg==",
+          "VkFMSURfQVJHVU1FTlQifX0="
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\"}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-safety",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJJIGNhbm5vdCJ9XQ==",
+          "LCJyb2xlIjoibW9kZWwifSwiZmluaXNoUmVhc29uIg==",
+          "OiJTQUZFVFkiLCJpbmRleCI6MH1dfQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "I cannot"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "I cannot"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I cannot"
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "rawStopReason": "SAFETY",
+            "errorMessage": "Provider stopped with: SAFETY"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-cut-off",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJoYWxmIGFuIGFucw==",
+          "d2VyIn1dLCJyb2xlIjoibW9kZWwifSwiaW5kZXgiOg==",
+          "MH1dfQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "half an answer"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "half an answer"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "half an answer"
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "Google stream ended without a finish reason"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-sse-error",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJzdGFydCJ9XSwicg==",
+          "b2xlIjoibW9kZWwifSwiaW5kZXgiOjB9XX0KCmRhdA==",
+          "YTogeyJlcnJvciI6eyJjb2RlIjo1MDAsIm1lc3NhZw==",
+          "ZSI6ImJvb20iLCJzdGF0dXMiOiJJTlRFUk5BTCJ9fQ==",
+          "Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "start"
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "got status: INTERNAL. {\"error\":{\"code\":500,\"message\":\"boom\",\"status\":\"INTERNAL\"}}"
+          }
+        }
+      ]
+    }
+  ]
+}

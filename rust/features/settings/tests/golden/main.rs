@@ -12,7 +12,7 @@ use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::host::{AppInfo, AppInfoState, UsageDataStatus};
 use aiden_rune_test::Harness;
 use aiden_rune_test::golden::{StoryManifest, assert_story};
-use aiden_settings_core::SettingsSection;
+use aiden_settings_core::{SectionSet, SettingsCapabilities, SettingsSection};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
 use rune::{Cx, El};
 
@@ -65,8 +65,25 @@ fn shell(s: &FakeSettingsHost, cx: &mut Cx<FakeSettingsHost>) -> El {
     aiden_feature_settings::view(s, cx)
 }
 
-/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`).
+/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus v0.2
+/// ported Settings sections matching `hosts/settings.rs`.
 fn reference_app(host: &mut FakeSettingsHost) {
+    host.capabilities = SettingsCapabilities {
+        ported: SectionSet::of(&[
+            SettingsSection::Providers,
+            SettingsSection::Limits,
+            SettingsSection::Skills,
+            SettingsSection::Mcp,
+            SettingsSection::Websearch,
+            SettingsSection::RemoteAccess,
+            SettingsSection::Approvals,
+            SettingsSection::Appearance,
+            SettingsSection::Shortcut,
+            SettingsSection::About,
+            SettingsSection::Memory,
+        ]),
+        ..SettingsCapabilities::v0_1()
+    };
     host.app_icon = Some(app_icon());
     host.info = AppInfoState::Ready(AppInfo {
         name: "Aiden Agent".to_owned(),

@@ -83,7 +83,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all --check
 cargo xtask arch-check            # tiers, foundation order, one Rune rev, forbid(unsafe_code), no set_var
 cargo tree -i aws-lc-rs           # must find nothing: ring is the only rustls provider
-cargo xtask ci                    # fmt, clippy, arch-check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.1 milestone gate last (non-zero until met; no bypass)
+cargo xtask aiden-rules [--staged]  # AGENTS.md/DESIGN.md source rules (port of check-aiden-rules)
+cargo xtask catalog [check|update]  # validate resources/model-capabilities.json offline; `update` is manual only
+cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.1 milestone gate last (no bypass)
 ```
 
 ## Tests
@@ -122,7 +124,7 @@ docker run --rm -v "$PWD":/src -w /src/rust -e RUNE_ALLOW_NO_GPU=1 rust:1.99.1 \
     && CARGO_TARGET_DIR=target/linux cargo xtask test --profile ci'
 ```
 
-Pixel and rect goldens are macOS-only in v0.1; Linux runs tree goldens and behaviour tests.
+Pixel and rect goldens are macOS-only (Linux references are carried past v0.2); Linux runs tree goldens and behaviour tests.
 
 ## Parity ledger
 
@@ -130,14 +132,15 @@ Every TS test file of the baseline has an entry in `parity/entries/<shard>.json`
 `parity/tests.json`, schema: `parity/tests.schema.json`).
 
 ```sh
-cargo xtask parity check [--strict] [--milestone v0.1] [--json]   # ledger vs TS tree vs Rust markers
+cargo xtask parity check [--strict] [--milestone v0.2] [--json]   # ledger vs TS tree vs Rust markers
 cargo xtask parity report [--json|--markdown]                     # counts by milestone, status, shard
 cargo xtask parity verify --junit target/nextest/ci/junit.xml     # every ported title passed
 cargo xtask parity sync                                           # add new TS files, drop deleted ones
 cargo xtask parity titles <file>                                  # the test titles xtask reads from a TS file
 ```
 
-A ported module starts with `//! port-of: <ts path>`; each ported test carries
+`--milestone <m>` is cumulative: it also fails on an earlier milestone's row that still defers a
+case to `<m>` or before (tests.md §3.6). A ported module starts with `//! port-of: <ts path>`; each ported test carries
 `/// ts: <exact TS title>` directly above its test attribute.
 
 ## TS fixtures

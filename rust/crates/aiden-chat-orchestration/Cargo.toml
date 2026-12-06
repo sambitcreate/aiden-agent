@@ -13,6 +13,8 @@ aiden-protocol.workspace = true
 aiden-shared.workspace = true
 aiden-fs.workspace = true
 aiden-approvals.workspace = true
+aiden-mcp.workspace = true
+aiden-mcp-oauth.workspace = true
 aiden-tools.workspace = true
 aiden-pi-ai.workspace = true
 aiden-generation-core.workspace = true
@@ -30,7 +32,10 @@ async-trait.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 aiden-agent-testkit.workspace = true
+aiden-extensions.workspace = true
+aiden-memory.workspace = true
 aiden-testkit.workspace = true
 aiden-composer-core.workspace = true
 tempfile.workspace = true

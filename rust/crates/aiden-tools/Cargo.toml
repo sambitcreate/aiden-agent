@@ -8,16 +8,26 @@ description = "Agent tools: `read_file`, `write_file`, `edit_file`, `list_dir`, 
 
 [dependencies]
 aiden-core.workspace = true
+aiden-fs.workspace = true
 aiden-json.workspace = true
 aiden-approvals.workspace = true
 aiden-web.workspace = true
+# validateDisplayImageDimensions for MCP raster results (one implementation, GIF included).
+aiden-chats.workspace = true
+aiden-git = { path = "../aiden-git" }
+base64.workspace = true
 regex.workspace = true
 fancy-regex.workspace = true
+icu_normalizer.workspace = true
 rustix.workspace = true
+sha2.workspace = true
 url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+aiden-agent-core.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-pi-ai.workspace = true
 tempfile.workspace = true
 
 [lints]

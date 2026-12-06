@@ -10,26 +10,30 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aiden_core::{Clock, IdSource, RandomIds, SystemClock};
 use aiden_fs::store::{CacheFence, Hook};
-use aiden_fs::{
-    DataStore, DataStoreOptions, Existing, StoreError, ensure_private_directory, harden_private_file,
-    is_data_store_recovery_file,
-};
+use aiden_fs::{DataStore, DataStoreOptions, RealStorageIo, StorageIo, StoreError};
 use aiden_json::{Object, Value};
+use aiden_providers::portable_provider::split_stored_provider;
 
 use crate::guards::{
-    Guard, is_provider_alias_map, mcp_server_list_guard, portable_provider_list_guard,
-    provider_alias_sources_are_inactive,
+    Guard, is_configured_skill_list, is_provider_alias_map, mcp_server_list_guard, provider_alias_sources_are_inactive,
 };
 use crate::normalize::{
     empty_portable_config, is_local_config_shape_safe, normalize_local_config_shape, normalize_portable_skill_bounds,
     normalize_provider_model_cache_shape, normalize_settings_shape, portable_skill_bounds_are_safe,
 };
+use crate::portable::{
+    append_missing_by_id, append_missing_settings, ensure_complete_legacy_archive, has_sensitive_provider_url,
+    is_portable_provider_list, legacy_archive_state, merge_provider_model_cache_entries, normalize_legacy_mcp_servers,
+    normalize_legacy_skills, normalize_stored_provider, same_provider_connection, unique_by_id,
+    without_retired_mcp_servers,
+};
+use crate::protect::{ArchivePublications, Protector};
 
 /// `PORTABLE_CONFIG_FILENAME` / `LOCAL_CONFIG_FILENAME`.
 pub const CONFIG_FILENAME: &str = "config.json";
@@ -72,6 +76,8 @@ pub struct StoreHooks {
     pub before_settings_write_publish: Option<CacheFence<Value>>,
     /// `beforeLocalProtectedPublish`.
     pub before_local_protected_publish: Option<Hook>,
+    /// `beforeLegacyArchive`: a test seam between publishing the split and archiving the source.
+    pub before_legacy_archive: Option<Hook>,
     /// Clock for `aidenDirMigratedAt` and rescue names; [`SystemClock`] when absent.
     pub clock: Option<Arc<dyn Clock>>,
     /// Ids for staging names; [`RandomIds`] when absent.
@@ -99,77 +105,39 @@ pub struct PortableConfigStores {
     pub model_cache: DataStore<Value>,
     roots: ConfigRoots,
     clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
+    before_legacy_archive: Option<Hook>,
     migrated: AtomicBool,
-    protect_portable: Protector,
+    protect_portable: ProtectHook,
+    archive_publications: Arc<ArchivePublications>,
 }
 
-type Protector = Arc<dyn Fn(&[PathBuf]) -> Result<(), StoreError> + Send + Sync>;
-
-/// `classifyManagedSecondaryEntry`: rescue copies, conflicts, staged files and DataStore
-/// recovery files next to `config.json`, which are hardened with it.
-fn is_managed_secondary(entry: &str, portable_directory: bool, config_file: &Path) -> bool {
-    use std::sync::LazyLock;
-    static PATTERNS: LazyLock<Option<[regex::Regex; 4]>> = LazyLock::new(|| {
-        const UUID: &str = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
-        const ISO: &str = r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z";
-        Some([
-            regex::Regex::new(&format!(r"^config\.json\.pre-aiden-dir\.recovery-{ISO}-{UUID}$")).ok()?,
-            regex::Regex::new(&format!(r"^config\.json\.invalid-{ISO}-[a-f0-9]{{8}}$")).ok()?,
-            regex::Regex::new(&format!(r"^config\.json\.conflict-{UUID}$")).ok()?,
-            regex::Regex::new(&format!(
-                r"^\.config\.json(?:\.pre-aiden-dir(?:\.recovery-{ISO}-{UUID})?)?\.{UUID}\.tmp$"
-            ))
-            .ok()?,
-        ])
-    });
-    let Some([recovery, invalid, conflict, staged]) = PATTERNS.as_ref() else { return false };
-    let archive = !portable_directory && (entry == "config.json.pre-aiden-dir" || recovery.is_match(entry));
-    archive
-        || invalid.is_match(entry)
-        || conflict.is_match(entry)
-        || staged.is_match(entry)
-        || is_data_store_recovery_file(entry, config_file)
-}
-
-/// `protectConfigDirectory` without the signature cache (a syscall optimization).
-fn protect_config_directory(
-    root: &Path,
-    home: &Path,
-    portable_directory: bool,
-    owned: &[PathBuf],
-) -> Result<(), StoreError> {
-    let resolution = ensure_private_directory(root, Existing::Harden, home, Path::new("/"))?;
-    let file = root.join(CONFIG_FILENAME);
-    harden_private_file(&file, owned)?;
-    let entries = fs::read_dir(&resolution.canonical).map_err(|e| StoreError::io(&e, "scandir", root))?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !is_managed_secondary(&name, portable_directory, &file) {
-            continue;
-        }
-        let path = root.join(&name);
-        if name.starts_with("config.json.pre-aiden-dir")
-            && fs::symlink_metadata(&path).map(|m| m.is_dir()).unwrap_or(true)
-        {
-            continue;
-        }
-        harden_private_file(&path, owned)?;
-    }
-    Ok(())
-}
+pub(crate) type ProtectHook = Arc<dyn Fn(&[PathBuf]) -> Result<(), StoreError> + Send + Sync>;
 
 impl PortableConfigStores {
     /// `createPortableConfigStores(portableRoot, localRoot, hooks)`.
     pub fn new(roots: ConfigRoots, hooks: StoreHooks) -> Self {
+        Self::with_storage_io(roots, hooks, Arc::new(RealStorageIo))
+    }
+
+    /// [`PortableConfigStores::new`] over an injectable filesystem (tests: uid, syscall counts,
+    /// a file added between the protect scan and its signature capture).
+    pub fn with_storage_io(roots: ConfigRoots, hooks: StoreHooks, io: Arc<dyn StorageIo>) -> Self {
         let clock: Arc<dyn Clock> = hooks.clock.clone().unwrap_or_else(|| Arc::new(SystemClock::new()));
         let ids: Arc<dyn IdSource> = hooks.ids.clone().unwrap_or_else(|| Arc::new(RandomIds));
         let base = || DataStoreOptions::<Value> { clock: clock.clone(), ids: ids.clone(), ..Default::default() };
-        let protect = |root: PathBuf, home: PathBuf, portable_directory: bool| {
-            Arc::new(move |owned: &[PathBuf]| protect_config_directory(&root, &home, portable_directory, owned))
-                as Protector
+        let archive_publications = Arc::new(ArchivePublications::default());
+        let protect = |root: PathBuf, portable_directory: bool| {
+            Protector::new(
+                root,
+                roots.home.clone(),
+                portable_directory,
+                Arc::clone(&io),
+                Arc::clone(&archive_publications),
+            )
         };
-        let protect_portable = protect(roots.portable.clone(), roots.home.clone(), true);
-        let protect_local = protect(roots.user_data.clone(), roots.home.clone(), false);
+        let protect_portable = protect(roots.portable.clone(), true).hook();
+        let protect_local = protect(roots.user_data.clone(), false).hook();
         let portable = DataStore::at(
             CONFIG_FILENAME,
             empty_portable_config(),
@@ -240,12 +208,16 @@ impl PortableConfigStores {
             model_cache,
             roots,
             clock,
+            ids,
+            before_legacy_archive: hooks.before_legacy_archive.clone(),
             migrated: AtomicBool::new(false),
             protect_portable,
+            archive_publications,
         }
     }
 
-    pub(crate) fn now_ms(&self) -> i64 {
+    /// The store clock in milliseconds (`Date.now()` at the injection point).
+    pub fn now_ms(&self) -> i64 {
         self.clock.now_ms()
     }
 
@@ -261,7 +233,9 @@ impl PortableConfigStores {
 
     /// `ensureReadme`: seed `README.md` with `wx`; never overwrite or follow an existing one.
     pub fn ensure_readme(&self) -> Result<(), StoreError> {
-        (self.protect_portable)(&[])?;
+        // TS `protectPortable()` without arguments reuses the portable store's live owned paths,
+        // so a publication in flight both bypasses the signature cache and approves its alias.
+        (self.protect_portable)(&self.portable.owned_publication_paths())?;
         let target = self.roots.portable.join(PORTABLE_README_FILENAME);
         let opened = OpenOptions::new().write(true).create_new(true).mode(0o666).open(&target);
         match opened {
@@ -294,67 +268,271 @@ impl PortableConfigStores {
     }
 
     fn run_migration(&self) -> Result<Migration, StoreError> {
+        let legacy_path = self.local.path()?;
+        let archive_path =
+            std::path::PathBuf::from(format!("{}{}", legacy_path.to_string_lossy(), LEGACY_CONFIG_ARCHIVE_SUFFIX));
+        // The legacy file *is* `<localRoot>/config.json`, so this read sees the pre-split
+        // superset. The extra keys survive the cast and are picked off below before the file is
+        // slimmed.
         let loaded = self.local.load()?;
         if self.local.loaded_from_corrupt_file()? || self.local.loaded_from_unsafe_file()? {
             return self.defer();
         }
-        if loaded.get("aidenDirMigratedAt").and_then(Value::as_f64).is_some() {
+        let loaded_legacy_contents = self.local.loaded_disk_contents()?;
+        let Some(loaded_obj) = loaded.as_object().cloned() else { return self.defer() };
+        if loaded_obj.get("aidenDirMigratedAt").is_some_and(|v| v.as_f64().is_some()) {
             return Ok(Migration::Complete);
         }
-        if self.local.loaded_disk_contents()?.is_some() {
-            // A pre-split local config: the legacy split is ported in v0.2.
-            return self.defer();
-        }
-        // Fresh profile.
+
         let portable_path = self.portable.path()?;
         let portable_exists = fs::symlink_metadata(&portable_path).is_ok();
-        let existing = if portable_exists { self.portable.load()? } else { Value::Object(Object::new()) };
+        let loaded_portable = if portable_exists { self.portable.load()? } else { Value::Object(Object::new()) };
         if portable_exists && self.portable.loaded_from_corrupt_file()? {
             return self.defer();
         }
-        let Some(existing_obj) = existing.as_object() else { return self.defer() };
-        let guard_ok =
-            |key: &str, guard: &dyn Fn(&Value) -> Guard| existing_obj.get(key).is_none_or(|v| guard(v) == Guard::Valid);
-        if !guard_ok("providers", &portable_provider_list_guard) || !guard_ok("mcpServers", &mcp_server_list_guard) {
-            return self.defer();
+        if portable_exists {
+            // `!isRecord(loadedPortable)`: a valid-JSON non-object (`null`, `[]`) is preserved and
+            // defers, exactly like a corrupt file. The normalizer would otherwise have turned it
+            // into `{}` before this check could see it.
+            let raw_is_record = self
+                .portable
+                .loaded_disk_contents()?
+                .and_then(|bytes| std::str::from_utf8(&bytes).ok().and_then(|text| aiden_json::parse(text).ok()))
+                .is_some_and(|value| value.is_object());
+            if !raw_is_record {
+                return self.defer();
+            }
         }
-        let providers = existing_obj.get("providers").and_then(Value::as_array).cloned().unwrap_or_default();
-        let aliases = match existing_obj.get("providerIdAliases") {
-            Some(a) if !is_provider_alias_map(a) => return self.defer(),
-            Some(a) => a.as_object().cloned().unwrap_or_default(),
-            None => Object::new(),
+        let Some(existing) = loaded_portable.as_object().cloned() else { return self.defer() };
+        let has = |key: &str| existing.contains_key(key);
+
+        let valid_existing_providers = if has("providers") {
+            let providers = existing.get("providers").cloned().unwrap_or_default();
+            if !is_portable_provider_list(&providers) {
+                return self.defer();
+            }
+            Some(providers.as_array().cloned().unwrap_or_default())
+        } else {
+            None
         };
-        if !provider_alias_sources_are_inactive(&aliases, &providers) {
+        let safe_existing_aliases = if has("providerIdAliases") {
+            let aliases = existing.get("providerIdAliases").cloned().unwrap_or_default();
+            if !is_provider_alias_map(&aliases) {
+                return self.defer();
+            }
+            Some(aliases.as_object().cloned().unwrap_or_default())
+        } else {
+            None
+        };
+        if let (Some(aliases), Some(providers)) = (&safe_existing_aliases, &valid_existing_providers)
+            && !provider_alias_sources_are_inactive(aliases, providers)
+        {
             return self.defer();
         }
-        if existing_obj.get("skills").is_some_and(|s| !crate::guards::is_configured_skill_list(s)) {
+        let existing_mcp = existing.get("mcpServers").cloned().map(|value| without_retired_mcp_servers(&value));
+        let safe_existing_mcp = match &existing_mcp {
+            None => None,
+            Some(value) if mcp_server_list_guard(value) == Guard::Valid => {
+                Some(value.as_array().cloned().unwrap_or_default())
+            }
+            Some(_) => return self.defer(),
+        };
+        let safe_existing_skills = if has("skills") {
+            let skills = existing.get("skills").cloned().unwrap_or_default();
+            if !is_configured_skill_list(&skills) {
+                return self.defer();
+            }
+            Some(skills.as_array().cloned().unwrap_or_default())
+        } else {
+            None
+        };
+
+        // Do not archive a connection string containing embedded credentials or URL-only state
+        // that the portable schema intentionally forbids.
+        if loaded_obj
+            .get("providers")
+            .and_then(Value::as_array)
+            .is_some_and(|providers| providers.iter().any(has_sensitive_provider_url))
+        {
             return self.defer();
         }
-        let mut next = existing_obj.clone();
-        next.insert("providers", Value::Array(providers));
-        next.insert("providerIdAliases", Value::Object(aliases));
-        let mcp = existing_obj.get("mcpServers").cloned().unwrap_or(Value::Array(Vec::new()));
-        next.insert("mcpServers", mcp);
-        let skills = existing_obj.get("skills").cloned().unwrap_or(Value::Array(Vec::new()));
-        next.insert("skills", skills);
-        let next = Value::Object(next);
-        if aiden_json::to_string(&next) != aiden_json::to_string(&existing) {
-            self.portable.save(next, &|| true)?;
+        let legacy_providers = unique_by_id(
+            loaded_obj
+                .get("providers")
+                .and_then(Value::as_array)
+                .map(|providers| {
+                    providers.iter().filter_map(normalize_stored_provider).map(Value::Object).collect::<Vec<Value>>()
+                })
+                .unwrap_or_default(),
+        );
+        let legacy_split: Vec<(Object, Object)> = legacy_providers
+            .iter()
+            .filter_map(|provider| provider.as_object().map(split_stored_provider))
+            .map(|split| (split.intent, split.cache))
+            .collect();
+
+        // A retry after an interrupted migration can find a legacy edit made between split
+        // publication and archiving. Surface its non-conflicting additions.
+        let archive_state = legacy_archive_state(&legacy_path, &archive_path, PORTABLE_CONFIG_MAX_BYTES);
+        let recovering_late_legacy_edit =
+            portable_exists && archive_state.has_usable_snapshot && !archive_state.matches_source;
+        let recovered_provider_intents: Vec<Value> =
+            legacy_split.iter().map(|(intent, _)| Value::Object(intent.clone())).collect();
+        let portable_providers = match valid_existing_providers.clone() {
+            Some(valid) if recovering_late_legacy_edit => append_missing_by_id(&valid, &recovered_provider_intents),
+            Some(valid) => valid,
+            None => recovered_provider_intents,
+        };
+        if let Some(aliases) = &safe_existing_aliases
+            && !provider_alias_sources_are_inactive(aliases, &portable_providers)
+        {
+            return self.defer();
         }
-        if fs::symlink_metadata(self.settings.path()?).is_err() {
-            self.settings.save(normalize_settings_shape(&aiden_json::json!({})), &|| true)?;
+        let recovered_mcp = normalize_legacy_mcp_servers(loaded_obj.get("mcpServers"));
+        let recovered_skills = normalize_legacy_skills(loaded_obj.get("skills"));
+        let aliases = match safe_existing_aliases {
+            Some(aliases) => aliases,
+            None => match loaded_obj.get("providerIdAliases") {
+                Some(value)
+                    if is_provider_alias_map(value)
+                        && value.as_object().is_some_and(|aliases| {
+                            provider_alias_sources_are_inactive(aliases, &portable_providers)
+                        }) =>
+                {
+                    value.as_object().cloned().unwrap_or_default()
+                }
+                _ => Object::new(),
+            },
+        };
+        let mcp_servers = match safe_existing_mcp {
+            Some(servers) if recovering_late_legacy_edit => append_missing_by_id(&servers, &recovered_mcp),
+            Some(servers) => servers,
+            None => recovered_mcp,
+        };
+        let skills = match safe_existing_skills {
+            Some(skills) if recovering_late_legacy_edit => append_missing_by_id(&skills, &recovered_skills),
+            Some(skills) => skills,
+            None => recovered_skills,
+        };
+
+        let mut next_portable = existing.clone();
+        next_portable.insert("providers", Value::Array(portable_providers.clone()));
+        next_portable.insert("providerIdAliases", Value::Object(aliases));
+        next_portable.insert("mcpServers", Value::Array(mcp_servers));
+        next_portable.insert("skills", Value::Array(skills));
+        let next_portable = Value::Object(next_portable);
+        if aiden_json::to_string(&next_portable) != aiden_json::to_string(&Value::Object(existing)) {
+            self.portable.save(next_portable, &|| true)?;
         }
+
+        let portable_by_id: std::collections::HashMap<&str, &Object> = portable_providers
+            .iter()
+            .filter_map(|intent| {
+                intent.as_object().map(|o| (o.get("id").and_then(Value::as_str).unwrap_or_default(), o))
+            })
+            .filter(|(id, _)| !id.is_empty())
+            .collect();
+        let mut cacheable: Vec<(String, Object)> = Vec::new();
+        for (index, provider) in legacy_providers.iter().enumerate() {
+            let Some((intent, cache)) = legacy_split.get(index) else { continue };
+            let Some(id) = provider.get("id").and_then(Value::as_str) else { continue };
+            let Some(portable_intent) = portable_by_id.get(id) else { continue };
+            let has_cache = cache.contains_key("models") || cache.contains_key("modelMetadata");
+            if same_provider_connection(portable_intent, intent) && has_cache {
+                cacheable.push((id.to_owned(), cache.clone()));
+            }
+        }
+        if !cacheable.is_empty() {
+            self.model_cache.update(
+                |draft| {
+                    let Some(root) = draft.as_object_mut() else {
+                        return Err(StoreError::other("Invalid provider model cache."));
+                    };
+                    if !root.get("byProvider").is_some_and(Value::is_object) {
+                        root.insert("byProvider", Value::Object(Object::new()));
+                    }
+                    if let Some(by_provider) = root.get_mut("byProvider").and_then(Value::as_object_mut) {
+                        for (id, cache) in &cacheable {
+                            // The legacy copy only fills gaps: a cache this machine already
+                            // wrote is newer than the pre-split snapshot.
+                            let merged = merge_provider_model_cache_entries(
+                                Some(cache),
+                                by_provider.get(id).and_then(Value::as_object),
+                            );
+                            by_provider.insert(id.clone(), Value::Object(merged));
+                        }
+                    }
+                    Ok(())
+                },
+                &|| true,
+                None,
+            )?;
+        }
+
+        let settings_path = self.settings.path()?;
+        let legacy_settings = loaded_obj.get("settings").cloned().unwrap_or_else(|| Value::Object(Object::new()));
+        if fs::symlink_metadata(&settings_path).is_err() {
+            let document = normalize_settings_shape(&aiden_json::json!({ "settings": legacy_settings }));
+            self.settings.save(document, &|| true)?;
+        } else if recovering_late_legacy_edit && legacy_settings.as_object().is_some() {
+            let recovered = legacy_settings.as_object().cloned().unwrap_or_default();
+            self.settings.update(
+                |document| {
+                    let Some(root) = document.as_object_mut() else {
+                        return Err(StoreError::other("Invalid settings document."));
+                    };
+                    let current = root.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
+                    let merged = normalize_settings_shape(&Value::Object({
+                        let mut outer = Object::new();
+                        outer.insert("settings", Value::Object(append_missing_settings(&current, &recovered)));
+                        outer
+                    }));
+                    if let Some(settings) = merged.get("settings") {
+                        root.insert("settings", settings.clone());
+                    }
+                    Ok(())
+                },
+                &|| true,
+                None,
+            )?;
+        }
+
         self.ensure_readme()?;
-        let mut next_local = loaded.as_object().cloned().unwrap_or_default();
+
+        // Consume the legacy file. Archiving is not a courtesy copy: if the pre-split superset
+        // stayed at config.json, deleting the portable file would resurrect every provider, MCP
+        // server and skill the user has since removed.
+        if fs::symlink_metadata(&legacy_path).is_ok() {
+            let Some(contents) = loaded_legacy_contents.as_ref() else {
+                return Err(StoreError::other("Cannot archive a legacy config that was not loaded from disk."));
+            };
+            // An archive publication is in flight: a cached protect signature may not stand in
+            // for a fresh scan of the config files while the archive is being linked.
+            self.archive_publications.hold(archive_path.clone());
+            let archived: Result<(), StoreError> = (|| {
+                if let Some(hook) = &self.before_legacy_archive {
+                    hook()?;
+                }
+                ensure_complete_legacy_archive(contents, &archive_path, self.clock.as_ref(), self.ids.as_ref())?;
+                Ok(())
+            })();
+            self.archive_publications.release();
+            archived?;
+        }
+
+        let mut next_local = loaded_obj.clone();
         for key in ["providers", "providerIdAliases", "settings", "mcpServers", "skills"] {
             next_local.remove(key);
         }
-        next_local.insert("workspaces", Value::Array(Vec::new()));
-        next_local.insert("seeded", false.into());
+        let workspaces = loaded_obj.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
+        next_local.insert("workspaces", Value::Array(workspaces));
+        next_local.insert("seeded", (loaded_obj.get("seeded") == Some(&Value::Bool(true))).into());
         next_local.insert("aidenDirMigratedAt", Value::Number(self.clock.now_ms() as f64));
-        if !next_local.contains_key("webSearchProfileKind") {
-            next_local.insert("webSearchProfileKind", "fresh".into());
-        }
+        let profile_kind = loaded_obj
+            .get("webSearchProfileKind")
+            .cloned()
+            .unwrap_or_else(|| if loaded_legacy_contents.is_none() { "fresh".into() } else { "upgrade".into() });
+        next_local.insert("webSearchProfileKind", profile_kind);
         match self.local.save(Value::Object(next_local), &|| true) {
             Ok(()) => Ok(Migration::Complete),
             Err(StoreError::ExternalChange) => Ok(Migration::Deferred),

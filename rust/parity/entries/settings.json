@@ -75,49 +75,9 @@
     },
     "excludedCases": [
       {
-        "title": "Connectors onboarding discloses service-supplied tool guidance",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "Connectors tour explains connected-service resource reads",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "blocked form filling is not advertised as a shipped tour feature",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "every tour tile draws its own themed illustration without raster assets",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "feature tour introduces native folder browsing and source previews",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
-      },
-      {
         "title": "the Bot computers tile shows only where a Bot can have its own macOS computer",
         "reason": "Bot computers and their tour tile arrive with the Bots milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "the command palette tile draws the shortcuts of the platform it runs on",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list; the command palette itself is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "the final step is a complete grouped bento gallery with hover descriptions",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "workspace tour discloses AGENTS instruction loading and refresh",
-        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
-        "milestone": "v0.2"
       }
     ]
   },
@@ -159,7 +119,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/features/settings/tests/parity/approval_mode_settings.rs"
+      "rust/features/settings/tests/parity/approval_mode_settings.rs",
+      "rust/apps/aiden-desktop/tests/e2e/workspace_approvals.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -167,54 +128,34 @@
     },
     "excludedCases": [
       {
-        "title": "Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging",
-        "reason": "Approvals → Advanced (Bot messaging) is v0.2",
-        "milestone": "v0.2"
-      },
-      {
         "title": "Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it",
-        "reason": "Approvals → Advanced (child chats) is v0.2",
-        "milestone": "v0.2"
+        "milestone": "v0.4",
+        "reason": "Plan §10: v0.4 peers and delegation ships child chats"
       },
       {
-        "title": "a Full workspace reads as Never ask with commands and file changes allowed, each removable",
-        "reason": "the workspace approval rules list is v0.2",
-        "milestone": "v0.2"
+        "title": "Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging",
+        "milestone": "v0.5",
+        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
       },
       {
         "title": "a failed Bot messaging save puts the switch back",
-        "reason": "Approvals → Advanced (Bot messaging) is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a jump to Bot messaging waits for the rules list above it to load before scrolling",
-        "reason": "the `bots` anchor content and the rules list are v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a workspace follows the global mode until customized",
-        "reason": "the workspace approval rules list is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "on Linux a workspace on Never ask names the computer it runs commands on",
-        "reason": "the workspace approval rules list is v0.2",
-        "milestone": "v0.2"
+        "milestone": "v0.5",
+        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
       },
       {
         "title": "opening Settings at Bot messaging scrolls its switch into view",
-        "reason": "the `bots` anchor content is v0.2",
-        "milestone": "v0.2"
+        "milestone": "v0.5",
+        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
       },
       {
-        "title": "the Approval model setting says the actions it reviews are sent to that model",
-        "reason": "the Approval model (Auto judge) setting is v0.2",
-        "milestone": "v0.2"
+        "title": "a jump to Bot messaging waits for the rules list above it to load before scrolling",
+        "milestone": "v0.5",
+        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
       },
       {
         "title": "the routines switch appears only for someone who had it on, and only turns off",
-        "reason": "the legacy routines switch under Advanced is v0.2",
-        "milestone": "v0.2"
+        "milestone": "v0.5",
+        "reason": "Plan §10: v0.5 Bots and media ships Bots and legacy Bot routines"
       }
     ]
   },
@@ -233,11 +174,6 @@
       "sha256": "d1853229894ce27e56f4f69e82ad1f496b6a2b1bbc5918ba33fee34f107b06f6"
     },
     "excludedCases": [
-      {
-        "title": "Connectors, Providers, and Skills settings render their title inside the shared settings page heading",
-        "reason": "renders the Connectors and Skills pages, which are v0.2; the shared heading itself is ported in settings_page.rs",
-        "milestone": "v0.2"
-      },
       {
         "title": "Live device pickers keep chevrons on one line and truncate long device names",
         "reason": "greps styles.css and live-audio-settings.tsx source text; the Live device picker's truncation is a view assertion of that page when Live ports",
@@ -274,29 +210,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "3a67b57bcef69190ec6e9ba0e67118072d0fd5115c124929894f7df659111e47"
-    },
-    "excludedCases": [
-      {
-        "title": "a failed save leaves the switch as it was and says why",
-        "reason": "enabling and disabling bindings is v0.2 (keybinding editor); v0.1's page is read-only",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a switch stays enabled and focused while its save runs; a second press then is ignored",
-        "reason": "enabling and disabling bindings is v0.2 (keybinding editor); v0.1's page is read-only",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "recording a shortcut keeps the recorder enabled and focused while it saves",
-        "reason": "recording shortcuts is v0.2 (keybinding editor)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "4c: with designLive, Find a frame is rebindable and Tidy up and Copy as image are read-only built-in keys",
-        "milestone": "v0.2",
-        "reason": "designLive and rebinding (Change shortcut for ... buttons) are v0.2; the read-only Built-in keys group itself is in v0.1"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/usage-data.test.tsx",
@@ -312,44 +226,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "56cd5924f062491909a364d5f82ac19cb49f8581aad7b44ebecbeb97017e066b"
-    },
-    "excludedCases": [
-      {
-        "title": "What's sent lists the real events and their allowed values",
-        "reason": "the What's sent sheet is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a new install sees onboarding instead of the notice, and reopening onboarding hides it",
-        "reason": "the one-time usage-data notice is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an install that already ${outcome === \"completed\" ? \"finished\" : \"deferred\"} onboarding gets the one-time notice on launch",
-        "reason": "the one-time usage-data notice is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "changing the Settings switch while the notice is open closes it without answering it",
-        "reason": "the one-time usage-data notice is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "the notice stays hidden when main has nothing pending",
-        "reason": "the one-time usage-data notice is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "the one-time notice records ${button} as \"${choice}\" and goes away",
-        "reason": "the one-time usage-data notice is v0.2",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "waitForOnboardingActiveCheck waits for the initial main-process check before unblocking navigation",
-        "reason": "gates the notice on the onboarding check; the notice is v0.2",
-        "milestone": "v0.2"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/onboarding-state.test.ts",

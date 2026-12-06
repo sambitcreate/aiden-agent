@@ -25,6 +25,7 @@ pub mod private;
 pub mod queue;
 pub mod read;
 pub mod sha256;
+pub mod sqlite;
 pub mod store;
 pub mod time;
 
@@ -33,7 +34,10 @@ pub use durable::{
     sync_file, sync_path, write_file_atomic, write_json_atomic,
 };
 pub use error::{ReadError, StoreError, io_code};
-pub use private::{Existing, PrivateDirectoryResolution, SymlinkHop, ensure_private_directory, harden_private_file};
+pub use private::{
+    Existing, PrivateDirectoryResolution, RealStorageIo, StorageIo, SymlinkHop, ensure_private_directory,
+    ensure_private_directory_with, harden_private_file, harden_private_file_with,
+};
 pub use queue::SerialQueue;
 pub use read::{FileIdentity, decode_utf8, open_no_follow, read_regular_file, read_regular_utf8_file};
 pub use store::{

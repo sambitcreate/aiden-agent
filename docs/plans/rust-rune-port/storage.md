@@ -218,7 +218,7 @@ deps (`opencode-rune/ARCHITECTURE.md:280-285`).
 | `aiden-profile` | Runtime profile, platform paths, host capabilities, profile lock and Chromium process-singleton interop. | `runtime-profile-core.ts`, `runtime-profile.ts`, `aiden-config-dir.ts`, `host-platform-capabilities.ts`, single-instance part of `main/index.ts` |
 | `aiden-fs` | Durable writes, safe reads, private-storage hardening, and the generic `DataStore<T>`. | `durable-fs.ts`, `regular-file-read.ts`, `private-storage.ts`, `data-store.ts`, `serial-queue.ts` |
 | `aiden-chats` | Chat store, image CAS, triage, read markers, summary revisions, in-read migrations. | `chat-store-core.ts`, `chat-image-store.ts`, `chat-summary-revision.ts`, `stored-message-fields.ts`, `chat-triage.ts`, `chat-read-markers.ts`, `empty-chat-migration*.ts` (later) |
-| `aiden-config` | Portable/local split, settings, workspaces, model cache, normalization, reload watcher, README seed, migrations. | `portable-config-core.ts`, `portable-config-watch-core.ts`, `config-store-core.ts`, `profile.ts`, `profile-core.ts`, `main-window-state*.ts` |
+| `aiden-config` | Portable/local split, settings, workspaces, model cache, normalization, reload watcher, credential snapshot bracket, README seed, migrations. | `portable-config-core.ts`, `portable-config-watch-core.ts`, `portable-credential-snapshot.ts`, `config-store-core.ts`, `profile.ts`, `profile-core.ts`, `main-window-state*.ts` |
 | `aiden-secure-storage` | Electron `safeStorage` codec, OS key retrieval, provider key map with bindings, Pi credential document. | `secure-storage*.ts`, `secrets.ts`, `secret-map-core.ts`, `pi-credential-store*.ts`, `provider-credential-rotation-core.ts` (binding string only) |
 | `aiden-memory` | SQLite memory store (read-only in v0.1), policy, context projection. | `memory-store.ts`, `memory-store-main.ts`, `memory-policy.ts`, `memory-shared.ts`, `memory-context.ts`, `sqlite-reclamation.ts` |
 | `aiden-storage-usage` (later) | Profile scan, categories, protection rules, cleanup planning. | `storage-usage*.ts`, `storage-profile-inventory.ts`, `renderer/shared/storage.ts` |
@@ -478,6 +478,12 @@ Rules carried over:
   (`aidenDirMigratedAt` set) and a fresh profile. A legacy pre-split profile, or any state where
   TS would `deferMigration`, loads read-only for the affected stores, as TS does. The legacy split
   itself is ported in v0.2 together with its 80 tests.
+- Protect: `createCachedProtector` (`:1314-1831`) is ported in `aiden-config` (`src/protect.rs`): a verified
+  stat signature lets a warm read skip the directory scan and file harden while permission,
+  symlink, ownership and hard-link changes still re-harden on the very next read; the legacy
+  archive and DataStore owned-publication paths bypass the cache. `aiden_fs::StorageIo` is the
+  injectable filesystem behind `ensure_private_directory`/`harden_private_file` (fake uid, syscall
+  counts, a link injected at the final owned-alias re-stat and re-check).
 - Reload: `PortableConfigWatcher::refresh()` coalesces concurrent triggers and returns whether
   content changed. The last-safe-snapshot tracker (`portable-config-watch-core.ts:41-100`) is
   ported as is.

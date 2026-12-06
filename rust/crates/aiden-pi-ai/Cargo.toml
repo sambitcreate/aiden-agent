@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Port of the pi-ai 1.6.0 subset: messages, `Model`, `ModelStream`, the anthropic-messages, openai-responses and openai-completions protocols, auth and the bundled catalog."
+description = "Port of the pi-ai 1.6.0 subset: messages, `Model`, `ModelStream`, the anthropic-messages, openai-responses, openai-completions and google-generative-ai protocols, auth and the bundled catalog."
 
 [dependencies]
 aiden-core.workspace = true

@@ -12,18 +12,52 @@
 //
 // The design shard never runs this (its references stay byte-identical).
 
-/** Settings pages `SettingsCapabilities::v0_1()` shows (`V0_1_PORTED` in aiden-settings-core). */
-export const V01_SETTINGS_PAGES = ["Providers", "Approvals", "Appearance", "Keyboard shortcuts", "About"];
+/** Settings pages v0.1 shows (`SettingsCapabilities::v0_1()`). */
+export const V01_SETTINGS_PAGES = [
+  "Providers",
+  "Approvals",
+  "Appearance",
+  "Keyboard shortcuts",
+  "About",
+];
 
-/** Slash commands v0.1 runs (`V0_1_ACTIVE_COMMANDS` in aiden-slash `catalog.rs`). */
+/** Settings pages v0.2 shows (`hosts/settings.rs` `settings_capabilities`: v0.1 + Context & Limits + Skills + Connectors + Web Search + Memory + Connections). */
+export const V02_SETTINGS_PAGES = [
+  "Providers",
+  "Context & Limits",
+  "Skills",
+  "Connectors",
+  "Web Search",
+  "Memory",
+  "Approvals",
+  "Connections",
+  "Appearance",
+  "Keyboard shortcuts",
+  "About",
+];
+
+/** Slash commands v0.1/v0.2 run (`V0_1_ACTIVE_COMMANDS` in aiden-slash `catalog.rs`). */
 export const V01_SLASH_COMMANDS = ["new", "model", "settings", "hotkeys", "name", "copy", "delete", "compact"];
+export const V02_SLASH_COMMANDS = V01_SLASH_COMMANDS;
+
+/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1` or `v0.2`). */
+export function hiddenOptionsForMilestone(milestone = "v0.2") {
+  if (milestone === "v0.1") {
+    return { milestone, settingsPages: V01_SETTINGS_PAGES, slashCommands: V01_SLASH_COMMANDS };
+  }
+  if (milestone === "v0.2") {
+    return { milestone, settingsPages: V02_SETTINGS_PAGES, slashCommands: V02_SLASH_COMMANDS };
+  }
+  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1" or "v0.2")`);
+}
 
 /**
  * Installed with `page.addInitScript`: marks the hidden surfaces with `data-v01-hidden` on every
  * DOM change (portaled menus and dialogs included) and exposes `window.__aidenHideV01()`.
  * Runs in the page, so it only uses its own argument.
  */
-export function installV01Hidden({ settingsPages, slashCommands }) {
+export function installV01Hidden({ milestone = "v0.2", settingsPages, slashCommands }) {
+  const isV01 = milestone === "v0.1";
   const allowedPages = new Set(settingsPages);
   const V01_SLASH_COMMANDS = new Set(slashCommands);
   const text = (el) => (el.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -62,44 +96,78 @@ export function installV01Hidden({ settingsPages, slashCommands }) {
       if (label(button).startsWith("Device connections")) mark(button);
     }
     // Chat top bar: v0.1 is the title menu and the workspace chip only (8.1(2); aiden-shell
-    // `top_bar`): the workspace tools (terminal, browser, Quick View, Changes, Files,
-    // Environment, design mode) are 8.2.
-    for (const header of all("header[data-toolbar]")) {
-      const actions = header.lastElementChild;
-      if (
-        actions &&
-        actions.querySelector(
-          "button[aria-label='More workspace tools'], button[aria-label$=' terminal'], button[aria-label$=' Browser'], button[aria-label$=' Quick View']",
-        )
-      ) {
-        mark(actions);
+    // `top_bar`). In v0.2, the workspace tools (Quick View, terminal, Files, More workspace
+    // tools, Environment) are rendered; Browser ships in v0.4 (plan §10: CEF sidecar on explicit use).
+    if (isV01) {
+      for (const header of all("header[data-toolbar]")) {
+        const actions = header.lastElementChild;
+        if (
+          actions &&
+          actions.querySelector(
+            "button[aria-label='More workspace tools'], button[aria-label$=' terminal'], button[aria-label$=' Browser'], button[aria-label$=' Quick View']",
+          )
+        ) {
+          mark(actions);
+        }
       }
+      // The v0.1 chat title menu offers Rename… and Copy title only ("Duplicate chat" ships in v0.2).
+      for (const item of all("[role=menuitem]")) if (text(item) === "Duplicate chat") mark(item);
+    } else {
+      // Browser is v0.4 (plan §10): remove its top-bar toggle and overflow menu row in v0.2.
+      for (const button of all("header[data-toolbar] button[aria-label$=' Browser']")) mark(button);
+      for (const item of all("[role=menuitem]")) if (text(item) === "Browser") mark(item);
     }
-    // The chat title menu offers Rename… and Copy title only ("Duplicate chat" is 8.2).
-    for (const item of all("[role=menuitem]")) if (text(item) === "Duplicate chat") mark(item);
-    // Composer slash palette: v0.1 offers only the commands it runs end to end
+    // Composer slash palette: v0.1/v0.2 offer only the commands run end to end
     // (aiden-slash `V0_1_ACTIVE_COMMANDS`, filtered in aiden-feature-composer `views/shell.rs`);
-    // the rest of the catalog (side question, clone, fork, goals, worktrees, ...) is 8.2 / later.
+    // the rest of the catalog (side question, clone, fork, goals, worktrees, ...) is later.
     for (const option of all("[role=listbox][aria-label='Slash commands'] [role=option][id^='slash-option-command-']")) {
       if (!V01_SLASH_COMMANDS.has(option.id.slice("slash-option-command-".length))) mark(option);
     }
-    // Composer: the context bar's git branch chip (`GitBranchPicker`'s `.composer-branch-trigger`)
-    // and the local-model reasoning visibility switch are M2 (transcript.md 5.2 "context bar chips
-    // (git branch, PR, started chats)", "reasoning visibility control"); aiden-feature-composer
-    // `views/shell.rs` draws only the workspace chip and the v0.1 thinking control.
-    for (const control of all("button.composer-branch-trigger, [role=switch][aria-label$=' local model reasoning']")) {
-      mark(control);
+    // Composer: the local-model reasoning visibility switch is not rendered in the Rust composer
+    // yet. The context bar's git branch chip (`GitBranchPicker`'s `.composer-branch-trigger`) is
+    // v0.2 (desktop `hosts/composer.rs` `context_bar_summary`, `workspace_folder.rs`
+    // `composer_branch_control`), so it is hidden in v0.1 only.
+    for (const control of all("[role=switch][aria-label$=' local model reasoning']")) mark(control);
+    if (isV01) for (const control of all("button.composer-branch-trigger")) mark(control);
+    // Read aloud (TTS) is v0.5 (plan §10 "Bots and media"): the reply's speaker control and its
+    // pause/stop companions (`read-aloud-button.tsx`, one inline wrapper) go in every milestone.
+    const READ_ALOUD_LABELS = [
+      "Set up read aloud",
+      "Read response aloud",
+      "Retry reading aloud",
+      "Resume reading aloud",
+      "Pause reading aloud",
+      "Stop reading aloud",
+      "Cancel speech generation",
+    ];
+    for (const button of all("button[aria-label]")) {
+      if (READ_ALOUD_LABELS.includes(button.getAttribute("aria-label"))) {
+        const wrapper = button.parentElement;
+        mark(wrapper?.tagName === "SPAN" ? wrapper : button);
+      }
     }
-    // Transcript fork actions and composer voice input (8.2: chat fork, dictation/voice).
-    for (const button of all("button[aria-label='Edit in fork'], button[aria-label='Fork from here'], button[aria-label='Start voice input']")) {
+    // Composer voice input is v0.3+ (dictation/voice). Transcript fork actions shipped in v0.2.
+    for (const button of all("button[aria-label='Start voice input']")) {
       mark(button);
     }
+    if (isV01) {
+      for (const button of all("button[aria-label='Edit in fork'], button[aria-label='Fork from here']")) {
+        mark(button);
+      }
+    }
 
-    // Settings nav: only the v0.1 pages, and a group with none of them left goes too.
+    // Settings nav: only the v0.1/v0.2 pages, and a group with none of them left goes too.
     for (const nav of all("nav[aria-label='Settings']")) {
       for (const button of all("button", nav)) {
-        const title = text(button.lastElementChild ?? button);
-        if (!allowedPages.has(title)) mark(button);
+        const labelEl = button.lastElementChild ?? button;
+        const title = text(labelEl);
+        if (!allowedPages.has(title) && (isV01 || title !== "Control this device")) {
+          mark(button);
+        } else if (!isV01 && title === "Connections") {
+          // v0.2 ships only the RemoteAccess tab of Connections (PeerHosts, OtherApps, Telegram
+          // are v0.4/v0.5), so `availableSettingsPages` collapses the page title to its single tab.
+          labelEl.textContent = "Control this device";
+        }
       }
       for (const group of [...nav.children]) {
         const buttons = all("button", group);
@@ -113,23 +181,32 @@ export function installV01Hidden({ settingsPages, slashCommands }) {
       if (all("[role=tab]", tablist).some((tab) => text(tab) === "Controls in chat")) mark(tablist);
     }
     if (isPage("Approvals")) {
-      for (const title of ["Also decides what runs", "Advanced", "Always allow", "Always ask", "Blocked"]) {
+      // v0.2 adds Advanced with its Approval model row only (aiden-settings `approvals.rs`
+      // `advanced_group`); Bot messaging and legacy routines are v0.5, child chats v0.4 (plan §10).
+      const hiddenGroups = ["Also decides what runs", "Always allow", "Always ask", "Blocked"];
+      for (const title of isV01 ? [...hiddenGroups, "Advanced"] : hiddenGroups) {
         for (const group of groupTitled(title)) if (group) mark(group);
       }
+      if (!isV01) {
+        for (const name of ["Bot messaging", "Chats can start other chats", "Routines go ahead without asking"]) {
+          for (const row of fieldLabelled(name)) mark(row);
+        }
+      }
     }
-    // About: Application and Usage data only; Reset, Diagnostics and What's sent are v0.2
-    // (aiden-settings `about.rs`).
+    // About: Application and Usage data only; Reset and Diagnostics are not drawn yet, and
+    // What's sent ships in v0.2 (aiden-settings `about.rs`).
     if (isPage("About")) {
       for (const title of ["Diagnostics", "Reset"]) for (const group of groupTitled(title)) if (group) mark(group);
-      for (const row of fieldLabelled("What’s sent")) mark(row);
+      if (isV01) for (const row of fieldLabelled("What’s sent")) mark(row);
     }
     // Onboarding: the usage-data row's "What’s sent" link opens the usage-data sheet, which is
-    // v0.2 like About's (settings.md 5.6; aiden-feature-onboarding `usage_row` draws no link).
-    for (const button of all("[data-onboarding-active] button")) if (text(button) === "What’s sent") mark(button);
+    // v0.2 like About's (settings.md 5.6; aiden-feature-onboarding `usage_row`).
+    if (isV01) for (const button of all("[data-onboarding-active] button")) if (text(button) === "What’s sent") mark(button);
     // Keyboard shortcuts is read-only in v0.1 (settings.md 5.5; aiden-settings `shortcuts.rs`):
     // the Enable/Disable switches go, and each "Change shortcut for …" recorder stays on screen
     // as its chord chip but leaves the accessibility tree (aria-hidden keeps React's own DOM).
-    if (isPage("Keyboard shortcuts")) {
+    // v0.2 ships the editor (aiden-settings `shortcuts.rs`), so nothing is hidden there.
+    if (isV01 && isPage("Keyboard shortcuts")) {
       for (const toggle of all("[role=switch][aria-label^='Disable '], [role=switch][aria-label^='Enable ']")) mark(toggle);
       for (const recorder of all("button[aria-label^='Change shortcut for ']")) {
         if (recorder.getAttribute("aria-hidden") !== "true") recorder.setAttribute("aria-hidden", "true");

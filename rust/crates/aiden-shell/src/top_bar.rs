@@ -10,9 +10,9 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem};
-use rune::{Cx, El, Tx, el, icon, row, text};
+use rune::{Cx, El, Tx, icon, row, text};
 
-use crate::host::{ChatTopBarHost, ChipData, OpenMenu, ShellHost};
+use crate::host::{ChatTopBarHost, ChipData, OpenMenu, ShellHost, TopBarToolTab, TopBarTools, WorkspaceChipAction};
 use crate::look::{HEADER_BAND, Look};
 use crate::menus::{MenuSelect, open_menu, shell_menu};
 
@@ -21,6 +21,25 @@ pub const TOP_BAR_KEY: &str = "chat-top-bar";
 pub const TITLE_KEY: &str = "chat-title";
 pub const TITLE_MENU: &str = "chat-title-menu";
 pub const CHIP_KEY: &str = "workspace-chip";
+pub const CHIP_MENU: &str = "workspace-chip-menu";
+pub const TOOL_BUTTONS_KEY: &str = "workspace-tool-buttons";
+pub const QUICK_VIEW_TOGGLE_KEY: &str = "quick-view-toggle";
+pub const TERMINAL_TOGGLE_KEY: &str = "top-bar-terminal-toggle";
+pub const TOOLS_MENU_KEY: &str = "workspace-tools-menu";
+pub const TOOLS_MENU_POPUP_KEY: &str = "workspace-tools-menu-popup";
+pub const ENVIRONMENT_TOGGLE_KEY: &str = "environment-toggle";
+
+/// Below this header content width the individual tool buttons fold into "More workspace tools".
+const COMPACT_TOOLBAR_CONTENT_WIDTH: f32 = 680.0;
+/// At or below this header content width the workspace chip hides so the title stays readable
+/// (styles.css `@container chat-toolbar (max-width: 560px) { .workspace-chip { display: none } }`).
+const HIDE_CHIP_CONTENT_WIDTH: f32 = 560.0;
+/// The title's readable minimum beside an accessory (`ui.tsx` header `h1`: `min-w-24`).
+const TITLE_MIN_WIDTH_WITH_ACCESSORY: f32 = 96.0;
+
+pub fn tool_button_key(tab: TopBarToolTab) -> String {
+    format!("workspace-tool-{}", tab.id())
+}
 
 /// The title menu's items, exactly: Rename… and Copy title.
 pub fn title_menu_entries() -> Vec<MenuEntry> {
@@ -67,11 +86,268 @@ pub fn workspace_chip(chip: &ChipData, look: &Look) -> El {
     c.help(help)
 }
 
+fn chip_glyph(chip: &ChipData) -> &'static rune::Icon {
+    if chip.is_repo() {
+        &lucide::FOLDER_GIT_2
+    } else if chip.no_workspace {
+        &lucide::MESSAGE_CIRCLE
+    } else {
+        &lucide::FOLDER
+    }
+}
+
+/// The workspace chip: interactive menu button when the host provides [`WorkspaceChipMenuInfo`]
+/// and the workspace has a folder; static non-menu label when folderless; display-only fallback
+/// when the host does not opt in (v0.1 goldens).
+fn workspace_chip_for<H: ShellHost>(h: &H, chip: &ChipData, look: &Look) -> El {
+    let Some(_info) = h.workspace_chip_menu_info() else {
+        return workspace_chip(chip, look);
+    };
+    let p = &look.p;
+    let glyph = chip_glyph(chip);
+    if chip.folder_path.is_none() {
+        return row()
+            .key(CHIP_KEY)
+            .label(chip.name.clone())
+            .h(28.0)
+            .min_w(0.0)
+            .max_w(176.0)
+            .items_center()
+            .gap(4.0)
+            .px(8.0)
+            .radius(RADII.button)
+            .fill(p.control.alpha(p.control.a * 0.5))
+            .help(format!("{} has no folder", chip.name))
+            .child(icon(glyph, 14.0).color(p.text2).a11y_hidden())
+            .child(text(chip.name.clone()).font(look.t.strong_plain).color(p.text2).truncate().min_w(0.0));
+    }
+    let open = h.ui().menu_open(&OpenMenu::WorkspaceChip);
+    let mut b = Button::<H>::new(CHIP_KEY, chip.name.clone())
+        .variant(Variant::Bar)
+        .size(Size::Small)
+        .aria_label(format!("Workspace {}", chip.name))
+        .icon(glyph)
+        .padding(8.0)
+        .gap(4.0)
+        .expanded(open)
+        .on_press(|s: &mut H, tx| {
+            let keyboard = tx.focus_visible();
+            open_menu(s, OpenMenu::WorkspaceChip, CHIP_MENU, Some("copy-folder-path"), keyboard, tx);
+        })
+        .build(p, &look.t)
+        .has_popup(rune::HasPopup::Menu)
+        .min_w(0.0)
+        .max_w(176.0)
+        .fill(p.control.alpha(p.control.a * 0.5));
+    if let Some(status) = chip.status_line() {
+        b = b.description(status);
+    }
+    if let Some(path) = &chip.folder_path {
+        b = b.help(path.clone());
+    }
+    b
+}
+
+fn header_content_width<H: ShellHost>(h: &H, left_pad: f32, right_pad: f32) -> f32 {
+    let ui = h.ui();
+    let split = ui.split.state();
+    let sidebar_taken = if split.collapsed || split.compact() { 0.0 } else { split.rendered_width() };
+    (ui.viewport.0 - sidebar_taken - left_pad - right_pad).max(0.0)
+}
+
+fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
+    if !tools.has_workspace {
+        return false;
+    }
+    match tab {
+        TopBarToolTab::Review => tools.has_folder && tools.has_folder_access && tools.is_repo,
+        TopBarToolTab::Files => tools.has_folder && tools.has_folder_access,
+        // Browser ships in v0.4 (plan §10: CEF sidecar on explicit use); hidden from the v0.2 top bar.
+        TopBarToolTab::Browser => false,
+        TopBarToolTab::Context => true,
+    }
+}
+
+/// Moves focus to the next workspace-toolbar control (`More workspace tools`, or `Show Environment`
+/// when there is no workspace) when a focused workspace tool button leaves mid-chat.
+pub fn handoff_leaving_tool_focus(focused: Option<&str>, tools: &TopBarTools, tx: &mut Tx) {
+    if leaving_workspace_tool(focused, tools) {
+        let neighbour = if tools.has_workspace { TOOLS_MENU_KEY } else { ENVIRONMENT_TOGGLE_KEY };
+        tx.focus(neighbour, false);
+    }
+}
+
+/// Whether the focused control is a workspace tool that this strip no longer offers.
+pub fn leaving_workspace_tool(focused: Option<&str>, tools: &TopBarTools) -> bool {
+    let Some(key) = focused else { return false };
+    (key == TERMINAL_TOGGLE_KEY && !(tools.has_folder && tools.has_folder_access))
+        || (key == tool_button_key(TopBarToolTab::Files) && !tool_available(tools, TopBarToolTab::Files))
+        || (key == tool_button_key(TopBarToolTab::Review) && !tool_available(tools, TopBarToolTab::Review))
+}
+
+fn tool_icon(tab: TopBarToolTab) -> &'static rune::Icon {
+    match tab {
+        TopBarToolTab::Review => &lucide::GIT_COMPARE_ARROWS,
+        TopBarToolTab::Browser => &lucide::GLOBE,
+        TopBarToolTab::Files => &lucide::FOLDER_OPEN,
+        TopBarToolTab::Context => &lucide::LAYERS,
+    }
+}
+
+fn workspace_tool_buttons<H: ShellHost>(
+    h: &H,
+    chat_id: Option<&str>,
+    tools: &TopBarTools,
+    compact: bool,
+    editors_group: Option<El>,
+    look: &Look,
+) -> El {
+    let p = &look.p;
+    let t = &look.t;
+    let chat_suffix = chat_id.unwrap_or("");
+    let animate_tools = h.ui().top_bar_animate_tools;
+    let presence = |key: String, child: El| {
+        let mut r = row().key(format!("{key}-{chat_suffix}")).items_center();
+        // A control that leaves does so only mid-chat (the strip itself is keyed by chat), so
+        // its exit always slides; its entrance slides only when a chat is already on screen.
+        let enter = if animate_tools { look.m.small() } else { rune::Anim::INSTANT };
+        r = r.transition(rune::Transition::opacity()).transition_motion(enter, look.m.small());
+        r.child(child)
+    };
+    let mut group = row().key(TOOL_BUTTONS_KEY).items_center().gap(2.0);
+    // 1. Quick View toggle (leads the workspace tools).
+    let qv_label = if tools.quick_view_open { "Hide Quick View" } else { "Show Quick View" };
+    group = group.child(
+        Button::<H>::new(QUICK_VIEW_TOGGLE_KEY, qv_label)
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(&lucide::PANEL_RIGHT)
+            .icon_only()
+            .disabled(tools.git_busy)
+            .on_press(|s: &mut H, tx| ChatTopBarHost::toggle_quick_view(s, tx))
+            .build(p, t)
+            .checked(tools.quick_view_open)
+            .help(qv_label.to_owned()),
+    );
+    // Chat-scoped strip for presence-animated folder tools (Terminal, Review, Files): switching
+    // chats changes the strip key so any mid-slide entrance/exit ends at once with no animation.
+    let mut strip = row().key(format!("{TOOL_BUTTONS_KEY}-strip-{chat_suffix}")).items_center().gap(2.0);
+    // 2. Terminal toggle (only when folder & folder access).
+    if tools.has_folder && tools.has_folder_access {
+        let term_label = if tools.terminal_open { "Hide terminal" } else { "Show terminal" };
+        let focus_key = TERMINAL_TOGGLE_KEY.to_owned();
+        let btn = Button::<H>::new(TERMINAL_TOGGLE_KEY, term_label)
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(&lucide::SQUARE_TERMINAL)
+            .icon_only()
+            .disabled(tools.git_busy)
+            .on_press(|s: &mut H, tx| ChatTopBarHost::toggle_terminal(s, tx))
+            .build(p, t)
+            .checked(tools.terminal_open)
+            .help(term_label.to_owned())
+            .on_focus_change(move |h: &mut H, focused: bool, _tx| {
+                let ui = h.ui_mut();
+                if focused {
+                    ui.top_bar_focused_tool = Some(focus_key.clone());
+                } else if ui.top_bar_focused_tool.as_deref() == Some(focus_key.as_str()) {
+                    ui.top_bar_focused_tool = None;
+                }
+            });
+        strip = strip.child(presence(format!("{TERMINAL_TOGGLE_KEY}-presence"), btn));
+    }
+    // 3. Individual tool buttons when not compact: Changes, Files (Browser is v0.4).
+    if !compact {
+        for tab in [TopBarToolTab::Review, TopBarToolTab::Files] {
+            if !tool_available(tools, tab) {
+                continue;
+            }
+            let pressed = tools.tools_presented && tools.active_tab == Some(tab);
+            let label = if pressed { format!("Hide {}", tab.label()) } else { format!("Show {}", tab.label()) };
+            let key = tool_button_key(tab);
+            let focus_key = key.clone();
+            let btn = Button::<H>::new(key.clone(), label)
+                .variant(Variant::Bar)
+                .size(Size::Small)
+                .icon(tool_icon(tab))
+                .icon_only()
+                .disabled(tools.git_busy)
+                .on_press(move |s: &mut H, tx| ChatTopBarHost::activate_workspace_tool(s, tab, tx))
+                .build(p, t)
+                .checked(pressed)
+                .help(tab.label().to_owned())
+                .on_focus_change(move |h: &mut H, focused: bool, _tx| {
+                    let ui = h.ui_mut();
+                    if focused {
+                        ui.top_bar_focused_tool = Some(focus_key.clone());
+                    } else if ui.top_bar_focused_tool.as_deref() == Some(focus_key.as_str()) {
+                        ui.top_bar_focused_tool = None;
+                    }
+                });
+            strip = strip.child(presence(format!("{key}-presence"), btn));
+        }
+    }
+    group = group.child(strip);
+    // 4. Open in editor (with its own leading divider).
+    if let Some(ed) = editors_group {
+        group = group.child(ed);
+    }
+    // 5. More workspace tools overflow menu.
+    if tools.has_workspace {
+        let open = h.ui().menu_open(&OpenMenu::WorkspaceTools);
+        group = group.child(
+            Button::<H>::new(TOOLS_MENU_KEY, "More workspace tools")
+                .variant(Variant::Bar)
+                .size(Size::Small)
+                .icon(&lucide::ELLIPSIS)
+                .icon_only()
+                .disabled(tools.git_busy)
+                .expanded(open)
+                .on_press(|s: &mut H, tx| {
+                    let keyboard = tx.focus_visible();
+                    open_menu(s, OpenMenu::WorkspaceTools, TOOLS_MENU_POPUP_KEY, None, keyboard, tx);
+                })
+                .build(p, t)
+                .press_on_return()
+                .has_popup(rune::HasPopup::Menu)
+                .help("More workspace tools".to_owned()),
+        );
+    }
+    // 6. Environment toggle (ends the workspace tools).
+    let env_label = if tools.environment_open { "Hide Environment" } else { "Show Environment" };
+    group = group.child(
+        Button::<H>::new(ENVIRONMENT_TOGGLE_KEY, env_label)
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(&lucide::PANEL_RIGHT_OPEN)
+            .icon_only()
+            .disabled(tools.git_busy)
+            .on_press(|s: &mut H, tx| ChatTopBarHost::toggle_environment(s, tx))
+            .build(p, t)
+            .checked(tools.environment_open)
+            .help(env_label.to_owned()),
+    );
+    group
+}
+
 /// The header. `inset` is the left padding while the sidebar is collapsed.
 pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El {
     let data = h.top_bar();
     let p = &look.p;
-    let open = h.ui().menu_open(&OpenMenu::Title);
+    let ui = h.ui();
+    let left_pad = inset.unwrap_or(16.0) + 12.0;
+    let right_pad = if ui.docked_right_panel {
+        420.0 + 16.0
+    } else {
+        16.0 + crate::look::window_controls_inset(ui.window_chrome, ui.window_full_screen)
+    };
+    let tools = h.top_bar_tools();
+    // The container query measures the header's content box: its padding only, not the
+    // `gap-3` after the (empty) leading slot that `left_pad` also carries.
+    let content_w = header_content_width(h, left_pad - 12.0, right_pad);
+    let hide_chip = tools.is_some() && content_w <= HIDE_CHIP_CONTENT_WIDTH;
+    let compact_tools = content_w < COMPACT_TOOLBAR_CONTENT_WIDTH;
+    let open = ui.menu_open(&OpenMenu::Title);
     // The generated-title reveal plays in the chat's sidebar row, not here (TS
     // `GeneratedTitleReveal` lives in `chat-sidebar.tsx`): the header shows the new title whole.
     let title = if data.persisted {
@@ -82,6 +358,8 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
             .padding(6.0)
             .gap(4.0)
             .expanded(open)
+            // `<span className="min-w-0 truncate">`: the title truncates as the trigger shrinks.
+            .content(text(data.title.clone()).font(look.t.strong).color(p.text).truncate().min_w(0.0))
             .on_press(|s: &mut H, tx| {
                 let keyboard = tx.focus_visible();
                 open_menu(s, OpenMenu::Title, TITLE_MENU, Some("rename"), keyboard, tx);
@@ -89,20 +367,42 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
             .build(p, &look.t)
             .has_popup(rune::HasPopup::Menu)
             .help(data.title.clone())
+            // React's `max-w-full min-w-0 shrink`: the trigger shrinks with its heading.
             .min_w(0.0)
+            .shrink()
             .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden())
     } else {
         text(data.title.clone()).key(TITLE_KEY).font(look.t.strong).color(p.text).truncate().help(data.title.clone())
     };
-    let mut middle = row()
-        .key(format!("{TOP_BAR_KEY}-title"))
-        .grow(1.0)
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .child(el().role("heading").level(1).label(data.title.clone()).min_w(0.0).child(title));
-    if let Some(chip) = &data.workspace {
-        middle = middle.child(workspace_chip(chip, look));
+    let title_min_w = if tools.is_some() { TITLE_MIN_WIDTH_WITH_ACCESSORY } else { 0.0 };
+    // A row, so the trigger inside shrinks with the heading (`h1.min-w-0 truncate`) instead of
+    // overflowing onto the chip.
+    let mut heading = row().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title);
+    if tools.is_some() {
+        heading = heading.shrink();
+    }
+    let mut middle =
+        row().key(format!("{TOP_BAR_KEY}-title")).grow(1.0).min_w(0.0).items_center().gap(8.0).child(heading);
+    if tools.is_some() {
+        middle = middle.shrink();
+    }
+    if !hide_chip && let Some(chip) = &data.workspace {
+        let mut chip_el = workspace_chip_for(h, chip, look);
+        if tools.is_some() {
+            chip_el = chip_el.shrink();
+        }
+        middle = middle.child(chip_el);
+    }
+    if let Some((source_id, source_title)) = h.forked_from() {
+        let label = format!("Forked from “{source_title}”");
+        let target_id = source_id.clone();
+        middle = middle.child(
+            Button::<H>::new("chat-fork-lineage-source", label)
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .on_press(move |s: &mut H, tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
+                .build(p, &look.t),
+        );
     }
     let mut bar = row()
         .key(TOP_BAR_KEY)
@@ -113,22 +413,25 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
         .gap(12.0)
         // `px-4` plus the header's `gap-3` before the title container (the leading slot is
         // empty: the toggle cluster is portaled to the window's corner).
-        .pl(inset.unwrap_or(16.0) + 12.0)
-        .pr(16.0)
+        .pl(left_pad)
+        .pr(right_pad)
         .frame_motion(look.m.sidebar())
         .window_drag()
         .child(middle);
     // The `Open` control rides after the title, with its own divider; absent (divider and all)
     // until there is a folder and an editor to open it in.
     let editors = h.top_bar_editors();
-    if let Some(group) = crate::top_bar_presence::open_in_editor_with_motion::<H>(
+    let editors_group = crate::top_bar_presence::open_in_editor_with_motion::<H>(
         &editors,
         |s: &mut H, tx| ChatTopBarHost::open_preferred_editor(s, tx),
         |s: &mut H, tx| ChatTopBarHost::open_editor_menu(s, tx),
         &look.m,
         p,
         &look.t,
-    ) {
+    );
+    if let Some(tools) = &tools {
+        bar = bar.child(workspace_tool_buttons(h, data.chat_id.as_deref(), tools, compact_tools, editors_group, look));
+    } else if let Some(group) = editors_group {
         bar = bar.child(group);
     }
     bar
@@ -149,7 +452,116 @@ pub fn title_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Option<El> {
             ChatTopBarHost::copy_title(s, tx);
             tx.return_focus(TITLE_KEY, tx.focus_visible());
         }
+        "duplicate" => {
+            ChatTopBarHost::duplicate_chat(s, tx);
+        }
         _ => {}
     });
-    Some(shell_menu(h, TITLE_MENU, TITLE_KEY, &h.top_bar().title, title_menu_entries(), None, select, look))
+    let mut entries = title_menu_entries();
+    if h.can_duplicate_chat() {
+        entries.push(MenuEntry::Item(MenuItem::new("duplicate", "Duplicate chat")));
+    }
+    Some(shell_menu(h, TITLE_MENU, TITLE_KEY, &h.top_bar().title, entries, None, select, look))
+}
+
+/// The workspace chip menu while open.
+pub fn workspace_chip_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Option<El> {
+    if !h.ui().menu_open(&OpenMenu::WorkspaceChip) {
+        return None;
+    }
+    let chip = h.top_bar().workspace.as_ref()?;
+    let folder_path = chip.folder_path.as_ref()?;
+    let info = h.workspace_chip_menu_info()?;
+    let mut entries = vec![MenuEntry::Label(chip.name.clone()), MenuEntry::Label(folder_path.clone())];
+    if let Some(status) = chip.status_line() {
+        entries.push(MenuEntry::Label(status));
+    }
+    entries.push(MenuEntry::Separator);
+    if chip.access {
+        let reveal_label = if look.mac() { "Show in Finder" } else { "Open folder" };
+        entries.push(MenuEntry::Item(MenuItem::new("open-folder", reveal_label).icon(&lucide::FOLDER_OPEN)));
+        if info.can_open_terminal {
+            entries.push(MenuEntry::Item(
+                MenuItem::new("open-in-terminal", "Open in terminal").icon(&lucide::SQUARE_TERMINAL),
+            ));
+        }
+        if info.github_url.is_some() {
+            entries
+                .push(MenuEntry::Item(MenuItem::new("open-on-github", "Open on GitHub").icon(&lucide::EXTERNAL_LINK)));
+        }
+        entries.push(MenuEntry::Separator);
+    }
+    entries.push(MenuEntry::Item(MenuItem::new("copy-folder-path", "Copy folder path")));
+    let branch = chip
+        .is_repo()
+        .then(|| chip.git.as_ref().and_then(|g| (!g.detached).then(|| g.branch.clone()).flatten()))
+        .flatten();
+    if branch.is_some() {
+        entries.push(MenuEntry::Item(MenuItem::new("copy-branch-name", "Copy branch name")));
+    }
+    if info.has_own_settings {
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Item(
+            MenuItem::new("workspace-settings", "Workspace settings\u{2026}").icon(&lucide::SETTINGS_2),
+        ));
+    }
+    let select: MenuSelect<H> = Rc::new(|s: &mut H, id: &str, tx: &mut Tx| {
+        let action = match id {
+            "open-folder" => WorkspaceChipAction::OpenFolder,
+            "open-in-terminal" => WorkspaceChipAction::OpenInTerminal,
+            "open-on-github" => WorkspaceChipAction::OpenOnGitHub,
+            "copy-folder-path" => WorkspaceChipAction::CopyFolderPath,
+            "copy-branch-name" => WorkspaceChipAction::CopyBranchName,
+            "workspace-settings" => WorkspaceChipAction::OpenWorkspaceSettings,
+            _ => return,
+        };
+        ChatTopBarHost::workspace_chip_action(s, action, tx);
+    });
+    Some(shell_menu(h, CHIP_MENU, CHIP_KEY, &format!("Workspace {}", chip.name), entries, None, select, look))
+}
+
+/// The "More workspace tools" overflow menu while open.
+pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Option<El> {
+    if !h.ui().menu_open(&OpenMenu::WorkspaceTools) {
+        return None;
+    }
+    let tools = h.top_bar_tools()?;
+    if !tools.has_workspace {
+        return None;
+    }
+    let ui = h.ui();
+    let left_pad = if ui.split.state().collapsed {
+        crate::look::collapsed_header_inset_for(ui.window_chrome) + 12.0
+    } else {
+        28.0
+    };
+    let right_pad = if ui.docked_right_panel {
+        420.0 + 16.0
+    } else {
+        16.0 + crate::look::window_controls_inset(ui.window_chrome, ui.window_full_screen)
+    };
+    let compact = header_content_width(h, left_pad, right_pad) < COMPACT_TOOLBAR_CONTENT_WIDTH;
+    let mut entries = Vec::new();
+    if compact {
+        for tab in [TopBarToolTab::Review, TopBarToolTab::Files] {
+            if tool_available(&tools, tab) {
+                entries.push(MenuEntry::Item(MenuItem::new(tab.id(), tab.label()).icon(tool_icon(tab))));
+            }
+        }
+    }
+    entries.push(MenuEntry::Item(
+        MenuItem::new(TopBarToolTab::Context.id(), TopBarToolTab::Context.label())
+            .icon(tool_icon(TopBarToolTab::Context)),
+    ));
+    let select: MenuSelect<H> = Rc::new(|s: &mut H, id: &str, tx: &mut Tx| {
+        let tab = match id {
+            "review" => TopBarToolTab::Review,
+            "browser" => TopBarToolTab::Browser,
+            "files" => TopBarToolTab::Files,
+            "context" => TopBarToolTab::Context,
+            _ => return,
+        };
+        ChatTopBarHost::open_workspace_tool_from_menu(s, tab, tx);
+    });
+    Some(shell_menu(h, TOOLS_MENU_POPUP_KEY, TOOLS_MENU_KEY, "More workspace tools", entries, None, select, look))
 }

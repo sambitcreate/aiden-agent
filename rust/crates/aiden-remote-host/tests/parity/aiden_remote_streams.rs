@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_json::{Value, json};
+use aiden_remote_host::HostError;
 use aiden_remote_host::streams::journal::{
     empty_snapshot, merge_journal, parse_snapshot, remove_revoked_device_streams,
 };
@@ -92,6 +93,11 @@ fn events(service: &StreamService, index: usize) -> Vec<Value> {
         .as_array()
         .unwrap()
         .clone()
+}
+
+/// The events of one stream inside a snapshot value.
+fn snapshot_events(snapshot: &Value, index: usize) -> Vec<Value> {
+    snapshot.get("streams").unwrap().as_array().unwrap()[index].get("events").unwrap().as_array().unwrap().clone()
 }
 
 fn streams(service: &StreamService) -> Vec<Value> {
@@ -1379,4 +1385,996 @@ async fn a_journal_this_build_cannot_read_is_kept_aside_so_persistence_and_revoc
     restored.snapshot = Some(restarted);
     let restored = StreamService::new(restored).unwrap();
     assert_eq!(restored.turn_id_for("chat-2", "stream-2").as_deref(), Some("turn-2"));
+}
+
+/// ts: remote stream forwards the renderer-safe chronological timeline without raw tool data
+#[tokio::test]
+async fn remote_stream_forwards_the_renderer_safe_chronological_timeline_without_raw_tool_data() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let timeline = json!({
+        "version": 3,
+        "generationId": "stream-1",
+        "status": "running",
+        "startedAt": 1_000,
+        "steps": [{
+            "id": "tool-1",
+            "order": 0,
+            "kind": "tool",
+            "toolCallId": "call-1",
+            "toolName": "run_command",
+            "label": "Run command",
+            "status": "running",
+            "startedAt": 1_000,
+            "updatedAt": 1_000,
+            "contentOffset": 0,
+            "detail": "Check project status",
+        }],
+    });
+    send(&owner, "chat:timeline", json!({ "timeline": timeline.clone(), "rawCommand": "cat ~/.ssh/id_rsa" }));
+    let event = events(&app.service, 0)[1].clone();
+    assert_eq!(field(&event, "type"), &Value::from("timeline"));
+    assert_eq!(field(&event, "payload"), &json!({ "timeline": timeline.clone() }));
+    let mut mutated = timeline.clone();
+    mutated.as_object_mut().unwrap().get_mut("steps").unwrap().as_array_mut().unwrap()[0]
+        .as_object_mut()
+        .unwrap()
+        .insert("detail", Value::from("mutated caller value"));
+    assert_eq!(field(&events(&app.service, 0)[1], "payload"), &json!({ "timeline": timeline }));
+    assert_exact_snapshot_bytes(&app.service);
+    let text = aiden_json::to_string(&event);
+    assert!(!text.contains("cat ") && !text.contains(".ssh"), "{text}");
+}
+
+fn timeline_empty(stream_id: &str) -> Value {
+    json!({
+        "version": 3,
+        "generationId": stream_id,
+        "status": "running",
+        "startedAt": 1_000,
+        "steps": [],
+    })
+}
+
+/// ts: legacy label-only timeline journals load into the current safe timeline shape
+#[tokio::test]
+async fn legacy_label_only_timeline_journals_load_into_the_current_safe_timeline_shape() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    send(&owner, "chat:timeline", json!({ "timeline": timeline_empty("stream-1") }));
+    let mut legacy = app.service.snapshot();
+    let streams = legacy.as_object_mut().unwrap().get_mut("streams").unwrap().as_array_mut().unwrap();
+    streams[0].as_object_mut().unwrap().get_mut("events").unwrap().as_array_mut().unwrap()[1]
+        .as_object_mut()
+        .unwrap()
+        .insert("payload", json!({ "label": "Run command" }));
+
+    let mut options = plain(2_000);
+    options.snapshot = Some(legacy.clone());
+    let restored = StreamService::new(options).unwrap();
+    assert_exact_snapshot_bytes(&restored);
+    let normalized = parse_snapshot(&legacy).unwrap();
+    let payload = field(&snapshot_events(&normalized, 0)[1], "payload").clone();
+    assert!(!payload.as_object().unwrap().contains_key("label"));
+    let step = field(&payload, "timeline").get("steps").unwrap().as_array().unwrap()[0].clone();
+    assert_eq!(field(&payload, "timeline").get("version"), Some(&Value::from(2)));
+    assert_eq!(field(&payload, "timeline").get("generationId"), Some(&Value::from("stream-1")));
+    assert_eq!(field(&payload, "timeline").get("status"), Some(&Value::from("running")));
+    assert_eq!(field(&payload, "timeline").get("startedAt"), Some(&Value::from(1_000)));
+    assert_eq!(field(&step, "id"), &Value::from("tool-2"));
+    assert_eq!(field(&step, "order"), &Value::from(0));
+    assert_eq!(field(&step, "kind"), &Value::from("tool"));
+    assert_eq!(field(&step, "toolCallId"), &Value::from("call-2"));
+    assert_eq!(field(&step, "toolName"), &Value::from("legacy_activity"));
+    assert_eq!(field(&step, "label"), &Value::from("Run command"));
+    assert_eq!(field(&step, "status"), &Value::from("running"));
+    assert_eq!(field(&step, "startedAt"), &Value::from(1_000));
+    assert_eq!(field(&step, "updatedAt"), &Value::from(1_000));
+}
+
+/// ts: legacy timeline migration strips only label and still rejects unknown payload fields
+#[tokio::test]
+async fn legacy_timeline_migration_strips_only_label_and_still_rejects_unknown_payload_fields() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    send(&owner, "chat:timeline", json!({ "timeline": timeline_empty("stream-1") }));
+    let mut snapshot = app.service.snapshot();
+    let current = field(&snapshot_events(&snapshot, 0)[1], "payload").get("timeline").unwrap().clone();
+    let payloads = snapshot.as_object_mut().unwrap().get_mut("streams").unwrap().as_array_mut().unwrap()[0]
+        .as_object_mut()
+        .unwrap()
+        .get_mut("events")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()[1]
+        .as_object_mut()
+        .unwrap();
+    payloads.insert("payload", json!({ "label": "Thinking", "timeline": current.clone() }));
+    assert_eq!(
+        field(&snapshot_events(&parse_snapshot(&snapshot).unwrap(), 0)[1], "payload"),
+        &json!({ "timeline": current.clone() })
+    );
+
+    let payloads = snapshot.as_object_mut().unwrap().get_mut("streams").unwrap().as_array_mut().unwrap()[0]
+        .as_object_mut()
+        .unwrap()
+        .get_mut("events")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()[1]
+        .as_object_mut()
+        .unwrap();
+    payloads
+        .insert("payload", json!({ "label": "Thinking", "timeline": current, "hiddenPrompt": "must remain rejected" }));
+    let error = parse_snapshot(&snapshot).unwrap_err();
+    assert!(error.to_string().contains("unsupported field"), "{error}");
+}
+
+/// ts: a single-file journal from an earlier build restores and is split on the next write
+#[tokio::test]
+async fn a_single_file_journal_from_an_earlier_build_restores_and_is_split_on_the_next_write() {
+    use aiden_remote_host::streams::journal::{JournalWrite, StreamJournal};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_path_buf();
+    let earlier = fixture();
+    let finished = earlier.service.create("device-1", "finished", "chat-1", "turn-1").unwrap();
+    done(&finished, "assistant-1");
+    let running = earlier.service.create("device-1", "running", "chat-2", "turn-2").unwrap();
+    send(&running, "chat:delta", json!({ "delta": "Partial" }));
+    std::fs::write(root.join("streams.json"), aiden_json::to_string(&earlier.service.snapshot())).unwrap();
+
+    let journal = StreamJournal::new("streams.json", root.clone());
+    let mut options = plain(2_000);
+    options.snapshot = Some(journal.load().unwrap());
+    options.persist = Some(Arc::new({
+        let root = root.clone();
+        move |write: JournalWrite| {
+            let journal = StreamJournal::new("streams.json", root.clone());
+            Box::pin(async move { journal.save(write).map_err(|e| HostError::msg(e.to_string())) })
+        }
+    }));
+    let service = StreamService::new(options).unwrap();
+    assert_eq!(service.status("device-1", "finished").unwrap().state, StreamState::Done);
+    assert_eq!(service.status("device-1", "running").unwrap().state, StreamState::Interrupted);
+    service.create("device-1", "next", "chat-3", "turn-3").unwrap();
+    service.settle_persistence().await.unwrap();
+
+    let mut restored_options = plain(3_000);
+    restored_options.snapshot = Some(StreamJournal::new("streams.json", root.clone()).load().unwrap());
+    let restored = StreamService::new(restored_options).unwrap();
+    assert_eq!(restored.status("device-1", "finished").unwrap().state, StreamState::Done);
+    assert_eq!(restored.status("device-1", "running").unwrap().state, StreamState::Interrupted);
+    assert_eq!(restored.status("device-1", "next").unwrap().state, StreamState::Interrupted);
+    assert_eq!(restored.turn_id_for("chat-2", "running").as_deref(), Some("turn-2"));
+    assert!(root.join("streams.json").exists() && root.join("streams-live.json").exists(), "the journal is split");
+}
+
+/// ts: stream capacity does not reclaim genuinely active generations
+#[tokio::test]
+async fn stream_capacity_does_not_reclaim_genuinely_active_generations() {
+    let app = fixture();
+    for index in 0..256 {
+        app.service
+            .create("device-1", &format!("active-{index}"), &format!("chat-{index}"), &format!("turn-{index}"))
+            .unwrap();
+    }
+    assert_eq!(
+        code(app.service.create("device-1", "extra", "extra-chat", "extra-turn").map(|_| ())),
+        ErrorCode::RateLimited
+    );
+    assert_eq!(streams(&app.service).len(), 256);
+    assert!(app.cancelled.lock().unwrap().is_empty());
+}
+
+type Submissions = Arc<Mutex<Vec<aiden_remote_host::streams::StreamInput>>>;
+
+fn input_fixture(submit: Option<aiden_remote_host::streams::SubmitInput>) -> (StreamService, Submissions) {
+    let calls: Submissions = Arc::default();
+    let mut options = plain(1_000);
+    if let Some(submit) = submit {
+        options.submit_input = Some(Arc::new({
+            let calls = calls.clone();
+            move |input: aiden_remote_host::streams::StreamInput| {
+                calls.lock().unwrap().push(input.clone());
+                submit(input)
+            }
+        }));
+    }
+    (StreamService::new(options).unwrap(), calls)
+}
+
+fn admission(
+    admitted: bool,
+    queue: Option<aiden_remote_proto::dto::StreamInputQueue>,
+    reason: Option<aiden_remote_proto::dto::StreamInputRejection>,
+    committed: bool,
+    message_id: Option<&str>,
+) -> aiden_remote_host::streams::InputAdmission {
+    aiden_remote_host::streams::InputAdmission {
+        admitted,
+        queue,
+        reason,
+        committed,
+        message_id: message_id.map(str::to_owned),
+    }
+}
+
+/// ts: run input admission binds to the stream owner and returns an accepted receipt
+#[tokio::test]
+async fn run_input_admission_binds_to_the_stream_owner_and_returns_an_accepted_receipt() {
+    use aiden_remote_proto::dto::{StreamInputQueue, StreamInputRejection};
+    let (service, calls) = input_fixture(Some(Arc::new(|input| {
+        let queue = if input.mode == aiden_remote_proto::dto::RunInputMode::Steer {
+            StreamInputQueue::Steer
+        } else {
+            StreamInputQueue::FollowUp
+        };
+        Box::pin(async move { Ok(admission(true, Some(queue), None, true, Some("message_remote_1"))) })
+    })));
+    let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    send(&owner, "chat:status", json!({ "streamId": "stream-1" }));
+    let result = service
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "queue", "text": "Follow up after this." }),
+            "input-key-0000000001",
+        )
+        .await
+        .unwrap();
+    assert_eq!(field(&result, "status"), &Value::from("admitted"));
+    assert_eq!(field(&result, "queue"), &Value::from("follow-up"));
+    assert_eq!(field(&result, "committed"), &Value::Bool(true));
+    assert_eq!(field(&result, "messageId"), &Value::from("message_remote_1"));
+    assert_eq!(field(&result, "streamId"), &Value::from("stream-1"));
+    assert_eq!(field(&result, "chatId"), &Value::from("chat-1"));
+    assert_eq!(field(&result, "turnId"), &Value::from("turn-1"));
+    assert_eq!(field(&result, "mode"), &Value::from("queue"));
+    assert!(StreamInputRejection::Capacity != StreamInputRejection::Invalid);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].stream_id, "stream-1");
+    assert_eq!(calls[0].chat_id, "chat-1");
+    assert_eq!(calls[0].mode, aiden_remote_proto::dto::RunInputMode::Queue);
+    assert_eq!(calls[0].text, "Follow up after this.");
+    assert_eq!(calls[0].owner_document_id, owner.document_id);
+}
+
+/// ts: run input admission rejects terminal and cancelled streams without calling the host
+#[tokio::test]
+async fn run_input_admission_rejects_terminal_and_cancelled_streams_without_calling_the_host() {
+    let (service, calls) = input_fixture(Some(Arc::new(|_| {
+        Box::pin(async {
+            Ok(admission(true, Some(aiden_remote_proto::dto::StreamInputQueue::Steer), None, true, Some("m")))
+        })
+    })));
+    let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    done(&owner, "assistant-1");
+    let terminal = service
+        .submit_input("device-1", "stream-1", &json!({ "mode": "steer", "text": "too late" }), "input-key-0000000002")
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal,
+        json!({
+            "streamId": "stream-1", "chatId": "chat-1", "turnId": "turn-1", "mode": "steer",
+            "status": "rejected", "reason": "run_not_active", "committed": false,
+        })
+    );
+    assert!(calls.lock().unwrap().is_empty());
+
+    let (cancelling, cancelled_calls) = input_fixture(Some(Arc::new(|_| {
+        Box::pin(async {
+            Ok(admission(true, Some(aiden_remote_proto::dto::StreamInputQueue::Steer), None, true, Some("m")))
+        })
+    })));
+    cancelling.create("device-1", "stream-2", "chat-1", "turn-2").unwrap();
+    cancelling.cancel("device-1", "stream-2", "cancel-key-0000000001").await.unwrap();
+    let cancelled = cancelling
+        .submit_input(
+            "device-1",
+            "stream-2",
+            &json!({ "mode": "steer", "text": "stop racing" }),
+            "input-key-0000000003",
+        )
+        .await
+        .unwrap();
+    assert_eq!(field(&cancelled, "status"), &Value::from("rejected"));
+    assert_eq!(field(&cancelled, "reason"), &Value::from("cancelled"));
+    assert_eq!(field(&cancelled, "committed"), &Value::Bool(false));
+    assert!(cancelled_calls.lock().unwrap().is_empty());
+}
+
+/// ts: run input admission replays the original outcome and rejects conflicting reuse
+#[tokio::test]
+async fn run_input_admission_replays_the_original_outcome_and_rejects_conflicting_reuse() {
+    use aiden_remote_proto::dto::{StreamInputQueue, StreamInputRejection};
+    let outcome =
+        Arc::new(Mutex::new(admission(true, Some(StreamInputQueue::FollowUp), None, true, Some("message_remote_2"))));
+    let (service, calls) = input_fixture(Some(Arc::new({
+        let outcome = outcome.clone();
+        move |_| {
+            let outcome = outcome.clone();
+            Box::pin(async move { Ok(outcome.lock().unwrap().clone()) })
+        }
+    })));
+    service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let input = json!({ "mode": "queue", "text": "Queue this." });
+    let first = service.submit_input("device-1", "stream-1", &input, "input-key-0000000004").await.unwrap();
+    let replay = service.submit_input("device-1", "stream-1", &input, "input-key-0000000004").await.unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let conflict = service
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "queue", "text": "Different text." }),
+            "input-key-0000000004",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), Some(ErrorCode::IdempotencyConflict));
+
+    *outcome.lock().unwrap() = admission(false, None, Some(StreamInputRejection::Capacity), false, None);
+    let rejected = service
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "steer", "text": "Full queue." }),
+            "input-key-0000000005",
+        )
+        .await
+        .unwrap();
+    assert_eq!(field(&rejected, "status"), &Value::from("rejected"));
+    assert_eq!(field(&rejected, "reason"), &Value::from("capacity"));
+    let rejected_replay = service
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "steer", "text": "Full queue." }),
+            "input-key-0000000005",
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected_replay, rejected);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+/// ts: run input admission reports committed rejections and stays hidden when unwired
+#[tokio::test]
+async fn run_input_admission_reports_committed_rejections_and_stays_hidden_when_unwired() {
+    use aiden_remote_proto::dto::StreamInputRejection;
+    let (service, _) = input_fixture(Some(Arc::new(|_| {
+        Box::pin(async {
+            Ok(admission(false, None, Some(StreamInputRejection::RunNotActive), true, Some("message_orphaned_1")))
+        })
+    })));
+    service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let result = service
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "steer", "text": "ended mid-flight" }),
+            "input-key-0000000006",
+        )
+        .await
+        .unwrap();
+    assert_eq!(field(&result, "status"), &Value::from("rejected"));
+    assert_eq!(field(&result, "reason"), &Value::from("run_not_active"));
+    assert_eq!(field(&result, "committed"), &Value::Bool(true));
+    assert_eq!(field(&result, "messageId"), &Value::from("message_orphaned_1"));
+
+    let (unwired, _) = input_fixture(None);
+    unwired.create("device-1", "stream-9", "chat-9", "turn-9").unwrap();
+    assert!(!unwired.supports_run_input());
+    let error = unwired
+        .submit_input("device-1", "stream-9", &json!({ "mode": "queue", "text": "x" }), "input-key-0000000007")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::NotFound));
+    assert!(service.supports_run_input());
+}
+
+/// ts: run input admission validates the body and binds to the owning device
+#[tokio::test]
+async fn run_input_admission_validates_the_body_and_binds_to_the_owning_device() {
+    use aiden_remote_proto::dto::StreamInputQueue;
+    let (service, _) = input_fixture(Some(Arc::new(|_| {
+        Box::pin(async { Ok(admission(true, Some(StreamInputQueue::Steer), None, true, Some("m"))) })
+    })));
+    service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    for (device, body, key, expected) in [
+        ("device-1", json!({ "mode": "read", "text": "x" }), "input-key-0000000008", ErrorCode::InvalidRequest),
+        ("device-1", json!({ "mode": "steer", "text": "" }), "input-key-0000000008", ErrorCode::InvalidRequest),
+        ("device-2", json!({ "mode": "steer", "text": "x" }), "input-key-0000000008", ErrorCode::NotFound),
+        ("device-1", json!({ "mode": "steer", "text": "x" }), "short", ErrorCode::InvalidRequest),
+    ] {
+        let error = service.submit_input(device, "stream-1", &body, key).await.unwrap_err();
+        assert_eq!(error.code(), Some(expected), "{device} {}", aiden_json::to_string(&body));
+    }
+}
+
+/// ts: run input admission replays settled outcomes across a durable ledger restore
+#[tokio::test]
+async fn run_input_admission_replays_settled_outcomes_across_a_durable_ledger_restore() {
+    use aiden_remote_host::operations::{DurableOwner, IdempotencyLedger, LedgerOptions};
+    use aiden_remote_proto::dto::StreamInputRejection;
+    let snapshots: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let ids = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ledger_options = || {
+        let ids = ids.clone();
+        LedgerOptions::new(
+            Arc::new(|| 1_000),
+            Arc::new(move || format!("operation-{}", ids.fetch_add(1, Ordering::SeqCst))),
+        )
+    };
+    let persist = |snapshots: &Arc<Mutex<Vec<Value>>>| {
+        let snapshots = snapshots.clone();
+        Arc::new(move |snapshot: Value| {
+            let snapshots = snapshots.clone();
+            Box::pin(async move {
+                snapshots.lock().unwrap().push(snapshot);
+                Ok(())
+            }) as aiden_remote_host::util::BoxFut<'static, aiden_remote_host::HostResult<()>>
+        })
+    };
+    let mut options = plain(1_000);
+    options.idempotency = Some(DurableOwner::new(
+        IdempotencyLedger::new(None, ledger_options()).unwrap(),
+        Some(persist(&snapshots)),
+        "not prepared",
+        "outcome unrecorded",
+    ));
+    options.submit_input = Some(Arc::new({
+        let calls = calls.clone();
+        move |input| {
+            calls.lock().unwrap().push(input);
+            Box::pin(async { Ok(admission(false, None, Some(StreamInputRejection::Capacity), false, None)) })
+        }
+    }));
+    let first = StreamService::new(options).unwrap();
+    first.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let original = first
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "queue", "text": "Remember this." }),
+            "input-key-durable-00001",
+        )
+        .await
+        .unwrap();
+    assert_eq!(field(&original, "status"), &Value::from("rejected"));
+    assert_eq!(field(&original, "reason"), &Value::from("capacity"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+
+    let snapshot = snapshots.lock().unwrap().last().unwrap().clone();
+    let mut restored_options = plain(2_000);
+    restored_options.idempotency = Some(DurableOwner::new(
+        IdempotencyLedger::new(Some(&snapshot), ledger_options()).unwrap(),
+        Some(persist(&snapshots)),
+        "not prepared",
+        "outcome unrecorded",
+    ));
+    restored_options.submit_input = Some(Arc::new({
+        let calls = calls.clone();
+        move |input| {
+            calls.lock().unwrap().push(input);
+            Box::pin(async {
+                Ok(admission(true, Some(aiden_remote_proto::dto::StreamInputQueue::FollowUp), None, true, Some("m")))
+            })
+        }
+    }));
+    let restored = StreamService::new(restored_options).unwrap();
+    let replayed = restored
+        .submit_input(
+            "device-1",
+            "stream-1",
+            &json!({ "mode": "queue", "text": "Remember this." }),
+            "input-key-durable-00001",
+        )
+        .await
+        .unwrap();
+    assert_eq!(replayed, original);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+/// ts: run input admission reports an unknown outcome when outcome persistence fails
+#[tokio::test]
+async fn run_input_admission_reports_an_unknown_outcome_when_outcome_persistence_fails() {
+    use aiden_remote_host::operations::{DurableOwner, IdempotencyLedger, LedgerOptions};
+    use aiden_remote_proto::dto::StreamInputQueue;
+    let persists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ids = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut options = plain(1_000);
+    options.idempotency = Some(DurableOwner::new(
+        IdempotencyLedger::new(
+            None,
+            LedgerOptions::new(
+                Arc::new(|| 1_000),
+                Arc::new(move || format!("operation-{}", ids.fetch_add(1, Ordering::SeqCst))),
+            ),
+        )
+        .unwrap(),
+        Some(Arc::new({
+            let persists = persists.clone();
+            move |_snapshot: Value| {
+                let persists = persists.clone();
+                Box::pin(async move {
+                    if persists.fetch_add(1, Ordering::SeqCst) > 0 {
+                        return Err(HostError::msg("disk lost"));
+                    }
+                    Ok(())
+                })
+            }
+        })),
+        "not prepared",
+        "outcome unrecorded",
+    ));
+    options.submit_input = Some(Arc::new(|_| {
+        Box::pin(async { Ok(admission(true, Some(StreamInputQueue::Steer), None, true, Some("m"))) })
+    }));
+    let service = StreamService::new(options).unwrap();
+    service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let error = service
+        .submit_input("device-1", "stream-1", &json!({ "mode": "steer", "text": "x" }), "input-key-durable-00002")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::IdempotencyInFlight));
+}
+
+mod questions {
+    use super::*;
+    use aiden_remote_host::streams::{InputAdmission, RespondQuestion, StreamInput};
+    use aiden_remote_proto::dto::StreamInputQueue;
+
+    fn question_prompt() -> Value {
+        json!({
+            "version": 1,
+            "promptId": "q-prompt-1",
+            "streamId": "stream-1",
+            "toolCallId": "tool-call-1",
+            "questions": [
+                {
+                    "question": "Which chamfer?",
+                    "header": "Chamfer",
+                    "multiSelect": false,
+                    "options": [
+                        { "label": "0.5 mm", "description": "Standard." },
+                        { "label": "1.0 mm", "description": "Heavy." },
+                    ],
+                },
+                {
+                    "question": "Which faces?",
+                    "header": "Faces",
+                    "multiSelect": true,
+                    "options": [
+                        { "label": "Front", "description": "Front face." },
+                        { "label": "Back", "description": "Back face." },
+                    ],
+                },
+            ],
+        })
+    }
+
+    fn prompt_with(overrides: &[(&str, Value)]) -> Value {
+        let mut prompt = question_prompt();
+        let object = prompt.as_object_mut().unwrap();
+        for (key, value) in overrides {
+            object.insert(*key, value.clone());
+        }
+        prompt
+    }
+
+    fn settling(log: &Log, with_owner: bool) -> RespondQuestion {
+        let log = log.clone();
+        Arc::new(move |prompt_id, response, owner| {
+            let entry = if with_owner {
+                format!("{prompt_id}:{}:{owner}", response.cancelled)
+            } else {
+                format!("{prompt_id}:{}", response.cancelled)
+            };
+            log.lock().unwrap().push(entry);
+            true
+        })
+    }
+
+    fn with_responder(now: Arc<dyn Fn() -> i64 + Send + Sync>, respond: RespondQuestion) -> StreamService {
+        let mut options = StreamOptions::new(now, Arc::new(|_, _| true), Arc::new(|_, _, _, _| true));
+        options.respond_question = Some(respond);
+        StreamService::new(options).unwrap()
+    }
+
+    fn ms(iso: &str) -> i64 {
+        aiden_remote_proto::time::parse_rfc3339(iso, "test instant").unwrap()
+    }
+
+    fn pending_id(service: &StreamService, device: &str, stream: &str) -> Option<String> {
+        service.pending_question(device, stream).unwrap().map(|q| q.prompt_id)
+    }
+
+    fn two_answers() -> Value {
+        json!({
+            "cancelled": false,
+            "answers": [
+                { "questionIndex": 0, "kind": "option", "answer": "0.5 mm" },
+                { "questionIndex": 1, "kind": "multi", "selected": ["Front", "Back"] },
+            ],
+        })
+    }
+
+    /// ts: queued run input while a question is pending keeps the waiting state
+    #[tokio::test]
+    async fn queued_run_input_while_a_question_is_pending_keeps_the_waiting_state() {
+        let mut options = plain(1_000);
+        options.respond_question = Some(Arc::new(|_, _, _| true));
+        options.submit_input = Some(Arc::new(|_input: StreamInput| {
+            Box::pin(async {
+                Ok(InputAdmission {
+                    admitted: true,
+                    queue: Some(StreamInputQueue::FollowUp),
+                    reason: None,
+                    committed: true,
+                    message_id: Some("message_remote_queued".to_owned()),
+                })
+            })
+        }));
+        let service = StreamService::new(options).unwrap();
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::WaitingForApproval);
+
+        let result = service
+            .submit_input(
+                "device-1",
+                "stream-1",
+                &json!({ "mode": "queue", "text": "Queue behind the prompt." }),
+                "input-key-question-queued",
+            )
+            .await
+            .unwrap();
+        assert_eq!(field(&result, "status"), &Value::from("admitted"));
+        // The queued admission commits, but the run is still parked on the pending question.
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::WaitingForApproval);
+        assert_eq!(pending_id(&service, "device-1", "stream-1").as_deref(), Some("q-prompt-1"));
+    }
+
+    /// ts: remote question prompts bind to their stream and resolve once
+    #[tokio::test]
+    async fn remote_question_prompts_bind_to_their_stream_and_resolve_once() {
+        let settled: Log = Arc::default();
+        let changed: Log = Arc::default();
+        let mut options = plain(1_000);
+        options.respond_question = Some(settling(&settled, true));
+        options.notify_approval_changed = Some(Arc::new({
+            let changed = changed.clone();
+            move |chat: &str| changed.lock().unwrap().push(chat.to_owned())
+        }));
+        let service = StreamService::new(options).unwrap();
+        assert!(service.supports_question_prompts());
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+
+        let pending = service.pending_question("device-1", "stream-1").unwrap().unwrap();
+        assert_eq!(pending.prompt_id, "q-prompt-1");
+        assert_eq!(pending.questions.len(), 2);
+        assert_eq!(pending.expires_at, "1970-01-01T00:05:01.000Z");
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::WaitingForApproval);
+        assert_eq!(service.question_chat_id("device-1", "q-prompt-1").unwrap(), "chat-1");
+        assert_eq!(code(service.question_chat_id("device-2", "q-prompt-1")), ErrorCode::QuestionExpired);
+
+        let resolved =
+            service.respond_question("device-1", "q-prompt-1", &two_answers(), "question-answer-key-01").await.unwrap();
+        assert_eq!(field(&resolved, "promptId"), &Value::from("q-prompt-1"));
+        assert_eq!(settled.lock().unwrap().len(), 1);
+        assert_eq!(service.pending_question("device-1", "stream-1").unwrap(), None);
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::Running);
+        assert_eq!(*changed.lock().unwrap(), vec!["chat-1".to_owned(), "chat-1".to_owned()]);
+        assert_eq!(
+            service.respond_question("device-1", "q-prompt-1", &two_answers(), "question-answer-key-01").await.unwrap(),
+            resolved
+        );
+        assert_eq!(
+            code(
+                service
+                    .respond_question(
+                        "device-1",
+                        "q-prompt-1",
+                        &json!({ "cancelled": true, "answers": [] }),
+                        "question-answer-key-01",
+                    )
+                    .await
+            ),
+            ErrorCode::IdempotencyConflict
+        );
+        assert_eq!(
+            code(
+                service
+                    .respond_question(
+                        "device-1",
+                        "q-prompt-1",
+                        &json!({
+                            "cancelled": false,
+                            "answers": [{ "questionIndex": 0, "kind": "option", "answer": "0.5 mm" }],
+                        }),
+                        "question-answer-key-02",
+                    )
+                    .await
+            ),
+            ErrorCode::QuestionExpired
+        );
+    }
+
+    /// ts: desktop can recover and answer a phone question without crossing chats or settling twice
+    #[tokio::test]
+    async fn desktop_can_recover_and_answer_a_phone_question_without_crossing_chats_or_settling_twice() {
+        let answers = Arc::new(AtomicI64::new(0));
+        let now = Arc::new(AtomicI64::new(1_000));
+        let service = with_responder(
+            clock(&now),
+            Arc::new({
+                let answers = answers.clone();
+                move |_, _, _| {
+                    answers.fetch_add(1, Ordering::SeqCst);
+                    true
+                }
+            }),
+        );
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+        assert_eq!(service.pending_question_for_chat("unrelated"), None);
+        assert_eq!(service.pending_question_for_chat("chat-1").unwrap().questions[0].question, "Which chamfer?");
+        let answer = json!({
+            "version": 1,
+            "promptId": "q-prompt-1",
+            "cancelled": false,
+            "answers": [{ "questionIndex": 0, "kind": "custom", "answer": "Use 1 mm" }],
+        });
+        assert!(!service.respond_question_from_host("unrelated", "q-prompt-1", &answer));
+        let mut invented = answer.clone();
+        invented
+            .as_object_mut()
+            .unwrap()
+            .insert("answers", json!([{ "questionIndex": 0, "kind": "option", "answer": "Invented option" }]));
+        assert!(!service.respond_question_from_host("chat-1", "q-prompt-1", &invented));
+        assert_eq!(answers.load(Ordering::SeqCst), 0);
+        assert!(service.pending_question_for_chat("chat-1").is_some());
+        assert!(service.respond_question_from_host("chat-1", "q-prompt-1", &answer));
+        assert_eq!(service.pending_question_for_chat("chat-1"), None);
+        assert_eq!(service.pending_question("device-1", "stream-1").unwrap(), None);
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::Running);
+        assert!(!service.respond_question_from_host("chat-1", "q-prompt-1", &answer));
+        assert_eq!(answers.load(Ordering::SeqCst), 1);
+
+        send(&owner, "chat:questionnaire", prompt_with(&[("promptId", Value::from("q-expired"))]));
+        now.fetch_add(300_001, Ordering::SeqCst);
+        assert_eq!(service.pending_question_for_chat("chat-1"), None);
+        let mut expired = answer.clone();
+        expired.as_object_mut().unwrap().insert("promptId", Value::from("q-expired"));
+        assert!(!service.respond_question_from_host("chat-1", "q-expired", &expired));
+    }
+
+    /// ts: remote question responses are semantically validated against the stored prompt
+    #[tokio::test]
+    async fn remote_question_responses_are_semantically_validated_against_the_stored_prompt() {
+        let service = with_responder(fixed(1_000), Arc::new(|_, _, _| true));
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+
+        for (answers, key) in [
+            (json!([{ "questionIndex": 0, "kind": "option", "answer": "2.0 mm" }]), "question-answer-key-03"),
+            (json!([{ "questionIndex": 0, "kind": "multi", "selected": ["Front"] }]), "question-answer-key-04"),
+            (json!([{ "questionIndex": 9, "kind": "option", "answer": "0.5 mm" }]), "question-answer-key-05"),
+        ] {
+            assert_eq!(
+                code(
+                    service
+                        .respond_question(
+                            "device-1",
+                            "q-prompt-1",
+                            &json!({ "cancelled": false, "answers": answers }),
+                            key
+                        )
+                        .await
+                ),
+                ErrorCode::InvalidRequest
+            );
+        }
+        let resolved = service
+            .respond_question(
+                "device-1",
+                "q-prompt-1",
+                &json!({ "cancelled": true, "answers": [] }),
+                "question-answer-key-06",
+            )
+            .await
+            .unwrap();
+        assert_eq!(field(&resolved, "promptId"), &Value::from("q-prompt-1"));
+    }
+
+    /// ts: remote questions expire and are dropped on terminal state
+    #[tokio::test]
+    async fn remote_questions_expire_and_are_dropped_on_terminal_state() {
+        let now = Arc::new(AtomicI64::new(1_000));
+        let settled: Log = Arc::default();
+        let service = with_responder(clock(&now), settling(&settled, false));
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+        now.store(1_000 + 5 * 60 * 1_000, Ordering::SeqCst);
+        assert_eq!(code(service.question_chat_id("device-1", "q-prompt-1")), ErrorCode::QuestionExpired);
+        assert_eq!(*settled.lock().unwrap(), vec!["q-prompt-1:true".to_owned()]);
+
+        let owner2 = service.create("device-1", "stream-2", "chat-1", "turn-2").unwrap();
+        send(
+            &owner2,
+            "chat:questionnaire",
+            prompt_with(&[("promptId", Value::from("q-prompt-2")), ("streamId", Value::from("stream-2"))]),
+        );
+        assert_eq!(pending_id(&service, "device-1", "stream-2").as_deref(), Some("q-prompt-2"));
+        done(&owner2, "a-1");
+        assert_eq!(service.pending_question("device-1", "stream-2").unwrap(), None);
+        assert_eq!(code(service.question_chat_id("device-1", "q-prompt-2")), ErrorCode::QuestionExpired);
+    }
+
+    /// ts: remote questions expire at the agent deadline, never later than the Remote lifetime
+    #[tokio::test]
+    async fn remote_questions_expire_at_the_agent_deadline_never_later_than_the_remote_lifetime() {
+        let now = Arc::new(AtomicI64::new(ms("2026-09-27T10:00:00.000Z")));
+        let settled: Log = Arc::default();
+        let service = with_responder(
+            clock(&now),
+            Arc::new({
+                let settled = settled.clone();
+                move |prompt_id, _, _| {
+                    settled.lock().unwrap().push(prompt_id.to_owned());
+                    true
+                }
+            }),
+        );
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", prompt_with(&[("expiresAt", Value::from("2026-09-27T10:01:00.000Z"))]));
+        assert_eq!(
+            service.pending_question("device-1", "stream-1").unwrap().unwrap().expires_at,
+            "2026-09-27T10:01:00.000Z"
+        );
+        now.store(ms("2026-09-27T10:01:00.000Z"), Ordering::SeqCst);
+        assert_eq!(code(service.question_chat_id("device-1", "q-prompt-1")), ErrorCode::QuestionExpired);
+        // The host is asked to settle it, which the coordinator records as a timeout.
+        assert_eq!(*settled.lock().unwrap(), vec!["q-prompt-1".to_owned()]);
+
+        let owner2 = service.create("device-1", "stream-2", "chat-1", "turn-2").unwrap();
+        send(
+            &owner2,
+            "chat:questionnaire",
+            prompt_with(&[
+                ("promptId", Value::from("q-prompt-2")),
+                ("streamId", Value::from("stream-2")),
+                ("expiresAt", Value::from("2026-09-27T12:00:00.000Z")),
+            ]),
+        );
+        let expected = aiden_remote_proto::time::iso_millis(now.load(Ordering::SeqCst) + 5 * 60 * 1_000).unwrap();
+        assert_eq!(service.pending_question("device-1", "stream-2").unwrap().unwrap().expires_at, expected);
+        done(&owner2, "a-1");
+    }
+
+    /// ts: questionnaire publishes reject unbound prompts and duplicate stream prompts
+    #[tokio::test]
+    async fn questionnaire_publishes_reject_unbound_prompts_and_duplicate_stream_prompts() {
+        let service = with_responder(fixed(1_000), Arc::new(|_, _, _| true));
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        assert!(owner.send("chat:questionnaire", &prompt_with(&[("streamId", Value::from("stream-9"))])).is_err());
+        assert_eq!(service.pending_question("device-1", "stream-1").unwrap(), None);
+        send(&owner, "chat:questionnaire", question_prompt());
+        assert!(owner.send("chat:questionnaire", &prompt_with(&[("promptId", Value::from("q-prompt-3"))])).is_err());
+        assert_eq!(pending_id(&service, "device-1", "stream-1").as_deref(), Some("q-prompt-1"));
+    }
+
+    /// ts: question prompts stay unadvertised without a host responder
+    #[tokio::test]
+    async fn question_prompts_stay_unadvertised_without_a_host_responder() {
+        let app = fixture();
+        assert!(!app.service.supports_question_prompts());
+    }
+
+    /// ts: resolving one pending surface keeps the other's waiting prompt
+    #[tokio::test]
+    async fn resolving_one_pending_surface_keeps_the_other_s_waiting_prompt() {
+        let questions: Log = Arc::default();
+        let service = with_responder(fixed(1_000), settling(&questions, false));
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:approval", json!({ "approvalId": "approval-1", "summary": "Change a file" }));
+        send(&owner, "chat:questionnaire", question_prompt());
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::WaitingForApproval);
+
+        // Resolving the approval must not drop the surviving question prompt.
+        service
+            .respond_approval("device-1", "approval-1", ApprovalDecision::Deny, "approval-coexist-key-01", None)
+            .await
+            .unwrap();
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::WaitingForApproval);
+        assert_eq!(pending_id(&service, "device-1", "stream-1").as_deref(), Some("q-prompt-1"));
+
+        // Resolving the question then leaves no waiting surface.
+        service
+            .respond_question(
+                "device-1",
+                "q-prompt-1",
+                &json!({ "cancelled": true, "answers": [] }),
+                "question-coexist-key-01",
+            )
+            .await
+            .unwrap();
+        assert_eq!(service.status("device-1", "stream-1").unwrap().state, StreamState::Running);
+
+        // The symmetric case: question first, approval second.
+        let owner2 = service.create("device-1", "stream-2", "chat-1", "turn-2").unwrap();
+        send(
+            &owner2,
+            "chat:questionnaire",
+            prompt_with(&[("promptId", Value::from("q-prompt-2")), ("streamId", Value::from("stream-2"))]),
+        );
+        send(&owner2, "chat:approval", json!({ "approvalId": "approval-2", "summary": "Run a command" }));
+        service
+            .respond_question(
+                "device-1",
+                "q-prompt-2",
+                &json!({ "cancelled": true, "answers": [] }),
+                "question-coexist-key-02",
+            )
+            .await
+            .unwrap();
+        assert_eq!(service.status("device-1", "stream-2").unwrap().state, StreamState::WaitingForApproval);
+        assert_eq!(
+            service.pending_approval("device-1", "stream-2").unwrap().map(|a| a.approval_id).as_deref(),
+            Some("approval-2")
+        );
+    }
+
+    /// ts: revocation settles a revoked device's pending question without waiting for expiry
+    #[tokio::test]
+    async fn revocation_settles_a_revoked_device_s_pending_question_without_waiting_for_expiry() {
+        let settled: Log = Arc::default();
+        let service = with_responder(fixed(1_000), settling(&settled, false));
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+        let other = service.create("device-2", "stream-2", "chat-2", "turn-2").unwrap();
+        send(
+            &other,
+            "chat:questionnaire",
+            prompt_with(&[("promptId", Value::from("q-prompt-2")), ("streamId", Value::from("stream-2"))]),
+        );
+
+        service.revoke_device("device-1").await.unwrap();
+        assert_eq!(*settled.lock().unwrap(), vec!["q-prompt-1:true".to_owned()]);
+        assert_eq!(code(service.question_chat_id("device-1", "q-prompt-1")), ErrorCode::QuestionExpired);
+        assert_eq!(pending_id(&service, "device-2", "stream-2").as_deref(), Some("q-prompt-2"));
+    }
+
+    /// ts: cancellation settles a pending question with a cancelled response
+    #[tokio::test]
+    async fn cancellation_settles_a_pending_question_with_a_cancelled_response() {
+        let settled: Log = Arc::default();
+        let service = with_responder(fixed(1_000), settling(&settled, false));
+        let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+        send(&owner, "chat:questionnaire", question_prompt());
+        assert_eq!(pending_id(&service, "device-1", "stream-1").as_deref(), Some("q-prompt-1"));
+
+        let cancelled = service.cancel("device-1", "stream-1", "cancel-question-key-01").await.unwrap();
+        assert_eq!(cancelled.state, StreamState::Reconciling);
+        assert_eq!(*settled.lock().unwrap(), vec!["q-prompt-1:true".to_owned()]);
+        assert_eq!(service.pending_question("device-1", "stream-1").unwrap(), None);
+        assert_eq!(
+            code(
+                service
+                    .respond_question(
+                        "device-1",
+                        "q-prompt-1",
+                        &json!({ "cancelled": true, "answers": [] }),
+                        "question-after-cancel-01",
+                    )
+                    .await
+            ),
+            ErrorCode::QuestionExpired
+        );
+    }
 }

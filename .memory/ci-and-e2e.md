@@ -17,6 +17,11 @@
 
 - Before moving a test off the `macos` lane, audit both explicit skips and early `return`s (which silently report pass off darwin); worktree lifecycle tests stay on macOS.
 
+## Rust workspace builds
+
+- Parallel cargo lanes (`CARGO_TARGET_DIR=target/<lane>`) eat disk fast: stale incremental sessions, split-debuginfo `*.o` in `debug/deps` and `build/*/out/*.rcgu.o` grow past 20 GB in hours. Prune those (never a lane mid-build) and re-run a build that then reports a missing incremental session.
+- The shared `.git/info/exclude` lists `/rust/` and `.orch/`, which hides new Rust files from `git status`; add them with `git add -f`. Linux-only crates (`mdns-sd`) need `--offline` for a `--locked` check on macOS.
+
 ## CI telemetry
 
 - `actions/runs/{id}/jobs?filter=all` lists copied jobs twice; dedupe by `(run, name, start, end)`. Cancelled jobs with no runner name carry a fake `started_at`.

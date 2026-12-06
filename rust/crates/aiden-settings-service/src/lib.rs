@@ -6,14 +6,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_controls;
 pub mod appearance;
+pub mod config_store;
 pub mod controls;
 pub mod onboarding;
 pub mod profile;
+pub mod runtime_settings;
 pub mod settings;
 
 pub use appearance::{AppearanceChangePublisher, AppearancePreviewSnapshot, AppearancePreviewState};
+pub use config_store::{
+    CompactionSettingsSnapshot, ConfigStore, ConfigStoreError, DeferredErrorReporter, KeyMigration, NoSecrets,
+    SecretsPort, connection_snapshot, migrate_legacy_pi_provider_id,
+};
 pub use controls::{ControlsBroadcast, ControlsSnapshot};
 pub use onboarding::OnboardingService;
 pub use profile::ProfileService;
+pub use runtime_settings::runtime_settings_from;
 pub use settings::{NoEffects, SetOutcome, SettingsEffects, SettingsService, SettingsServiceError};

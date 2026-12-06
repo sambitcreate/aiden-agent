@@ -245,6 +245,44 @@ fn alias_resolutions_ok(aliases: &Object) -> bool {
     aliases.keys().all(|source| visit(aliases, source, 0, &mut resolved, &mut resolving).is_some())
 }
 
+/// `resolvedProviderAliasRoutes`: every alias source with its terminal target and depth, in
+/// the order the resolver settles them (deepest links of a chain first); empty when the graph
+/// loops or runs too deep.
+pub fn resolved_provider_alias_routes(aliases: &Object) -> Vec<(String, String, usize)> {
+    fn visit(
+        aliases: &Object,
+        source: &str,
+        depth: usize,
+        resolved: &mut Vec<(String, String, usize)>,
+        resolving: &mut HashSet<String>,
+    ) -> Option<(String, usize)> {
+        if let Some((_, terminal, d)) = resolved.iter().find(|(s, _, _)| s == source) {
+            return Some((terminal.clone(), *d));
+        }
+        if depth > MAX_PROVIDER_ALIAS_DEPTH || resolving.contains(source) {
+            return None;
+        }
+        let Some(target) = aliases.get(source).and_then(Value::as_str) else { return Some((source.to_owned(), 0)) };
+        resolving.insert(source.to_owned());
+        let downstream = visit(aliases, target, depth + 1, resolved, resolving);
+        resolving.remove(source);
+        let (terminal, d) = downstream?;
+        if d + 1 > MAX_PROVIDER_ALIAS_DEPTH {
+            return None;
+        }
+        resolved.push((source.to_owned(), terminal.clone(), d + 1));
+        Some((terminal, d + 1))
+    }
+    let mut resolved = Vec::new();
+    let mut resolving = HashSet::new();
+    for source in aliases.keys() {
+        if visit(aliases, source, 0, &mut resolved, &mut resolving).is_none() {
+            return Vec::new();
+        }
+    }
+    resolved
+}
+
 /// `isProviderAliasMap`.
 pub fn is_provider_alias_map(value: &Value) -> bool {
     if !is_string_map(value) {
@@ -357,20 +395,76 @@ pub fn mcp_server_guard(value: &Value) -> Guard {
             && optional_is(o, "presetId", |v| v.as_str().is_some()),
     );
     base.and(|| {
-        let needs_validator = [
-            "authServerMetadataUrl",
-            "oauthClientId",
-            "oauthClientSecret",
-            "description",
-            "authProvider",
-            "exposure",
-            "hiddenTools",
-        ]
-        .iter()
-        .any(|k| o.contains_key(k))
-            || o.get("oauth").and_then(Value::as_bool) == Some(true);
-        if needs_validator { Guard::Unported } else { Guard::Valid }
+        if let Some(metadata) = o.get("authServerMetadataUrl")
+            && !mcp_oauth_metadata_url_valid(o, metadata)
+        {
+            return Guard::Invalid;
+        }
+        let needs_validator =
+            ["oauthClientId", "oauthClientSecret", "description", "authProvider", "exposure", "hiddenTools"]
+                .iter()
+                .any(|k| o.contains_key(k));
+        match o.get("oauth").and_then(Value::as_bool) {
+            Some(true) if needs_validator => Guard::Unported,
+            _ if needs_validator => Guard::Unported,
+            _ => Guard::Valid,
+        }
     })
+}
+
+fn is_mcp_loopback_host(host: &str) -> bool {
+    if matches!(host, "localhost") || host.ends_with(".localhost") {
+        return true;
+    }
+    let Some(rest) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).or(Some(host)) else {
+        return false;
+    };
+    if rest == "::1" {
+        return true;
+    }
+    let octets: Vec<u8> = rest.split('.').filter_map(|part| part.parse().ok()).collect();
+    octets.len() == 4 && (octets[0] == 127 || octets[0] == 0)
+}
+
+fn is_mcp_loopback_service_url(text: &str) -> bool {
+    url::Url::parse(text).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(is_mcp_loopback_host)
+    })
+}
+
+/// `mcpOAuthMetadataUrlForServer` + `parseMcpOAuthMetadataUrl`: an explicit OAuth authority for a
+/// custom remote OAuth server, HTTPS (or HTTP on a loopback service).
+fn mcp_oauth_metadata_url_valid(server: &Object, value: &Value) -> bool {
+    if server.get("transport").and_then(Value::as_str) == Some("stdio")
+        || server.get("oauth").and_then(Value::as_bool) != Some(true)
+        || server.get("presetId").is_some()
+    {
+        return false;
+    }
+    let Some(text) = value.as_str() else { return false };
+    if text.is_empty()
+        || js_len(text) > 2048
+        || js::trim(text) != text
+        || text.chars().any(|c| c <= ' ' || c == '\u{7f}')
+    {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(text) else { return false };
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return false;
+    }
+    let allow_loopback = server
+        .get("url")
+        .and_then(Value::as_str)
+        .is_some_and(|service| !service.trim().is_empty() && is_mcp_loopback_service_url(service));
+    if allow_loopback {
+        url.scheme() == "https" || (url.scheme() == "http" && url.host_str().is_some_and(is_mcp_loopback_host))
+    } else {
+        url.scheme() == "https" && url.host_str().is_some_and(|host| !is_mcp_loopback_host(host))
+    }
 }
 
 /// `isMcpServerList`.

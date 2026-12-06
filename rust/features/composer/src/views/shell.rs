@@ -12,10 +12,14 @@ use aiden_composer_core::queue::{
 use aiden_composer_core::submission::BusySendMode;
 use aiden_icons::lucide;
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
-use aiden_slash::catalog::{SLASH_COMMANDS, SlashCommandDefinition, SlashCommandIcon};
+use aiden_slash::catalog::{
+    SLASH_COMMANDS, SkillCatalogEntry, SkillInvocationV1, SlashCommandDefinition, SlashCommandIcon,
+};
 use aiden_slash::core::{
-    SlashResult, SlashSession, SlashSessionKind, SlashTriggerInput, complete_slash_command_token, consume_slash_token,
-    derive_slash_session, rank_slash_results, slash_command_waits_for_argument,
+    SelectedSkillComposerAction, SelectedSkillInvocation, SelectedSkillStatus, SkillCatalogState, SlashResult,
+    SlashSession, SlashSessionKind, SlashTriggerInput, complete_slash_command_token, consume_slash_token,
+    derive_slash_session, rank_slash_results, selected_skill_composer_reducer, selected_skill_status,
+    slash_command_waits_for_argument,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Density, Focus, textarea};
@@ -55,8 +59,16 @@ pub const COMPOSER_KEY: &str = "composer";
 const SLASH_KEY: &str = "slash-palette";
 
 /// The commands v0.1 runs (the rest of the catalog is hidden, D10).
-fn active_commands() -> Vec<SlashCommandDefinition> {
-    SLASH_COMMANDS.iter().filter(|c| c.active_in_v0_1()).copied().collect()
+fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
+    if !h.slash_commands_enabled() {
+        return Vec::new();
+    }
+    let arg_cmds = h.supports_argument_slash_commands();
+    SLASH_COMMANDS
+        .iter()
+        .filter(|c| c.active_in_v0_1() || (arg_cmds && matches!(c.name, "visualize" | "btw")))
+        .copied()
+        .collect()
 }
 
 /// The palette's session for the current draft, unless Esc dismissed its token or prompt history
@@ -77,15 +89,21 @@ pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
         composing: edit.is_composing(),
         tracker: None,
     })?;
-    if session.kind != SlashSessionKind::Command
-        || h.composer().slash.dismissed.as_deref() == Some(session.token.as_str())
-    {
+    if h.composer().slash.dismissed.as_deref() == Some(session.token.as_str()) {
         return None;
     }
     Some(session)
 }
 
-/// The palette's rows: `(option id, command)`.
+fn skill_source_label(source: &str) -> &'static str {
+    match source {
+        "configured" => "Configured",
+        "workspace" => "Workspace",
+        _ => "Global",
+    }
+}
+
+/// The palette's rows for command mode: `(option id, command)`.
 fn slash_rows(session: &SlashSession, commands: &[SlashCommandDefinition]) -> Vec<(String, SlashCommandDefinition)> {
     rank_slash_results(&session.query, &[], SlashSessionKind::Command, commands)
         .map(|ranked| {
@@ -101,6 +119,49 @@ fn slash_rows(session: &SlashSession, commands: &[SlashCommandDefinition]) -> Ve
         .unwrap_or_default()
 }
 
+/// The palette's rows for `$` skill mode: `(option id, skill entry)`.
+fn skill_rows(session: &SlashSession, skills: &[SkillCatalogEntry]) -> Vec<(String, SkillCatalogEntry)> {
+    rank_slash_results(&session.query, skills, SlashSessionKind::Skill, &[])
+        .map(|ranked| {
+            ranked
+                .results
+                .into_iter()
+                .filter_map(|r| match r {
+                    SlashResult::Skill { id, skill, .. } => Some((id, skill.clone())),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn pick_skill<H: ComposerHost>(h: &mut H, session: &SlashSession, skill: &SkillCatalogEntry, tx: &mut Tx) {
+    if !skill.available {
+        return;
+    }
+    let draft = h.composer().edit.text.clone();
+    let rest = consume_slash_token(&draft, session);
+    let workspace_id = h.skill_workspace_id().unwrap_or_default();
+    let selected = SelectedSkillInvocation {
+        workspace_id,
+        invocation: SkillInvocationV1 {
+            invocation_id: skill.invocation_id.clone(),
+            display_name: skill.name.clone(),
+            source: skill.source,
+        },
+    };
+    {
+        let state = h.composer_mut();
+        state.edit.text = rest.trim_start().to_owned();
+        state.edit.set_caret(state.edit.text.len());
+        state.skill_selection =
+            selected_skill_composer_reducer(&state.skill_selection, SelectedSkillComposerAction::Select(selected));
+        state.slash = crate::SlashUi::default();
+        state.client_send_blocked_reason = None;
+    }
+    tx.focus(COMPOSER_INPUT_KEY, false);
+}
+
 fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &SlashCommandDefinition, tx: &mut Tx) {
     let draft = h.composer().edit.text.clone();
     if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
@@ -108,6 +169,9 @@ fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &Sl
         let edit = &mut h.composer_mut().edit;
         edit.text = completed;
         edit.set_caret(caret);
+    } else if command.name == "visualize" && h.supports_argument_slash_commands() {
+        submit(h, tx);
+        return;
     } else {
         let rest = consume_slash_token(&draft, session);
         let edit = &mut h.composer_mut().edit;
@@ -272,6 +336,14 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
             state.slash = crate::SlashUi::default();
             state.mentions.clear();
             state.history_palette_suppress = None;
+            if let Some(pending) = pending {
+                state.skill_selection = selected_skill_composer_reducer(
+                    &state.skill_selection,
+                    SelectedSkillComposerAction::SendSucceeded {
+                        submitted_revision: pending.optimistic_skill_revision,
+                    },
+                );
+            }
         }
         Err(reason) => {
             let state = h.composer_mut();
@@ -291,6 +363,13 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                         a.id.as_str()
                     });
                 state.attachments = aiden_composer_core::attach::accept_composer_attachments(&[], &combined, true);
+                state.skill_selection = selected_skill_composer_reducer(
+                    &state.skill_selection,
+                    SelectedSkillComposerAction::SendFailed {
+                        optimistic_revision: pending.optimistic_skill_revision,
+                        submitted: pending.draft.skill,
+                    },
+                );
             }
         }
     }
@@ -336,12 +415,42 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     let text = state.edit.text.clone();
     let attachments = state.attachments.clone();
     let mentions = state.mentions.clone();
+    let selected_skill = state.skill_selection.selected.clone();
+    let submitted_skill_revision = state.skill_selection.revision;
     if state.sending || (text.trim().is_empty() && attachments.is_empty() && mentions.is_empty()) {
         return;
     }
-    // `messageWithMentions(mentions, text.trim())` once a mention is staged; a plain draft keeps
-    // its text as typed (the host trims it).
-    let final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
+    if let Some(selected) = &selected_skill {
+        let catalog = h.skill_catalog();
+        let active_ws = h.skill_workspace_id();
+        match selected_skill_status(selected, active_ws.as_deref(), Some(&catalog), SkillCatalogState::Ready) {
+            SelectedSkillStatus::Valid(_) => {}
+            SelectedSkillStatus::Checking(reason) | SelectedSkillStatus::Invalid(reason) => {
+                h.composer_mut().client_send_blocked_reason = Some(reason.clone());
+                h.toast(&reason, None);
+                return;
+            }
+        }
+    }
+    // Argument slash commands (`/visualize <prompt>`) run on Send when enabled.
+    let mut visualize = false;
+    let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
+    if h.slash_commands_enabled() && h.supports_argument_slash_commands() {
+        let trimmed = final_text.trim();
+        if trimmed == "/visualize" {
+            h.toast("Add what to visualize after /visualize, then send.", None);
+            return;
+        }
+        if let Some(rest) = trimmed.strip_prefix("/visualize ") {
+            let prompt = rest.trim();
+            if prompt.is_empty() {
+                h.toast("Add what to visualize after /visualize, then send.", None);
+                return;
+            }
+            final_text = prompt.to_owned();
+            visualize = true;
+        }
+    }
     if final_text.len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
         h.composer_mut().client_send_blocked_reason = Some("Message text exceeds the 1 MB limit.".to_owned());
         return;
@@ -350,7 +459,11 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
         if snap.stopping {
             return;
         }
-        if snap.busy_mode == BusySendMode::Steer && snap.steer_available && attachments.is_empty() {
+        if snap.busy_mode == BusySendMode::Steer
+            && snap.steer_available
+            && attachments.is_empty()
+            && selected_skill.is_none()
+        {
             SendMode::Steer
         } else {
             SendMode::Queue
@@ -360,11 +473,21 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     } else {
         return;
     };
-    let submitted = SubmittedDraft { text: final_text, attachments };
+    let submitted = SubmittedDraft { text: final_text, attachments, skill: selected_skill };
     {
         let state = h.composer_mut();
+        state.skill_selection = selected_skill_composer_reducer(
+            &state.skill_selection,
+            SelectedSkillComposerAction::SendStarted { submitted_revision: submitted_skill_revision },
+        );
+        let optimistic_skill_revision = state.skill_selection.revision;
         state.sending = true;
-        state.pending_send = Some(crate::state::PendingSend { draft: submitted.clone(), raw_text: text, mentions });
+        state.pending_send = Some(crate::state::PendingSend {
+            draft: submitted.clone(),
+            raw_text: text,
+            mentions,
+            optimistic_skill_revision,
+        });
         state.edit = rune::TextEdit::new("");
         state.attachments.clear();
         state.mentions.clear();
@@ -372,7 +495,10 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
         state.client_send_blocked_reason = None;
         state.send_error = None;
     }
-    if let Some(result) = h.send_deferred(submitted, mode) {
+    if visualize {
+        let res = h.send_with_options(submitted, mode, true);
+        settle_send(h, res, tx);
+    } else if let Some(result) = h.send_deferred(submitted, mode) {
         settle_send(h, result, tx);
     } else {
         tx.focus(COMPOSER_INPUT_KEY, false);
@@ -395,9 +521,26 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Down if plain && !composing => return step_history_down(h, tx),
             Key::Enter if plain && !composing => return commit_history(h, tx),
             Key::Escape if plain && !composing => return escape_history(h, tx),
-            // Alt+Enter is Edit in fork (plan 8.2, v0.2): without fork support it does nothing and
-            // never sends (`composer-edit-last.test.tsx`).
-            Key::Enter if ev.mods.alt && !composing => return true,
+            Key::Enter if ev.mods.alt && !composing => {
+                if h.supports_history_fork() && h.slash_session_blocked_reason().is_none() {
+                    let entries = h.history_entries();
+                    let active_id = h.composer().history.active_id.clone();
+                    if let Some(id) = active_id
+                        .as_deref()
+                        .and_then(|aid| entries.iter().find(|entry| entry.id == aid))
+                        .and_then(|entry| entry.fork_message_id.clone())
+                    {
+                        let saved = h.composer().history.saved_draft.clone();
+                        let st = h.composer_mut();
+                        st.history.open = false;
+                        st.history.active_id = None;
+                        st.edit = rune::TextEdit::new(&saved);
+                        st.edit.set_caret(saved.len());
+                        h.fork_chat_at(&id, "before");
+                    }
+                }
+                return true;
+            }
             Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown => {
                 detach_history(h);
                 return false;
@@ -444,43 +587,93 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if let Some(session) = slash_session(h) {
-        let rows = slash_rows(&session, &active_commands());
-        if !rows.is_empty() {
-            let current = h
-                .composer()
-                .slash
-                .selected
-                .as_ref()
-                .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
-                .unwrap_or(0);
-            let last = rows.len() - 1;
-            match ev.key {
-                Key::Down | Key::Up => {
-                    let next = if ev.key == Key::Down {
-                        if current >= last { 0 } else { current + 1 }
-                    } else if current == 0 {
-                        last
-                    } else {
-                        current - 1
-                    };
-                    h.composer_mut().slash.selected = rows.get(next).map(|(id, _)| id.clone());
-                    // The listbox scrolls; keep the keyboard's row in view.
-                    if let Some((_, command)) = rows.get(next) {
-                        tx.scroll_into_view_in(SLASH_KEY, slash_option_key(command));
+        match session.kind {
+            SlashSessionKind::Command => {
+                let rows = slash_rows(&session, &active_commands_for(h));
+                if !rows.is_empty() {
+                    let current = h
+                        .composer()
+                        .slash
+                        .selected
+                        .as_ref()
+                        .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                        .unwrap_or(0);
+                    let last = rows.len() - 1;
+                    match ev.key {
+                        Key::Down | Key::Up => {
+                            let next = if ev.key == Key::Down {
+                                if current >= last { 0 } else { current + 1 }
+                            } else if current == 0 {
+                                last
+                            } else {
+                                current - 1
+                            };
+                            h.composer_mut().slash.selected = rows.get(next).map(|(id, _)| id.clone());
+                            // The listbox scrolls; keep the keyboard's row in view.
+                            if let Some((_, command)) = rows.get(next) {
+                                tx.scroll_into_view_in(SLASH_KEY, slash_option_key(command));
+                            }
+                            return true;
+                        }
+                        Key::Enter | Key::Tab if !ev.mods.shift => {
+                            if let Some((_, command)) = rows.get(current) {
+                                pick_command(h, &session, command, tx);
+                            }
+                            return true;
+                        }
+                        Key::Escape => {
+                            h.composer_mut().slash.dismissed = Some(session.token.clone());
+                            return true;
+                        }
+                        _ => {}
                     }
-                    return true;
                 }
-                Key::Enter | Key::Tab if !ev.mods.shift => {
-                    if let Some((_, command)) = rows.get(current) {
-                        pick_command(h, &session, command, tx);
+            }
+            SlashSessionKind::Skill => {
+                let skills = h.skill_catalog();
+                let rows = skill_rows(&session, &skills);
+                match ev.key {
+                    Key::Escape => {
+                        h.composer_mut().slash.dismissed = Some(session.token.clone());
+                        return true;
                     }
-                    return true;
+                    Key::Down | Key::Up if !rows.is_empty() => {
+                        let current = h
+                            .composer()
+                            .slash
+                            .selected
+                            .as_ref()
+                            .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                            .unwrap_or(0);
+                        let last = rows.len() - 1;
+                        let next = if ev.key == Key::Down {
+                            if current >= last { 0 } else { current + 1 }
+                        } else if current == 0 {
+                            last
+                        } else {
+                            current - 1
+                        };
+                        h.composer_mut().slash.selected = rows.get(next).map(|(id, _)| id.clone());
+                        if let Some((_, skill)) = rows.get(next) {
+                            tx.scroll_into_view_in(SLASH_KEY, skill_option_key(skill));
+                        }
+                        return true;
+                    }
+                    Key::Enter | Key::Tab if !ev.mods.shift && !rows.is_empty() => {
+                        let current = h
+                            .composer()
+                            .slash
+                            .selected
+                            .as_ref()
+                            .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                            .unwrap_or(0);
+                        if let Some((_, skill)) = rows.get(current) {
+                            pick_skill(h, &session, skill, tx);
+                        }
+                        return true;
+                    }
+                    _ => {}
                 }
-                Key::Escape => {
-                    h.composer_mut().slash.dismissed = Some(session.token.clone());
-                    return true;
-                }
-                _ => {}
             }
         }
     }
@@ -581,96 +774,236 @@ fn slash_option_key(command: &SlashCommandDefinition) -> String {
     format!("slash-option-{}", command.name)
 }
 
+fn skill_option_key(skill: &SkillCatalogEntry) -> String {
+    format!("slash-option-skill-{}", skill.invocation_id)
+}
+
 /// The slash palette: an out-of-flow overlay over the shell's top edge (`absolute inset-x-3
 /// bottom-full mb-2 rounded-dialog bg-popover/98 shadow-popover`), so it never resizes the dock.
 fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     let Some(session) = slash_session(host) else { return el() };
-    let commands = active_commands();
-    let truncated = rank_slash_results(&session.query, &[], SlashSessionKind::Command, &commands)
-        .map(|ranked| ranked.truncated)
-        .unwrap_or(false);
-    let rows = slash_rows(&session, &commands);
-    if rows.is_empty() {
-        return el();
-    }
-    let selected =
-        host.composer().slash.selected.as_ref().and_then(|id| rows.iter().position(|(rid, _)| rid == id)).unwrap_or(0);
     let width = (host.composer().shell_width - 24.0).max(0.0);
     // `max-w-[58%]` of the row's content box: the palette less the list's padding (8 each side),
     // its scrollbar gutter and the row's own padding (10 each side).
     let detail_max = if width > 0.0 { (width - 36.0 - SCROLLBAR_GUTTER).max(0.0) * 0.58 } else { f32::INFINITY };
     let [viewport_w, viewport_h] = host.composer().viewport;
     let show_detail = viewport_w <= 0.0 || viewport_w >= SLASH_DETAIL_MIN_VIEWPORT_W;
-    let mut list = col()
-        .key(SLASH_KEY)
-        .role("listbox")
-        .label("Slash commands")
-        .w_full()
-        // `p-2 overflow-y-auto`: the scroller reserves the scrollbar gutter (`scrollbar-gutter:
-        // stable`), so the rows end 11 pt short of the right padding.
-        .padding(8.0)
-        .pr(8.0 + SCROLLBAR_GUTTER)
-        .max_h(slash_list_max_height(viewport_h))
-        .shrink()
-        .min_h(0.0)
-        .scroll(rune::ScrollSpec::default())
-        .clip_fade_linear(0.0, SLASH_LIST_EDGE_FADE, 0.0, SLASH_LIST_EDGE_FADE);
-    for (i, (id, command)) in rows.into_iter().enumerate() {
-        let on = i == selected;
-        let session = session.clone();
-        let detail = show_detail.then(|| {
-            text(command.description)
-                .font(t.small)
-                .color(p.text3)
-                .truncate()
-                .min_w(0.0)
-                .max_w(detail_max)
-                .align(Align::End)
-        });
-        list = list.child(
-            row()
-                .key(slash_option_key(&command))
-                .role("option")
-                // React's option has no aria-label: its name is the title then the description.
-                .label(format!("{} {}", command.title, command.description))
-                .description(command.description)
-                .focus_selected(on)
-                .items_center()
-                .gap(8.0)
-                .min_h(40.0)
-                .px(10.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.menu)
-                // `bg-control` when selected, else `hover:bg-list-hover`; the hover fill draws over
-                // the fill, so the selected row has none.
-                .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
-                .hover_fill(if on { aiden_ui::pal::CLEAR } else { p.list_hover })
-                // `onPointerMove`: the pointer selects the row it moves over.
-                .on_pointer_move_local({
-                    let id = id.clone();
-                    move |h: &mut H, _ev, _tx| {
-                        if h.composer().slash.selected.as_deref() != Some(id.as_str()) {
-                            h.composer_mut().slash.selected = Some(id.clone());
-                        }
-                    }
-                })
-                .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
-                .child(row().w(28.0).h(28.0).items_center().justify_center().child(
-                    icon(command_icon(command.icon), 18.0).color(if on { p.text } else { p.text2 }).a11y_hidden(),
-                ))
-                .child(
-                    row().min_w(0.0).grow(1.0).child(
-                        text(command.title)
-                            .font(rune::TextStyle { weight: 500.0, ..t.strong })
-                            .color(p.text)
+
+    let (label, truncated, list) = match session.kind {
+        SlashSessionKind::Command => {
+            let commands = active_commands_for(host);
+            let truncated = rank_slash_results(&session.query, &[], SlashSessionKind::Command, &commands)
+                .map(|ranked| ranked.truncated)
+                .unwrap_or(false);
+            let rows = slash_rows(&session, &commands);
+            if rows.is_empty() {
+                return el();
+            }
+            let selected = host
+                .composer()
+                .slash
+                .selected
+                .as_ref()
+                .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                .unwrap_or(0);
+            let mut list = col()
+                .key(SLASH_KEY)
+                .role("listbox")
+                .label("Slash commands")
+                .w_full()
+                // `p-2 overflow-y-auto`: the scroller reserves the scrollbar gutter (`scrollbar-gutter:
+                // stable`), so the rows end 11 pt short of the right padding.
+                .padding(8.0)
+                .pr(8.0 + SCROLLBAR_GUTTER)
+                .max_h(slash_list_max_height(viewport_h))
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .clip_fade_linear(0.0, SLASH_LIST_EDGE_FADE, 0.0, SLASH_LIST_EDGE_FADE);
+            for (i, (id, command)) in rows.into_iter().enumerate() {
+                let on = i == selected;
+                let session = session.clone();
+                let detail = show_detail.then(|| {
+                    text(command.description)
+                        .font(t.small)
+                        .color(p.text3)
+                        .truncate()
+                        .min_w(0.0)
+                        .max_w(detail_max)
+                        .align(Align::End)
+                });
+                list = list.child(
+                    row()
+                        .key(slash_option_key(&command))
+                        .role("option")
+                        // React's option has no aria-label: its name is the title then the description.
+                        .label(format!("{} {}", command.title, command.description))
+                        .description(command.description)
+                        .focus_selected(on)
+                        .items_center()
+                        .gap(8.0)
+                        .min_h(40.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .radius(aiden_theme::generated::RADII.menu)
+                        // `bg-control` when selected, else `hover:bg-list-hover`; the hover fill draws over
+                        // the fill, so the selected row has none.
+                        .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
+                        .hover_fill(if on { aiden_ui::pal::CLEAR } else { p.list_hover })
+                        // `onPointerMove`: the pointer selects the row it moves over.
+                        .on_pointer_move_local({
+                            let id = id.clone();
+                            move |h: &mut H, _ev, _tx| {
+                                if h.composer().slash.selected.as_deref() != Some(id.as_str()) {
+                                    h.composer_mut().slash.selected = Some(id.clone());
+                                }
+                            }
+                        })
+                        .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
+                        .child(
+                            row().w(28.0).h(28.0).items_center().justify_center().child(
+                                icon(command_icon(command.icon), 18.0)
+                                    .color(if on { p.text } else { p.text2 })
+                                    .a11y_hidden(),
+                            ),
+                        )
+                        .child(
+                            row().min_w(0.0).grow(1.0).child(
+                                text(command.title)
+                                    .font(rune::TextStyle { weight: 500.0, ..t.strong })
+                                    .color(p.text)
+                                    .truncate()
+                                    .min_w(0.0),
+                            ),
+                        )
+                        .children(detail)
+                        .child(el().key(id).a11y_hidden()),
+                );
+            }
+            ("Slash commands", truncated, list)
+        }
+        SlashSessionKind::Skill => {
+            let skills = host.skill_catalog();
+            let truncated = rank_slash_results(&session.query, &skills, SlashSessionKind::Skill, &[])
+                .map(|ranked| ranked.truncated)
+                .unwrap_or(false);
+            let rows = skill_rows(&session, &skills);
+            let selected = host
+                .composer()
+                .slash
+                .selected
+                .as_ref()
+                .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                .unwrap_or(0);
+            let mut list = col()
+                .key(SLASH_KEY)
+                .role("listbox")
+                .label("Skills")
+                .w_full()
+                .padding(8.0)
+                .pr(8.0 + SCROLLBAR_GUTTER)
+                .max_h(slash_list_max_height(viewport_h))
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .clip_fade_linear(0.0, SLASH_LIST_EDGE_FADE, 0.0, SLASH_LIST_EDGE_FADE);
+            if rows.is_empty() {
+                list = list.child(
+                    row()
+                        .key("slash-skills-empty")
+                        .min_h(44.0)
+                        .items_center()
+                        .gap(10.0)
+                        .px(10.0)
+                        .child(icon(&aiden_icons::marks::AIDEN, 16.0).color(p.text2).a11y_hidden())
+                        .child(text("No skills match this query.").font(t.small).color(p.text2)),
+                );
+            } else {
+                for (i, (id, skill)) in rows.into_iter().enumerate() {
+                    let on = i == selected;
+                    let available = skill.available;
+                    let session = session.clone();
+                    let title = format!("${}", skill.name);
+                    let source = skill_source_label(skill.source);
+                    let detail_text = if available {
+                        skill.description.clone()
+                    } else {
+                        skill.unavailable_reason.clone().unwrap_or_default()
+                    };
+                    let option_label = if detail_text.is_empty() {
+                        format!("{title} {source}")
+                    } else {
+                        format!("{title} {source} {detail_text}")
+                    };
+                    let detail = show_detail.then(|| {
+                        text(detail_text.clone())
+                            .font(t.small)
+                            .color(p.text3)
                             .truncate()
-                            .min_w(0.0),
-                    ),
-                )
-                .children(detail)
-                .child(el().key(id).a11y_hidden()),
-        );
-    }
+                            .min_w(0.0)
+                            .max_w(detail_max)
+                            .align(Align::End)
+                    });
+                    let mut item = row()
+                        .key(skill_option_key(&skill))
+                        .role("option")
+                        .label(option_label)
+                        .focus_selected(on)
+                        .disabled(!available)
+                        .items_center()
+                        .gap(8.0)
+                        .min_h(40.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .radius(aiden_theme::generated::RADII.menu)
+                        .fill(if on && available { p.control } else { aiden_ui::pal::CLEAR })
+                        .hover_fill(if on || !available { aiden_ui::pal::CLEAR } else { p.list_hover })
+                        .on_pointer_move_local({
+                            let id = id.clone();
+                            move |h: &mut H, _ev, _tx| {
+                                if available && h.composer().slash.selected.as_deref() != Some(id.as_str()) {
+                                    h.composer_mut().slash.selected = Some(id.clone());
+                                }
+                            }
+                        })
+                        .on_press_tx({
+                            let skill = skill.clone();
+                            move |h: &mut H, tx: &mut Tx| pick_skill(h, &session, &skill, tx)
+                        })
+                        .child(
+                            row().w(28.0).h(28.0).items_center().justify_center().child(
+                                icon(&aiden_icons::marks::AIDEN, 18.0)
+                                    .color(if on && available { p.text } else { p.text2 })
+                                    .a11y_hidden(),
+                            ),
+                        )
+                        .child(
+                            row()
+                                .min_w(0.0)
+                                .grow(1.0)
+                                .items_center()
+                                .gap(8.0)
+                                .child(
+                                    text(title)
+                                        .font(rune::TextStyle { weight: 500.0, ..t.strong })
+                                        .color(p.text)
+                                        .truncate()
+                                        .min_w(0.0),
+                                )
+                                .child(text(source).font(t.small).color(p.text3).truncate().max_w(112.0)),
+                        )
+                        .children(detail)
+                        .child(el().key(id).a11y_hidden());
+                    if !available {
+                        item = item.opacity(0.45);
+                    }
+                    list = list.child(item);
+                }
+            }
+            ("Skills", truncated, list)
+        }
+    };
+    let _ = label;
     let mut palette = col()
         .key("slash-palette-overlay")
         .clip_rounded(aiden_theme::generated::RADII.dialog)
@@ -698,14 +1031,18 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     // The palette's polite announcement (sr-only): the full Electron command catalog size,
     // exactly as `useDebouncedAnnouncement` renders it. The v0.1 port hides the later commands'
     // rows (plan 8.2) but the reference counts them.
-    let command_count = SLASH_COMMANDS.iter().filter(|c| c.name != "design").count();
-    palette = palette.child(sr_only(
-        row().role("status").child(
-            text(format!("{command_count} command{}.", if command_count == 1 { "" } else { "s" }))
-                .font(t.small)
-                .color(p.text3),
-        ),
-    ));
+    // `$` mode announces its own matches (`No matching skills.` / `N skills.`).
+    let announcement = match session.kind {
+        SlashSessionKind::Skill => match skill_rows(&session, &host.skill_catalog()).len() {
+            0 => "No matching skills.".to_owned(),
+            n => format!("{n} skill{}.", if n == 1 { "" } else { "s" }),
+        },
+        _ => {
+            let command_count = SLASH_COMMANDS.iter().filter(|c| c.name != "design").count();
+            format!("{command_count} command{}.", if command_count == 1 { "" } else { "s" })
+        }
+    };
+    palette = palette.child(sr_only(row().role("status").child(text(announcement).font(t.small).color(p.text3))));
     shadows(palette, p.elevation.popover)
 }
 
@@ -1019,6 +1356,87 @@ fn queued_edit_dialog<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
         .anchored(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 0.0)
 }
 
+/// Selected `$skill` chip (`composer.tsx:3360-3410`), above the editor.
+fn selected_skill_chip<H: ComposerHost + 'static>(
+    host: &H,
+    selected: &SelectedSkillInvocation,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let catalog = host.skill_catalog();
+    let active_ws = host.skill_workspace_id();
+    let status = selected_skill_status(selected, active_ws.as_deref(), Some(&catalog), SkillCatalogState::Ready);
+    let is_valid = matches!(status, SelectedSkillStatus::Valid(_));
+    let badge_label = match &status {
+        SelectedSkillStatus::Valid(_) => skill_source_label(selected.invocation.source).to_owned(),
+        SelectedSkillStatus::Checking(_) => "Checking".to_owned(),
+        SelectedSkillStatus::Invalid(_) => "Unavailable".to_owned(),
+    };
+    // `bg-status-accent-surface` when valid, `bg-control text-secondary` while checking, and
+    // `bg-status-warning-surface` when unavailable; the source label is always tertiary mini.
+    let checking = matches!(status, SelectedSkillStatus::Checking(_));
+    let (fill, name_color) = if is_valid {
+        (p.status(Tone::Accent).surface, p.text)
+    } else if checking {
+        (p.control, p.text2)
+    } else {
+        (p.status(Tone::Warning).surface, p.text)
+    };
+    let leading = if checking {
+        icon(&lucide::LOADER_CIRCLE, 14.0).color(p.text2).a11y_hidden()
+    } else {
+        icon(&aiden_icons::marks::AIDEN, 14.0).color(p.accent_text).a11y_hidden()
+    };
+    let announcement = match &status {
+        SelectedSkillStatus::Valid(_) => format!("{} skill selected.", selected.invocation.display_name),
+        SelectedSkillStatus::Checking(reason) | SelectedSkillStatus::Invalid(reason) => reason.clone(),
+    };
+    let remove_label = format!("Remove {} skill from message", selected.invocation.display_name);
+    row()
+        .key("composer-selected-skill")
+        .w_full()
+        .items_center()
+        .px(6.0)
+        .mb(6.0)
+        .child(
+            row()
+                .min_w(0.0)
+                .items_center()
+                .gap(6.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(fill)
+                .child(leading)
+                .child(
+                    text(selected.invocation.display_name.clone())
+                        .font(rune::TextStyle { weight: 500.0, ..t.small })
+                        .color(name_color)
+                        .truncate()
+                        .min_w(0.0),
+                )
+                .child(text(badge_label).font(t.mini).color(p.text3))
+                .child(
+                    Button::<H>::new("composer-selected-skill-remove", remove_label)
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&lucide::X)
+                        .icon_only()
+                        .on_press(|h: &mut H, tx| {
+                            let next = selected_skill_composer_reducer(
+                                &h.composer().skill_selection,
+                                SelectedSkillComposerAction::Remove,
+                            );
+                            h.composer_mut().skill_selection = next;
+                            h.composer_mut().client_send_blocked_reason = None;
+                            tx.focus(COMPOSER_INPUT_KEY, false);
+                        })
+                        .build(p, t),
+                ),
+        )
+        .child(sr_only(text(announcement).role("status").live_region(LiveRegion::Polite)))
+}
+
 /// `mb-1.5 flex flex-wrap gap-2 px-1.5`; each chip `min-h-10 gap-1.5 rounded-control
 /// bg-control pl-1.5 pr-0` with a 28 pt thumbnail (or a 16 pt tertiary file glyph), the name
 /// at most 10 rem, and a 40 pt tertiary remove button.
@@ -1028,7 +1446,15 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
         return el();
     }
     let radius = aiden_theme::generated::RADII.control;
-    let mut chips = row().key("composer-attachments").w_full().flex_wrap().gap(8.0).px(6.0).mb(6.0);
+    let mut chips = row()
+        .key("composer-attachments")
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .px(6.0)
+        .mb(6.0)
+        .max_h(96.0)
+        .scroll(rune::ScrollSpec::default());
     for (index, a) in attachments.iter().enumerate() {
         let name = a.name.as_str().to_owned();
         let leading = if a.kind == aiden_protocol::AttachmentKind::Image && a.data.is_some() {
@@ -1213,8 +1639,7 @@ fn busy_menu<H: ComposerHost + 'static>(host: &H, mode: BusySendMode, m: &Motion
         let mut item = row()
             .key(busy_menu_row_key(entry))
             .role("menuitemradio")
-            .label(*label)
-            .description(*detail)
+            .label(format!("{label} {detail}"))
             .checked(checked)
             .focusable(!disabled)
             .no_focus_ring()
@@ -1533,16 +1958,22 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
 
     let mut status = col().gap(2.0);
     if !snap.ready && snap.readiness_message.as_deref().is_some_and(|m| !m.is_empty()) {
-        status = status.child(
-            text(snap.readiness_message.clone().unwrap_or_default())
-                .key("composer-readiness")
-                .role("status")
-                .font(t.small)
-                .color(p.text3)
-                .px(6.0)
-                .pb(4.0)
-                .wrap(),
-        );
+        let msg = text(snap.readiness_message.clone().unwrap_or_default())
+            .key("composer-readiness")
+            .role("status")
+            .font(t.small)
+            .color(p.text3)
+            .wrap();
+        if let Some(section) = snap.readiness_settings_section.clone() {
+            let action = Button::new("composer-readiness-action", "Connect a provider")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .on_press(move |s: &mut H, _| s.open_settings_section(&section))
+                .build(p, t);
+            status = status.child(row().items_center().gap(8.0).px(6.0).pb(4.0).child(msg).child(action));
+        } else {
+            status = status.child(msg.px(6.0).pb(4.0));
+        }
     }
     if let Some(reason) = state.client_send_blocked_reason.as_ref().or(snap.send_blocked_reason.as_ref()) {
         status = status.child(
@@ -1652,6 +2083,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
             h.composer_mut().drop_hover = false;
             receive_dropped_paths(h, paths);
         });
+    if let Some(selected) = &state.skill_selection.selected {
+        shell = shell.child(selected_skill_chip(host, selected, p, t));
+    }
     if !state.mentions.is_empty() {
         shell = shell.child(mention_chips(host, p, t));
     }
@@ -1733,7 +2167,9 @@ pub fn context_bar_visible(has_messages: bool, auto_hide: bool) -> bool {
 fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> Option<El> {
     let snap = host.snapshot();
     let auto_hide = host.appearance().is_none_or(|a| a.config.auto_hide_composer_context);
-    if !context_bar_visible(snap.has_messages, auto_hide) {
+    let full = context_bar_visible(snap.has_messages, auto_hide);
+    let summary = if full { None } else { host.context_bar_summary(p, t) };
+    if !full && summary.is_none() {
         return None;
     }
     let card = aiden_theme::generated::RADII.card;
@@ -1746,8 +2182,8 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
             .w_full()
             .transition(rune::Transition::offset(0.0, 8.0).combined(rune::Transition::opacity()))
             .transition_motion(motion, motion)
-            .child(
-                row()
+            .child({
+                let mut content = row()
                     .key("composer-context-content")
                     .mx(12.0)
                     .min_w(0.0)
@@ -1758,9 +2194,17 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                     .px(6.0)
                     .min_h(32.0)
                     .pt(4.0)
-                    .pb(8.0)
-                    .child(workspace_picker(host, m, p, t)),
-            ),
+                    .pb(8.0);
+                if full {
+                    content = content.child(workspace_picker(host, m, p, t));
+                    if let Some(extra) = host.context_bar_extra(p, t) {
+                        content = content.child(extra);
+                    }
+                } else if let Some(summary) = summary {
+                    content = content.child(summary);
+                }
+                content
+            }),
     )
 }
 

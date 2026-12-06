@@ -32,4 +32,4 @@ pub use commands::{COMMAND_IDS, COMMANDS, CommandId};
 pub use overrides::*;
 pub use shortcut_sheet::{ShortcutSheetRow, ShortcutSheetSection, shortcut_sheet};
 pub use studio::{StudioFeature, is_studio_path, studio_feature_for_path};
-pub use surface::{CommandSurface, V0_1_COMMANDS};
+pub use surface::{CommandSurface, V0_1_COMMANDS, V0_2_COMMANDS};

@@ -501,6 +501,125 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
     }
 }
 
+/// `MAX_HOOK_BLOCKED_REASON_CHARS`.
+const MAX_HOOK_BLOCKED_REASON_CHARS: usize = 500;
+
+/// `parseHookBlockedPrompt(value)` (`main/services/hook-blocked-prompt.ts`): a stored mark,
+/// or `None` when malformed.
+pub fn parse_hook_blocked_prompt(value: Option<&Value>) -> Option<Value> {
+    let reason = value?.as_object()?.get("reason")?.as_str()?;
+    let trimmed = trim(reason);
+    let trimmed = if trimmed.is_empty() { "A hook blocked this prompt." } else { trimmed };
+    let text = JsString::from(trimmed);
+    let bounded = if text.utf16_len() > MAX_HOOK_BLOCKED_REASON_CHARS {
+        // `slice(0, max - 1)` in UTF-16 units, then the ellipsis.
+        let mut units = slice_to(&text, MAX_HOOK_BLOCKED_REASON_CHARS - 1).to_utf16();
+        units.push(0x2026);
+        JsString::from_utf16(&units)
+    } else {
+        text
+    };
+    let mut mark = Object::new();
+    mark.insert("reason", Value::String(bounded));
+    Some(Value::Object(mark))
+}
+
+/// Message fields whose TS parsers belong to features after v0.2 (the in-app browser's grabbed
+/// elements; generative UI, artifacts and app panels). The read path keeps them, role-gated as
+/// TS gates them, but unparsed: dropping them would destroy what the Electron app wrote into a
+/// shared profile. `subagents` stays raw too, because its port is stricter than TS.
+const USER_PASSTHROUGH: [&str; 1] = ["grabbedElements"];
+const ASSISTANT_PASSTHROUGH: [&str; 6] =
+    ["appPanels", "htmlArtifacts", "htmlArtifactPlacements", "visualSnapshots", "imagePlacements", "uiVisuals"];
+
+/// `readChat`'s per-message rebuild (`main/services/chat-store-core.ts`): `id`, `role`,
+/// `content`, `createdAt`, `model`, then `parseStoredMessageFields(message, { includeFromLeadChat:
+/// true })`, `parseStoredAssistantProtocol(message)`, `providerFailure` and `hookBlockedField`.
+/// Every other key is dropped, so a field injected into a stored message never reaches a reader.
+/// `provider_failure` is the already-resolved failure (with the legacy Pi fallback).
+pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) -> Object {
+    let role = source.get("role").and_then(Value::as_str);
+    let assistant = role == Some("assistant");
+    let user = role == Some("user");
+    let mut out = Object::new();
+    for key in ["id", "role", "content", "createdAt", "model"] {
+        if let Some(value) = source.get(key) {
+            out.insert(key, value.clone());
+        }
+    }
+    if let Some(attachments) = safe_stored_attachments(source.get("attachments")) {
+        out.insert("attachments", Value::Array(attachments));
+    }
+    if user {
+        for key in USER_PASSTHROUGH {
+            if let Some(value) = source.get(key).filter(|v| v.as_array().is_some()) {
+                out.insert(key, value.clone());
+            }
+        }
+    }
+    if assistant {
+        for key in ASSISTANT_PASSTHROUGH {
+            if key == "htmlArtifactPlacements" && !source.get("htmlArtifacts").is_some_and(js_truthy) {
+                continue;
+            }
+            if let Some(value) = source.get(key).filter(|v| !v.is_null()) {
+                out.insert(key, value.clone());
+            }
+        }
+    }
+    if user {
+        if let Some(skill) = source.get("skill").and_then(parse_skill_provenance_v1) {
+            out.insert("skill", aiden_json::json!({ "version": 1, "name": skill.name, "source": skill.source }));
+        }
+        if let Some(notice) = parse_agent_notice_v1(source.get("notice")) {
+            out.insert("notice", notice);
+        }
+        if source.get("inputSource").and_then(Value::as_str) == Some("voice") {
+            out.insert("inputSource", "voice".into());
+        }
+        if source.get("fromLeadChat") == Some(&Value::Bool(true)) && !source.get("notice").is_some_and(js_truthy) {
+            out.insert("fromLeadChat", true.into());
+        }
+    }
+    if assistant {
+        let content_len = source.get("content").and_then(Value::as_str).map_or(0, js_len) as f64;
+        if let Some(reasoning) = source.get("reasoning").filter(|r| r.as_str().is_some_and(|s| !trim(s).is_empty())) {
+            out.insert("reasoning", reasoning.clone());
+        }
+        if let Some(pi) = parse_stored_pi_assistant_message(source.get("pi")) {
+            out.insert("pi", pi);
+        }
+        if let Some(timeline) =
+            source.get("timeline").and_then(|t| parse_generation_timeline_value(t, Some(content_len), None, &NoRecaps))
+        {
+            out.insert("timeline", timeline);
+        }
+        if let Some(stats) = source.get("turnStats").and_then(parse_assistant_turn_stats_v1) {
+            out.insert("turnStats", stats.to_value());
+        }
+        if let Some(subagents) = source.get("subagents").filter(|v| !v.is_null()) {
+            out.insert("subagents", subagents.clone());
+        }
+        if let Some(failure) = provider_failure {
+            out.insert("providerFailure", failure);
+        }
+    }
+    if user && let Some(mark) = parse_hook_blocked_prompt(source.get("hookBlocked")) {
+        out.insert("hookBlocked", mark);
+    }
+    out
+}
+
+/// JS truthiness of a JSON value.
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(n) => *n != 0.0 && !n.is_nan(),
+        Value::String(s) => s.utf16_len() > 0,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

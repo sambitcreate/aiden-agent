@@ -81,17 +81,45 @@ pub fn can_continue<H: OnboardingHost>(host: &H) -> bool {
         }
 }
 
-/// Main's state arrived (`loadOnboarding`): opens at the first unsatisfied step.
+/// Main's state arrived (`loadOnboarding`): opens at the first unsatisfied step when
+/// incomplete, or closes when already completed/deferred.
 pub fn loaded<H: OnboardingHost>(host: &mut H, snapshot: Result<OnboardingSnapshot, String>) {
     let ui = host.onboarding_ui_mut();
     match snapshot {
         Ok(snapshot) => {
+            ui.open = snapshot.state.outcome == OnboardingOutcome::Incomplete;
             ui.index = onboarding_step_index(&snapshot);
             ui.snapshot_provider_id = snapshot.state.selected_provider_id;
             ui.state_ready = true;
             ui.load_error = None;
         }
         Err(message) => ui.load_error = Some(message),
+    }
+}
+
+/// Reopens onboarding (`aiden:show-onboarding`), hiding any visible one-time usage-data notice.
+pub fn reopen<H: OnboardingHost>(host: &mut H) {
+    let ui = host.onboarding_ui_mut();
+    ui.open = true;
+}
+
+/// Whether the initial main-process onboarding check is still in flight
+/// (`data-onboarding-checking='true'`).
+pub fn is_checking<H: OnboardingHost>(host: &H) -> bool {
+    let ui = host.onboarding_ui();
+    !ui.state_ready && ui.load_error.is_none()
+}
+
+/// Whether onboarding is currently active (either checking or open: `data-onboarding-active='true'`).
+pub fn is_active<H: OnboardingHost>(host: &H) -> bool {
+    is_checking(host) || host.onboarding_ui().open
+}
+
+/// Answers the one-time usage-data notice (`"ok"` or `"turn-off"`).
+pub fn answer_usage_notice<H: OnboardingHost>(host: &mut H, choice: &str) {
+    host.onboarding_ui_mut().notice_answered = true;
+    if host.mark_usage_notice_choice(choice).is_err() && choice == "turn-off" {
+        host.toast_error(copy::USAGE_SAVE_FAILED, None);
     }
 }
 

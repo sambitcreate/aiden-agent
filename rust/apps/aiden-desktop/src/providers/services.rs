@@ -32,12 +32,12 @@ use aiden_providers::models_dev::{
     fetch_models_dev_catalog_with_deadline, models_dev_cache_store,
 };
 use aiden_providers::pi_catalog_refresh::{
-    AccountCatalogProvider, CredentialStore, PiModelsRegistry, project_pi_catalog_refresh_errors,
+    AccountCatalogProvider, PiModelsRegistry, project_pi_catalog_refresh_errors,
 };
 use aiden_providers::pi_models_store::{OwnedPiModelsStore, PiModelsBackingStore, ProviderStoreFactory};
 use aiden_providers::pi_registry_hydration::{PiCatalogRefresher, PiCatalogRefresherDeps};
 use aiden_providers::pi_remote_catalog::{
-    ApiKeyAuth, AuthConfig, AuthContext, CatalogProvider, PiError, PiRemoteCatalog, PiRemoteCatalogOptions,
+    ApiKeyAuth, AuthConfig, AuthContext, CatalogProvider, PiRemoteCatalog, PiRemoteCatalogOptions,
     additional_aiden_pi_apis,
 };
 use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, builtin_provider_records};
@@ -73,6 +73,11 @@ pub struct ProviderServices {
     pub refresher: Arc<PiCatalogRefresher>,
     /// Usage-data consent (`settings.json` root `analytics`).
     pub consent: ConsentHandle,
+    /// The app's one portable credential snapshot (`portable-credential-snapshot.ts`): provider
+    /// saves and removals run through its `mutate_and_sync` like TS
+    /// `saveProviderWithCredentialRotation` / `removeProviderWithCredentialCleanup`. Its listener is
+    /// installed by [`crate::credential_snapshot::install`].
+    pub credential_snapshot: Arc<aiden_config::credential_snapshot::PortableCredentialSnapshot>,
 }
 
 impl std::fmt::Debug for ProviderServices {
@@ -160,69 +165,9 @@ fn bundled_catalog_loader() -> impl Fn() -> Arc<ModelCatalog> + Send + Sync {
 }
 
 /// The pi.dev refresher's credential view: Pi's own store, exactly as `provider-registry.ts` hands
-/// `this.credentials` to `refreshPiCatalogs`.
-struct PiCredentials(EncryptedPiCredentialStore);
-
-fn pi_error(error: aiden_secrets::SecretsError) -> PiError {
-    PiError::new(error.to_string())
-}
-
-impl CredentialStore for PiCredentials {
-    fn read(&self, provider_id: &str) -> Result<Option<Value>, PiError> {
-        Ok(self.0.read(provider_id, None).map_err(pi_error)?.map(Value::Object))
-    }
-
-    fn modify(
-        &self,
-        provider_id: &str,
-        modify: &(dyn Fn(Option<&Value>) -> Result<Value, PiError> + Send + Sync),
-    ) -> Result<Value, PiError> {
-        // The store's modifier must own its state, so compute the next credential from a read and
-        // commit it only while the stored credential is still that read (compare-and-set).
-        for _ in 0..8 {
-            let current = self.0.read(provider_id, None).map_err(pi_error)?;
-            let next = modify(current.clone().map(Value::Object).as_ref())?;
-            let Value::Object(next_object) = next.clone() else {
-                return Err(PiError::new("A provider credential must be an object."));
-            };
-            let expected = current.clone();
-            let stale = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let flag = Arc::clone(&stale);
-            self.0
-                .modify(
-                    provider_id,
-                    Box::new(move |stored| {
-                        if stored != expected {
-                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                            return Ok(None);
-                        }
-                        Ok(Some(next_object))
-                    }),
-                    None,
-                )
-                .map_err(pi_error)?;
-            if !stale.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(next);
-            }
-        }
-        Err(PiError::new("The provider credential kept changing; try again."))
-    }
-
-    fn list(&self) -> Result<Vec<(String, Value)>, PiError> {
-        let infos = self.0.list(None).map_err(pi_error)?;
-        let mut out = Vec::new();
-        for info in infos {
-            if let Some(credential) = self.0.read(&info.provider_id, None).map_err(pi_error)? {
-                out.push((info.provider_id, Value::Object(credential)));
-            }
-        }
-        Ok(out)
-    }
-
-    fn delete(&self, provider_id: &str) -> Result<(), PiError> {
-        self.0.delete(provider_id, None).map_err(pi_error)
-    }
-}
+/// `this.credentials` to `refreshPiCatalogs`. `modify` runs under the store's per-provider lock,
+/// so an OAuth rotation and its write are one critical section (Pi `refreshStoredOAuthCredential`).
+use aiden_providers::pi_auth::EncryptedPiCredentials as PiCredentials;
 
 fn api_key_credential(key: &str) -> aiden_json::Value {
     aiden_json::json!({ "type": "api_key", "key": key })
@@ -377,6 +322,7 @@ impl ProviderServices {
             reader: catalog_reader,
             refresher,
             consent: ConsentHandle { stores, env: snapshot, clock: env.clock.clone(), version: env.version.clone() },
+            credential_snapshot: Arc::new(aiden_config::credential_snapshot::PortableCredentialSnapshot::new()),
         }
     }
 

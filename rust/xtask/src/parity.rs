@@ -385,6 +385,29 @@ fn check_entry(
             }
         }
     }
+    // A milestone also closes the cases an earlier milestone's entry deferred to it: a v0.1 row
+    // with a case excluded to v0.2 is not done at v0.2.
+    if let Some(m) = &options.milestone
+        && let (Some(gate), Some(own)) = (milestone_rank(m), milestone_rank(&entry.milestone))
+        && own < gate
+    {
+        for case in &entry.excluded_cases {
+            if let Some(case_m) = case.milestone.as_deref()
+                && milestone_rank(case_m).is_some_and(|rank| rank > own && rank <= gate)
+            {
+                problems.push(error(
+                    ts,
+                    "milestone",
+                    format!("\"{}\" is excluded to {case_m}, due by {m}", case.title),
+                ));
+            }
+        }
+    }
+}
+
+/// The order of the numbered milestones (`v0.1` = 0 …); `later` and `n/a` have none.
+fn milestone_rank(milestone: &str) -> Option<usize> {
+    MILESTONES.iter().take_while(|m| m.starts_with('v')).position(|m| *m == milestone)
 }
 
 /// The milestone gate (master plan 8.1 item 7, 7.3): `parity check --milestone <m>` reports no

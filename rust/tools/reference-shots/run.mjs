@@ -4,7 +4,7 @@
 // 127.0.0.1, under the golden render contract, and writes for every story and variant
 //   rust/parity/reference/<shard>/<story>/<variant>/{reference.png, rects.json, tree.json}
 //
-//   node rust/tools/reference-shots/run.mjs [--shard design] [--story KEY] [--variant aiden-light-14]
+//   node rust/tools/reference-shots/run.mjs [--shard design] [--story KEY] [--variant aiden-light-14] [--milestone v0.2]
 //
 // The design shard captures cases of `component-sink.html` (one long page) in every contract
 // variant (lib/design-sink.mjs). Every other shard serves
@@ -28,6 +28,7 @@ const { values: args } = parseArgs({
     shard: { type: "string", default: "design" },
     story: { type: "string" },
     variant: { type: "string" },
+    milestone: { type: "string", default: "v0.2" },
   },
 });
 

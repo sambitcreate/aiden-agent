@@ -138,9 +138,14 @@ pub fn field(
 /// aiden-ui `field_set_with` adds a 1 pt separator row between fields, which pushes every later
 /// row down (REQUEST GS-shell); the pages here assemble their groups instead.
 pub fn settings_group(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Look) -> El {
+    group_with(key, title, hint, rows, look, false)
+}
+
+fn group_with(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Look, flow_separators: bool) -> El {
     use aiden_theme::generated::SETTINGS;
     use aiden_ui::components::settings::settings_card_fill;
     let (p, t) = (&look.p, &look.t);
+    let has_hint = hint.is_some();
     let mut title_row = rune::row()
         .items_center()
         .gap(6.0)
@@ -154,7 +159,7 @@ pub fn settings_group(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, l
     }
     let n = rows.len();
     for (i, row_el) in rows.into_iter().enumerate() {
-        if i + 1 < n {
+        if i + 1 < n && !flow_separators {
             card = card.child(row_el.child(
                 el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator),
             ));
@@ -162,7 +167,23 @@ pub fn settings_group(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, l
             card = card.child(row_el);
         }
     }
+    // `FieldSet` without a title draws no header (and no empty heading).
+    if title.is_empty() && !has_hint {
+        return col().key(key.to_owned()).mb(28.0).child(card);
+    }
     col().key(key.to_owned()).mb(28.0).child(rune::col().mx(4.0).mb(12.0).child(title_row)).child(card)
+}
+
+/// [`settings_group`] for rows that draw their own in-flow separator (`after:mt-3.5 after:block
+/// after:h-px after:bg-separator last:after:hidden`, as `ShortcutRow` and `BuiltInKeyRow` do):
+/// the card adds none.
+pub fn settings_group_flow(key: &str, title: &str, rows: Vec<El>, look: &Look) -> El {
+    group_with(key, title, None, rows, look, true)
+}
+
+/// The in-flow row separator: `after:mt-3.5 after:block after:h-px after:bg-separator`.
+pub fn flow_separator(look: &Look) -> El {
+    el().w_full().mt(14.0).h(1.0).fill(look.p.separator)
 }
 
 /// A Settings field whose description carries a second, tertiary caption line inside the same

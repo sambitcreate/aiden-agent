@@ -12,6 +12,76 @@
   "case": {
     "selector": "#root"
   },
+  "steps": [
+    {
+      "fill": {
+        "selector": ".composer-shell textarea",
+        "text": "What should we check next?"
+      }
+    },
+    {
+      "click": "button[aria-label='Send message']"
+    },
+    {
+      "waitFor": "button[aria-label='Stop generating']"
+    },
+    {
+      "emit": {
+        "channel": "chats:activity-changed",
+        "payload": {
+          "revision": 2,
+          "activeChatIds": [
+            "scene-chat"
+          ],
+          "approvalChatIds": [
+            "scene-chat"
+          ]
+        }
+      }
+    },
+    {
+      "emit": {
+        "channel": "chat:delta",
+        "payload": {
+          "streamId": "$lastStreamId",
+          "delta": "Next, check the release notes.\n\n"
+        }
+      }
+    },
+    {
+      "emit": {
+        "channel": "chat:approval",
+        "payload": {
+          "streamId": "$lastStreamId",
+          "approvalId": "scene-approval",
+          "toolCallId": "call-scene-approval",
+          "toolName": "run_command",
+          "summary": "Run npm test",
+          "preview": {
+            "kind": "command",
+            "command": "npm test"
+          },
+          "canAllow": true,
+          "scopes": [
+            "once",
+            "chat",
+            "workspace"
+          ],
+          "reading": {
+            "command": "npm test",
+            "summary": "Run npm test",
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "waitFor": "button[aria-label='Copy command']"
+    },
+    {
+      "blur": true
+    }
+  ],
   "rects": {
     "case": {
       "selector": ":scope",

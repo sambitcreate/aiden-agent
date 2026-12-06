@@ -4,3 +4,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 mod pi_compaction_core;
+mod pi_compaction_core_journal;
+mod pi_session_port_receipt;

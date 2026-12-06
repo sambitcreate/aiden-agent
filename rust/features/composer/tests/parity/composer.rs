@@ -112,7 +112,10 @@ fn return_sends_and_a_busy_reply_queues_or_steers() {
 
     assert!(h.click("composer-busy-mode"));
     h.settle();
-    assert!(h.by_role("menuitemradio", "Steer").is_some(), "the chevron opens the mode menu");
+    assert!(
+        h.by_role("menuitemradio", "Steer Add guidance without stopping").is_some(),
+        "the chevron opens the mode menu"
+    );
     assert!(h.click("composer-busy-menu-steer"));
     h.settle();
     assert_eq!(h.state().snap.busy_mode, BusySendMode::Steer);
@@ -630,4 +633,40 @@ fn a_hover_opened_approvals_menu_stays_open_while_the_pointer_moves_into_it() {
         [ComposerApprovalsPatch { approval_mode: Some(Some(ApprovalMode::Never)), permission: None }]
     );
     assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_none(), "a pointer choice closes the menu");
+}
+
+/// ts: custom provider artwork keeps its original pixels instead of becoming a mask
+#[test]
+fn custom_provider_artwork_keeps_its_original_pixels_instead_of_becoming_a_mask() {
+    let pixels = rune::Pixels::new();
+    pixels.set(1, 1, vec![220, 40, 80, 255]);
+    let mut h = aiden_rune_test::Harness::mount(
+        pixels,
+        |px, _| {
+            rune::col()
+                .w_full()
+                .h_full()
+                .items_start()
+                .fill(rune::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
+                .child(aiden_ui::components::marks::custom_provider_artwork(px, 16.0))
+        },
+        (48.0, 48.0),
+        false,
+    );
+    let node = h.by_key("provider-icon-custom").expect("custom provider artwork node");
+    assert_eq!(node.info.rect[2], 16.0);
+    assert_eq!(node.info.rect[3], 16.0);
+    // Original pixels are rendered directly (not tinted as a monochrome text/icon mask).
+    assert!(node.info.text_color.is_none());
+    // The drawn pixels are the artwork's own colour: the middle of the 16 pt mark samples the
+    // single red pixel scaled up, never a mask filled with the text ink.
+    if let Some(snap) = h.snap() {
+        let scale = snap.width as f32 / 48.0;
+        let [x, y, w, hh] = node.info.rect;
+        let (px, py) = (((x + w / 2.0) * scale) as usize, ((y + hh / 2.0) * scale) as usize);
+        let i = (py * snap.width as usize + px) * 4;
+        let rgb = &snap.rgba[i..i + 3];
+        let close = |a: u8, b: u8| a.abs_diff(b) <= 6;
+        assert!(close(rgb[0], 220) && close(rgb[1], 40) && close(rgb[2], 80), "the artwork keeps its pixels: {rgb:?}");
+    }
 }

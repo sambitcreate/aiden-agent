@@ -34,8 +34,7 @@ impl SidebarHost for App {
         tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     }
     fn new_chat_in(&mut self, tx: &mut Tx) {
-        App::new_chat(self, None);
-        aiden_feature_composer::open_picker::<App>(self, tx);
+        crate::command_palette::open(self, crate::command_palette::PaletteMode::Workspaces, tx);
     }
     fn navigate(&mut self, path: &str, _tx: &mut Tx) {
         App::navigate(self, Route::parse(path));
@@ -91,7 +90,7 @@ impl SidebarHost for App {
         self.traverse_history(direction);
     }
     fn regions(&self) -> Vec<RegionSpec> {
-        vec![
+        let mut regions = vec![
             // Composer comes first so `current_region` picks it over `conversation` when the
             // composer dock overlays the scrollport inside `"conversation"`.
             RegionSpec {
@@ -104,7 +103,15 @@ impl SidebarHost for App {
                 container: "conversation".to_owned(),
                 entry: Some("conversation".to_owned()),
             },
-        ]
+        ];
+        if self.terminal.is_open() {
+            regions.push(RegionSpec::new(
+                FocusRegion::Panel,
+                crate::terminal::TERMINAL_DRAWER_KEY,
+                crate::terminal::TERMINAL_INPUT_KEY,
+            ));
+        }
+        regions
     }
     fn sidebar_title_reveal(&self) -> Option<&TitleReveal> {
         self.title_reveal.as_ref()
@@ -114,6 +121,9 @@ impl SidebarHost for App {
     }
     fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
         self.appearance.show_workspace_paths.then_some(self.appearance.workspace_path_format)
+    }
+    fn open_main_menu(&mut self, tx: &mut Tx) {
+        crate::menu::open_popup(self, (12.0, 52.0), tx);
     }
 }
 
@@ -157,5 +167,55 @@ impl ChatTopBarHost for App {
     fn rename_open_chat(&mut self, title: &str) -> Result<(), String> {
         let Some(id) = self.open_chat_id().map(str::to_owned) else { return Ok(()) };
         SidebarHost::rename_chat(self, &id, title)
+    }
+    fn can_duplicate_chat(&self) -> bool {
+        self.open_chat_id().is_some()
+    }
+    fn duplicate_chat(&mut self, _tx: &mut Tx) {
+        let Some(id) = self.open_chat_id().map(str::to_owned) else { return };
+        if let Err(err) = crate::turns::fork::fork_or_duplicate(self, &id, None) {
+            self.toast_error_now(&err, None);
+        }
+    }
+    fn forked_from(&self) -> Option<(String, String)> {
+        let id = self.open_chat_id()?;
+        let meta = self.services.chats.get_meta(id).ok().flatten()?;
+        let source_id = meta.get("forkedFrom")?.get("chatId")?.as_str()?.to_owned();
+        let source_title = self
+            .services
+            .chats
+            .get_meta(&source_id)
+            .ok()
+            .flatten()
+            .and_then(|m| m.get("title").and_then(aiden_json::Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| "Deleted chat".to_owned());
+        Some((source_id, source_title))
+    }
+    fn open_fork_source(&mut self, source_chat_id: &str, _tx: &mut Tx) {
+        self.navigate(aiden_shell_core::route::Route::Chat { chat_id: source_chat_id.to_owned() });
+    }
+    fn workspace_chip_menu_info(&self) -> Option<aiden_shell::host::WorkspaceChipMenuInfo> {
+        App::workspace_chip_menu_info(self)
+    }
+    fn workspace_chip_action(&mut self, action: aiden_shell::host::WorkspaceChipAction, tx: &mut Tx) {
+        self.handle_workspace_chip_action(action, tx);
+    }
+    fn top_bar_tools(&self) -> Option<aiden_shell::host::TopBarTools> {
+        App::top_bar_tools(self)
+    }
+    fn toggle_quick_view(&mut self, tx: &mut Tx) {
+        App::toggle_quick_view(self, tx);
+    }
+    fn toggle_terminal(&mut self, tx: &mut Tx) {
+        crate::terminal::toggle(self, tx);
+    }
+    fn toggle_environment(&mut self, tx: &mut Tx) {
+        self.toggle_environment_panel(tx);
+    }
+    fn activate_workspace_tool(&mut self, tab: aiden_shell::host::TopBarToolTab, tx: &mut Tx) {
+        App::activate_workspace_tool(self, tab, tx);
+    }
+    fn open_workspace_tool_from_menu(&mut self, tab: aiden_shell::host::TopBarToolTab, tx: &mut Tx) {
+        self.show_environment_tools(tab, None, Some(aiden_shell::top_bar::TOOLS_MENU_KEY.to_owned()), tx);
     }
 }

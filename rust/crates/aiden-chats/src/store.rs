@@ -4,24 +4,27 @@
 //!
 //! # Differences from TS, on purpose
 //!
-//! - **Unknown keys survive on disk.** TS rebuilds every message from a known-field list on read,
-//!   so an older build drops fields a newer one wrote. This store keeps unknown keys of messages
-//!   already on disk when it rewrites them. Known fields are still validated: non-assistant
-//!   messages lose assistant-only protocol fields, blank `reasoning` is dropped, and
-//!   `providerFailure` is re-parsed. A *new* message (append, first message) is rebuilt from the
+//! - **Unported message fields stay raw on read.** As in TS, every stored message is rebuilt
+//!   from the known-field allow-list on read, so injected keys are dropped. Fields whose parsers
+//!   belong to later features (`grabbedElements`; `appPanels`, artifacts, placements, visuals,
+//!   snapshots) and `subagents` are kept role-gated but unparsed, so a rewrite never destroys
+//!   what the Electron app wrote. A *new* message (append, first message) is rebuilt from the
 //!   TS allow-list in [`crate::message_fields`], so a caller can never add a key.
 //! - **Grabbed elements and other v0.2 message fields** (`subagents`, `appPanels`, artifacts,
 //!   placements, visuals, snapshots) are dropped from new messages until their parsers are
 //!   ported, so a first message made only of grabbed elements is refused as empty.
-//! - **One lock.** TS serializes per chat plus an index lock, with an admission queue. The v0.1
-//!   port takes one store-wide lock per call, which keeps call order and the transaction
-//!   protocol but lets no two chats write at once. Listeners run after the lock is released.
+//! - **Lanes on threads.** As in TS, calls on one chat run one at a time in call order (a FIFO
+//!   ticket per chat lane) while different chats write side by side; the index and in-memory
+//!   state sit behind one store lock that a call lets go of while it writes image bytes and its
+//!   staged payload. Maintenance waits for in-flight calls to drain. Listeners run after the
+//!   lock is released.
 //! - **No pixel sizes.** Stored image references carry `sha256` but not `width`/`height`
 //!   (`imagePixelSize` arrives with the transcript port); both are optional in every reader.
 //!
 //! Not in v0.1: clear, fork, copy, export, the image sweep, Computer Use access, design
 //! mode, hook-blocked prompts, visual snapshots and workspace moves.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -29,7 +32,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use aiden_core::{Clock, IdSource, RandomIds, SystemClock};
 use aiden_fs::DurableIo;
@@ -197,6 +200,13 @@ pub struct ChatStoreOptions {
     pub on_image_unavailable: Option<Signal>,
     /// The image store; `<chats>/images` when absent.
     pub images: Option<Arc<ChatImageStore>>,
+    /// When set, deletes and clears remove unused image files after this delay. Unset, only an
+    /// explicit [`ChatStore::sweep_unused_images`] removes them.
+    pub image_sweep_delay_ms: Option<u64>,
+    /// How long an unused image file is kept (a day when absent).
+    pub image_sweep_grace_ms: Option<u64>,
+    /// The timer driving the image sweep (the process timer when absent).
+    pub image_timer: Option<Arc<dyn crate::triage::TriageTimer>>,
     /// Clock for `createdAt`/`updatedAt`.
     pub clock: Option<Arc<dyn Clock>>,
     /// Ids for new chats, messages, staging and quarantine names.
@@ -224,8 +234,123 @@ struct Inner {
     exclusive: bool,
     pending_directory_sync: Option<PathBuf>,
     reported_missing_images: HashSet<String>,
+    /// Hashes of stored images this process read back with their bytes, by message and
+    /// attachment id (`inlineImageHashes` in TS).
+    stored_image_refs: std::collections::HashMap<(String, String), String>,
     /// Committed index writes since the last listener flush.
     index_writes: usize,
+    /// Shared operations admitted and not yet finished (`activeShared`); maintenance waits for 0.
+    active_shared: usize,
+}
+
+/// Per-chat admission lanes (`admissionTails` + `withLocks`): calls on one chat run one at a
+/// time in call order, while calls on different chats run side by side.
+#[derive(Default)]
+struct Lanes {
+    /// Chat id to (next ticket, ticket being served).
+    tickets: Mutex<HashMap<String, (u64, u64)>>,
+    turn: Condvar,
+}
+
+impl Lanes {
+    /// Take a ticket on every key at once (so multi-chat calls never deadlock), then wait until
+    /// every earlier caller on those keys is done.
+    fn admit(&self, keys: &[&str]) -> LaneTurn<'_> {
+        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held: Vec<(String, u64)> = Vec::with_capacity(keys.len());
+        for key in keys {
+            if held.iter().any(|(k, _)| k == key) {
+                continue;
+            }
+            let entry = tickets.entry((*key).to_owned()).or_insert((0, 0));
+            held.push(((*key).to_owned(), entry.0));
+            entry.0 += 1;
+        }
+        while !held.iter().all(|(key, ticket)| tickets.get(key).is_some_and(|(_, serving)| serving == ticket)) {
+            tickets = self.turn.wait(tickets).unwrap_or_else(PoisonError::into_inner);
+        }
+        LaneTurn { lanes: self, held }
+    }
+}
+
+/// A turn on one or more chat lanes; dropping it lets the next caller in.
+struct LaneTurn<'a> {
+    lanes: &'a Lanes,
+    held: Vec<(String, u64)>,
+}
+
+impl Drop for LaneTurn<'_> {
+    fn drop(&mut self) {
+        let mut tickets = self.lanes.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        for (key, _) in &self.held {
+            if let Some(entry) = tickets.get_mut(key) {
+                entry.1 += 1;
+                if entry.0 == entry.1 {
+                    tickets.remove(key);
+                }
+            }
+        }
+        drop(tickets);
+        self.lanes.turn.notify_all();
+    }
+}
+
+/// The store state as seen by an operation: [`Inner`] itself (maintenance, nested reads) or a
+/// [`Held`] lock a shared operation can let go of around slow payload I/O.
+trait Scope {
+    fn state(&mut self) -> &mut Inner;
+    /// Run `f` without the store lock (only a shared operation's own chat lanes stay held).
+    fn unlocked<T>(&mut self, f: impl FnOnce() -> T) -> T;
+}
+
+impl Scope for Inner {
+    fn state(&mut self) -> &mut Inner {
+        self
+    }
+    fn unlocked<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        f()
+    }
+}
+
+/// The store lock held by a shared operation.
+struct Held<'a> {
+    mutex: &'a Mutex<Inner>,
+    guard: Option<MutexGuard<'a, Inner>>,
+}
+
+impl Held<'_> {
+    fn guard(&mut self) -> &mut Inner {
+        let mutex = self.mutex;
+        self.guard.get_or_insert_with(|| mutex.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        match self.guard.as_ref() {
+            Some(guard) => guard,
+            None => unreachable!("the store lock is held outside `unlocked`"),
+        }
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        self.guard()
+    }
+}
+
+impl Scope for Held<'_> {
+    fn state(&mut self) -> &mut Inner {
+        self.guard()
+    }
+    fn unlocked<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        self.guard = None;
+        let result = f();
+        self.guard();
+        result
+    }
 }
 
 type Listeners<F> = Mutex<Vec<(u64, Arc<F>)>>;
@@ -238,9 +363,13 @@ pub struct ChatStore {
     on_quarantine: Option<Signal>,
     on_image_unavailable: Option<Signal>,
     images: Arc<ChatImageStore>,
+    sweeper: Arc<crate::sweeper::ImageSweeper>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
     inner: Mutex<Inner>,
+    /// Signalled when the last shared operation leaves, so maintenance can run alone.
+    drained: Condvar,
+    lanes: Lanes,
     index_listeners: Listeners<dyn Fn() + Send + Sync>,
     title_listeners: Listeners<dyn Fn(&str) + Send + Sync>,
     next_listener: AtomicU64,
@@ -253,6 +382,11 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// A subscription over any unsubscribe action.
+    pub fn new(remove: impl FnOnce() + Send + 'static) -> Self {
+        Self { remove: Some(Box::new(remove)) }
+    }
+
     /// Stop listening.
     pub fn unsubscribe(mut self) {
         if let Some(remove) = self.remove.take() {
@@ -436,6 +570,9 @@ pub fn meta_of(chat: &Object) -> Object {
     }
     copy(&mut meta, "providerId");
     copy(&mut meta, "model");
+    if chat.get("designMode") == Some(&Value::Bool(true)) {
+        copy(&mut meta, "designMode");
+    }
     if chat.get("thinkingLevel").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
         copy(&mut meta, "thinkingLevel");
     }
@@ -505,45 +642,31 @@ fn is_not_found(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
 }
 
-/// The assistant-only fields of a stored message.
-const ASSISTANT_PROTOCOL: [&str; 5] = ["reasoning", "pi", "timeline", "turnStats", "subagents"];
-
-/// Known-field read normalization and the privacy migration for one stored message. Returns
-/// whether the privacy migration must be written back.
+/// `readChat`'s message rebuild plus the privacy migration for one stored message: the message
+/// is rebuilt from the known-field allow-list ([`crate::message_fields::rebuild_stored_message`]).
+/// Returns whether the privacy migration must be written back.
 fn normalize_stored_message(message: &mut Object) -> bool {
     let assistant = as_str(message, "role") == Some("assistant");
-    if !assistant {
-        for key in ASSISTANT_PROTOCOL.iter().chain(["providerFailure"].iter()) {
-            message.remove(key);
-        }
-        return false;
-    }
     let mut migrate = false;
-    if message.get("reasoning").is_some_and(|r| r.as_str().is_none_or(|s| trim(s).is_empty())) {
-        message.remove("reasoning");
-    }
-    let failure = parse_provider_failure_v1(message.get("providerFailure"))
-        .or_else(|| message.get("pi").and_then(provider_failure_from_legacy_pi_message))
-        .map(|f| f.to_value());
-    if let Some(pi) = message.get_mut("pi").and_then(Value::as_object_mut)
-        && (pi.contains_key("diagnostics") || pi.contains_key("errorMessage"))
-    {
-        pi.remove("diagnostics");
-        pi.remove("errorMessage");
-        migrate = true;
-    }
-    let before = message.get("providerFailure").map(aiden_json::to_string);
-    if before != failure.as_ref().map(aiden_json::to_string) {
-        migrate = true;
-    }
-    match failure {
-        Some(failure) => {
-            message.insert("providerFailure", failure);
+    let failure = if assistant {
+        let failure = parse_provider_failure_v1(message.get("providerFailure"))
+            .or_else(|| message.get("pi").and_then(provider_failure_from_legacy_pi_message))
+            .map(|f| f.to_value());
+        if message
+            .get("pi")
+            .and_then(Value::as_object)
+            .is_some_and(|pi| pi.contains_key("diagnostics") || pi.contains_key("errorMessage"))
+        {
+            migrate = true;
         }
-        None => {
-            message.remove("providerFailure");
+        if message.get("providerFailure").map(aiden_json::to_string) != failure.as_ref().map(aiden_json::to_string) {
+            migrate = true;
         }
-    }
+        failure
+    } else {
+        None
+    };
+    *message = crate::message_fields::rebuild_stored_message(message, failure);
     migrate
 }
 
@@ -553,9 +676,19 @@ impl ChatStore {
         let dir = dir.into();
         let io = options.io.unwrap_or_else(|| Arc::new(RealChatIo));
         let clock = options.clock.unwrap_or_else(|| Arc::new(SystemClock::new()));
+        let ids: Arc<dyn IdSource> = options.ids.unwrap_or_else(|| Arc::new(RandomIds));
         let images = options.images.unwrap_or_else(|| {
             Arc::new(ChatImageStore::new(dir.clone(), Some(Arc::new(ImageIo(io.clone()))), Some(clock.clone())))
         });
+        let sweeper = crate::sweeper::ImageSweeper::new(
+            dir.clone(),
+            images.clone(),
+            clock.clone(),
+            options.image_sweep_grace_ms,
+            options.image_sweep_delay_ms,
+            options.image_timer,
+            Some(ids.clone()),
+        );
         Self {
             dir,
             resolve_provider: options
@@ -565,9 +698,12 @@ impl ChatStore {
             on_quarantine: options.on_quarantine,
             on_image_unavailable: options.on_image_unavailable,
             images,
+            sweeper,
             clock,
-            ids: options.ids.unwrap_or_else(|| Arc::new(RandomIds)),
+            ids,
             inner: Mutex::default(),
+            drained: Condvar::new(),
+            lanes: Lanes::default(),
             index_listeners: Mutex::default(),
             title_listeners: Mutex::default(),
             next_listener: AtomicU64::new(0),
@@ -1020,9 +1156,20 @@ impl ChatStore {
                         let sha256 = self.images.put(&bytes)?;
                         a.remove("data");
                         a.remove("url");
-                        a.insert("sha256", sha256.into());
+                        a.insert("sha256", sha256.clone().into());
+                        // `imagePixelSize`: stored once so every reader draws the same box.
+                        if let Some(mime) = as_str(a, "mimeType")
+                            && let Some((width, height)) = crate::chat_artifacts::display_image_dimensions(&bytes, mime)
+                        {
+                            a.insert("width", (width as f64).into());
+                            a.insert("height", (height as f64).into());
+                        }
+                        self.sweeper.note_reference(&sha256);
                     } else {
                         a.remove("url");
+                        if let Some(sha256) = as_str(a, "sha256") {
+                            self.sweeper.note_reference(sha256);
+                        }
                     }
                 }
             }
@@ -1034,6 +1181,7 @@ impl ChatStore {
     /// Fill the bytes of every stored image back in, in place (`withImageData`).
     fn with_image_data(&self, inner: &mut Inner, messages: &mut [Value]) {
         for message in messages.iter_mut() {
+            let message_id = message.get("id").and_then(Value::as_str).map(str::to_owned);
             let Some(attachments) =
                 message.as_object_mut().and_then(|m| m.get_mut("attachments")).and_then(Value::as_array_mut)
             else {
@@ -1055,6 +1203,11 @@ impl ChatStore {
                     }
                     continue;
                 };
+                if let (Some(message_id), Some(attachment_id)) =
+                    (message_id.as_deref(), a.get("id").and_then(Value::as_str))
+                {
+                    inner.stored_image_refs.insert((message_id.to_owned(), attachment_id.to_owned()), sha256.clone());
+                }
                 a.insert("data", STANDARD.encode(bytes).into());
                 for key in ["sha256", "width", "height"] {
                     a.remove(key);
@@ -1063,11 +1216,18 @@ impl ChatStore {
         }
     }
 
-    fn write_chat(&self, inner: &mut Inner, chat: &mut Object, before_rename: &dyn Fn() -> Result<()>) -> Result<()> {
+    fn write_chat<S: Scope + ?Sized>(
+        &self,
+        scope: &mut S,
+        chat: &mut Object,
+        before_rename: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
         let target = self.chat_path(as_str(chat, "id").unwrap_or_default())?;
         let id = as_str(chat, "id").unwrap_or_default().to_owned();
         let staged = self.dir.join(format!(".{id}.json.{}.chat-write.tmp", self.ids.uuid()));
-        let published = (|| -> Result<Option<Vec<Value>>> {
+        // Image bytes and the staged payload are written outside the store lock: the chat's own
+        // lane keeps its calls in order, and other chats keep writing meanwhile.
+        let prepared = scope.unlocked(|| -> Result<Option<Vec<Value>>> {
             let stored = self.with_stored_images(chat)?;
             let text = match &stored {
                 Some(messages) => {
@@ -1078,11 +1238,15 @@ impl ChatStore {
                 None => aiden_json::to_string(&Value::Object(chat.clone())),
             };
             self.write_new_file(&staged, &text)?;
+            Ok(stored)
+        });
+        let inner = scope.state();
+        let published = prepared.and_then(|stored| -> Result<Option<Vec<Value>>> {
             before_rename()?;
             fs::rename(&staged, &target)?;
             self.sync_directory_durably(inner, &self.dir)?;
             Ok(stored)
-        })();
+        });
         let cleaned = self.remove_staged_file_durably(inner, &staged);
         let stored = published?;
         cleaned?;
@@ -1124,23 +1288,23 @@ impl ChatStore {
         self.write_index(inner, index)
     }
 
-    fn write_chat_and_meta(
+    fn write_chat_and_meta<S: Scope + ?Sized>(
         &self,
-        inner: &mut Inner,
+        scope: &mut S,
         chat: &mut Object,
         before_rename: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
         chat.insert("summaryRevision", new_chat_summary_revision(&*self.ids).into());
         let id = as_str(chat, "id").unwrap_or_default().to_owned();
         let result = (|| {
-            self.begin_chat_transaction(inner, &id)?;
-            self.write_chat(inner, chat, before_rename)?;
-            self.update_meta(inner, chat)?;
-            self.clear_chat_transaction(inner, &id)
+            self.begin_chat_transaction(scope.state(), &id)?;
+            self.write_chat(scope, chat, before_rename)?;
+            self.update_meta(scope.state(), chat)?;
+            self.clear_chat_transaction(scope.state(), &id)
         })();
         if result.is_err() {
             // A marker may remain; reconcile it before the next operation.
-            inner.reconcile_needed = true;
+            scope.state().reconcile_needed = true;
         }
         result
     }
@@ -1219,7 +1383,7 @@ impl ChatStore {
 
     /// `enterShared`: maintenance (startup cleanup, reconciliation, verification) before an
     /// operation, plus detection of an `index.json` changed behind this process's back.
-    fn enter(&self, inner: &mut Inner, needs_index: bool) -> Result<()> {
+    fn maintenance_needed(&self, inner: &mut Inner, needs_index: bool) -> bool {
         if inner.memo.is_some() && needs_index && inner.initialized && !inner.reconcile_needed {
             let stamp = self.current_index_stamp().unwrap_or_else(|_| Some("unreadable".into()));
             if stamp != inner.memo_stamp {
@@ -1227,11 +1391,14 @@ impl ChatStore {
                 inner.memo_stamp = None;
             }
         }
-        let needed = !inner.initialized
+        !inner.initialized
             || inner.reconcile_needed
             || inner.pending_directory_sync.is_some()
-            || (needs_index && inner.memo.is_none());
-        if !needed {
+            || (needs_index && inner.memo.is_none())
+    }
+
+    fn enter(&self, inner: &mut Inner, needs_index: bool) -> Result<()> {
+        if !self.maintenance_needed(inner, needs_index) {
             return Ok(());
         }
         inner.exclusive = true;
@@ -1254,14 +1421,35 @@ impl ChatStore {
         result
     }
 
-    /// Runs `operation` under the store lock, then tells index listeners about every committed
-    /// index write, outside the lock.
-    fn shared<T>(&self, needs_index: bool, operation: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
-        let (result, writes) = {
-            let mut inner = self.lock();
-            let result = self.enter(&mut inner, needs_index).and_then(|()| operation(&mut inner));
-            (result, std::mem::take(&mut inner.index_writes))
+    /// `shared(chatIds, needsIndex, operation)`: waits its turn on each chat's lane (call order),
+    /// runs maintenance alone when it is due, then runs `operation` under the store lock — which
+    /// the operation lets go of around slow payload writes, so other chats are never blocked by
+    /// one chat's write. Index listeners hear about every committed index write afterwards,
+    /// outside the lock.
+    fn shared<T>(
+        &self,
+        chat_ids: &[&str],
+        needs_index: bool,
+        operation: impl FnOnce(&mut Held<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let turn = self.lanes.admit(chat_ids);
+        let mut guard = self.lock();
+        // Maintenance waits for in-flight operations to drain (`runMaintenance`).
+        while guard.active_shared > 0 && self.maintenance_needed(&mut guard, needs_index) {
+            guard = self.drained.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        let entered = self.enter(&mut guard, needs_index);
+        guard.active_shared += 1;
+        let mut held = Held { mutex: &self.inner, guard: Some(guard) };
+        let result = entered.and_then(|()| operation(&mut held));
+        let writes = {
+            let inner = held.state();
+            inner.active_shared -= 1;
+            std::mem::take(&mut inner.index_writes)
         };
+        drop(held);
+        self.drained.notify_all();
+        drop(turn);
         for _ in 0..writes {
             self.notify_index();
         }
@@ -1343,7 +1531,7 @@ impl ChatStore {
 
     /// `list(workspaceId?)`: the verified index, newest first.
     pub fn list(&self, workspace_id: Option<&str>) -> Result<Vec<Object>> {
-        self.shared(true, |inner| {
+        self.shared(&[], true, |inner| {
             let rows = self.load_index(inner)?.into_iter().map(|mut meta| {
                 if !meta.contains_key("workspaceId") {
                     meta.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
@@ -1388,7 +1576,7 @@ impl ChatStore {
 
     /// `get(id)`: the chat with every stored image's bytes read back.
     pub fn get(&self, id: &str) -> Result<Option<Object>> {
-        self.shared(false, |inner| {
+        self.shared(&[id], false, |inner| {
             let mut chat = self.read_chat(inner, id, Policy::Owner)?;
             if let Some(messages) = chat.as_mut().and_then(|c| c.get_mut("messages")).and_then(Value::as_array_mut) {
                 self.with_image_data(inner, messages);
@@ -1399,12 +1587,12 @@ impl ChatStore {
 
     /// `getWithImageReferences(id)`: the chat as stored.
     pub fn get_with_image_references(&self, id: &str) -> Result<Option<Object>> {
-        self.shared(false, |inner| self.read_chat(inner, id, Policy::Owner))
+        self.shared(&[id], false, |inner| self.read_chat(inner, id, Policy::Owner))
     }
 
     /// `getMeta(id)`: one chat's index row, without reading its transcript.
     pub fn get_meta(&self, id: &str) -> Result<Option<Object>> {
-        self.shared(true, |inner| {
+        self.shared(&[id], true, |inner| {
             Ok(self.load_index(inner)?.into_iter().find(|m| as_str(m, "id") == Some(id)).map(|mut meta| {
                 if !meta.contains_key("workspaceId") {
                     meta.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
@@ -1419,9 +1607,31 @@ impl ChatStore {
         Ok(self.images.read(sha256, size)?)
     }
 
+    /// `sweepUnusedImages({ onlyWhenNeeded })`: remove image files no chat refers to.
+    pub fn sweep_unused_images(&self, only_when_needed: bool) -> Result<crate::sweeper::SweepOutcome> {
+        self.sweeper.sweep(only_when_needed).map_err(ChatStoreError::from)
+    }
+
+    /// `scheduleImageSweep()`: sweep unused image files after `imageSweepDelayMs` when a deleted
+    /// or cleared chat left a marker behind (the apps call this once after startup).
+    pub fn schedule_image_sweep(&self) {
+        self.sweeper.schedule(None);
+    }
+
+    /// The image sweep (marker, timers, grace).
+    pub fn sweeper(&self) -> &crate::sweeper::ImageSweeper {
+        &self.sweeper
+    }
+
+    /// `chatForRenderer(chat)` with this store's knowledge of hydrated image attachments.
+    pub fn renderer_chat(&self, chat: &Object) -> Object {
+        let stored = self.lock().stored_image_refs.clone();
+        crate::renderer::chat_for_renderer_with(chat, &stored)
+    }
+
     fn install_new_chat(
         &self,
-        inner: &mut Inner,
+        inner: &mut Held<'_>,
         mut chat: Object,
         assert_current: &dyn Fn() -> Result<()>,
     ) -> Result<Object> {
@@ -1446,7 +1656,7 @@ impl ChatStore {
             Some(f) => f,
             None => &no_fence,
         };
-        self.shared(true, |inner| {
+        self.shared(&[id.as_str()], true, |inner| {
             assert_current()?;
             let owner = match &input.owner {
                 None => None,
@@ -1499,7 +1709,7 @@ impl ChatStore {
     /// `createWithFirstMessage(input)`: the first user message and its sidebar row as one
     /// recoverable transaction; a replay of the same turn returns the existing chat.
     pub fn create_with_first_message(&self, input: FirstMessageChat<'_>) -> Result<Object> {
-        self.shared(true, |inner| {
+        self.shared(&[input.id.as_str()], true, |inner| {
             (input.assert_current)()?;
             if let Some(existing) = self.read_chat(inner, &input.id, Policy::Pure)? {
                 let commit = existing.get("firstMessageCommit");
@@ -1600,7 +1810,7 @@ impl ChatStore {
             return Err(ChatStoreError::refused("Invalid thinking level."));
         }
         let chat = self.with_title_notice(id, |before| {
-            self.shared(true, |inner| {
+            self.shared(&[id], true, |inner| {
                 let mut chat =
                     self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
                 *before = as_str(&chat, "title").map(str::to_owned);
@@ -1703,7 +1913,7 @@ impl ChatStore {
         assert_current: &dyn Fn(&Object) -> Result<()>,
         mutate: impl FnOnce(&mut Object) -> bool,
     ) -> Result<Object> {
-        self.shared(true, |inner| {
+        self.shared(&[id], true, |inner| {
             let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
             assert_current(&chat)?;
             if !mutate(&mut chat) {
@@ -1738,7 +1948,7 @@ impl ChatStore {
         can_replace: impl FnOnce(&Object) -> bool,
     ) -> Result<Option<Object>> {
         self.with_title_notice(id, |before| {
-            self.shared(true, |inner| {
+            self.shared(&[id], true, |inner| {
                 let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else { return Ok(None) };
                 if !can_replace(&chat) {
                     return Ok(None);
@@ -1779,7 +1989,7 @@ impl ChatStore {
         assert_current: Option<ChatFence<'_>>,
         thinking_level: Option<Option<&str>>,
     ) -> Result<Object> {
-        self.shared(true, |inner| {
+        self.shared(&[id], true, |inner| {
             let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
             if let Some(fence) = assert_current {
                 fence(&chat)?;
@@ -1821,6 +2031,105 @@ impl ChatStore {
         })
     }
 
+    /// `setBotModelSelection(id, providerId, model, assertCurrent)`: Bot model authority changes
+    /// without touching history or `updatedAt`.
+    pub fn set_bot_model_selection(
+        &self,
+        id: &str,
+        provider_id: &str,
+        model: &str,
+        assert_current: ChatFence<'_>,
+    ) -> Result<Object> {
+        self.shared(&[id], true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            assert_current(&chat)?;
+            if chat.get("botId").is_none() {
+                return Err(ChatStoreError::refused("Only a Bot chat can change its Bot model authority."));
+            }
+            let provider = self.resolve(Some(provider_id)).filter(|p| !p.is_empty());
+            let Some(provider) = provider.filter(|_| !trim(model).is_empty()) else {
+                return Err(ChatStoreError::refused("A Bot model selection requires a provider and model."));
+            };
+            if as_str(&chat, "providerId") == Some(provider.as_str()) && as_str(&chat, "model") == Some(model) {
+                return Ok(chat);
+            }
+            chat.insert("providerId", provider.into());
+            chat.insert("model", model.into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+
+    /// `setDesignMode(id, enabled)`: per-chat layout, refused for every non-regular surface.
+    pub fn set_design_mode(&self, id: &str, enabled: bool, assert_current: ChatFence<'_>) -> Result<Object> {
+        self.shared(&[id], true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            assert_current(&chat)?;
+            if enabled && crate::contracts::chat_surface(&chat) != "regular" {
+                return Err(ChatStoreError::refused("Design mode is available in project chats only."));
+            }
+            if (chat.get("designMode") == Some(&Value::Bool(true))) == enabled {
+                return Ok(chat);
+            }
+            if enabled {
+                chat.insert("designMode", Value::Bool(true));
+            } else {
+                chat.remove("designMode");
+            }
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+
+    /// `moveEmptyChatToWorkspace(id, workspaceId)`: only a chat with no messages may change
+    /// workspaces.
+    pub fn move_empty_chat_to_workspace(&self, id: &str, workspace_id: &str) -> Result<Object> {
+        self.shared(&[id], true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            if chat.get("messages").and_then(Value::as_array).is_some_and(|m| !m.is_empty()) {
+                return Err(ChatStoreError::refused("Only a new chat can change workspaces."));
+            }
+            chat.insert("workspaceId", workspace_id.into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+
+    fn update_computer_use_access(&self, id: &str, mutate: impl FnOnce(&mut Object)) -> Result<Object> {
+        self.shared(&[id], false, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            let before = [chat.get("computerUseAllowed").cloned(), chat.get("computerUsePendingContinue").cloned()];
+            mutate(&mut chat);
+            let after = [chat.get("computerUseAllowed").cloned(), chat.get("computerUsePendingContinue").cloned()];
+            if before != after {
+                self.write_chat(inner, &mut chat, &|| Ok(()))?;
+            }
+            Ok(chat)
+        })
+    }
+
+    /// `setComputerUseAllowed(id, allowed)`: a per-chat grant, never reordering the index.
+    pub fn set_computer_use_allowed(&self, id: &str, allowed: bool) -> Result<Object> {
+        self.update_computer_use_access(id, |chat| {
+            if allowed {
+                chat.insert("computerUseAllowed", Value::Bool(true));
+            } else {
+                chat.remove("computerUseAllowed");
+            }
+        })
+    }
+
+    /// `setComputerUsePendingContinue(id, pending)`: a continue marker across a restart.
+    pub fn set_computer_use_pending_continue(&self, id: &str, pending: bool) -> Result<Object> {
+        self.update_computer_use_access(id, |chat| {
+            if pending {
+                chat.insert("computerUsePendingContinue", Value::Bool(true));
+            } else {
+                chat.remove("computerUsePendingContinue");
+            }
+        })
+    }
+
     /// `remove(id)`: deletes `id`'s payload and index entry durably, telling index listeners after
     /// the write commits. Missing chats succeed idempotently; invalid ids fail before touching disk.
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -1830,7 +2139,10 @@ impl ChatStore {
     /// `remove(id, assertCurrent)`: [`Self::remove`] gated by a concurrency fence over the stored chat.
     pub fn remove_if(&self, id: &str, assert_current: Option<RemoveGuard<'_>>) -> Result<()> {
         let payload = self.chat_path(id)?;
-        self.shared(true, |inner| {
+        self.shared(&[id], true, |inner| {
+            // Mark before removing, so a failure or crash after the payload is gone still
+            // leaves its images to a later sweep.
+            self.sweeper.mark_needed().ok();
             let chat = self.read_chat(inner, id, Policy::Owner)?;
             if let Some(fence) = assert_current {
                 fence(chat.as_ref())?;
@@ -1848,9 +2160,222 @@ impl ChatStore {
             if next.len() != index.len() {
                 self.write_index_durably(inner, next, "chat-delete")?;
             }
+            // Mark again: a sweep that overlapped the delete may have taken the first mark
+            // while the chat still named its images.
+            self.sweeper.after_chat_images_dropped();
             Ok(())
         })
     }
+
+    /// `clearMessages(id)`: empty a chat's transcript in place, keeping its identity, title,
+    /// owner and model. `false` when the chat is missing or already empty.
+    pub fn clear_messages(&self, id: &str) -> Result<bool> {
+        self.shared(&[id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else { return Ok(false) };
+            let has_messages = chat.get("messages").and_then(Value::as_array).is_some_and(|m| !m.is_empty());
+            if !has_messages && !chat.contains_key("forkedFrom") {
+                return Ok(false);
+            }
+            chat.insert("messages", Value::Array(Vec::new()));
+            chat.remove("forkedFrom");
+            // Mark before the write, so a failure or crash after it still leaves the dropped
+            // images to a later sweep.
+            self.sweeper.mark_needed().ok();
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            self.sweeper.after_chat_images_dropped();
+            Ok(true)
+        })
+    }
+
+    /// `copyVisibleHistory`: copies `source_chat_id`'s visible linear history (all of it for
+    /// Duplicate, or cut at `fork_at = Some((message_id, "before" | "after"))` for a fork) into a new
+    /// chat in `target_workspace_id`, recording `forkedFrom` lineage when `fork_at` is present.
+    /// Private runtime fields (`pi`, timelines, reasoning) never enter the copy.
+    pub fn copy_visible_history(
+        &self,
+        source_chat_id: &str,
+        target_workspace_id: &str,
+        fork_at: Option<(&str, &str)>,
+    ) -> Result<Object> {
+        self.shared(&[source_chat_id], true, |inner| {
+            let source = self
+                .read_chat(inner, source_chat_id, Policy::Owner)?
+                .ok_or_else(|| ChatStoreError::not_found(source_chat_id))?;
+            if source.get("owner").is_some() {
+                return Err(ChatStoreError::refused(
+                    "This chat belongs to another Aiden feature and cannot be copied.",
+                ));
+            }
+            let source_messages = source.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+            let role_of = |m: &Value| m.get("role").and_then(Value::as_str).map(str::to_owned);
+            let find = |id: &str, role: &str| {
+                source_messages.iter().position(|m| {
+                    m.get("id").and_then(Value::as_str) == Some(id) && role_of(m).as_deref() == Some(role)
+                })
+            };
+            // Exclusive end of the copied range.
+            let end = match fork_at {
+                Some((message_id, "after")) => {
+                    find(message_id, "assistant")
+                        .ok_or_else(|| ChatStoreError::refused("Choose a completed assistant turn to fork from."))?
+                        + 1
+                }
+                Some((message_id, "before")) => find(message_id, "user")
+                    .ok_or_else(|| ChatStoreError::refused("Choose one of your messages to edit in a fork."))?,
+                Some(_) => return Err(ChatStoreError::refused("Invalid fork position.")),
+                None => source_messages.len(),
+            };
+            if let Some((_, position)) = fork_at
+                && !source_messages[..end].iter().any(|m| role_of(m).as_deref() == Some("user"))
+            {
+                return Err(ChatStoreError::refused(if position == "before" {
+                    "Nothing comes before the first message to fork."
+                } else {
+                    "The selected turn has no user message to copy."
+                }));
+            }
+            let source_title = as_str(&source, "title").unwrap_or(DEFAULT_CHAT_TITLE);
+            let title = if fork_at.is_some() {
+                let siblings: Vec<String> = self
+                    .load_index(inner)?
+                    .iter()
+                    .filter(|meta| as_str(meta, "workspaceId").unwrap_or(DEFAULT_WORKSPACE_ID) == target_workspace_id)
+                    .filter_map(|meta| as_str(meta, "title").map(str::to_owned))
+                    .collect();
+                next_fork_title(source_title, siblings.iter().map(String::as_str))
+            } else {
+                let suffix = " (copy)";
+                let base: String = source_title.chars().take(MAX_CHAT_TITLE_CHARS - suffix.chars().count()).collect();
+                format!("{base}{suffix}")
+            };
+            let now = self.now();
+            let mut copied_messages = Vec::with_capacity(end);
+            for raw in &source_messages[..end] {
+                let Some(message) = raw.as_object() else {
+                    return Err(ChatStoreError::refused("This chat contains an invalid visible message."));
+                };
+                let role = as_str(message, "role");
+                if role != Some("user") && role != Some("assistant") {
+                    continue;
+                }
+                let mut copy = Object::new();
+                copy.insert("id", self.ids.uuid().into());
+                copy.insert("role", role.unwrap_or_default().into());
+                copy.insert("content", as_str(message, "content").unwrap_or_default().into());
+                if let Some(created_at) = message.get("createdAt") {
+                    copy.insert("createdAt", created_at.clone());
+                }
+                if let Some(model) = as_str(message, "model") {
+                    copy.insert("model", model.into());
+                }
+                if let Some(attachments) = safe_stored_attachments(message.get("attachments")) {
+                    copy.insert("attachments", Value::Array(attachments));
+                }
+                if role == Some("user") {
+                    if let Some(skill) = message.get("skill").and_then(parse_skill_provenance_v1) {
+                        copy.insert(
+                            "skill",
+                            aiden_json::json!({ "version": 1, "name": skill.name, "source": skill.source }),
+                        );
+                    }
+                    if let Some(notice) = crate::message_fields::parse_agent_notice_v1(message.get("notice")) {
+                        copy.insert("notice", notice);
+                    }
+                    if as_str(message, "inputSource") == Some("voice") {
+                        copy.insert("inputSource", "voice".into());
+                    }
+                } else if let Some(failure) = parse_provider_failure_v1(message.get("providerFailure")) {
+                    copy.insert("providerFailure", failure.to_value());
+                }
+                copied_messages.push(Value::Object(copy));
+            }
+            let new_id = self.ids.uuid();
+            let mut chat = Object::new();
+            chat.insert("id", new_id.into());
+            chat.insert("title", title.into());
+            chat.insert("workspaceId", target_workspace_id.into());
+            if let Some(provider) = as_str(&source, "providerId") {
+                chat.insert("providerId", provider.into());
+            }
+            if let Some(model) = as_str(&source, "model") {
+                chat.insert("model", model.into());
+            }
+            if let Some((msg_id, position)) = fork_at {
+                let mut lineage = Object::new();
+                lineage.insert("chatId", source_chat_id.into());
+                lineage.insert("messageId", msg_id.into());
+                lineage.insert("position", position.into());
+                lineage.insert("at", now.into());
+                chat.insert("forkedFrom", Value::Object(lineage));
+            }
+            chat.insert("createdAt", now.into());
+            chat.insert("updatedAt", now.into());
+            chat.insert("messages", Value::Array(copied_messages));
+            self.install_new_chat(inner, chat, &|| Ok(()))
+        })
+    }
+
+    /// Moves `id` to `workspace_id`, updating both its chat file and index metadata.
+    pub fn move_to_workspace(&self, id: &str, workspace_id: &str) -> Result<Option<Object>> {
+        self.shared(&[id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else {
+                return Ok(None);
+            };
+            chat.insert("workspaceId", workspace_id.into());
+            chat.insert("updatedAt", self.now().into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(Some(chat))
+        })
+    }
+}
+
+/// `MAX_CHAT_TITLE_CHARS` (`renderer/shared/chat-copy-contract.ts`).
+const MAX_CHAT_TITLE_CHARS: usize = 120;
+
+/// `parseForkSuffix`: the `n` of a trailing ` (fork)` / ` (fork n)` suffix (`(fork)` is 1).
+fn fork_suffix(title: &str) -> Option<(usize, u64)> {
+    let body = title.strip_suffix(')')?;
+    let at = body.rfind(" (fork")?;
+    let rest = &body[at + " (fork".len()..];
+    let n = if rest.is_empty() {
+        1
+    } else {
+        let digits = rest.strip_prefix(' ')?;
+        if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()?
+    };
+    Some((at, n))
+}
+
+/// `forkTitleBase`: the title a fork suffix was appended to.
+fn fork_title_base(title: &str) -> String {
+    let stripped = fork_suffix(title).map_or(title, |(at, _)| &title[..at]);
+    let base = trim(stripped);
+    if !base.is_empty() {
+        return base.to_owned();
+    }
+    let whole = trim(title);
+    if whole.is_empty() { "Chat".to_owned() } else { whole.to_owned() }
+}
+
+/// `nextForkTitle`: `Title (fork)`, then `Title (fork 2)`, numbered past the highest sibling fork.
+pub fn next_fork_title<'a>(source_title: &str, existing: impl IntoIterator<Item = &'a str>) -> String {
+    let base = fork_title_base(source_title);
+    let mut highest = 0u64;
+    for title in existing {
+        let Some((_, n)) = fork_suffix(title) else { continue };
+        let sibling_base = fork_title_base(title);
+        let truncated = title.chars().count() >= MAX_CHAT_TITLE_CHARS && base.starts_with(&sibling_base);
+        if sibling_base != base && !truncated {
+            continue;
+        }
+        highest = highest.max(n);
+    }
+    let suffix = if highest == 0 { " (fork)".to_owned() } else { format!(" (fork {})", highest + 1) };
+    let max_base = MAX_CHAT_TITLE_CHARS.saturating_sub(suffix.chars().count()).max(1);
+    format!("{}{suffix}", base.chars().take(max_base).collect::<String>())
 }
 
 /// Optional concurrency guard passed to [`ChatStore::remove_if`].

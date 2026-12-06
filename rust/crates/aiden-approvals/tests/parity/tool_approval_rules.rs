@@ -1411,3 +1411,82 @@ fn forgetworkspace_clears_persisted_and_chat_rules_for_one_workspace_while_keepi
     assert_eq!(rules.forget_workspace("ws1").unwrap(), 0);
     assert_eq!(changes.load(Ordering::SeqCst), before + 1, "no change notification when nothing persisted was removed");
 }
+
+/// ts: a surviving ordinary workspace record cannot reuse remembered commands after folder recreation
+#[test]
+fn a_surviving_ordinary_workspace_record_cannot_reuse_remembered_commands_after_folder_recreation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use aiden_core::SystemClock;
+    use aiden_tools::coding::{CodingToolsOptions, PinnedWorkspaceIdentity, build_pinned_coding_tools};
+    use aiden_tools::seam::{ToolCall, ToolContent};
+
+    let disk = Disk::new();
+    let root = disk.dir.join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("run.cjs");
+    std::fs::write(&file, "process.stdout.write(\"original\")").unwrap();
+    // The TS test runs `node run.cjs`; here a tiny shim prints the script it is handed, so the
+    // exact command still executes without needing a Node runtime in CI.
+    let shim = disk.dir.join("bin");
+    std::fs::create_dir(&shim).unwrap();
+    let node = shim.join("node");
+    std::fs::write(&node, "#!/bin/sh\nexec cat \"$1\"\n").unwrap();
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let workspace = json!({
+        "id": "surviving-id", "name": "Fixture", "folderPath": root, "permission": "ask",
+        "createdAt": 1, "updatedAt": 1,
+    });
+    // This is the actual existing admission gate; an ordinary record carries no managed worktree.
+    assert!(workspace.get("managedWorktree").is_none());
+    let args = json!({ "command": "node run.cjs" });
+    // The Rust `run_command` refuses a call without its plain-words description; the rule target
+    // covers only the command, so the description does not change what was approved.
+    let call_args = json!({ "command": "node run.cjs", "description": "Runs the fixture command" });
+    let bind = |folder: &Path| {
+        bind_tool_approval_rule_target("run_command", &args, Some("surviving-id"), Some(folder)).unwrap().unwrap()
+    };
+    let target = bind(&root);
+    let mut options = CodingToolsOptions::new(
+        vec![("PATH".to_owned(), format!("{}:/usr/bin:/bin", shim.to_string_lossy()))],
+        std::sync::Arc::new(SystemClock::new()),
+    );
+    options.timeout = std::time::Duration::from_secs(30);
+    let tools =
+        build_pinned_coding_tools(&root, options, Some(&PinnedWorkspaceIdentity::from(&target.workspace_identity)))
+            .unwrap();
+    let command = tools.iter().find(|tool| tool.name == "run_command").unwrap();
+    let rules = disk.book();
+    rules.grant(RuleMatch::Always, "old-chat", &target, None).unwrap();
+    rules.grant(RuleMatch::Chat, "old-chat", &target, None).unwrap();
+
+    // Ordinary atomic file saves preserve folder consent, which covers the exact command.
+    std::fs::rename(&file, root.join("run.cjs.old")).unwrap();
+    std::fs::write(&file, "normal-file-edit").unwrap();
+    let edited = bind(&root);
+    assert_eq!(rules.match_rule("old-chat", &edited).unwrap(), Some(RuleMatch::Chat));
+    assert_eq!(disk.book().match_rule("new-chat", &edited).unwrap(), Some(RuleMatch::Always));
+    let legitimate = command.call(&ToolCall::new("legitimate", call_args.clone()), None).unwrap();
+    assert_eq!(legitimate.content, vec![ToolContent::Text("normal-file-edit".to_owned())]);
+
+    std::fs::rename(&root, disk.dir.join("workspace.retired")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let marker = disk.dir.join("unapproved-effect");
+    std::fs::write(&file, format!("writeFileSync({:?})", marker.to_string_lossy())).unwrap();
+    let recreated = bind(&root);
+    assert_ne!(recreated.workspace_identity.inode, target.workspace_identity.inode);
+    assert_eq!(rules.match_rule("old-chat", &recreated).unwrap(), None);
+    assert_eq!(disk.book().match_rule("new-chat", &recreated).unwrap(), None);
+    assert!(assert_tool_approval_workspace(&target, Some(&root)).unwrap_err().to_string().contains("changed"));
+    let error = command.call(&ToolCall::new("stale-consent", call_args.clone()), None).unwrap_err();
+    assert!(error.message.contains("workspace root changed"), "{}", error.message);
+    assert!(!marker.exists(), "no stale consent ran the command");
+    rules.grant(RuleMatch::Always, "new-chat", &recreated, None).unwrap();
+    assert_eq!(disk.book().match_rule("another-chat", &recreated).unwrap(), Some(RuleMatch::Always));
+    let listed = rules.list().unwrap();
+    assert!(
+        !listed[0].to_value().as_object().unwrap().contains_key("workspaceIdentity"),
+        "private host identity is not projected into Settings or Remote views"
+    );
+}

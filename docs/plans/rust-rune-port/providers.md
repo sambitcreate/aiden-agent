@@ -283,7 +283,7 @@ Kinds: **U** pure unit (`#[test]` in the headless crate), **I** integration (loc
 | main/services/pi-provider-contract.test.ts | 5 | aiden-pi-ai `catalog` | U |
 | main/services/pi-remote-catalog.test.ts | 45 | aiden-providers `remote_catalog` | I |
 | main/services/pi-thinking-disclosure.integration.test.ts | 2 | aiden-pi-ai protocol goldens | I |
-| main/services/portable-credential-snapshot.test.ts | 3 | aiden-secrets | U |
+| main/services/portable-credential-snapshot.test.ts | 3 | aiden-config `credential_snapshot` (next to the `LastSafeSnapshotReload` its listener drives; v0.2) | U |
 | main/services/provider-artwork{,-core}.test.ts | 11 | aiden-providers `artwork` | U |
 | main/services/provider-auth-flow-core.test.ts | 37 | aiden-providers `auth_flow` (machine) | U |
 | main/services/provider-auth-owner.test.ts | 7 | aiden-providers `auth_flow::owner` | U |

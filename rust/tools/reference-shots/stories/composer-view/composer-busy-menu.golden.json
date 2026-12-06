@@ -7,7 +7,8 @@
     "test": "rust/features/composer/tests/golden/main.rs"
   },
   "case": {
-    "selector": "[data-reference-story]"
+    "selector": "[data-reference-story]",
+    "tree": "[role=menu]"
   },
   "steps": [
     {

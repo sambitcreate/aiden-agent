@@ -25,8 +25,20 @@ fn stored_usage_data_enabled(path: &Path) -> Result<Option<bool>, String> {
 /// `openDiagnosticsSettings`: Settings → About.
 fn open_diagnostics_settings(app: &mut AppHarness) {
     app.click_button("Settings");
-    app.click_button("About");
+    click_settings_nav(app, "About");
     app.wait_until("the Usage data group", |a| a.role("switch", USAGE_SWITCH).is_some());
+}
+
+/// Clicks a Settings nav destination, first scrolling the nav as Playwright does when the list is
+/// taller than the window (About sits near the foot once every ported page is listed).
+fn click_settings_nav(app: &mut AppHarness, name: &str) {
+    app.h.settle();
+    if app.button(name).is_some_and(|node| !app.hittable(&node)) {
+        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
+        app.pump();
+        app.h.settle();
+    }
+    app.click_button(name);
 }
 
 fn settings_file(app: &AppHarness) -> PathBuf {
@@ -66,8 +78,12 @@ fn is_on_in_onboarding_and_turning_it_off_in_settings_survives_relaunch() {
 
     app.wait_until("the usage-data switch", |a| a.role("switch", USAGE_SWITCH).is_some());
     assert!(app.has_state("switch", USAGE_SWITCH, "checked"), "usage data starts on in onboarding");
-    // DEVIATION (v0.2): the "What's sent" sheet is Settings M2 (settings.md 5.6); v0.1 shows the
-    // row and switch only, so the sheet steps are omitted here.
+    // The row's "What’s sent" link opens the live registry sheet over setup.
+    app.click_button("What’s sent");
+    app.wait_until("the What’s sent sheet", |a| a.role("dialog", "What’s sent").is_some());
+    assert!(app.has_text("app_opened"), "the sheet lists the registry's events");
+    app.click_button("Close");
+    app.wait_until("the What’s sent sheet to close", |a| a.role("dialog", "What’s sent").is_none());
 
     app.click_button("Start using Aiden");
     app.wait_until("the setup dialog to close", |a| a.role("dialog", "Set up Aiden").is_none());

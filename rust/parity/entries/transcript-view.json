@@ -76,16 +76,6 @@
     ],
     "excludedCases": [
       {
-        "title": "badge glyphs express caller meaning independently of tone",
-        "reason": "aiden-ui's Badge has no caller icon slot yet; a design-system component contract",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "routine buttons stay static and optional press feedback honors reduced motion",
-        "reason": "The press scale shows only mid-press, which the Rune test harness cannot hold yet; a design-system component contract",
-        "milestone": "v0.2"
-      },
-      {
         "title": "polish contracts preserve focus, targets, numeric stability, and text scaling",
         "reason": "Greps composer, settings and styles sources",
         "milestone": "n/a",
@@ -111,24 +101,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-markdown/tests/parity/markdown_math.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "math renders as typed until KaTeX loads, then as KaTeX markup",
-        "reason": "Math typesetting (KaTeX) is not in the v0.1 Markdown renderer",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a re-parsed reply typesets only the formulas it has not typeset before",
-        "reason": "Math typesetting (KaTeX) is not in the v0.1 Markdown renderer",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a streaming formula that is still being written does not evict settled formulas",
-        "reason": "Math typesetting (KaTeX) is not in the v0.1 Markdown renderer",
-        "milestone": "v0.2"
-      }
+      "rust/crates/aiden-markdown/tests/parity/markdown_math.rs",
+      "rust/features/transcript/tests/parity/markdown_math.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -162,36 +136,6 @@
     ],
     "excludedCases": [
       {
-        "title": "assistant links show provider context while keeping their original anchors",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "unsupported assistant links and links in code remain ordinary",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "shared Markdown stays unchanged until a chat message opts into rich links",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "one message renders at most fifty rich preview triggers",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "persisted assistant images render inline with an accessible preview action",
-        "reason": "The attachment full view (preview dialog) lands with the attachment viewer",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "image-only live Pi artifacts render before assistant prose exists",
-        "reason": "Live chat artifacts (streamingArtifacts) land with generated images",
-        "milestone": "v0.2"
-      },
-      {
         "title": "HTML artifacts render a sandboxed frame chrome before preview loads",
         "reason": "HTML artifacts land with design mode",
         "milestone": "v0.4"
@@ -222,16 +166,6 @@
         "milestone": "v0.4"
       },
       {
-        "title": "preview focus follows the same attachment across live-to-persisted handoff",
-        "reason": "The attachment full view (preview dialog) lands with the attachment viewer",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "assistant images follow chronological prose and display activity",
-        "reason": "Live chat artifacts (streamingArtifacts) land with generated images",
-        "milestone": "v0.2"
-      },
-      {
         "title": "read aloud is a response footer action after copy, never a user or code-copy action",
         "reason": "Read aloud lands with Aiden Live voice",
         "milestone": "v0.3"
@@ -245,11 +179,6 @@
         "title": "paused speech keeps both Resume and Stop available",
         "reason": "Read aloud lands with Aiden Live voice",
         "milestone": "v0.3"
-      },
-      {
-        "title": "a fork's summary card sits after its last copied message",
-        "reason": "Fork with summary lands with chat forking",
-        "milestone": "v0.2"
       },
       {
         "title": "user messages render read-only grabbed element chips and filter linked grab thumbnails from MessageAttachments",
@@ -274,16 +203,6 @@
     ],
     "excludedCases": [
       {
-        "title": "a reply settling into its saved message shows its rich preview once",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "an earlier reply with the same text keeps its own preview while a new one streams",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
-      },
-      {
         "title": "subagent chips show on live and saved replies only while subagents are enabled",
         "reason": "Subagents land in v0.3",
         "milestone": "v0.3"
@@ -297,21 +216,6 @@
         "title": "the call that started subagents has no row of its own while their card stands for it",
         "reason": "Subagents land in v0.3",
         "milestone": "v0.3"
-      },
-      {
-        "title": "a reply steered mid-run stays the same reply through guidance, handoff and settlement",
-        "reason": "Steering a running reply lands with the composer's steer flow",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a generated image shows exactly once through handoff and settlement",
-        "reason": "Live chat artifacts (streamingArtifacts) land with generated images",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "links a reparsed reply replaces keep their previews, as the saved reply shows them",
-        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
-        "milestone": "v0.2"
       }
     ],
     "portedAgainst": {
@@ -358,28 +262,6 @@
     "status": "ported",
     "rust": [
       "rust/features/transcript/tests/parity/scroll_area_follow.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "a body replacement stays reachable while the transcript and footer behind it are hidden",
-        "reason": "Chat-pane body replacements (subagent detail, Quick View) land with the shell's covered-transcript wiring",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "hover cards and tooltips in a covered transcript stay closed, and the replacement's own still open",
-        "reason": "Chat-pane body replacements (subagent detail, Quick View) land with the shell's covered-transcript wiring",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "${name} opened from a covered transcript is a surface of its own, and its tooltips show",
-        "reason": "Chat-pane body replacements (subagent detail, Quick View) land with the shell's covered-transcript wiring",
-        "milestone": "v0.2"
-      },
-      {
-        "title": "a side panel floating over the conversation closes its open cards once, and the visible strip shows them again",
-        "reason": "Floating side panels over the conversation land with the shell's covered-transcript wiring",
-        "milestone": "v0.2"
-      }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

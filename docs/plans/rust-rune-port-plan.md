@@ -2,35 +2,54 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** **v0.1 parity milestone gate met** (2026-12-06, macOS, Rust 1.99.1).
+**Status:** **v0.2 parity milestone gate met** (2026-12-06, macOS): `cargo xtask parity check
+--milestone v0.2` and `--milestone v0.1` both report `0 errors, 0 warnings`. The gate is cumulative
+(tests.md §3.6): no v0.1 row may still defer a case to v0.2.
 
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo xtask arch-check`, `cargo xtask parity check --milestone v0.1`, and `cargo xtask parity verify`
-  (over both `ci` and `e2e` JUnit reports) are all clean (`0 errors, 0 warnings, 0 problems`).
-- Test suites: `ci` profile passes `3133` tests (`0 failed`, `4 skipped`; `aiden-profile` 9/9 and
-  `aiden-ui` fidelity 16/16 verified green after the workspace run), `e2e` profile passes `120/120`
-  desktop end-to-end tests (`0 failed`, `0 skipped`), and `apps/aiden-desktop/scripts/smoke.sh`
-  renders all 7 desktop scenes offscreen in light and dark (`14` snapshots, `0` warnings).
-- Ledger: all `288` v0.1 entries are `ported` (`0` `partial`, `0` `pending` v0.1, `33` `not-applicable`,
-  `1704` later-milestone `pending`), with `2647/23775` TS cases ported and `0` cases excluded to v0.1.
-  `cargo xtask ci` enforces `--milestone v0.1` as its final step (no bypass flag).
-- What works in v0.1: desktop shell, sidebar (Workspaces/Recent, workspace paths, drag/keyboard reorder,
-  `⌘1–9` shortcut hints, chat delete with runtime cleanup), chat top bar (title reveal, Open in editor),
-  transcript (overlay chrome insets, live tool-step rows, image consent, compaction rows, prompt fold &
-  selection), composer (Queue, Steer with async start-race retry and busy-pill hold-drag, queued editor,
-  queued image follow-ups, approvals chip, `@` mentions, `↑` history, context meter), `No workspace`
-  private `<userData>/chat-folders` chats + legacy `default` migration, Settings (Appearance, Approvals,
-  Shortcuts + Built-in keys, Providers with Keychain/Secret Service API keys, manual `models.dev` catalog
-  refresh, launch-time `pi.dev` overlay refresher, Agent Slider, usage-data consent), `ChatTurnAdmission` /
-  `generation::start` / `rust-runs/` `EffectStore` + session journals, `web_search`/`web_fetch` defaults,
-  usage/spending/usage-limit persistence, and `aiden-server` (`serve`, `pair`, `status`, `revoke`, and
-  the phone core-loop routes of 8.1(6)).
-- UX parity evidence: React 2x pixel references exist for design (`279` refs, green), shell-view,
-  settings, transcript-view, composer-view, models-ui, and desktop scenes; remaining non-design pixel
-  diffs are documented in section 8.3 (upstream Rune device-pixel snapping, CoreText-vs-Parley widths,
-  Skia SVG vs glyph-atlas icon AA). Full Linux container `cargo xtask ci` remains to be run on Linux CI.
+- Ledger (2,025 entries): `418` ported, `3` partial, `1570` pending, `34` not-applicable;
+  v0.1 `286` ported + `1` n/a, v0.2 `129` ported + `1` n/a, `0` pending or partial at v0.1/v0.2.
+  The 3 partial rows are v0.3/later (`assistant/mcp-tool`, `mcp-dependents`, `skills-settings`).
+  TS cases ported: `4487/23775`. `cargo xtask ci` still gates on `--milestone v0.1`
+  (`GATE_MILESTONE` in `rust/xtask/src/main.rs`).
+- v0.1 (met earlier the same day): desktop shell, sidebar, chat top bar, transcript, composer
+  (Queue/Steer, approvals, mentions, history, context meter), `No workspace` chats, Settings
+  (Appearance, Approvals, Shortcuts, Providers with OS key stores and manual catalogs, usage-data
+  consent), turn admission + `rust-runs/` journals, limits persistence, and `aiden-server`
+  (`serve`, `pair`, `status`, `revoke`, phone core loop).
+- Landed in v0.2:
+  - **Chat ops and stores:** fork (+ fork summaries off: no summarizer), triage timers and snooze
+    wake, image sweep, per-chat write lanes, chat-transition recovery, prompt-time Pi journal sync
+    (`PiCompactionSessionStore`, v3→v4 migration) shared by desktop, server and Remote.
+  - **MCP client** (`aiden-mcp`, `aiden-mcp-oauth`): stdio (own process group, `aiden-imcp-launcher`),
+    Streamable HTTP behind `McpFetchPolicy`, OAuth (PKCE, DCR, loopback `127.0.0.1:41390`,
+    refresh), lazy start through `McpManager`, durable credential-cleanup journal, provider-key
+    sharing; Settings → Connectors.
+  - **Skills** (`aiden-skills`): registry, composer `$` picker, Settings → Skills, Remote skill routes.
+  - **Web:** 17 search adapters, Tavily key pools (`KeyPoolTracker`), Settings → Web Search / Key
+    Pool / Web Pages, desktop web-fetch extract mode; background jobs (`background_job`,
+    `background-jobs/running.json`, leftover adoption, recovery at `aiden serve` start).
+  - **Extensions** (`aiden-extensions`): `ask_user_question`, todo, btw, advisor (usage into
+    `usage.json`), `display_image` (saved in the reply), `AGENTS.md` refresher; desktop and server.
+  - **Terminal drawer:** VT + PTY, cursor blink, links (workspace files only), find, OSC 133
+    prompt marks, resize handle, capped `terminal-history/` replay.
+  - **Desktop-hosted Remote:** opt-in LAN host with Bonjour (`dns-sd` on macOS, `mdns-sd` on
+    Linux), Settings → Control this device, QR pairing, pairing requests, phone turns on the desktop
+    `GenerationService` (approvals, `ask_user_question`, steer/follow-up, forks, revocation that
+    stops live runs, window Stop on a phone run). `aiden-server` adds attachments content, chat
+    rename/delete/read/triage/move/fork, stream inputs, questions and skills routes.
+  - **Providers:** Google Gemini wire (TS-generated goldens), Google model discovery, provider
+    artwork, provider-config migration, portable credential snapshot.
+  - **Shell:** Aiden-drawn Linux window controls (`linux-window-controls` 4/4), app controls,
+    environment focus, onboarding "What's sent" sheet.
+- Goldens on macOS (`R-C-goldens2`, 2026-12-06), tree / rects / pixels: desktop 7/7, 7/7, 0/7;
+  composer 14/14, 13/14 (`composer-approvals-menu` 4 px), 0/14; settings 8/8, 8/8, 0/8; onboarding
+  5/5, 5/5, 0/5; transcript long-chat and long-markdown still fail on tree, the rest on pixels only;
+  desktop accessibility e2e 1/1; `aiden-feature-providers` goldens fail on a 1 px height drift.
+  Pixel residual classes are in section 8.3.
+- Known gaps: see section 8.4.
 
-Next milestone: **v0.2** (section 10) + upstream Rune snap-to-points for 2x pixel goldens and Linux container CI verification.
+Next: v0.3 (section 10); the section 10 v0.2 items whose ledger rows are still `later` (see the
+note under the table); upstream Rune snap-to-points for 2x pixel goldens; Linux container CI.
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -300,7 +319,7 @@ place. Nothing is imported into a new database and nothing is deleted.
    | File (folder per storage.md §1) | Desktop | Server | TS acceptance check |
    | --- | --- | --- | --- |
    | `chats/index.json`, `chats/<id>.json`, transaction markers, image CAS | yes | yes | storage `chat-store` loader |
-   | `chat-read-markers.json` | yes | no | storage loader |
+   | `chat-read-markers.json` | yes | yes (`POST /chats/{id}/read`) | storage loader |
    | `settings.json` | yes | no | settings loader (`settings_roundtrip`) |
    | local `config.json` (workspaces) | yes | no | storage `config-store` loader |
    | `~/.aiden/config.json` (providers, custom endpoints) | yes | no | storage `portable-config` loader |
@@ -309,8 +328,14 @@ place. Nothing is imported into a new database and nothing is deleted.
    | `main-window-state.json` | yes | no | shell-core loader |
    | `usage.json`, `spending.json` | yes | yes | providers loader |
    | `tool-approval-rules.json` | yes | yes | approvals loader |
-   | `aiden-remote-v1.json`, `aiden-remote-operations-v1.json`, stream journal files, TLS leaf renewal | no | yes | remote-host and remote-foundation loaders |
-   | `aiden-rust.lock`, `rust-ui-state.json` (D12), `rust-runs/` (D11) | yes (`rust-ui-state.json` desktop only) | yes | Rust-owned; Electron ignores them |
+   | v0.2: `aiden-remote-v1.json`, `aiden-remote-operations-v1.json`, stream journal files, TLS identity/leaf (`aiden-remote-identity/`, `aiden-remote-tls/`) | yes (only when enabled) | yes | remote-host and remote-foundation loaders |
+   | `aiden-rust.lock`, `rust-ui-state.json` (D12), `rust-runs/` (D11; incl. `pi-compaction-sessions/`) | yes (`rust-ui-state.json` desktop only) | yes | Rust-owned; Electron ignores them |
+   | v0.2: `logs/<name>.log` + rotations `.log.<n>` (incl. `background-job-<id>.log`), `tool-output-spills.json`, `background-jobs/running.json`, `prompt-section-key` (+ spares `.1`–`.7`), `~/.aiden/memory/memory-v1.sqlite` (+ `-wal`, `-shm`) | yes | yes | diagnostics, tool-output-store, follow-through, prompt-section-secret and memory-store loaders |
+   | v0.2: `empty-workspace-chats-migration-v1.json` | yes | no | empty-chat-migration loader |
+   | v0.2: `terminal-history/<sha256(workspaceId)>.log` (sanitized, capped to 5,000 lines / 200,000 chars) | yes | no | terminal-history loader |
+   | v0.2: `pending-mcp-credential-cleanup.json` (owner-only 0600, two-space JSON; written before a connector save/removal publishes and reconciled at launch) | yes | no | `mcp-credential-cleanup` journal parser (`parsePendingMcpCredentialCleanup`) |
+   | v0.2: `mcp-oauth.json` (encrypted MCP OAuth sessions, owner-only 0600, base64 ciphertext through `aiden-secrets`) | yes | no | `mcp-oauth-store` loader |
+   | v0.2: `chats/images/.sweep-needed` (image-sweep marker), `chat-triage.json` (triage writes) | yes | yes | storage `chat-store` and `chat-triage` loaders |
    | Workspace files changed by approved tools | per approval | per approval | n/a (user data, outside userData) |
 
    The table lives in `aiden-profile` as data (`WriteAllowlist::desktop()` / `::server()`) so both
@@ -497,14 +522,15 @@ to `aiden-chat-orchestration`, `ModelsPort` to `aiden-providers`, and `UsageRead
 ### 7.3 Checker
 
 `cargo xtask parity` subcommands: `seed`, `sync`, `check`, `check --strict`,
-`check --milestone v0.1`, `verify --junit <path>`, `report`, `fixtures <shard>`. Rules are those
+`check --milestone <m>` (cumulative: an earlier milestone's row may not defer a case to a
+milestone at or before `<m>`), `verify --junit <path>`, `report`, `fixtures <shard>`. Rules are those
 of tests.md §3.6, applied to the union of shards, plus: every entry lives in exactly one shard,
 and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/features/**`,
 `rust/apps/**` and `rust/xtask/**` (tests.md §3.6 step 3 named only crates and apps). `cargo
 xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
 arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
 over both JUnit reports (plus the `golden` profile on macOS), then enforces the
-`--milestone v0.1` gate as its final step (exiting non-zero until met, with no bypass flag). The `check` summary
+`--milestone v0.1` gate as its final step (`GATE_MILESTONE`; no bypass flag; v0.1 and v0.2 are both met). The `check` summary
 line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
 its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
 including a port-of file under `features/`.
@@ -643,8 +669,8 @@ Each must also appear in the relevant ledger `excludedCases` or spec:
 - Providers whose API is not ported are hidden in the chooser (D10).
 - Schedules due while only the Rust app runs do not run; Electron catches up on next launch.
 - Math rendering falls back to the TS error-fallback presentation if no Rust TeX layout passes
-  `markdown-math` goldens (decided by the transcript-view package; v0.2 closes it).
-- Linux always uses the system title bar; Aiden-drawn Linux controls are v0.2 (D23).
+  `markdown-math` goldens (v0.2 ships an inline Unicode typesetter instead; see 8.4).
+- Linux always uses the system title bar in v0.1 (D23); Aiden-drawn Linux controls landed in v0.2.
 - The Providers Advanced summary ("Custom endpoints, chat titles, and model catalogs") keeps its
   verbatim copy while the chat titles row is hidden (D27).
 - If unverified at build time: ProcessSingleton claim/ACK (detection-only fallback, 4.2), creating
@@ -655,11 +681,54 @@ Each must also appear in the relevant ledger `excludedCases` or spec:
 - The Remote chat and chat-summary projections (`aiden-remote-chats`,
   `aiden-remote-chat-summaries`) moved to v0.2 with the phone core loop. v0.1 ships the
   `ChatStorePort` and its `aiden-chats` adapter; both ledger entries carry the reason.
-- `aiden-server` lists image attachments in chat projections but answers 404 on
-  `GET /chats/{chatId}/attachments/{attachmentId}/content` until the route lands (v0.2); `PATCH /chats/{id}` rename, `POST /streams/{id}/inputs`, and desktop Remote toggle live in v0.2.
-- Usage-limit exhaustion refuses upfront at turn admission rather than waiting (`withUsageLimitWait` is later); workspaces with no explicit approval mode keep the legacy Ask card (`turns/tools.rs`, stricter than TS; Auto judge / Mac grants are later); legacy Exa-key web search is omitted (Exa anonymous default is ported).
-- Usage-data consent persists in `settings.json` with a Noop transport; the `"What's sent"` sheet is M2 (`settings.md`). Rust ships no bundled `models.dev` snapshot (display details come from the manual device cache).
-- Visual pixel goldens: React 2x pixel references exist for design, shell-view, settings, transcript-view, composer-view, models-ui, and desktop scenes. Remaining non-design pixel diffs come from upstream Rune device-pixel snapping (`anomalyco/rune` `pixel_snap.rs`) vs Chromium CSS-pixel rounding, CoreText-vs-Parley glyph widths, and Skia SVG vs glyph-atlas icon AA; desktop scene goldens still compare against their blessed trees.
+- Workspaces with no explicit approval mode keep the legacy Ask card (`turns/tools.rs`, stricter
+  than TS; Auto judge / Mac grants are later); legacy Exa-key web search is omitted (Exa
+  anonymous default is ported). Spending limits refuse at admission; a held provider usage limit
+  waits in `PiRuntime` like `usage-limit-stream.ts`. `usage-limits.json` saves immediately (TS
+  debounces 500 ms, same file).
+- Usage-data consent persists in `settings.json` with a Noop transport (PostHog is v0.3). Rust
+  ships no bundled `models.dev` snapshot (display details come from the manual device cache).
+- Visual pixel goldens: React 2x pixel references exist for design, shell-view, settings, transcript-view, composer-view, models-ui, and desktop scenes. Remaining non-design pixel diffs come from upstream Rune device-pixel snapping (`anomalyco/rune` `pixel_snap.rs`) vs Chromium CSS-pixel rounding, CoreText-vs-Parley glyph widths, and Skia SVG vs glyph-atlas icon AA (Skia stroke coverage about 4% heavier, same geometry).
+  Also: Chromium resolves the monospace stack to Menlo; long-chat windowing needs a Rune overscan
+  knob; upstream rune-kit Markdown zeroes the first heading's top margin and draws loose lists
+  tight. Desktop transcript layout now matches React's scrollbar gutter and inline fork button
+  (`C-goldens2`: `chat-history` SSIM 0.967 → 0.984); the remaining scene pixel diffs are the
+  classes above.
+
+### 8.4 v0.2 deviations
+
+Each is recorded in its ledger `excludedCases` or the area spec; report detail is in
+`.orch/reports/` (named in parentheses).
+
+- **MCP:** HTTP transport opens no server-initiated GET SSE stream and sends no DELETE on close;
+  the launcher sets no `LaunchCodeRequirement` on exec; short `.output()` spawns are not under
+  `aiden_core::spawn_lock`; `aiden serve` has no MCP OAuth (`cliOAuthRuntime`, later) and no
+  cleanup journal (TS matches); provider logout does not clear connector key sharing (no logout
+  UI). (`C-mcp3`, `R-C-mcp`, `R-C-mcp-oauth2`, `C-mcp-final`)
+- **Background jobs:** logs live at `logs/background-job-<id>.log`, not `background-jobs/<id>.log`
+  (allowlist); nothing calls `on_ended`/`stop_settled` yet, so the end message and 20-minute quiet
+  stop in the tool description do not happen. (`R-B-tools2`, `R-C-websearch`)
+- **Extensions:** btw replies are not streamed; on a phone turn `advisor` gets no questionnaire;
+  `imagePlacements` is not persisted. (`R-C-extensions-desktop`, `R-C-remote-desktop-api`, `R-C-ext-finish`)
+- **Config:** no portable-config watcher; external edits reconcile at the next app-made change.
+  (`R-C-ext-finish`)
+- **Chat sync:** a prompt-time Pi sync failure fails the turn as a host fault (TS writes an
+  initialization-terminal message). (`C-sync`)
+- **Remote:** fork summaries are off on both hosts (no summarizer); a phone-created fork reaches
+  the desktop sidebar on the next remote event; `SystemBonjour` misses an unexpected `dns-sd`
+  exit and the manager does not refresh TLS; no host has a workspace mutation gate.
+  (`R-C-remote-desktop-api`, `R-B-remote2`)
+- **Terminal:** own VT + `script(1)` instead of libghostty-vt + `portable-pty` (the Linux `script`
+  path is not yet run on Linux); the unfocused cursor is solid (TS hollow). (`R-B-terminal`, `R-C-terminal2`)
+- **Transcript:** display math renders inline through a small Unicode typesetter, not KaTeX;
+  desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
+- **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`); the MCP
+  preset key save does no prewarm; the shortcut editor has no recording state, global-shortcut
+  badge or live region. (`R-C-polish`, `R-B-views`)
+- **Diagnostics:** the journal and `AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS=1` fatal-only mode are
+  ported, but no Rune error boundary calls `report_ui_error` yet (only its e2e). (`R-V2-diagnostics`)
+- **Google wire:** generated tool-call ids differ from pi's; an unterminated trailing `data:` line
+  at EOF is dropped. (`R-C-gaps`)
 
 ## 9. Build plan for v0.1
 
@@ -780,6 +849,11 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |
 | v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
+
+v0.2's ledger gate is met, but these v0.2 scope items still have `later` ledger rows and are
+carried forward: Inbox and Dock badge, command palette, Quick Chat, approval rules page and Auto
+judge, on-demand tools, chat copy/export, the limits editing page, Linux pixel and rect goldens,
+`parity check --strict` on PRs and CI wiring.
 
 ## 11. Risks
 

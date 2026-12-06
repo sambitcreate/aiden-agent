@@ -74,6 +74,8 @@ pub struct TranscriptSnapshot {
     pub streaming_text: Option<String>,
     /// The live reply's reasoning.
     pub streaming_reasoning: Option<String>,
+    /// Live image/file artifacts emitted during the current run (`streamingArtifacts`).
+    pub streaming_artifacts: Vec<Attachment>,
     /// `chat:done` arrived: the reveal shows everything now.
     pub stream_complete: bool,
     /// The saved message the live reply is handing over to.
@@ -148,6 +150,12 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn svg_drawer(&self) -> Rc<dyn Fn(&str) -> SvgDrawing> {
         Rc::new(|_| SvgDrawing::Failed)
     }
+    /// The chat's shared math engine (`renderer/lib/markdown-math.ts` in the app): every reply's
+    /// Markdown typesets its formulas through this one engine so a re-parse hits its cache.
+    /// `None` leaves formulas as typed.
+    fn math_typesetter(&self) -> Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
+        None
+    }
     /// A decoded image attachment.
     fn attachment_image(&self, _attachment: &Attachment) -> AttachmentImage {
         AttachmentImage::Pending
@@ -173,5 +181,24 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// Maximum width for the centered transcript column (`None` fills the pane).
     fn chat_max_width(&self) -> Option<f32> {
         Some(crate::list::CHAT_COLUMN_MAX_W)
+    }
+    /// Optional fork summary card anchored directly after `after_message_id` (`forkSummary`).
+    fn fork_summary_slot(&self, _after_message_id: &str) -> Option<rune::El> {
+        None
+    }
+    /// Optional body replacement covering the transcript and footer (`ScrollArea::bodyReplacement`).
+    fn body_replacement_slot(&self) -> Option<rune::El> {
+        None
+    }
+    /// A side panel floats over the conversation (`DismissHoverSurfaces when={floating}`): the
+    /// entering edge closes the transcript's open hover cards and tooltips once.
+    fn floating_panel_open(&self) -> bool {
+        false
+    }
+    /// Overlays the transcript opens over its scrollport (a popover, dialog or alert dialog):
+    /// rendered outside the covered subtree, in the uncovered [`crate::hover_surfaces::HoverSurfaceScope::own_surface`]
+    /// the view hands it, so their own hover surfaces still show.
+    fn hover_surface_slot(&self, _scope: crate::hover_surfaces::HoverSurfaceScope) -> Option<rune::El> {
+        None
     }
 }

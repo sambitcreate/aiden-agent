@@ -1,4 +1,3 @@
-import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChatSidebar } from "../../../../renderer/components/chat-sidebar";
 import { ChatTitleMenu, WorkspaceChip } from "../../../../renderer/components/chat-top-bar";

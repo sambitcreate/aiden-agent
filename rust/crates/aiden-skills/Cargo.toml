@@ -1,0 +1,50 @@
+[package]
+name = "aiden-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Agent Skills: the one `skill` tool, skill-registry collision resolution and opaque invocation leases, filesystem discovery (Aiden/Claude/Agents roots and installed Claude plugins), and explicit skill invocation turns."
+
+[dependencies]
+aiden-agent-core.workspace = true
+aiden-core.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-fs.workspace = true
+aiden-generation-core.workspace = true
+aiden-agent-runtime.workspace = true
+aiden-json.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+aiden-tools.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+hmac.workspace = true
+getrandom.workspace = true
+icu_normalizer.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+aiden-agent-core.workspace = true
+aiden-core.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-chats.workspace = true
+aiden-generation-core.workspace = true
+aiden-protocol.workspace = true
+aiden-agent-testkit.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+aiden-testkit.workspace = true
+regex.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

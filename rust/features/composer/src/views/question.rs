@@ -378,14 +378,26 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
                     .min_h(32.0)
                     .py(4.0)
                     .on_edit(move |h: &mut H| h.composer_mut().question.custom_drafts.entry(active).or_default())
-                    .on_submit(|h: &mut H, tx: &mut Tx| commit_current(h, tx))
-                    .on_key_preview(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-                        if ev.key != Key::Escape {
-                            return false;
+                    .on_submit(move |h: &mut H, tx: &mut Tx| {
+                        if h.composer().question.custom_drafts.get(&active).is_some_and(|e| e.is_composing()) {
+                            return;
                         }
-                        h.composer_mut().question.custom_open = false;
-                        focus_answers(h, tx);
-                        true
+                        commit_current(h, tx);
+                    })
+                    .on_key_preview(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                        if ev.key == Key::Escape {
+                            h.composer_mut().question.custom_open = false;
+                            focus_answers(h, tx);
+                            return true;
+                        }
+                        if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+                            if h.composer().question.custom_drafts.get(&active).is_some_and(|e| e.is_composing()) {
+                                return true;
+                            }
+                            commit_current(h, tx);
+                            return true;
+                        }
+                        false
                     }),
             )
             .child(pill(

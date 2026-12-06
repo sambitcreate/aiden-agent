@@ -10,12 +10,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aiden_rules;
 pub mod arch;
 pub mod junit;
 pub mod ledger;
+pub mod model_catalog_check;
+pub mod model_snapshot;
 pub mod parity;
 pub mod paths;
 pub mod runner;
 pub mod rust_scan;
 pub mod seed;
 pub mod ts_titles;
+pub mod update_model_capabilities;

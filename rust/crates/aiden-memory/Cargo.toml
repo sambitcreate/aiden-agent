@@ -4,22 +4,30 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Read-only SQLite memory facts and memory policy."
+description = "SQLite memory facts: read/write store, policy, shared identity and context projection."
 
 [dependencies]
+aiden-agent-core.workspace = true
 aiden-core.workspace = true
+aiden-fs.workspace = true
 aiden-json.workspace = true
+aiden-tools.workspace = true
+async-trait.workspace = true
 icu_normalizer.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+aiden-pi-ai.workspace = true
 aiden-testkit.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

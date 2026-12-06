@@ -1,10 +1,11 @@
 //! `SettingsHost`: the settings page's data, appearance preview/save and app info.
 
 use aiden_feature_settings::{
-    AppInfo, AppInfoState, PageRegistry, SettingsHost, SettingsUi, SidebarView, UsageDataStatus,
+    AppInfo, AppInfoState, DiagnosticsStatusView, MemoryFactView, MemoryWorkspaceView, PageRegistry, SettingsHost,
+    SettingsUi, SidebarView, UsageDataStatus,
 };
 use aiden_json::Value;
-use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsPageId};
+use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsPageId, section::SettingsLocation};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
 use aiden_updater::AppUpdateCheckOutcome;
 use rune::Tx;
@@ -17,6 +18,8 @@ thread_local! {
     static REGISTRY: &'static PageRegistry<App> = {
         let mut registry = PageRegistry::new();
         registry.register(SettingsPageId::Providers, providers_page);
+        registry.register(SettingsPageId::Limits, limits_page);
+        registry.register(SettingsPageId::Memory, memory_page);
         Box::leak(Box::new(registry))
     };
 }
@@ -32,7 +35,7 @@ impl SettingsHost for App {
         aiden_feature_settings::Look::applied(&self.applied, self.applied.reduce_motion)
     }
     fn settings_capabilities(&self) -> SettingsCapabilities {
-        SettingsCapabilities::v0_1()
+        settings_capabilities()
     }
     fn effective_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
         self.bindings().get(id).map(str::to_owned)
@@ -40,12 +43,32 @@ impl SettingsHost for App {
     fn binding_overridden(&self, id: aiden_keymap::CommandId) -> bool {
         App::binding_overridden(self, id)
     }
+    fn retained_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
+        App::retained_binding(self, id)
+    }
+    /// `shortcut:set`: the serialized keybinding transaction (apply, persist, roll back).
+    fn start_shortcut_mutation(
+        &mut self,
+        mutation: aiden_feature_settings::ShortcutMutation,
+    ) -> Option<Result<(), String>> {
+        use aiden_feature_settings::ShortcutMutation as M;
+        use aiden_keymap::overrides::KeybindingMutation as K;
+        let mutation = match mutation {
+            M::SetBinding { command_id, binding: Some(binding) } => K::Bind { command_id, binding, replace: false },
+            M::SetBinding { command_id, binding: None } => K::SetDisabled { command_id, disabled: true },
+            M::SetDisabled { command_id, disabled } => K::SetDisabled { command_id, disabled },
+            M::Replace { command_id, binding } => K::Bind { command_id, binding, replace: true },
+            M::Reset { command_id } => K::Reset { command_id },
+        };
+        Some(crate::menu::save_keybinding_override(self, mutation).map(|_| ()))
+    }
     fn viewport_width(&self) -> f32 {
         App::viewport(self).0
     }
     fn leave_settings(&mut self, _tx: &mut Tx) {
         // Leaving Appearance with unsaved edits saves them at once (`queueSave` on unmount).
         aiden_feature_settings::appearance::flush(self);
+        aiden_feature_settings::remote_access::close_open_pairing(self);
         if self.history_index > 0 {
             self.traverse_history(-1);
         } else {
@@ -58,6 +81,22 @@ impl SettingsHost for App {
     fn traverse(&mut self, direction: i32, _tx: &mut Tx) {
         self.traverse_history(direction);
     }
+    fn memory_workspaces(&self) -> Vec<MemoryWorkspaceView> {
+        memory_workspaces(self)
+    }
+    fn memory_facts(&self, workspace_id: &str) -> Result<Vec<MemoryFactView>, String> {
+        memory_facts(self, workspace_id)
+    }
+    fn memory_workspace_switches(&self) -> Vec<aiden_feature_settings::MemoryWorkspaceSwitchView> {
+        memory_workspace_switches(self)
+    }
+    fn set_workspace_memory_enabled(&mut self, workspace_id: &str, enabled: bool) -> Result<(), String> {
+        set_workspace_memory_enabled(self, workspace_id, enabled)
+    }
+    fn delete_memory_fact(&mut self, workspace_id: &str, fact_id: &str) -> Result<bool, String> {
+        let facts = workspace_memory_facts(self);
+        facts.remove(&aiden_json::Value::from(workspace_id), &aiden_json::Value::from(fact_id))
+    }
     fn page_registry(&self) -> Option<&PageRegistry<Self>> {
         Some(REGISTRY.with(|r| *r))
     }
@@ -66,6 +105,11 @@ impl SettingsHost for App {
     }
     fn save_settings(&mut self, patch: &Value) -> Result<(), String> {
         self.services.settings.set(patch).map_err(|e| e.to_string())?;
+        if patch.get("skillsEnabled").is_some()
+            && let Some(skills) = &self.services.skills
+        {
+            skills.invalidate(None);
+        }
         self.reload_settings();
         self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
         self.sync();
@@ -153,11 +197,566 @@ impl SettingsHost for App {
         self.sync();
         Ok(())
     }
+    fn diagnostics_supported(&self) -> bool {
+        true
+    }
+    fn diagnostics_status(&self) -> Option<DiagnosticsStatusView> {
+        self.settings_ui.about.diagnostics_status.clone()
+    }
+    fn diagnostics_load_failed(&self) -> bool {
+        self.settings_ui.about.diagnostics_load_failed
+    }
+    fn refresh_diagnostics(&mut self) {
+        let logs = self.paths.user_data.join("logs");
+        match aiden_analytics::diagnostic_support::diagnostic_support_status(&self.services.diagnostics, &logs) {
+            Ok(status) => {
+                self.settings_ui.about.diagnostics_status = Some(DiagnosticsStatusView {
+                    retained_bytes: status.retained_bytes,
+                    file_count: status.file_count,
+                    oldest_at: status.oldest_at,
+                    sink_failed: status.sink_failed,
+                    dropped_writes: status.dropped_writes,
+                });
+                self.settings_ui.about.diagnostics_load_failed = false;
+            }
+            Err(_) => self.settings_ui.about.diagnostics_load_failed = true,
+        }
+    }
+    fn reveal_diagnostics(&mut self) -> Result<(), String> {
+        self.env.opener.open(aiden_core::OpenRequest::Reveal(self.paths.user_data.join("logs")))
+    }
+    fn export_diagnostics(&mut self, destination: &std::path::Path) -> Result<(), String> {
+        let logs = self.paths.user_data.join("logs");
+        let profile = self
+            .services
+            .diagnostics
+            .profile()
+            .unwrap_or(aiden_analytics::diagnostic_journal::JournalProfile::Production);
+        aiden_analytics::diagnostic_support::create_diagnostic_export(
+            &self.services.diagnostics,
+            &logs,
+            &aiden_analytics::diagnostic_support::ExportOptions {
+                destination,
+                app_name: "Aiden Agent",
+                app_version: &self.env.version,
+                runtime_profile: profile,
+                now_ms: App::now(self),
+            },
+        )
+        .map(|_manifest| ())
+        .map_err(|_| "Aiden could not build a privacy-safe diagnostics export.".to_owned())?;
+        self.refresh_diagnostics();
+        Ok(())
+    }
+    fn delete_diagnostics(&mut self) -> Result<(), String> {
+        let logs = self.paths.user_data.join("logs");
+        aiden_analytics::diagnostic_support::delete_all_diagnostic_data(&self.services.diagnostics, &logs)
+            .map_err(|_| "Aiden could not delete all local diagnostic data.".to_owned())?;
+        self.refresh_diagnostics();
+        Ok(())
+    }
+    fn settings_navigated(&mut self, location: SettingsLocation) {
+        if location.section == aiden_settings_core::SettingsSection::About {
+            self.refresh_diagnostics();
+        }
+    }
+    fn settings_viewport_height(&self) -> f32 {
+        App::viewport(self).1
+    }
     /// `aiden-agent.sidebar-width` / `aiden-agent.sidebar-collapsed`: the Settings sidebar shares
     /// the chat shell's storage keys, so resizing either route updates both.
     fn persist_sidebar(&mut self, key: &str, value: String) {
         crate::ui_state::persist(self, key, &value);
         sync_chat_split(self, key, &value);
+    }
+    fn uses_system_title_bar_chrome(&self) -> bool {
+        self.window_chrome == aiden_shared::window_chrome::WindowChrome::System
+    }
+
+    fn remote_access_snapshot(
+        &self,
+    ) -> Option<Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String>> {
+        let rt = self.services.background.as_ref().map(|b| &b.runtime);
+        Some(Ok(self.services.remote.snapshot(rt)))
+    }
+    fn remote_refresh(&mut self) {
+        if let Some(rt) = self.services.background.as_ref().map(|b| &b.runtime) {
+            self.services.remote.refresh(rt);
+        }
+    }
+    fn remote_begin_pairing(
+        &mut self,
+        transport: aiden_feature_settings::remote_access::RemotePairingTransport,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteBeginPairingResult, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.begin_pairing(rt, transport)
+    }
+    fn remote_setup_pairing(
+        &mut self,
+        transport: aiden_feature_settings::remote_access::RemotePairingTransport,
+        review: &aiden_feature_settings::remote_access::RemoteSetupReview,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteBeginPairingResult, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.setup_pairing(rt, transport, review)
+    }
+    fn remote_close_pairing(&mut self, session_id: &str) -> Result<bool, String> {
+        let Some(rt) = self.services.background.as_ref().map(|b| &b.runtime) else {
+            return Ok(false);
+        };
+        self.services.remote.close_pairing(rt, session_id)
+    }
+    fn remote_set_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.set_enabled(rt, enabled)
+    }
+    fn remote_set_display_name(
+        &mut self,
+        name: &str,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.set_display_name(rt, name)
+    }
+    fn remote_set_connection_mode(
+        &mut self,
+        mode: aiden_feature_settings::remote_access::RemoteConnectionMode,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.set_connection_mode(rt, mode)
+    }
+    fn remote_revoke_device(
+        &mut self,
+        device_id: &str,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.revoke_device(rt, device_id)
+    }
+    fn remote_move_to_available_port(
+        &mut self,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.move_to_available_port(rt)
+    }
+    fn configured_skills(&self) -> Vec<aiden_feature_settings::ConfiguredSkillView> {
+        self.services
+            .config
+            .list_skills()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(aiden_skills::configured_skill_from_value)
+            .map(|s| aiden_feature_settings::ConfiguredSkillView {
+                id: s.id,
+                name: s.name,
+                description: s.description,
+                instructions: s.instructions,
+                enabled: s.enabled,
+            })
+            .collect()
+    }
+    fn discovered_skills(&self) -> Vec<aiden_feature_settings::DiscoveredSkillView> {
+        let ws_id =
+            self.composer_snap.active_workspace_id.clone().or_else(|| self.workspaces.first().map(|w| w.id.clone()));
+        let Some(ws_id) = ws_id else {
+            return Vec::new();
+        };
+        crate::turns::skills::catalog_for_workspace(self, &ws_id)
+            .into_iter()
+            .map(|s| aiden_feature_settings::DiscoveredSkillView {
+                invocation_id: s.invocation_id,
+                name: s.name,
+                description: s.description,
+                source: s.source.to_owned(),
+                available: s.available,
+                unavailable_reason: s.unavailable_reason,
+            })
+            .collect()
+    }
+    fn save_skill(&mut self, skill: &aiden_feature_settings::ConfiguredSkillView) -> Result<(), String> {
+        let value = aiden_json::json!({
+            "id": skill.id,
+            "name": skill.name,
+            "description": skill.description,
+            "instructions": skill.instructions,
+            "enabled": skill.enabled,
+        });
+        crate::turns::skills::save_skill(self, &value)?;
+        self.sync();
+        Ok(())
+    }
+    fn remove_skill(&mut self, id: &str) -> Result<(), String> {
+        crate::turns::skills::remove_skill(self, id)?;
+        self.sync();
+        Ok(())
+    }
+    fn mcp_servers(&self) -> Result<Vec<aiden_mcp::server::McpServer>, String> {
+        Ok(self.services.mcp.configured_servers())
+    }
+    fn mcp_presets(&self) -> Result<Vec<aiden_mcp::handlers::McpPresetStateRecord>, String> {
+        Ok(super::mcp_controls::mcp_controls(self).presets())
+    }
+    fn mcp_live_status(&self) -> Vec<aiden_mcp::status_events::McpLiveStatus> {
+        self.services.mcp.live_statuses()
+    }
+    fn mcp_tool_list(&self, server_id: &str) -> Option<Vec<aiden_mcp::status_events::McpToolSummary>> {
+        self.services.mcp.tool_list(server_id)
+    }
+    fn mcp_save(
+        &mut self,
+        server: &aiden_mcp::server::McpServer,
+        options: aiden_feature_settings::mcp::McpSaveOptions,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_mcp::server::McpServer> {
+        let request = aiden_chat_orchestration::mcp::controls::McpSaveRequest {
+            approve_launch: options.approve_launch,
+            from_editor: options.from_editor,
+        };
+        let controls = super::mcp_controls::mcp_controls(self);
+        let result = self
+            .services
+            .credential_snapshot
+            .mutate_and_sync(|| controls.save(server, request).map_err(crate::credential_snapshot::SnapshotMutErr))
+            .map_err(|err| err.0);
+        if result.is_ok() {
+            self.services.mcp.disconnect(&server.id);
+            self.sync();
+        }
+        aiden_feature_settings::mcp::McpHostCall::Ready(result)
+    }
+    fn mcp_remove(&mut self, server_id: &str) -> Result<(), String> {
+        let stores = std::sync::Arc::clone(&self.services.stores);
+        let mcp = std::sync::Arc::clone(&self.services.mcp);
+        let controls = super::mcp_controls::mcp_controls(self);
+        let cleanup = self
+            .services
+            .credential_snapshot
+            .mutate_and_sync(|| {
+                controls
+                    .remove(server_id, &|| {
+                        stores
+                            .portable
+                            .update(
+                                |doc| {
+                                    if let Some(arr) = doc
+                                        .as_object_mut()
+                                        .and_then(|o| o.get_mut("mcpServers"))
+                                        .and_then(aiden_json::Value::as_array_mut)
+                                    {
+                                        arr.retain(|item| {
+                                            item.get("id").and_then(aiden_json::Value::as_str) != Some(server_id)
+                                        });
+                                    }
+                                    Ok(())
+                                },
+                                &|| true,
+                                None,
+                            )
+                            .map_err(|err| err.to_string())?;
+                        mcp.status_registry().forget(server_id);
+                        Ok(())
+                    })
+                    .map_err(crate::credential_snapshot::SnapshotMutErr)
+            })
+            .map_err(|err| err.0);
+        self.sync();
+        cleanup
+    }
+    fn mcp_reconnect(&mut self) -> Result<(), String> {
+        self.services.mcp.reconnect_all();
+        self.sync();
+        Ok(())
+    }
+    fn mcp_status(&mut self, server_id: &str) -> Result<aiden_mcp::status::McpStatusView, String> {
+        Ok(self.services.mcp.status(server_id))
+    }
+    fn mcp_test_draft(
+        &mut self,
+        draft: &aiden_mcp::server::McpServer,
+        api_key: Option<&str>,
+    ) -> Result<aiden_mcp::status::McpStatusView, String> {
+        super::mcp_controls::mcp_controls(self).test_draft(draft, api_key)
+    }
+    fn mcp_launch_approvals(&self) -> Vec<aiden_feature_settings::mcp::McpPendingLaunchApproval> {
+        super::mcp_controls::mcp_controls(self)
+            .launch_approvals()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|view| aiden_feature_settings::mcp::McpPendingLaunchApproval {
+                server_id: view.approval.server_id,
+                fingerprint: view.approval.fingerprint,
+                command: view.approval.command,
+                args: view.approval.args,
+                // Generic cards show names only; stored values never reach the UI.
+                env: view
+                    .env
+                    .into_iter()
+                    .map(|entry| aiden_feature_settings::mcp::McpPendingEnvEntry {
+                        name: entry.name,
+                        value: None,
+                        unavailable: entry.unavailable,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+    fn mcp_approve_launch(&mut self, server_id: &str, fingerprint: &str) -> Result<bool, String> {
+        super::mcp_controls::mcp_controls(self).approve_launch(server_id, fingerprint)?;
+        self.sync();
+        Ok(true)
+    }
+    fn mcp_dependents(&self, server_id: &str) -> aiden_mcp::dependents::McpServerDependents {
+        super::mcp_controls::mcp_controls(self).dependents(server_id).unwrap_or_default()
+    }
+    fn mcp_mac_app_status(&self, preset_id: &str) -> aiden_feature_settings::mcp::McpMacAppStatusView {
+        super::mcp_controls::mcp_controls(self).mac_app_status(preset_id).map_or_else(
+            |_| aiden_feature_settings::mcp::McpMacAppStatusView::default(),
+            |status| aiden_feature_settings::mcp::McpMacAppStatusView {
+                supported: status.supported,
+                installed: status.installed,
+                open: status.open,
+                command: status.command,
+            },
+        )
+    }
+    fn mcp_open_mac_app(&mut self, preset_id: &str) -> Result<bool, String> {
+        super::mcp_controls::mcp_controls(self).open_mac_app(preset_id)?;
+        Ok(true)
+    }
+    fn mcp_authorize(
+        &mut self,
+        server: &aiden_mcp::server::McpServer,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_feature_settings::mcp::McpAuthorizeResult> {
+        // The sign-in waits for the browser (up to five minutes), so it runs off the UI thread and
+        // settles through `AppEvent::McpAuthorizeFinished`; "Cancel sign-in" stays responsive.
+        super::mcp_controls::start_authorize(self, server);
+        aiden_feature_settings::mcp::McpHostCall::Pending
+    }
+    fn mcp_cancel_authorize(&mut self, server_id: &str) -> Result<bool, String> {
+        super::mcp_controls::mcp_controls(self).cancel_authorize(server_id)
+    }
+    fn mcp_sign_out(&mut self, server_id: &str) -> Result<(), String> {
+        super::mcp_controls::mcp_controls(self).sign_out(server_id)
+    }
+    /// `mcp:oauthStatus`: the stored sign-in state plus whether this device approved a provider key
+    /// for the exact saved connection.
+    fn mcp_oauth_status(&self, server_id: &str) -> aiden_feature_settings::mcp::McpOAuthStatusView {
+        let server = self.services.mcp.configured_servers().into_iter().find(|server| server.id == server_id);
+        let sign_in = match (&server, self.services.mcp.oauth()) {
+            (Some(server), Some(oauth)) if server.oauth => oauth.sign_in_state(server),
+            _ => aiden_mcp_oauth::session::McpOAuthSignInState {
+                authorized: false,
+                needs_sign_in: false,
+                has_session: false,
+            },
+        };
+        let provider_authorized = match (&server, self.services.mcp.provider_auth()) {
+            (Some(server), Some(auth)) => auth.has_grant(server).unwrap_or(false),
+            _ => false,
+        };
+        aiden_feature_settings::mcp::McpOAuthStatusView {
+            authorized: sign_in.authorized,
+            needs_sign_in: sign_in.needs_sign_in,
+            has_session: sign_in.has_session,
+            provider_authorized,
+        }
+    }
+    /// `mcp:providerAuth`: the explicit consent action. The saved record must still be the one the
+    /// person saw, the live connection goes, and the grant is written inside the publication fence.
+    fn mcp_provider_auth(&mut self, server: &aiden_mcp::server::McpServer, allowed: bool) -> Result<(), String> {
+        let configured = self
+            .services
+            .mcp
+            .configured_servers()
+            .into_iter()
+            .find(|item| item.id == server.id)
+            .ok_or_else(|| "This MCP server is no longer configured.".to_owned())?;
+        if !aiden_mcp::config_lease::same_mcp_runtime_connection(
+            Some(&aiden_mcp::config_lease::mcp_runtime_connection_snapshot(&configured)),
+            Some(&aiden_mcp::config_lease::mcp_runtime_connection_snapshot(server)),
+        ) {
+            return Err("This MCP server configuration changed. Try again.".to_owned());
+        }
+        let auth = self
+            .services
+            .mcp
+            .provider_auth()
+            .ok_or_else(|| "Provider key sharing isn’t available in this build yet.".to_owned())?;
+        self.services.mcp.disconnect(&server.id);
+        self.services.mcp.publish_credential_change(&server.id, || auth.set_grant(server, allowed))?;
+        self.sync();
+        Ok(())
+    }
+    /// `providers:list`'s shareable providers for the Connectors editor.
+    fn mcp_shareable_providers(&self) -> Vec<aiden_feature_settings::mcp::McpShareableProviderView> {
+        super::mcp_controls::shareable_providers(self)
+    }
+    /// `mcp:setPresetKey`: store (or clear) a preset's API key under its bound secret id. The key
+    /// never enters `config.json`; the preset state reads `ready` from the encrypted store.
+    fn mcp_set_preset_key(&mut self, server_id: &str, key: &str) -> Result<bool, String> {
+        let preset = aiden_mcp::presets::get_mcp_preset_for_server_id(server_id)
+            .ok_or_else(|| "This MCP preset does not accept an API key.".to_owned())?;
+        if !matches!(preset.auth, aiden_mcp::catalog::McpPresetAuth::ApiKey { .. }) {
+            return Err("This MCP preset does not accept an API key.".to_owned());
+        }
+        let value = key.trim();
+        let configured = self
+            .services
+            .mcp
+            .configured_servers()
+            .into_iter()
+            .find(|server| server.id == server_id)
+            .ok_or_else(|| "This MCP server is no longer configured.".to_owned())?;
+        // `replaceMcpCredentialAfterDisconnect`: the live connection goes before its key changes.
+        self.services.mcp.disconnect(server_id);
+        let secret_id = aiden_mcp::presets::preset_secret_id(server_id);
+        let binding = aiden_mcp::credentials::mcp_preset_key_binding(&configured);
+        let store = std::sync::Arc::clone(&self.services.provider_services.key_store);
+        if value.is_empty() {
+            store.delete_key(&secret_id).map_err(|error| error.to_string())?;
+        } else {
+            store.set_provider_key(&secret_id, value, &binding).map_err(|error| error.to_string())?;
+        }
+        self.sync();
+        Ok(!value.is_empty())
+    }
+    fn web_search_snapshot(&self) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_snapshot(self)
+    }
+    fn web_search_set_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_set_enabled(self, enabled)
+    }
+    fn web_search_set_selection(
+        &mut self,
+        selection: &aiden_web::search::registry::Selection,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_set_selection(self, selection)
+    }
+    fn web_search_set_automatic_route(
+        &mut self,
+        route: &[aiden_web::search::registry::RouteEntry],
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_set_automatic_route(self, route)
+    }
+    fn web_search_set_provider_config(
+        &mut self,
+        provider_id: &str,
+        config: &aiden_web::search::registry::ProviderConfig,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_set_provider_config(self, provider_id, config)
+    }
+    fn web_search_set_credential(
+        &mut self,
+        provider_id: &str,
+        key: &str,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_set_credential(self, provider_id, key)
+    }
+    fn web_search_remove_credential(
+        &mut self,
+        provider_id: &str,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_remove_credential(self, provider_id)
+    }
+    fn web_search_key_pool_get(&self, provider_id: &str) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        super::web_search::web_search_key_pool_get(self, provider_id)
+    }
+    fn web_search_key_pool_add(
+        &mut self,
+        provider_id: &str,
+        key: &str,
+        label: Option<&str>,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        super::web_search::web_search_key_pool_add(self, provider_id, key, label)
+    }
+    fn web_search_key_pool_remove(
+        &mut self,
+        provider_id: &str,
+        entry_id: &str,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        super::web_search::web_search_key_pool_remove(self, provider_id, entry_id)
+    }
+    fn web_search_key_pool_reorder(
+        &mut self,
+        provider_id: &str,
+        ordered_ids: &[String],
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        super::web_search::web_search_key_pool_reorder(self, provider_id, ordered_ids)
+    }
+    fn web_search_key_pool_set_strategy(
+        &mut self,
+        provider_id: &str,
+        strategy: aiden_web::search::key_pool::KeyPoolStrategy,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        super::web_search::web_search_key_pool_set_strategy(self, provider_id, strategy)
+    }
+    fn web_search_key_pool_reset_cooldown(
+        &mut self,
+        provider_id: &str,
+        entry_id: &str,
+    ) -> Result<aiden_web::search::key_pool::RendererState, String> {
+        super::web_search::web_search_key_pool_reset_cooldown(self, provider_id, entry_id)
+    }
+    fn web_fetch_snapshot(&self) -> Option<aiden_feature_settings::web_search::WebFetchSnapshot> {
+        super::web_search::web_fetch_snapshot(self)
+    }
+    fn web_fetch_set_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_feature_settings::web_search::WebFetchSnapshot, String> {
+        super::web_search::web_fetch_set_enabled(self, enabled)
+    }
+    fn web_fetch_set_extract_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_feature_settings::web_search::WebFetchSnapshot, String> {
+        super::web_search::web_fetch_set_extract_enabled(self, enabled)
+    }
+    fn web_fetch_set_extract_account_id(
+        &mut self,
+        account_id: Option<&str>,
+    ) -> Result<aiden_feature_settings::web_search::WebFetchSnapshot, String> {
+        super::web_search::web_fetch_set_extract_account_id(self, account_id)
+    }
+    fn web_search_open_url(&mut self, url: &str) {
+        drop(self.open_external(url));
     }
 }
 
@@ -199,4 +798,122 @@ impl App {
         let viewport = App::viewport(self).0;
         self.settings_ui.split = SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport);
     }
+}
+
+/// The Context & Limits page's view body.
+fn limits_page(
+    s: &App,
+    _section: aiden_settings_core::SettingsSection,
+    look: &aiden_feature_settings::Look,
+) -> rune::El {
+    crate::limits_settings::page(s, look)
+}
+
+/// The Memory page's view body.
+fn memory_page(
+    s: &App,
+    _section: aiden_settings_core::SettingsSection,
+    look: &aiden_feature_settings::Look,
+) -> rune::El {
+    aiden_feature_settings::memory::page(s, look)
+}
+
+/// The v0.1 sections plus Context & Limits, Skills, Connectors, Web Search, Memory, and Remote Access (v0.2), still hiding unported pages (D10).
+pub fn settings_capabilities() -> SettingsCapabilities {
+    SettingsCapabilities {
+        ported: aiden_settings_core::SectionSet::of(&[
+            aiden_settings_core::SettingsSection::Providers,
+            aiden_settings_core::SettingsSection::Limits,
+            aiden_settings_core::SettingsSection::Skills,
+            aiden_settings_core::SettingsSection::Mcp,
+            aiden_settings_core::SettingsSection::Websearch,
+            aiden_settings_core::SettingsSection::RemoteAccess,
+            aiden_settings_core::SettingsSection::Approvals,
+            aiden_settings_core::SettingsSection::Appearance,
+            aiden_settings_core::SettingsSection::Shortcut,
+            aiden_settings_core::SettingsSection::About,
+            aiden_settings_core::SettingsSection::Memory,
+        ]),
+        ..SettingsCapabilities::v0_1()
+    }
+}
+
+fn workspace_memory_facts(app: &App) -> aiden_memory::WorkspaceMemoryFacts {
+    let records = app.workspaces.iter().map(|workspace| aiden_memory::MemoryWorkspaceRecord {
+        id: workspace.id.clone(),
+        folder_path: workspace.folder_path.as_ref().map(std::path::PathBuf::from),
+        no_workspace: workspace.no_workspace,
+    });
+    let clock = app.env.clock.clone();
+    aiden_memory::WorkspaceMemoryFacts::new(records, app.services.memory.clone(), move || clock.now_ms())
+}
+
+fn memory_workspaces(app: &App) -> Vec<MemoryWorkspaceView> {
+    let mut workspaces: Vec<MemoryWorkspaceView> = app
+        .workspaces
+        .iter()
+        .filter(|workspace| !workspace.managed_worktree && !workspace.no_workspace)
+        .map(|workspace| MemoryWorkspaceView { id: workspace.id.clone(), name: workspace.name.clone() })
+        .collect();
+    // `noWorkspaceHome`: the long-lived `default` home when it is one, else the oldest.
+    let home = app
+        .workspaces
+        .iter()
+        .filter(|workspace| workspace.no_workspace)
+        .min_by_key(|workspace| (workspace.id != "default", workspace.created_at));
+    if let Some(home) = home {
+        workspaces.insert(0, MemoryWorkspaceView { id: home.id.clone(), name: "No workspace chats".to_owned() });
+    }
+    workspaces
+}
+
+/// `useWorkspaces()` rows with `memoryEnabled !== false` (the registry as `workspaces:list`
+/// returns it).
+fn memory_workspace_switches(app: &App) -> Vec<aiden_feature_settings::MemoryWorkspaceSwitchView> {
+    let local = app.services.stores.local.load().unwrap_or(aiden_json::Value::Null);
+    local
+        .get("workspaces")
+        .and_then(aiden_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|workspace| {
+            Some(aiden_feature_settings::MemoryWorkspaceSwitchView {
+                id: workspace.get("id")?.as_str()?.to_owned(),
+                name: workspace.get("name").and_then(aiden_json::Value::as_str).unwrap_or("Workspace").to_owned(),
+                memory_enabled: workspace.get("memoryEnabled").and_then(aiden_json::Value::as_bool) != Some(false),
+            })
+        })
+        .collect()
+}
+
+/// `workspacesApi.update(workspace.id, { memoryEnabled })`.
+fn set_workspace_memory_enabled(app: &mut App, workspace_id: &str, enabled: bool) -> Result<(), String> {
+    const FAILED: &str = "Couldn't update workspace memory.";
+    let mut workspace = app
+        .services
+        .stores
+        .get_workspace(workspace_id)
+        .map_err(|_| FAILED.to_owned())?
+        .and_then(|value| value.as_object().cloned())
+        .ok_or_else(|| FAILED.to_owned())?;
+    workspace.insert("memoryEnabled", aiden_json::Value::Bool(enabled));
+    app.services.stores.save_workspace(&aiden_json::Value::Object(workspace), None).map_err(|_| FAILED.to_owned())?;
+    app.reload_workspaces();
+    Ok(())
+}
+
+fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, String> {
+    workspace_memory_facts(app).list(&aiden_json::Value::from(workspace_id)).map(|facts| {
+        facts
+            .into_iter()
+            .map(|fact| MemoryFactView {
+                id: fact.id,
+                text: fact.text,
+                saved_by: fact.saved_by,
+                updated_at: fact.updated_at,
+                always_on: fact.always_on,
+                expires_at: fact.expires_at,
+            })
+            .collect()
+    })
 }

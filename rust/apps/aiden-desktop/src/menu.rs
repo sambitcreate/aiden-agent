@@ -121,7 +121,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 /// Runs a command the menu delivers, with the same gating the renderer applies to a menu click
 /// (`commandExecutionAllowed`: a foreign dialog only lets the palette through).
 pub fn deliver(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
-    if !CommandSurface::v0_1().dispatchable(id) {
+    if !CommandSurface::v0_2().dispatchable(id) {
         return false;
     }
     if s.modal_open() && id != CommandId::CommandPaletteToggle {

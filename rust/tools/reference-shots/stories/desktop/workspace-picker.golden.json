@@ -10,7 +10,8 @@
     "1280x800"
   ],
   "case": {
-    "selector": "#root"
+    "selector": "#root",
+    "tree": "[role=dialog]"
   },
   "steps": [
     {

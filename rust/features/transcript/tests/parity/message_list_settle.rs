@@ -267,6 +267,8 @@ fn a_new_answer_starts_with_its_own_sections_closed() {
                 .find(|e| e.role == "button" && e.key.as_deref().is_some_and(|k| k.ends_with("-reasoning-header")))
         });
     let header = header.expect("the saved reasoning has a disclosure").key.unwrap();
+    let saved_states = a11y_node(&h, &header).and_then(|n| n["states"].as_array().cloned()).unwrap_or_default();
+    assert!(saved_states.iter().any(|s| s == "collapsed"), "a disclosure, closed at first: {saved_states:?}");
     h.click(&header);
     assert!(expanded(&h, &header), "the reader opened it");
 
@@ -288,6 +290,9 @@ fn a_new_answer_starts_with_its_own_sections_closed() {
         .key
         .unwrap();
     assert!(!expanded(&h, &live_header), "the new reasoning starts closed");
+    // `aria-expanded="false"`: the header still reports a collapsed disclosure, not no state.
+    let live_states = a11y_node(&h, &live_header).and_then(|n| n["states"].as_array().cloned()).unwrap_or_default();
+    assert!(live_states.iter().any(|s| s == "collapsed"), "the live header is a collapsed disclosure: {live_states:?}");
     assert!(!all_text(&h).contains("Earlier thinking."));
 }
 
@@ -666,6 +671,8 @@ fn settled_fork_actions_follow_the_chats_busy_reason() {
     assert_eq!(shown(&h, "First answer.").path, answer, "the settled reply keeps its elements");
     for name in ["Fork from here", "Edit in fork"] {
         assert!(disabled(&h, name));
+        // TS `aria-disabled`, not `disabled`: the control stays a tab stop.
+        assert!(h.by_role("button", name).is_some_and(|n| n.info.focusable), "{name} stays focusable while busy");
         crate::support::press(&mut h, name);
     }
     assert!(h.state().effects.is_empty());
@@ -706,7 +713,14 @@ fn a_running_reply_keeps_one_status_slot_as_steps_hand_off() {
         h.all_by_role("status")
             .iter()
             .filter(|n| n.info.rect[1] >= slot[1] - 0.5 && n.info.rect[1] <= slot[1] + slot[3])
-            .map(|n| n.name().unwrap_or_default().to_owned())
+            .map(|n| {
+                let prefix = format!("{}/", n.info.path);
+                h.elements()
+                    .into_iter()
+                    .find(|e| e.path.starts_with(&prefix) && e.text.is_some())
+                    .and_then(|e| e.text)
+                    .unwrap_or_default()
+            })
             .collect()
     };
     assert_eq!(status(&h), ["Thinking"]);
@@ -722,4 +736,232 @@ fn a_running_reply_keeps_one_status_slot_as_steps_hand_off() {
 
     rerender(&mut h, Frame { messages: json!([prompt()]), ..Frame::default() });
     assert!(h.by_key("agent-activity-slot").is_none());
+}
+
+fn rich_previews(h: &H) -> usize {
+    h.elements()
+        .into_iter()
+        .filter(|e| {
+            !e.inert
+                && !e.exiting
+                && e.key.as_deref().is_some_and(|k| k.contains("-rich-link-"))
+                && e.help.as_deref().is_some_and(|m| m.starts_with("rich-link:github:"))
+        })
+        .count()
+}
+
+/// ts: a reply settling into its saved message shows its rich preview once
+#[test]
+fn a_reply_settling_into_its_saved_message_shows_its_rich_preview_once() {
+    let link = "[PR](https://github.com/openai/codex/pull/247)";
+    let saved = reply("assistant-1", link, 2);
+    let mut h = render(
+        Frame { messages: json!([prompt()]), streaming: live(&format!("{link}\n\n")), ..Frame::default() },
+        true,
+    );
+    assert_eq!(rich_previews(&h), 1, "the live reply previews its link");
+    rerender(
+        &mut h,
+        Frame {
+            messages: json!([prompt(), saved]),
+            streaming: live(link),
+            complete: true,
+            handoff: live("assistant-1"),
+            ..Frame::default()
+        },
+    );
+    assert_eq!(rich_previews(&h), 1);
+    rerender(&mut h, Frame { messages: json!([prompt(), saved]), ..Frame::default() });
+    assert_eq!(rich_previews(&h), 1);
+}
+
+/// ts: an earlier reply with the same text keeps its own preview while a new one streams
+#[test]
+fn an_earlier_reply_with_the_same_text_keeps_its_own_preview_while_a_new_one_streams() {
+    let repeated = "[PR](https://github.com/openai/codex/pull/247)";
+    let msgs = json!([
+        prompt(),
+        { "id": "assistant-old", "role": "assistant", "content": repeated, "createdAt": 2 },
+        { "id": "user-2", "role": "user", "content": "Again?", "createdAt": 3 },
+    ]);
+    for handoff in [None, Some("missing-current-response".to_owned())] {
+        let h = render(
+            Frame {
+                messages: msgs.clone(),
+                streaming: live(repeated),
+                complete: true,
+                handoff: handoff.clone(),
+                ..Frame::default()
+            },
+            true,
+        );
+        assert_eq!(rich_previews(&h), 2, "{handoff:?}");
+    }
+}
+
+/// ts: a reply steered mid-run stays the same reply through guidance, handoff and settlement
+#[test]
+fn a_reply_steered_mid_run_stays_the_same_reply_through_guidance_handoff_and_settlement() {
+    let text = "The reply with reasoning.";
+    let reasoning = "Let me think about this.";
+    let mut h = render(
+        Frame {
+            messages: json!([prompt()]),
+            streaming: live(&format!("{text}\n\n")),
+            reasoning: live(reasoning),
+            ..Frame::default()
+        },
+        true,
+    );
+    let paragraph = shown(&h, text).path;
+    let reasoning_header = |h: &H| {
+        h.elements()
+            .into_iter()
+            .find(|e| {
+                !e.inert
+                    && e.role == "button"
+                    && e.key.as_deref().is_some_and(|k| k.contains("-reasoning") && k.ends_with("-header"))
+            })
+            .expect("reasoning header")
+    };
+    let header_key = reasoning_header(&h).key.expect("header key");
+    h.click(&header_key);
+    let expanded_after_click = h.tree().to_string().contains("\"expanded\"");
+
+    let steered = json!([
+        prompt(),
+        { "id": "user-steer-1", "role": "user", "content": "Use examples", "createdAt": 2 },
+    ]);
+    let saved =
+        json!({ "id": "assistant-1", "role": "assistant", "content": text, "reasoning": reasoning, "createdAt": 3 });
+    let frames = [
+        Frame {
+            messages: steered.clone(),
+            streaming: live(&format!("{text}\n\n")),
+            reasoning: live(reasoning),
+            ..Frame::default()
+        },
+        Frame {
+            messages: json!([prompt(), { "id": "user-steer-1", "role": "user", "content": "Use examples", "createdAt": 2 }, saved]),
+            streaming: live(text),
+            reasoning: live(reasoning),
+            complete: true,
+            handoff: live("assistant-1"),
+            ..Frame::default()
+        },
+        Frame {
+            messages: json!([prompt(), { "id": "user-steer-1", "role": "user", "content": "Use examples", "createdAt": 2 }, saved]),
+            ..Frame::default()
+        },
+    ];
+    for frame in frames {
+        rerender(&mut h, frame);
+        assert_eq!(shown(&h, text).path, paragraph, "the reply is not remounted");
+        assert_eq!(
+            h.tree().to_string().contains("\"expanded\""),
+            expanded_after_click,
+            "the reader's choice on its reasoning holds"
+        );
+    }
+}
+
+/// ts: a generated image shows exactly once through handoff and settlement
+#[test]
+fn a_generated_image_shows_exactly_once_through_handoff_and_settlement() {
+    let attachment_json = json!({
+        "id": "attachment-image-1",
+        "name": "generated.png",
+        "kind": "image",
+        "mimeType": "image/png",
+        "size": 1024,
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    });
+    let attachment: aiden_protocol::Attachment = serde_json::from_value(attachment_json.clone()).unwrap();
+    let prose = "Here is the generated image.";
+    let saved = json!({
+        "id": "assistant-1",
+        "role": "assistant",
+        "content": prose,
+        "createdAt": 2,
+        "attachments": [attachment_json]
+    });
+
+    let mut fake = FakeHost::new("chat-settle", messages(json!([prompt()])));
+    fake.reduced = true;
+    fake.snapshot.can_fork = true;
+    fake.snapshot.streaming_text = live(&format!("{prose}\n\n"));
+    fake.snapshot.streaming_artifacts = vec![attachment.clone()];
+    fake.images.insert("attachment-image-1".to_owned(), Some(aiden_feature_transcript::fakes::solid_image(4, 4)));
+    let mut h = mount(fake);
+
+    let previews = |h: &H| -> Vec<String> {
+        h.elements()
+            .into_iter()
+            .filter(|e| {
+                !e.inert
+                    && !e.exiting
+                    && e.key.as_deref().is_some_and(|k| k.ends_with("-attachment-attachment-image-1-preview"))
+            })
+            .filter_map(|e| e.key)
+            .collect()
+    };
+    let live_previews = previews(&h);
+    assert_eq!(live_previews.len(), 1, "the live reply shows its image");
+    let key = live_previews[0].clone();
+
+    change(&mut h, |s| {
+        s.snapshot.messages = messages(json!([prompt(), saved]));
+        s.snapshot.streaming_text = live(prose);
+        s.snapshot.stream_complete = true;
+        s.snapshot.persisted_handoff_message_id = live("assistant-1");
+        s.snapshot.streaming_artifacts = vec![attachment.clone()];
+    });
+    assert_eq!(previews(&h), std::slice::from_ref(&key), "one image, the same one, while the reply hands over");
+
+    change(&mut h, |s| {
+        s.snapshot.messages = messages(json!([prompt(), saved]));
+        s.snapshot.streaming_text = None;
+        s.snapshot.stream_complete = false;
+        s.snapshot.persisted_handoff_message_id = None;
+        s.snapshot.streaming_artifacts.clear();
+    });
+    assert_eq!(previews(&h), [key], "and once the saved reply settles");
+}
+
+/// ts: links a reparsed reply replaces keep their previews, as the saved reply shows them
+#[test]
+fn links_a_reparsed_reply_replaces_keep_their_previews_as_the_saved_reply_shows_them() {
+    let tight = (0..50)
+        .map(|i| format!("- [Link {}](https://github.com/org/repo/pull/{})", i + 1, 1000 + i))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let loose = format!("{tight}\n\n  More details.\n");
+    let saved = reply("assistant-1", &loose, 2);
+
+    let history = render(Frame { messages: json!([prompt(), saved]), ..Frame::default() }, true);
+    let from_history = rich_previews(&history);
+    assert_eq!(from_history, 50, "the saved reply previews all its links");
+
+    let mut h =
+        render(Frame { messages: json!([prompt()]), streaming: live(&format!("{tight}\n")), ..Frame::default() }, true);
+    assert_eq!(rich_previews(&h), 50, "the tight list previews its links while streaming");
+
+    rerender(&mut h, Frame { messages: json!([prompt()]), streaming: live(&loose), ..Frame::default() });
+    wait(&mut h, STREAMING_REVEAL_RELEASE_MS + 20.0);
+    assert_eq!(rich_previews(&h), 50, "the replaced links keep their previews");
+
+    rerender(
+        &mut h,
+        Frame {
+            messages: json!([prompt(), saved]),
+            streaming: live(&loose),
+            complete: true,
+            handoff: live("assistant-1"),
+            ..Frame::default()
+        },
+    );
+    assert_eq!(rich_previews(&h), 50);
+
+    rerender(&mut h, Frame { messages: json!([prompt(), saved]), ..Frame::default() });
+    assert_eq!(rich_previews(&h), from_history, "the settled reply shows what history shows");
 }

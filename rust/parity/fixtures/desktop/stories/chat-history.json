@@ -118,6 +118,29 @@
         "imageArtifactRecoveryUnavailable": false,
         "reconciliation": null
       }
+    },
+    "chats:contextPressure": {
+      "contextTokens": 252,
+      "contextWindow": 128000,
+      "inputBudgetTokens": 105216,
+      "reservedTokens": 22784,
+      "percentOfWindow": 0.196875,
+      "percentOfUsableInput": 0.239507299270073,
+      "shouldCompact": false,
+      "messageTokens": 38,
+      "staticTokens": 214,
+      "compressibleHistoryMessages": 0,
+      "source": "estimated",
+      "computedAt": 1767225600016,
+      "breakdown": {
+        "categories": [
+          {
+            "id": "system-prompt",
+            "tokens": 214
+          }
+        ],
+        "deferred": []
+      }
     }
   }
 }

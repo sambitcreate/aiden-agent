@@ -29,7 +29,7 @@ pub use card::{
 pub use reply::{ApprovalReply, Decision, ReplyMachine, ReplyState};
 
 /// One pending approval as the card shows it (`ApprovalPrompt`, the fields v0.1 reads).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingApproval {
     /// `approvalId`.
     pub approval_id: String,
@@ -49,6 +49,8 @@ pub struct PendingApproval {
     pub allow_elsewhere: Option<String>,
     /// Quiet notes under the meta line.
     pub notes: Vec<String>,
+    /// Structured details for specialized approval cards (e.g. `model-classification`).
+    pub details: Option<aiden_json::Value>,
 }
 
 impl PendingApproval {
@@ -64,6 +66,7 @@ impl PendingApproval {
             reading: None,
             allow_elsewhere: None,
             notes: Vec::new(),
+            details: None,
         }
     }
 
@@ -105,10 +108,14 @@ pub struct CardUi {
     pub arrival_until_ms: Option<i64>,
     /// The actions row is at least `@md` (448 px) wide, so the shortcut hints fit.
     pub actions_wide: bool,
+    /// Classifier approval: State disclosure expanded.
+    pub show_classifier_state: bool,
+    /// Classifier approval: Questions disclosure expanded.
+    pub show_classifier_questions: bool,
 }
 
 /// Everything the approvals feature keeps for one chat footer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalsState {
     /// The approval on the card.
     pub pending: Option<PendingApproval>,

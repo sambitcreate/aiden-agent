@@ -14,14 +14,15 @@ use rune::{Cx, El, Key, Tx, col, row};
 use crate::dialogs::shell_dialog;
 use crate::focus_regions::{AreaGuards, RegionSpec, area_focus_key};
 use crate::host::ShellHost;
-use crate::look::{HEADER_BAND, Look, collapsed_header_inset, leading_cluster_offset};
+use crate::look::{HEADER_BAND, Look, collapsed_header_inset_for, leading_cluster_offset_for};
 use crate::sidebar::{SEARCH_KEY, SIDEBAR_KEY, SidebarModel, chat_key, sidebar, sidebar_menu};
-use crate::top_bar::{chat_top_bar, title_menu};
+use crate::top_bar::{chat_top_bar, title_menu, workspace_chip_menu, workspace_tools_menu};
 
 /// The split view's key: `shell-sidebar`, `shell-divider`, `shell-main`, `shell-scrim`.
 pub const SHELL_KEY: &str = "shell";
 /// The leading cluster and its buttons.
 pub const LEADING_KEY: &str = "leading-cluster";
+pub const MAIN_MENU_KEY: &str = "main-menu";
 pub const TOGGLE_KEY: &str = "sidebar-toggle";
 pub const BACK_KEY: &str = "history-back";
 pub const FORWARD_KEY: &str = "history-forward";
@@ -94,16 +95,33 @@ fn leading_cluster<H: ShellHost>(h: &H, look: &Look) -> El {
         // `aria-disabled`: reaching an end leaves the button focusable but quiet, as the web does.
         if available { b } else { b.opacity(aiden_ui::components::DISABLED_OPACITY).aria_disabled(true) }
     };
-    row()
+    let chrome = h.ui().window_chrome;
+    let mut cluster = row()
         .key(LEADING_KEY)
-        .absolute(leading_cluster_offset(look.host), 0.0)
+        .absolute(leading_cluster_offset_for(chrome), 0.0)
         .h(HEADER_BAND)
         .items_center()
         .gap(2.0)
-        .paint_order(40)
-        .child(toggle)
-        .child(history(BACK_KEY, "Go back", &lucide::ARROW_LEFT, back, -1))
-        .child(history(FORWARD_KEY, "Go forward", &lucide::ARROW_RIGHT, forward, 1))
+        .paint_order(40);
+    if chrome == aiden_shared::window_chrome::WindowChrome::Aiden {
+        let main_menu = Button::<H>::new(MAIN_MENU_KEY, "Main menu")
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(&lucide::MENU)
+            .icon_only()
+            .on_press(|s: &mut H, tx| s.open_main_menu(tx))
+            .build(&look.p, &look.t)
+            .has_popup(rune::HasPopup::Menu)
+            .help("Main menu".to_owned());
+        cluster = cluster.child(main_menu);
+    }
+    cluster.child(toggle).child(history(BACK_KEY, "Go back", &lucide::ARROW_LEFT, back, -1)).child(history(
+        FORWARD_KEY,
+        "Go forward",
+        &lucide::ARROW_RIGHT,
+        forward,
+        1,
+    ))
 }
 
 /// The chat shell around `page` (the conversation and message box).
@@ -113,7 +131,7 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
     let state = ui.split.state();
     // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
     // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
-    let inset = state.collapsed.then(|| collapsed_header_inset(look.host));
+    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
     let main = col()
         .key("chat-page")
         .w_full()
@@ -168,6 +186,12 @@ fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
     if let Some(m) = title_menu(h, cx, look) {
         root = root.child(m);
     }
+    if let Some(m) = workspace_chip_menu(h, cx, look) {
+        root = root.child(m);
+    }
+    if let Some(m) = workspace_tools_menu(h, cx, look) {
+        root = root.child(m);
+    }
     if let Some(d) = shell_dialog(h, look) {
         root = root.child(d);
     }
@@ -183,7 +207,7 @@ pub fn chat_shell_with_top_bar<H: ShellHost>(h: &H, cx: &Cx<H>, build_page: impl
     let state = ui.split.state();
     // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
     // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
-    let inset = state.collapsed.then(|| collapsed_header_inset(look.host));
+    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
     let top_bar = chat_top_bar(h, inset, &look);
     let page = build_page(top_bar).key("chat-page").w_full().h_full().min_h(0.0);
     shell_root(h, cx, &look, page)

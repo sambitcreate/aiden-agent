@@ -14,6 +14,15 @@ aiden-config.workspace = true
 aiden-shared.workspace = true
 aiden-theme.workspace = true
 aiden-settings-core.workspace = true
+aiden-analytics = { path = "../aiden-analytics" }
+aiden-composer-core.workspace = true
+aiden-generation-core.workspace = true
+aiden-approvals.workspace = true
+aiden-limits = { path = "../aiden-limits" }
+aiden-providers.workspace = true
+aiden-secrets = { path = "../aiden-secrets" }
+aiden-provider-prefs.workspace = true
+aiden-web = { path = "../aiden-web" }
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -216,8 +216,16 @@ async fn pump(
     let delivered = match outcome {
         Step::Ended => {
             drop(sender);
-            // The connection reads to the end of the channel; that confirms delivery.
-            matches!(tokio::time::timeout(timing.drain_timeout, finished).await, Ok(Ok(())))
+            // The connection reads to the end of the channel; that confirms delivery. A client
+            // that never confirms past the drain timeout is dropped, exactly as the TS
+            // `response.destroy()` in the blocked-end timer.
+            match tokio::time::timeout(timing.drain_timeout, finished).await {
+                Ok(Ok(())) => true,
+                _ => {
+                    abort.store(true, Ordering::SeqCst);
+                    false
+                }
+            }
         }
         _ => {
             abort.store(true, Ordering::SeqCst);

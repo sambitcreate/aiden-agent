@@ -32,6 +32,25 @@ impl TranscriptActions for App {
                 }
             }
             TranscriptEffect::LoadTranscriptImage(url) => self.load_transcript_image(&url),
+            TranscriptEffect::ResumeInterrupted { .. } => {
+                if let Some(interrupted) = self.transcript.interrupted.as_mut() {
+                    interrupted.busy = true;
+                }
+                if let Err(err) = self.send_message(crate::turns::interrupted::RESUME_TURN) {
+                    if let Some(interrupted) = self.transcript.interrupted.as_mut() {
+                        interrupted.busy = false;
+                    }
+                    self.toast_error_now(&err, None);
+                }
+            }
+            TranscriptEffect::Image { chat_id, attachment_id, action } => {
+                crate::image_actions::run(self, &chat_id, &attachment_id, action, tx);
+            }
+            TranscriptEffect::Fork { chat_id, message_id, position } => {
+                if let Err(err) = crate::turns::fork::fork_or_duplicate(self, &chat_id, Some((&message_id, position))) {
+                    self.toast_error_now(&err, None);
+                }
+            }
             _ => {}
         }
     }
@@ -71,6 +90,11 @@ impl TranscriptActions for App {
     fn switch_model(&mut self, tx: &mut Tx) {
         aiden_feature_models::popover::open_model_popover(self, tx);
     }
+    fn retry_usage_limit(&mut self, _tx: &mut Tx) {
+        let Some(chat_id) = self.open_chat_id().map(str::to_owned) else { return };
+        let owner = aiden_generation_core::contracts::UsageOwner::Chat(chat_id);
+        self.services.limits.retry_now_for(&owner);
+    }
 }
 
 impl TranscriptClock for App {
@@ -89,6 +113,18 @@ impl TranscriptHost for App {
     fn reduced_motion(&self) -> bool {
         self.applied.reduce_motion
     }
+    fn attachment_image(&self, attachment: &aiden_protocol::Attachment) -> aiden_feature_transcript::AttachmentImage {
+        let Some(image) = crate::turns::queue::attachment_thumbnail(self, attachment) else {
+            return aiden_feature_transcript::AttachmentImage::Failed;
+        };
+        if !image.is_ready() {
+            aiden_feature_transcript::AttachmentImage::Pending
+        } else if image.error().is_some() {
+            aiden_feature_transcript::AttachmentImage::Failed
+        } else {
+            aiden_feature_transcript::AttachmentImage::Ready(image)
+        }
+    }
     /// The card docks above the composer (`ScrollAreaFooterStack`), never in the scrolled
     /// transcript as well: see the composer's `ApprovalCard` slot.
     fn approval_slot(&self) -> Option<El> {
@@ -100,11 +136,61 @@ impl TranscriptHost for App {
     fn chat_max_width(&self) -> Option<f32> {
         self.appearance.chat_width.max_width_px()
     }
+    fn chrome_insets(&self) -> aiden_feature_transcript::ChromeInsets {
+        aiden_feature_transcript::ChromeInsets {
+            scrollbar_gutter: aiden_ui::components::shell::SCROLLBAR_GUTTER,
+            ..aiden_feature_transcript::ChromeInsets::default()
+        }
+    }
+    /// Quick View floats over the right edge of the conversation (`DismissHoverSurfaces
+    /// when={floating}`): entering closes the transcript's open hover cards once.
+    fn floating_panel_open(&self) -> bool {
+        let width = self.environment_container_width();
+        self.environment_ui.quick_view_visible(width)
+    }
+    fn math_typesetter(&self) -> Option<std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
+        Some(std::rc::Rc::clone(&self.markdown_math))
+    }
+    fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
+        let cache = std::sync::Arc::clone(&self.shell_cores.image_cache);
+        let previews = std::rc::Rc::clone(&self.shell_cores.svg_previews);
+        std::rc::Rc::new(move |svg: &str| {
+            let image = {
+                let mut map = previews.borrow_mut();
+                if let Some(existing) = map.get(svg) {
+                    existing.clone()
+                } else {
+                    if map.len() >= 64 {
+                        map.clear();
+                    }
+                    let img = cache.svg(svg.as_bytes().to_vec(), 512.0, 2.0);
+                    map.insert(svg.to_owned(), img.clone());
+                    img
+                }
+            };
+            if !image.is_ready() {
+                aiden_markdown::SvgDrawing::Pending
+            } else if image.error().is_some() {
+                aiden_markdown::SvgDrawing::Failed
+            } else {
+                aiden_markdown::SvgDrawing::Ready(image)
+            }
+        })
+    }
 }
 
 impl App {
     /// Projects the composer's context-usage meter snapshot for `chat_id` (`None` on a draft
     /// chat, with no usable selected model, or while hidden in Appearance).
+    /// Projects context pressure for the Environment Context inspector regardless of whether the
+    /// composer's compact context meter is hidden (`show_composer_context_usage`).
+    pub(crate) fn project_context_for_inspector(
+        &self,
+    ) -> Option<aiden_composer_core::context_pressure::ChatContextPressure> {
+        let chat_id = self.open_chat_id()?;
+        self.project_chat_context_inner(chat_id, self.now())
+    }
+
     pub(crate) fn project_composer_context(
         &self,
         chat_id: &str,
@@ -113,6 +199,14 @@ impl App {
         if !self.appearance.show_composer_context_usage {
             return None;
         }
+        self.project_chat_context_inner(chat_id, now_ms)
+    }
+
+    fn project_chat_context_inner(
+        &self,
+        chat_id: &str,
+        now_ms: i64,
+    ) -> Option<aiden_composer_core::context_pressure::ChatContextPressure> {
         if self.open_chat_id() != Some(chat_id) {
             return None;
         }

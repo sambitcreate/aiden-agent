@@ -242,12 +242,18 @@ records it in the status file.
   above its attribute. Playwright ports go in `tests/e2e/main.rs`, goldens in
   `tests/golden/main.rs`, opt-in suites in `tests/manual/main.rs`. Selection is by binary.
 - The ledger (`parity/tests.json` plus `parity/entries/<shard>.json`) lists every TS test file
-  of the baseline: 2,025 entries, 289 of them v0.1 (master plan Appendix A). `cargo xtask parity
+  of the baseline: 2,025 entries (v0.1: 287 rows, v0.2: 130; master plan Status). `cargo xtask parity
   check` validates it against the schema, the TS tree and the Rust `port-of`/`ts:` markers;
   `parity verify --junit` checks a run; `parity report` summarizes.
 - Byte goldens generated from TS live in `parity/fixtures/<shard>/`, written by
   `tools/ts-fixtures/<shard>/*.mjs`. Each generator first runs `tools/ts-fixtures/lib/preflight.mjs`,
   which refuses to run when `node_modules` differs from `package-lock.json`.
+- Story goldens (`aiden_rune_test::golden::assert_story`) compare against React captures from
+  `tools/reference-shots/run.mjs --milestone <m>` (hide list: tests.md §3.6.1). The case rect is
+  the captured element and every rect is relative to it; Rune text elements and rounded corners
+  are masked automatically, and manifest `text` rects plus `masks` may hide at most 25% of the case
+  (`MAX_MANIFEST_MASK_SHARE`). A story whose surface sits in a Radix portal outside `#root` sets
+  `case.tree` (for example `"[role=dialog]"`) to scope the accessibility tree.
 
 ## Rune pin notes
 

@@ -206,6 +206,19 @@
                   ]
                 },
                 {
+                  "role": "button",
+                  "name": "What’s sent",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "What’s sent",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
                   "role": "switch",
                   "name": "Share anonymous usage and crash data",
                   "states": [

@@ -5,9 +5,12 @@
 
 use aiden_json::{Value, json};
 use aiden_web::search::registry::{
-    CredentialMode, ProfileKind, ProviderConfig, ProviderReadiness, RouteEntry, Selection, classify_web_search_profile,
-    fresh_web_search_settings, migrate_web_search_settings, migrate_web_search_settings_with_report,
-    normalize_web_search_route, normalize_web_search_settings, web_search_route_entry_ready,
+    ConfigurationStatus, CredentialKind, CredentialMode, ProfileKind, ProviderConfig, ProviderReadiness,
+    ProviderStatus, ReleaseState, RouteEntry, Selection, WEB_SEARCH_PROVIDER_IDS, WEB_SEARCH_PROVIDER_REGISTRY,
+    assert_web_search_provider_registry, classify_web_search_profile, fresh_web_search_settings,
+    is_web_search_provider_id, migrate_web_search_settings, migrate_web_search_settings_with_report,
+    normalize_web_search_route, normalize_web_search_settings, project_web_search_provider_for_renderer,
+    web_search_provider_definition, web_search_provider_registry_for_renderer, web_search_route_entry_ready,
 };
 
 fn fresh_json() -> Value {
@@ -174,4 +177,92 @@ fn migration_uses_durable_install_onboarding_evidence_and_treats_absent_evidence
     assert_eq!(c(json!({})), ProfileKind::Upgrade);
     assert_eq!(classify_web_search_profile(None), ProfileKind::Upgrade);
     assert!(!migrate_web_search_settings(&json!({})).unwrap().enabled);
+}
+
+/// ts: registry is the exact 28-provider Pi inventory and validates reviewed HTTPS origins
+#[test]
+fn registry_is_the_exact_28_provider_pi_inventory_and_validates_reviewed_https_origins() {
+    assert_eq!(WEB_SEARCH_PROVIDER_IDS.len(), 28);
+    let mut ids: Vec<&str> = WEB_SEARCH_PROVIDER_IDS.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 28);
+    let mut registry_ids: Vec<&str> = WEB_SEARCH_PROVIDER_REGISTRY.iter().map(|d| d.id).collect();
+    registry_ids.sort_unstable();
+    assert_eq!(registry_ids, ids);
+    assert_web_search_provider_registry().unwrap();
+    for definition in &WEB_SEARCH_PROVIDER_REGISTRY {
+        assert!(!definition.label.is_empty(), "{}", definition.id);
+        assert!(!definition.description.is_empty(), "{}", definition.id);
+        assert!(definition.adapter_version >= 1, "{}", definition.id);
+        for url in [definition.privacy_url, definition.terms_url] {
+            assert!(url.starts_with("https://"), "{}: {url}", definition.id);
+        }
+        for origin in definition.fixed_origins {
+            let parsed = url::Url::parse(origin).unwrap();
+            assert_eq!(parsed.scheme(), "https", "{origin}");
+            assert_eq!(parsed.origin().ascii_serialization(), *origin);
+            assert!(parsed.username().is_empty());
+            assert!(parsed.password().is_none());
+            assert!(parsed.query().is_none());
+            assert!(parsed.fragment().is_none());
+        }
+    }
+    assert!(web_search_provider_definition("exa").unwrap().automatic_by_default);
+    assert_eq!(web_search_provider_definition("serpbase").unwrap().release_state, ReleaseState::Blocked);
+    assert!(!is_web_search_provider_id("all"));
+    assert!(is_web_search_provider_id("exa"));
+    // The registry's credential kinds are the ones settings validation reads.
+    assert_eq!(web_search_provider_definition("kimi").unwrap().credential_kind, CredentialKind::ExistingProviderAuth);
+}
+
+/// ts: renderer projection is redacted and contains only categorical status
+#[test]
+fn renderer_projection_is_redacted_and_contains_only_categorical_status() {
+    let definition = web_search_provider_definition("exa").unwrap();
+    let projected = project_web_search_provider_for_renderer(
+        &definition,
+        Some(&ProviderStatus {
+            configuration_status: ConfigurationStatus::Configured,
+            ready: true,
+            ..ProviderStatus::default()
+        }),
+    );
+    assert_eq!(projected.get("id").and_then(Value::as_str), Some("exa"));
+    assert_eq!(projected.get("ready").and_then(Value::as_bool), Some(true));
+    assert_eq!(projected.get("configurationStatus").and_then(Value::as_str), Some("configured"));
+    for absent in ["fixedOrigins", "apiKey", "keyPrefix", "keySuffix", "rawError", "adapter"] {
+        assert!(projected.get(absent).is_none(), "{absent}");
+    }
+    let all = web_search_provider_registry_for_renderer(&[]);
+    let expected: Vec<&str> = WEB_SEARCH_PROVIDER_IDS.to_vec();
+    assert_eq!(all.iter().map(|e| e.get("id").and_then(Value::as_str).unwrap()).collect::<Vec<_>>(), expected);
+    assert_eq!(all[0].get("configurationStatus").and_then(Value::as_str), Some("needs-setup"));
+}
+
+/// ts: renderer projection keeps API-key and existing-auth readiness distinct
+#[test]
+fn renderer_projection_keeps_api_key_and_existing_auth_readiness_distinct() {
+    let definition = web_search_provider_definition("openai").unwrap();
+    let status = |has_credential: bool, has_existing_provider_auth: bool| ProviderStatus {
+        configuration_status: ConfigurationStatus::Configured,
+        ready: true,
+        has_credential,
+        has_existing_provider_auth,
+    };
+    let modes = |has_credential: bool, has_existing_provider_auth: bool| {
+        project_web_search_provider_for_renderer(&definition, Some(&status(has_credential, has_existing_provider_auth)))
+            .get("configuredCredentialModes")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(modes(true, false), json!(["api-key"]));
+    assert_eq!(modes(false, true), json!(["existing-provider-auth"]));
+    assert_eq!(modes(true, true), json!(["api-key", "existing-provider-auth"]));
+    for (has_credential, has_existing) in [(true, false), (false, true), (true, true)] {
+        let projection =
+            project_web_search_provider_for_renderer(&definition, Some(&status(has_credential, has_existing)));
+        let object = projection.as_object().unwrap();
+        assert!(!object.contains_key("credential") && !object.contains_key("apiKey"), "{projection:?}");
+    }
 }

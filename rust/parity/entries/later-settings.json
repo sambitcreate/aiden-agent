@@ -388,16 +388,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/mcp_preset_icons.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "0885aea64f8d8141a6862f67682224d208adf08609f64b55d268317dc2aafa04"
+    },
+    "reason": "All 3 v0.2 cases ported and pass in rust/features/settings/src/mcp/icons.rs (brand SVG paths, initial fallback, Figma Desktop mark sharing)."
   },
   {
     "ts": "renderer/components/settings/mcp-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/mcp_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "b362290b0b26e5952e17a14fb729bace41d06b226603b3a4eab5e435fc7c04fd"
+    },
+    "reason": "All 60 v0.2 cases ported and pass in rust/features/settings/src/mcp/{mod,fields,view}.rs (Connectors directory, configured rows, live status, launch approvals, exposure controls, Composio service/watch checks, custom connector editor, preset & iMCP setup dialogs, OAuth/provider-key/secret fields, remove & disable confirmations)."
   },
   {
     "ts": "renderer/components/settings/memory-settings.test.tsx",
@@ -453,7 +469,27 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "later",
-    "status": "pending"
+    "status": "partial",
+    "rust": [
+      "rust/features/settings/tests/parity/skills_settings.rs"
+    ],
+    "reason": "The six Settings > Skills view cases run against aiden_feature_settings::skills::page, which the desktop mounts (hosts/settings.rs, skills:save/remove via ConfigStore). The two excluded cases test main-process code the port has no counterpart for yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "5ac8ffd9e249427af459cb18e38658fba3021ae545e7b816979947eb1d0e599b"
+    },
+    "excludedCases": [
+      {
+        "title": "the settings boundary revokes cached skill authority before publishing the saved state, leaving running replies alone",
+        "milestone": "later",
+        "reason": "Tests createSettingsApplicationEffects (main/services/settings-application-effects-core.ts: Bot skill revocation, command refresh, idle unload, voice preload, cache warmers, computer use, Live); the port has no settings-application-effects module yet. The desktop only invalidates HostSkills on a skillsEnabled save (apps/aiden-desktop/src/hosts/settings.rs)."
+      },
+      {
+        "title": "a skill attachment prepared before disabling is checked again before prompt injection",
+        "milestone": "later",
+        "reason": "A source grep of main/services/llm-client.ts. The desktop prepares the skill and hands it to the generation in one synchronous send (turns/mod.rs start_turn_with_skill), so no settings save can land in between; the recheck belongs with the generation-side skill initialization port."
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/storage-settings.test.ts",
@@ -524,24 +560,48 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/web_page_settings.rs"
+    ],
+    "reason": "aiden_feature_settings::web_search::web_page::web_page_settings mounted in Settings -> Web Search overview and wired to desktop SettingsHost web_fetch_* methods; all 9 TS cases ported 1:1.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "9eba99c3108d7cdbec79ee742934a4c8be9f86de84396dc0c3ed4ce2a5dd225a"
+    }
   },
   {
     "ts": "renderer/components/settings/web-search-key-pool.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/web_search_key_pool.rs"
+    ],
+    "reason": "aiden_feature_settings::web_search::key_pool (web_search_key_pool_list + web_search_key_pool_editor) mounted in ProviderSetupDialog and WebPageSettings, wired to desktop WebSearchCredentialAccess + KeyPoolTracker::shared; all 4 TS cases ported 1:1.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "98889b6d5cbfd320eda377c5b5b4cc5b78fd3685e6cbe4b4f2644b44a0a2d55b"
+    }
   },
   {
     "ts": "renderer/components/settings/web-search-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/web_search_settings.rs"
+    ],
+    "reason": "aiden_feature_settings::web_search::view::page mounted in Settings shell (SettingsPageId::Websearch) and wired to desktop SettingsHost in hosts/web_search.rs + hosts/settings.rs; all 20 TS cases ported 1:1.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "65c52f8fc2354d360129ca90303cddef42e9e4e4b6c5c6afc20dc552b73dbd13"
+    }
   },
   {
     "ts": "renderer/components/workspace-settings-dialog.test.tsx",
@@ -664,8 +724,9 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.2",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "pending",
+    "reason": "Moved v0.2 -> v0.3 per the plan: rust-rune-port-plan.md section 10 v0.3 \"PostHog in distribution builds\", and integrations.md M3 \"analytics PostHog transport, crash reporting (Rust panic sanitiser), pending crash replay\" (R6: the Rust panic sanitiser changes the $exception schema). tests.md:672 still lists the spec in the v0.2 e2e batch; the spec exercises the M3 capture, sanitiser and analytics-pending-crash.json replay. The v0.2 journal observer seam it will use (Journal::observe + EventDetail.raw_error) is ported in aiden-analytics."
   },
   {
     "ts": "tests/e2e/diagnostics-production.spec.ts",
@@ -673,7 +734,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/diagnostics_production.rs"
+    ],
+    "reason": "Production profile writes <userData>/logs/aiden.log through aiden-analytics diagnostic_journal; Settings → About exports (gzip bundle, 0600, manifest runtimeProfile). Deleting removes only diagnostics and preserves settings.json in the same folder. Deviation: the TS skip becomes a production-env harness run, and the renderer ErrorEvent is App::report_ui_error (the Rune UI boundary analog).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "d3e6471211d591d8a78bb07756583f5b09ea149b152bc2b042ecc2db76ceb845"
+    }
   },
   {
     "ts": "tests/e2e/settings-connectors.spec.ts",

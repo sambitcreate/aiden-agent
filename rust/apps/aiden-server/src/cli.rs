@@ -166,7 +166,7 @@ async fn host_options(paths: &Paths, env: &EnvSnapshot) -> HostOptions {
         certificate_hostnames: names.certificate,
         computer_name: unix_name.trim_end_matches(".local").to_owned(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        child_env: aiden_tools::bounded_shell::run_command_base_env(env),
+        child_env: aiden_tools::bounded_shell::agent_run_command_env(env),
         sse: aiden_remote_server::sse::SseTiming::default(),
         log: Arc::new(|entry| eprintln!("{}", log_line(entry))),
         identity_clock: None,
@@ -199,12 +199,22 @@ async fn serve(args: &Args, paths: &Paths, env: &EnvSnapshot) -> Result<(), Stri
     let port = running.local_addr.port();
     println!("Aiden Remote is serving {}", host.endpoint(port));
     println!("Server pin {}", host.tls.server_spki_sha256);
+    let mut discovery = match host.publish_discovery(port).await {
+        Ok(discovery) => discovery,
+        Err(error) => {
+            host.stop(running, Duration::ZERO).await;
+            return Err(error.to_string());
+        }
+    };
     let watch_stop = CancellationToken::new();
     let watch =
         tokio::spawn(watch_singleton(paths.user_data.clone(), Arc::new(RealHost), SINGLETON_POLL, watch_stop.clone()));
     let reason = wait_for_stop(watch).await;
     watch_stop.cancel();
     eprintln!("Stopping: {reason}.");
+    if let Some(registration) = discovery.as_mut() {
+        registration.stop();
+    }
     host.stop(running, DRAIN_TIMEOUT).await;
     drop(host);
     if let Some(before) = before {

@@ -33,8 +33,41 @@ pub struct ForkOffer {
     pub busy_reason: Option<String>,
 }
 
+/// A trigger's hover card or tooltip under the transcript's hover-surface scope: hovering or
+/// focusing records the open state in the transcript UI, and the native tooltip (`help`) is
+/// attached only while the surface is visible in `suppressed`'s scope.
+pub fn hover_tip<H: TranscriptHost + 'static>(el: El, key: &str, tip: String, suppressed: bool, visible: bool) -> El {
+    let hover_key = format!("hover:{key}");
+    let focus_key = hover_key.clone();
+    let mut el = el
+        .on_hover_change(move |h: &mut H, inside: bool, _tx| {
+            let scope = h.transcript_ui().hover.scope(suppressed);
+            h.transcript_ui_mut().hover.set(&hover_key, inside, scope);
+        })
+        .on_focus_change(move |h: &mut H, focused: bool, _tx| {
+            let scope = h.transcript_ui().hover.scope(suppressed);
+            h.transcript_ui_mut().hover.set(&focus_key, focused, scope);
+        });
+    if visible {
+        el = el.help(tip);
+    }
+    el
+}
+
+/// The hover surface `key` in the transcript's scope for `suppressed`.
+pub fn hover_visible<H: TranscriptHost>(host: &H, key: &str, suppressed: bool) -> bool {
+    let ui = host.transcript_ui();
+    ui.hover.visible(&format!("hover:{key}"), ui.hover.scope(suppressed))
+}
+
 /// `CopyButton`: the clipboard icon that turns into a check for a moment.
-pub fn copy_button<H: TranscriptHost + 'static>(key: &str, copy_text: &str, copied: bool, theme: &MarkdownTheme) -> El {
+pub fn copy_button<H: TranscriptHost + 'static>(
+    host: &H,
+    key: &str,
+    copy_text: &str,
+    copied: bool,
+    theme: &MarkdownTheme,
+) -> El {
     let id = key.to_owned();
     let value = copy_text.to_owned();
     let button = aiden_markdown::code_block::inline_action_button::<H>(
@@ -42,7 +75,7 @@ pub fn copy_button<H: TranscriptHost + 'static>(key: &str, copy_text: &str, copi
         COPY_MESSAGE,
         if copied { &aiden_icons::lucide::CHECK } else { &aiden_icons::lucide::COPY },
         None,
-        Some(if copied { COPIED } else { COPY_MESSAGE }),
+        None,
         move |h, tx| {
             h.transcript_effect(TranscriptEffect::CopyText(value.clone()), tx);
             let now = h.now_ms();
@@ -50,6 +83,12 @@ pub fn copy_button<H: TranscriptHost + 'static>(key: &str, copy_text: &str, copi
         },
         theme,
     );
+    // `Tooltip content={COPY_MESSAGE}`: the clipboard icon's tooltip is a hover surface of the
+    // transcript, so a covering replacement keeps it closed.
+    let suppressed = host.body_replacement_slot().is_some();
+    let visible = hover_visible(host, key, suppressed);
+    let button =
+        hover_tip::<H>(button, key, if copied { COPIED } else { COPY_MESSAGE }.to_owned(), suppressed, visible);
     let announcement = rune::el()
         .key(format!("{key}-status"))
         .role("status")
@@ -60,10 +99,8 @@ pub fn copy_button<H: TranscriptHost + 'static>(key: &str, copy_text: &str, copi
     row().items_center().child(button).child(announcement)
 }
 
-/// `ForkMessageButton`.
+/// `ForkMessageButton`: `px-1.5 py-1 rounded-pill` around a `size-3.5` icon (22 pt tall).
 pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, theme: &MarkdownTheme) -> El {
-    let p = &theme.pal;
-    let t = &theme.ty;
     let (label, glyph) = match offer.position {
         ForkPosition::Before => (EDIT_IN_FORK, &aiden_icons::lucide::SQUARE_PEN),
         ForkPosition::At => (FORK_FROM_HERE, &aiden_icons::lucide::GIT_FORK),
@@ -71,19 +108,28 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
     let message_id = offer.message_id.clone();
     let position = offer.position;
     let busy = offer.busy_reason.is_some();
-    Button::<H>::new(key.to_owned(), label)
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(glyph)
-        .icon_only()
-        .disabled(busy)
-        .reduced(theme.reduced_motion)
-        .on_press(move |h, tx| {
+    let mut button = aiden_markdown::code_block::inline_action_button::<H>(
+        key.to_owned(),
+        label,
+        glyph,
+        None,
+        None,
+        move |h, tx| {
+            if busy {
+                return;
+            }
             let chat_id = h.transcript().chat_id.clone();
             h.transcript_effect(TranscriptEffect::Fork { chat_id, message_id: message_id.clone(), position }, tx);
-        })
-        .build(p, t)
-        .help(offer.busy_reason.clone().unwrap_or_else(|| label.to_owned()))
+        },
+        theme,
+    );
+    if busy {
+        // TS `aria-disabled`: still a tab stop whose tooltip says why, with no hover fill
+        // (`aria-disabled:hover:bg-transparent`) and the icon at `opacity-45`.
+        button =
+            button.aria_disabled(true).hover_fill(aiden_ui::pal::CLEAR).opacity(aiden_ui::components::DISABLED_OPACITY);
+    }
+    button.help(offer.busy_reason.clone().unwrap_or_else(|| label.to_owned()))
 }
 
 /// `TurnFooter`: the settled reply's facts; `None` when nothing is known.
@@ -122,7 +168,9 @@ pub fn turn_footer(key: &str, message: &ChatMessage, theme: &MarkdownTheme) -> O
 
 /// `MessageActions`: copy, fork and the footer on one row after the reply's last row. A
 /// streaming reply keeps it laid out but invisible, so a new paragraph never moves it.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn message_actions<H: TranscriptHost + 'static>(
+    host: &H,
     key: &str,
     copy_text: &str,
     hidden: bool,
@@ -134,7 +182,7 @@ pub fn message_actions<H: TranscriptHost + 'static>(
     let mut actions = row().key(key.to_owned()).w_full().items_center().gap(2.0);
     if !copy_text.is_empty() {
         actions = actions.child(
-            copy_button::<H>(&format!("{key}-copy"), copy_text, copied, theme)
+            copy_button::<H>(host, &format!("{key}-copy"), copy_text, copied, theme)
                 .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0),
         );
     }
@@ -220,7 +268,7 @@ pub fn user_message<H: TranscriptHost + 'static>(
         );
     }
     if let Some(attachments) = &message.attachments
-        && let Some(view) = crate::attachments::view(host, key, attachments, true, theme)
+        && let Some(view) = crate::attachments::view(host, key, attachments, true, None, theme)
     {
         stack = stack.child(view);
     }
@@ -272,7 +320,7 @@ pub fn user_message<H: TranscriptHost + 'static>(
             let copy_key = format!("{key}-copy");
             let copied = ui.copied.as_ref().is_some_and(|(k, _)| *k == copy_key);
             bubble = bubble.child(
-                copy_button::<H>(&copy_key, content, copied, theme)
+                copy_button::<H>(host, &copy_key, content, copied, theme)
                     .pin(None, Some(6.0), Some(6.0), None)
                     .radius(aiden_theme::generated::RADII.pill)
                     .fill(p.popover.alpha(0.95))
@@ -343,7 +391,7 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
         .collect();
     let doc = doc_key.to_owned();
     let image_scope = scope.to_owned();
-    ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())
+    let mut md = ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())
         .streaming(fading)
         .previews(previews)
         .copied(copied)
@@ -351,7 +399,11 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
         .svg({
             let draw = host.svg_drawer();
             move |svg| draw(svg)
-        })
+        });
+    if let Some(math) = host.math_typesetter() {
+        md = md.math(math);
+    }
+    let md = md
         .on_event(move |h: &mut H, event, tx| match event {
             MarkdownEvent::OpenLink(url) => h.transcript_effect(TranscriptEffect::OpenLink(url), tx),
             MarkdownEvent::Copy { block, text } => {
@@ -371,7 +423,11 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
                 }
             }
         })
-        .build(theme)
+        .build(theme);
+    match crate::rich_links::rich_link_triggers(host, doc_key, source) {
+        Some(triggers) => col().w_full().min_w(0.0).child(md).child(triggers),
+        None => md,
+    }
 }
 
 /// Whether a message is the person's.

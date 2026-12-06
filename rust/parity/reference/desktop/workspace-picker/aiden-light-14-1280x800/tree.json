@@ -1,178 +1,70 @@
 {
-  "role": "generic",
-  "name": "",
+  "role": "dialog",
+  "name": "Choose a workspace",
   "states": [],
   "children": [
-    {
-      "role": "status",
-      "name": "",
-      "states": [],
-      "children": []
-    },
     {
       "role": "generic",
       "name": "",
       "states": [],
       "children": [
         {
-          "role": "generic",
+          "role": "LabelText",
           "name": "",
           "states": [],
           "children": [
             {
-              "role": "complementary",
+              "role": "StaticText",
+              "name": "Search workspaces",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "combobox",
+          "name": "Search workspaces",
+          "states": [
+            "expanded",
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "generic",
               "name": "",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "listbox",
+          "name": "Suggestions",
+          "states": [],
+          "children": [
+            {
+              "role": "group",
+              "name": "Recent",
               "states": [],
               "children": [
                 {
-                  "role": "generic",
-                  "name": "",
-                  "states": [],
+                  "role": "option",
+                  "name": "Aiden E2E workspace Current workspace",
+                  "states": [
+                    "selected"
+                  ],
                   "children": [
                     {
-                      "role": "LabelText",
-                      "name": "",
+                      "role": "StaticText",
+                      "name": "Aiden E2E workspace",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "searchbox",
-                          "name": "Search chats…",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        }
-                      ]
+                      "children": []
                     },
                     {
-                      "role": "generic",
-                      "name": "",
+                      "role": "image",
+                      "name": "Current workspace",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "navigation",
-                          "name": "Primary",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "button",
-                              "name": "New Agent",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "New Agent",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "New chat in…",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "StaticText",
-                          "name": "Workspaces",
-                          "states": [],
-                          "children": []
-                        },
-                        {
-                          "role": "button",
-                          "name": "Organize sidebar",
-                          "states": [],
-                          "children": []
-                        },
-                        {
-                          "role": "button",
-                          "name": "Add workspace",
-                          "states": [],
-                          "children": []
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "button",
-                              "name": "Collapse Aiden E2E workspace",
-                              "states": [
-                                "expanded"
-                              ],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Aiden E2E workspace",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "New chat in Aiden E2E workspace",
-                              "states": [],
-                              "children": []
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "button",
-                                  "name": "Actions for Aiden E2E workspace",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "New chat",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "New chat",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "button",
-                          "name": "Settings",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
-                              "name": "Settings",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        }
-                      ]
+                      "children": []
                     }
                   ]
                 }
@@ -180,305 +72,83 @@
             },
             {
               "role": "separator",
-              "name": "Resize sidebar",
+              "name": "",
               "states": [],
               "children": []
             },
             {
-              "role": "main",
-              "name": "",
+              "role": "option",
+              "name": "Open folder… ⌘⇧O",
               "states": [],
               "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open folder…",
+                  "states": [],
+                  "children": []
+                },
                 {
                   "role": "generic",
                   "name": "",
                   "states": [],
                   "children": [
                     {
-                      "role": "generic",
-                      "name": "",
+                      "role": "StaticText",
+                      "name": "⌘⇧O",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "sectionheader",
-                                  "name": "",
-                                  "states": [],
-                                  "children": [
-                                    {
-                                      "role": "heading",
-                                      "name": "New agent",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "New agent",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "button",
-                                      "name": "Workspace Aiden E2E workspace",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "StaticText",
-                                          "name": "Aiden E2E workspace",
-                                          "states": [],
-                                          "children": []
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            },
-                            {
-                              "role": "region",
-                              "name": "Conversation",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "What should we build in",
-                                  "states": [],
-                                  "children": []
-                                },
-                                {
-                                  "role": "button",
-                                  "name": "Aiden E2E workspace",
-                                  "states": [],
-                                  "children": [
-                                    {
-                                      "role": "StaticText",
-                                      "name": "Aiden E2E workspace",
-                                      "states": [],
-                                      "children": []
-                                    }
-                                  ]
-                                },
-                                {
-                                  "role": "StaticText",
-                                  "name": "?",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "generic",
-                                  "name": "",
-                                  "states": [],
-                                  "children": []
-                                },
-                                {
-                                  "role": "generic",
-                                  "name": "",
-                                  "states": [],
-                                  "children": [
-                                    {
-                                      "role": "group",
-                                      "name": "Composer workspace bar",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "button",
-                                              "name": "Aiden. Choose a workspace.",
-                                              "states": [
-                                                "expanded"
-                                              ],
-                                              "children": [
-                                                {
-                                                  "role": "StaticText",
-                                                  "name": "Aiden",
-                                                  "states": [],
-                                                  "children": []
-                                                }
-                                              ]
-                                            },
-                                            {
-                                              "role": "button",
-                                              "name": "main",
-                                              "states": [],
-                                              "children": [
-                                                {
-                                                  "role": "StaticText",
-                                                  "name": "main",
-                                                  "states": [],
-                                                  "children": []
-                                                }
-                                              ]
-                                            },
-                                            {
-                                              "role": "status",
-                                              "name": "",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "generic",
-                                      "name": "",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "status",
-                                          "name": "",
-                                          "states": [],
-                                          "children": []
-                                        },
-                                        {
-                                          "role": "textbox",
-                                          "name": "Can you help me…",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "generic",
-                                              "name": "",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "status",
-                                          "name": "",
-                                          "states": [],
-                                          "children": []
-                                        },
-                                        {
-                                          "role": "button",
-                                          "name": "Attach files or images",
-                                          "states": [],
-                                          "children": []
-                                        },
-                                        {
-                                          "role": "status",
-                                          "name": "",
-                                          "states": [],
-                                          "children": []
-                                        },
-                                        {
-                                          "role": "switch",
-                                          "name": "Hide local model reasoning",
-                                          "states": [
-                                            "checked"
-                                          ],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Reasoning",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "button",
-                                          "name": "Selected model: Aiden E2e Vision. Choose a model.",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Aiden E2e Vision",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "button",
-                                          "name": "Send message",
-                                          "states": [
-                                            "disabled"
-                                          ],
-                                          "children": []
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
+                      "children": []
                     }
                   ]
                 }
               ]
             },
             {
-              "role": "generic",
-              "name": "",
+              "role": "option",
+              "name": "Clone repository…",
               "states": [],
               "children": [
                 {
-                  "role": "button",
-                  "name": "Hide sidebar",
-                  "states": [
-                    "pressed"
-                  ],
+                  "role": "StaticText",
+                  "name": "Clone repository…",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Scratch chat Uses a new folder in ~/aiden",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Scratch chat",
+                  "states": [],
                   "children": []
                 },
                 {
-                  "role": "button",
-                  "name": "Go back",
-                  "states": [
-                    "disabled"
-                  ],
+                  "role": "StaticText",
+                  "name": "Uses a new folder in ~/aiden",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "No workspace Just chat, with your global settings",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "No workspace",
+                  "states": [],
                   "children": []
                 },
                 {
-                  "role": "button",
-                  "name": "Go forward",
-                  "states": [
-                    "disabled"
-                  ],
+                  "role": "StaticText",
+                  "name": "Just chat, with your global settings",
+                  "states": [],
                   "children": []
                 }
               ]
@@ -486,12 +156,6 @@
           ]
         }
       ]
-    },
-    {
-      "role": "region",
-      "name": "Notifications alt+T",
-      "states": [],
-      "children": []
     }
   ]
 }

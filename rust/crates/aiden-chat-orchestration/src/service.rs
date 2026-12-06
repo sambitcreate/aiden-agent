@@ -17,7 +17,7 @@ use aiden_agent_runtime::effects::EffectStore;
 use aiden_agent_runtime::{
     Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
     HarnessExtras, HarnessOptions, HostFaultKind, ModelRuntimePort, OutcomeKind, QueueOptions,
-    QueueReceipt as RuntimeQueueReceipt, QueueRejection, RetryEvent, RunCallbacks, RunInput, RunOptions,
+    QueueReceipt as RuntimeQueueReceipt, QueueRejection, RetryEvent, RunCallbacks, RunExtras, RunInput, RunOptions,
     RuntimeHarness, SessionPort, TerminalOutcome,
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
@@ -33,6 +33,7 @@ use aiden_generation_core::contracts::{
     GenerationEvent, GenerationEventBody, GenerationOwner, LimitsPort, MemoryFactsPort, ResponseSpend, RunInputMode,
     SpendingPort, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageOwner, UsagePort,
 };
+use aiden_generation_core::messages::PiModelRef;
 use aiden_generation_core::runtime_events::{PiRuntimeIdentity, PiRuntimeLane};
 use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
@@ -49,6 +50,7 @@ use crate::admission::{
     QueueBlocked, QueueDispatchError, QueueReceipt, RunInputAdmissionError, RunInputGeneration, RunInputMessage,
     RunInputQueue, RunInputRejectionReason, RunInputStore,
 };
+use crate::generation::pi_turn::{PendingPiTurn, PiTurnSlot};
 use crate::generation::{
     ContextPromptSectionId, ContextTool, GenerationContextOptions, GenerationContextTransform,
     assert_generation_context_capacity, create_generation_context_transform, generation_emergency_user_error,
@@ -78,6 +80,49 @@ pub trait ModelCatalog: Send + Sync {
 pub trait ToolCatalog: Send + Sync {
     /// Tools for one turn of `chat_id`.
     fn tools(&self, chat_id: &str) -> Vec<Arc<dyn AgentTool>>;
+
+    /// Tools for the live turn described by `turn` (`createMemoryExtension` reads the turn id and
+    /// whether a window attends it for `memoryProvenanceForGeneration`). Defaults to
+    /// [`ToolCatalog::tools`].
+    fn tools_for_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Vec<Arc<dyn AgentTool>> {
+        let _ = turn;
+        self.tools(chat_id)
+    }
+
+    /// Connected MCP servers' tools for the live turn (`aiden_mcp::turn::merge_mcp_server_discovery`
+    /// already applied exposure and codemode deferral). A catalog that owns MCP connections
+    /// overrides this; the default offers none, so a chat with no connectors keeps today's list.
+    ///
+    /// These are appended after [`ToolCatalog::tools_for_turn`], so a chat's built-in tools keep
+    /// their order and bytes whatever connectors exist.
+    fn mcp_tools(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Vec<Arc<dyn AgentTool>> {
+        let _ = (chat_id, turn);
+        Vec::new()
+    }
+
+    /// [`ToolCatalog::mcp_tools`] with each tool's MCP metadata (namespace, label, alias,
+    /// description, server instructions and identity) for the turn's `mcp_servers` section and
+    /// the context meter. A catalog that owns MCP connections overrides this; the default wraps
+    /// [`ToolCatalog::mcp_tools`] with no metadata.
+    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> crate::mcp::McpTurnTools {
+        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), metadata: Vec::new() }
+    }
+}
+
+/// What a [`ToolCatalog`] knows about the turn it builds tools for.
+#[derive(Debug, Clone, Copy)]
+pub struct TurnToolContext<'a> {
+    /// The durable turn id the start carried (`options.turnId`), if any.
+    pub turn_id: Option<&'a str>,
+    /// The generation's owner.
+    pub owner: &'a GenerationOwner,
+}
+
+impl TurnToolContext<'_> {
+    /// `owner.id !== 0`: a desktop window attends the turn (remote and headless owners do not).
+    pub fn renderer_attended(&self) -> bool {
+        self.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Renderer
+    }
 }
 
 /// The system prompt of a turn.
@@ -109,7 +154,48 @@ pub trait PromptSource: Send + Sync {
     ) -> (String, Option<Object>) {
         (self.system_prompt(chat_id, model), self.context_prompt_sections(chat_id, model))
     }
+
+    /// Optional per-turn `AGENTS.md` instruction refresher (`llm-client.ts:1708-1745, 5863, 6164`).
+    /// Applied before the first model request and refreshed between tool steps in `prepare_next_turn`.
+    fn agents_instruction_refresher(&self, _chat_id: &str) -> Option<crate::prompt::AgentsInstructionRefresher> {
+        None
+    }
+
+    /// Runtime extensions admitted for this turn (e.g. `ask_user_question`, `todo`, `display_image`,
+    /// `advisor` from `aiden-extensions`).
+    fn turn_extensions(&self, _chat_id: &str) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        Vec::new()
+    }
+
+    /// [`PromptSource::turn_extensions`] with what the turn already holds: its own tools (the
+    /// advisor's `executorTools` start from them) and its thinking level (the advisor's
+    /// `executor.effort`). Defaults to [`PromptSource::turn_extensions`].
+    fn turn_extensions_for(
+        &self,
+        chat_id: &str,
+        turn: &TurnExtensionContext<'_>,
+    ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        let _ = turn;
+        self.turn_extensions(chat_id)
+    }
+
+    /// Optional turn-audience tool refusal policy (`aiden_extensions::chat_turn_tool_policy`).
+    fn turn_tool_refusal(&self, _chat_id: &str) -> Option<TurnToolRefusalFn> {
+        None
+    }
 }
+
+/// What [`PromptSource::turn_extensions_for`] knows about the turn.
+#[derive(Clone, Copy)]
+pub struct TurnExtensionContext<'a> {
+    /// The turn's own tools (chat tools, then MCP tools), before any extension's.
+    pub tools: &'a [Arc<dyn AgentTool>],
+    /// The turn's thinking level (`"off"` when none).
+    pub thinking_level: &'a str,
+}
+
+/// Callback returning a refusal reason when a tool is unavailable for the turn's audience.
+pub type TurnToolRefusalFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Opens a chat's journal.
 pub trait SessionFactory: Send + Sync {
@@ -194,6 +280,10 @@ struct Live {
     harness: RuntimeHarness,
     cancellation: Mutex<Option<GenerationCancellationOrigin>>,
     owed_turns: Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>,
+    /// The turn's visible-turn lease and journal health (TS `piTurnLease`, `piJournalHealthy`).
+    pi_turn: PiTurnSlot,
+    /// The model the turn's journaled messages project against.
+    model: PiModelRef,
 }
 
 fn queue_blocked_from_rejection(rejection: QueueRejection) -> QueueBlocked {
@@ -399,6 +489,8 @@ struct Inner {
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
+    pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
     thinking: Mutex<HashMap<String, Option<String>>>,
 }
@@ -436,6 +528,7 @@ impl GenerationService {
             on_person_wrote: Mutex::new(None),
             admission: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
+            pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             thinking: Mutex::new(HashMap::new()),
         }))
@@ -545,6 +638,14 @@ impl GenerationService {
         }
     }
 
+    /// Marks every live foreground run as interrupted for a graceful app quit (`abortForShutdown`).
+    pub fn abort_all_for_shutdown(&self) {
+        let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
+        for harness in harnesses {
+            harness.abort_for_shutdown();
+        }
+    }
+
     /// The live `stream_id` currently running for `chat_id`, if any.
     pub fn stream_id_for_chat(&self, chat_id: &str) -> Option<String> {
         lock(&self.0.live).values().find(|live| live.chat_id == chat_id).map(|live| live.stream_id.clone())
@@ -644,6 +745,20 @@ impl GenerationService {
         };
         let session =
             deps.sessions.open(&params.chat_id).map_err(|_| AgentCommandError::Failed(START_FAILED.to_owned()))?;
+        // `syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, …)`: the saved chat is
+        // the authority, so the journal is re-healed from it before every prompt (the current
+        // prompt is journaled by the harness append, with its own visible marker).
+        let prior_visible = lock(&self.0.chat_store)
+            .as_ref()
+            .map(|store| {
+                crate::generation::pi_turn::prior_visible_messages(
+                    store.as_ref(),
+                    &params.chat_id,
+                    params.visible_message_id.as_deref(),
+                )
+            })
+            .unwrap_or_default();
+        let pi_model = crate::generation::pi_turn::model_ref(&model);
         let thinking_level = params
             .thinking_level
             .clone()
@@ -677,12 +792,32 @@ impl GenerationService {
                 ids: deps.ids.clone(),
             }),
         )));
-        let tools = deps.tools.tools(&params.chat_id);
+        let turn_tools = TurnToolContext { turn_id: params.turn_id.as_deref(), owner: &owner };
+        let mut tools = deps.tools.tools_for_turn(&params.chat_id, &turn_tools);
+        // MCP tools join the turn after the chat's own tools: a server that fails discovery simply
+        // contributes nothing, and codemode/direct exposure was decided when they were built.
+        let mcp_turn = deps.tools.mcp_turn(&params.chat_id, &turn_tools);
+        tools.extend(mcp_turn.tools.iter().cloned());
         let now = deps.clock.now_ms() as f64;
         let memory_facts = lock(&self.0.memory_facts).clone();
         let (system_prompt_text, meter_sections) =
             deps.prompts.assemble_prompt_with_memory(&params.chat_id, &model, memory_facts.as_deref());
-        let context_tools: Vec<ContextTool> = tools.iter().map(|t| ContextTool::from_agent_tool(t.as_ref())).collect();
+        let turn_extensions = deps.prompts.turn_extensions_for(
+            &params.chat_id,
+            &TurnExtensionContext { tools: &tools, thinking_level: &thinking_level },
+        );
+        let mut all_turn_tools: Vec<Arc<dyn aiden_agent_core::AgentTool>> = tools.clone();
+        for ext in &turn_extensions {
+            for tool in ext.tools() {
+                if !all_turn_tools.iter().any(|existing| existing.name() == tool.name()) {
+                    all_turn_tools.push(tool);
+                }
+            }
+        }
+        let context_tools: Vec<ContextTool> = all_turn_tools
+            .iter()
+            .map(|t| mcp_context_tool(ContextTool::from_agent_tool(t.as_ref()), &mcp_turn.metadata))
+            .collect();
         let mut prompt_sections = indexmap::IndexMap::new();
         if let Some(sections) = &meter_sections {
             for (key, id) in [
@@ -721,13 +856,39 @@ impl GenerationService {
             return Err(AgentCommandError::Failed(message));
         }
         let context_transform = create_generation_context_transform(context_options, None);
+        let declared_tools: Vec<aiden_pi_ai::Tool> =
+            all_turn_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
         let system = AgentMessage::System(SystemMessage {
             content: MessageContent::Text(system_prompt_text),
             sections: system_sections,
-            tools_added: (!tools.is_empty()).then(|| tools.iter().map(|t| tool_declaration(t.as_ref())).collect()),
+            tools_added: (!declared_tools.is_empty()).then_some(declared_tools),
             tools_removed: None,
             timestamp: now,
         });
+        let mut agents_refresher = deps.prompts.agents_instruction_refresher(&params.chat_id);
+        let mut initial_messages = vec![system.clone()];
+        if let Some(ref mut refresher) = agents_refresher {
+            initial_messages = refresher.apply(initial_messages).map_err(AgentCommandError::Failed)?;
+        }
+        // `createChatMcpServersSection`: the connected services this turn may use, with their
+        // descriptions and (bounded, untrusted) server guidance, as a section patch at the head.
+        // The same tools render the same bytes, so an unchanged connector set keeps the prefix;
+        // a removed server drops out of (or removes) the section at the next turn.
+        if !mcp_turn.metadata.is_empty() {
+            let declared: std::collections::HashSet<String> =
+                all_turn_tools.iter().map(|tool| tool.name().to_owned()).collect();
+            let section = crate::prompt::render_mcp_servers_section(
+                &mcp_discoverable_tools(&mcp_turn.metadata),
+                &crate::prompt::McpServersSectionOptions { declared, connecting: false },
+            );
+            if !section.is_empty() {
+                let mut refresher = crate::prompt::McpServersSectionRefresher::new(
+                    Box::new(move || section.clone()),
+                    Box::new(move || now),
+                );
+                initial_messages = refresher.apply(initial_messages);
+            }
+        }
         let journal = session.clone();
         let hooks = Arc::new(ServiceHooks {
             service: Arc::downgrade(&self.0),
@@ -736,6 +897,7 @@ impl GenerationService {
             owner: owner.clone(),
             context_window: model.context_window,
             context_transform: context_transform.clone(),
+            agents_refresher: agents_refresher.map(|r| Arc::new(Mutex::new(r))),
         });
         let effect_store = lock(&self.0.effect_store).clone();
         let owed_turns = lock(&self.0.owed_turns).clone();
@@ -747,8 +909,11 @@ impl GenerationService {
                 model: params.model.clone(),
             }) as Arc<dyn BeforeQueuedUser>
         });
+        let pi_turn = PiTurnSlot::new(params.visible_message_id.clone());
         let extras = HarnessExtras {
             before_queued_user,
+            input_visible_id: params.visible_message_id.clone(),
+            on_journal_error: Some(pi_turn.journal_error_callback()),
             runtime_identity: Some(PiRuntimeIdentity {
                 run_id: stream_id.clone(),
                 session_id: params.chat_id.clone(),
@@ -757,15 +922,16 @@ impl GenerationService {
             }),
             ..HarnessExtras::default()
         };
+        let lease_hook = crate::generation::pi_turn::visible_turn_hook(journal.clone(), pi_turn.clone());
         let harness = RuntimeHarness::with_extras(
             HarnessOptions {
                 model: model.clone(),
                 thinking_level: thinking_level.clone(),
                 tools,
-                messages: vec![system.clone()],
+                messages: initial_messages,
                 stream: deps.runtime.stream_fn(),
                 host: hooks,
-                extensions: Vec::new(),
+                extensions: turn_extensions,
                 spending_limit_reached: None,
                 on_fault: None,
                 durability: Some(Durability {
@@ -788,6 +954,7 @@ impl GenerationService {
             },
             extras,
         );
+        let accepts_images = model.accepts_images();
         let expose = should_expose_reasoning(deployment, deps.show_local_model_reasoning);
         let projector = Arc::new(Projector::new(
             self.0.deps.sink.clone(),
@@ -808,6 +975,8 @@ impl GenerationService {
             harness: harness.clone(),
             cancellation: Mutex::new(None),
             owed_turns: owed_turns.clone(),
+            pi_turn: pi_turn.clone(),
+            model: pi_model.clone(),
         });
         lock(&self.0.live).insert(stream_id.clone(), live_entry);
         if let Some(owed) = &owed_turns {
@@ -825,14 +994,55 @@ impl GenerationService {
                 },
             );
         }
-        let input = AgentMessage::user_text(String::from(params.content), now);
+        let input = if params.attachments.is_empty() {
+            AgentMessage::user_text(String::from(params.content), now)
+        } else {
+            // `userMessage(...)`: image attachments ride as image parts when the model reads
+            // images; text files and unavailable images fold into the text part.
+            struct NoGrab;
+            impl aiden_generation_core::messages::GrabbedElementPrompt for NoGrab {}
+            let message = aiden_generation_core::messages::draft_user_pi_message(
+                &params.content,
+                Some(&params.attachments),
+                accepts_images,
+                None,
+                now,
+                &NoGrab,
+            );
+            AgentMessage::from_json(&message)
+                .unwrap_or_else(|| AgentMessage::user_text(String::from(params.content), now))
+        };
         let service = self.clone();
         let receipt_stream = stream_id.clone();
+        let chat_for_lease = params.chat_id.clone();
         tokio::spawn(async move {
-            // Earlier turns replay from the journal behind the fresh system prompt.
-            if let Ok(context) = journal.build_context().await {
-                let mut messages = vec![system];
-                messages.extend(context.messages.into_iter().filter(|m| !matches!(m, AgentMessage::System(_))));
+            // A settled turn whose host never committed (an event the window did not apply, a
+            // host bug) must not leave an open envelope under this turn: TS quarantines, Rust
+            // rolls the unclaimed suffix back before healing, so no later turn is ever rolled back.
+            if let Some(stale) = service.take_pending_pi_turn(&chat_for_lease) {
+                let store = lock(&service.0.chat_store).clone();
+                crate::generation::pi_turn::rollback_quietly(stale, store).await;
+            }
+            // `syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, model, …)`: heal
+            // the journal from the saved chat before the turn's first durable write.
+            let sync_failed = !prior_visible.is_empty()
+                && crate::generation::pi_turn::sync_prompt_history(journal.as_ref(), &prior_visible, &pi_model)
+                    .await
+                    .is_err();
+            let mut framed = None;
+            if !sync_failed {
+                // `llmClient.start`: `[head, ...journalContext, ...sectionPatches]`. Earlier turns
+                // replay from the journal behind the fresh head; the turn's `AGENTS.md` and
+                // `mcp_servers` patches stay at the tail so a mid-chat `AGENTS.md` edit changes
+                // only the suffix of the cached prefix.
+                if let Ok(context) = journal.build_context().await {
+                    framed = Some(crate::generation::pi_turn::replayed_messages(
+                        harness.agent().state().messages,
+                        context.messages,
+                    ));
+                }
+            }
+            if let Some(messages) = framed {
                 harness.agent().set_messages(messages);
             }
             let options = RunOptions {
@@ -842,16 +1052,32 @@ impl GenerationService {
             };
             // This stream owns a fresh harness, so a busy or unconfigured refusal is an invariant
             // fault rather than a second run.
-            let outcome = harness
-                .run_managed(RunInput::AppendAndRun { message: input, following: Vec::new() }, options)
-                .await
-                .unwrap_or(TerminalOutcome {
-                    kind: OutcomeKind::HostFailed(HostFaultKind::Invariant),
+            let outcome = if sync_failed {
+                // A journal that cannot be healed from the chat never reaches the model; the
+                // turn fails closed as a session host fault (TS's initialization failure).
+                TerminalOutcome {
+                    kind: OutcomeKind::HostFailed(HostFaultKind::Session),
                     final_message: None,
                     final_message_was_abandoned: false,
                     attempts: 0,
                     provider_failure: None,
-                });
+                }
+            } else {
+                harness
+                    .run_managed_with_extras(
+                        RunInput::AppendAndRun { message: input, following: Vec::new() },
+                        options,
+                        RunExtras { before_durable_turn: Some(lease_hook) },
+                    )
+                    .await
+                    .unwrap_or(TerminalOutcome {
+                        kind: OutcomeKind::HostFailed(HostFaultKind::Invariant),
+                        final_message: None,
+                        final_message_was_abandoned: false,
+                        attempts: 0,
+                        provider_failure: None,
+                    })
+            };
             service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
         });
         Ok(StartReceipt { stream_id: receipt_stream })
@@ -888,6 +1114,13 @@ impl GenerationService {
         context_transform: &GenerationContextTransform,
     ) {
         let live = lock(&self.0.live).remove(stream_id);
+        // The host's sink saves the visible assistant while it handles the terminal event below;
+        // the turn's visible-turn lease stays here until the host commits or rolls it back.
+        if let Some(entry) = live.as_ref()
+            && let Some(turn) = entry.pi_turn.take_pending(&entry.harness, entry.chat_id.clone(), entry.model.clone())
+        {
+            lock(&self.0.pending_pi_turns).insert(stream_id.to_owned(), turn);
+        }
         let pending: Vec<String> = lock(&self.0.approvals)
             .iter()
             .filter(|(_, p)| p.stream_id == stream_id)
@@ -977,6 +1210,37 @@ impl GenerationService {
         }
     }
 
+    /// Takes the settled lease of any stream running `chat_id` (one chat has one foreground turn).
+    fn take_pending_pi_turn(&self, chat_id: &str) -> Option<PendingPiTurn> {
+        let mut pending = lock(&self.0.pending_pi_turns);
+        let stream = pending.iter().find(|(_, turn)| turn.chat_id() == chat_id).map(|(stream, _)| stream.clone())?;
+        pending.remove(&stream)
+    }
+
+    /// `turnLease.commit(persisted.messageId, { markerAlreadyPersisted })`: the host saved the
+    /// turn's visible assistant. Closes the visible-turn envelope (recording the marker unless
+    /// the host already did) or, after a journal batch failure, reconciles the saved assistant
+    /// from the chat. Returns whether a lease was waiting for `stream_id`.
+    pub fn commit_visible_turn(
+        &self,
+        stream_id: &str,
+        visible_message_id: &str,
+        marker_already_persisted: bool,
+    ) -> bool {
+        let Some(pending) = lock(&self.0.pending_pi_turns).remove(stream_id) else { return false };
+        let store = lock(&self.0.chat_store).clone();
+        crate::generation::pi_turn::commit_visible_turn(pending, visible_message_id, marker_already_persisted, store)
+    }
+
+    /// `turnLease.rollback()`: the turn left no visible assistant, or the chat save failed.
+    /// `reconcile_evidence` keeps the tool evidence of a turn whose save failed (TS
+    /// `reconcileDurableEvidenceAfterRollback`). Returns whether a lease was waiting.
+    pub fn rollback_visible_turn(&self, stream_id: &str, reconcile_evidence: bool) -> bool {
+        let Some(pending) = lock(&self.0.pending_pi_turns).remove(stream_id) else { return false };
+        let store = lock(&self.0.chat_store).clone();
+        crate::generation::pi_turn::rollback_visible_turn(pending, reconcile_evidence, store)
+    }
+
     fn run_input(
         &self,
         stream_id: &str,
@@ -1058,7 +1322,8 @@ impl GenerationService {
     }
 }
 
-/// The turn's host hooks: context projection and the approval gate before each call.
+/// The turn's host hooks: context projection, AGENTS.md between-steps refresh, and the approval
+/// gate before each call.
 struct ServiceHooks {
     service: Weak<Inner>,
     stream_id: String,
@@ -1066,10 +1331,31 @@ struct ServiceHooks {
     owner: GenerationOwner,
     context_window: f64,
     context_transform: GenerationContextTransform,
+    agents_refresher: Option<Arc<Mutex<crate::prompt::AgentsInstructionRefresher>>>,
 }
 
 #[async_trait]
 impl AgentHooks for ServiceHooks {
+    async fn prepare_next_turn(
+        &self,
+        turn: &aiden_agent_core::CompletedTurn,
+        _signal: &CancelSignal,
+    ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
+        let Some(refresher) = &self.agents_refresher else {
+            return Ok(None);
+        };
+        let mut guard = lock(refresher);
+        let before_len = turn.context.messages.len();
+        let updated = guard.apply(turn.context.messages.clone()).map_err(AgentError::new)?;
+        if updated.len() == before_len {
+            return Ok(None);
+        }
+        Ok(Some(aiden_agent_core::TurnUpdate {
+            context: Some(aiden_agent_core::AgentContext { messages: updated, tools: turn.context.tools.clone() }),
+            ..aiden_agent_core::TurnUpdate::default()
+        }))
+    }
+
     async fn transform_context(
         &self,
         messages: Vec<AgentMessage>,
@@ -1088,6 +1374,16 @@ impl AgentHooks for ServiceHooks {
         };
         let service = GenerationService(inner);
         let deps = &service.0.deps;
+        if let Some(refusal_fn) = deps.prompts.turn_tool_refusal(&self.chat_id)
+            && let Some(reason) = refusal_fn(&call.tool_call.name)
+        {
+            service.emit(
+                &self.owner,
+                &self.stream_id,
+                GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: call.tool_call.name.clone() },
+            );
+            return Ok(Some(BeforeToolCallResult::block(reason)));
+        }
         let ask = match deps.approvals.review(&self.chat_id, &call.tool_call.name, call.args) {
             ApprovalNeed::Allow => return Ok(None),
             ApprovalNeed::Refuse(reason) => {
@@ -1477,6 +1773,42 @@ fn summary_accounting(target: SummaryAccountingTarget) -> SummaryAccounting {
             ));
         })
     })
+}
+
+/// The `mcp_servers` section's input: each MCP tool's discovery record (`markMcpAgentTool`).
+fn mcp_discoverable_tools(metadata: &[aiden_mcp::identity::McpAgentTool]) -> Vec<crate::prompt::DiscoverableTool> {
+    metadata
+        .iter()
+        .map(|tool| crate::prompt::DiscoverableTool {
+            name: tool.name.clone(),
+            discovery: tool.discovery.as_ref().map(|discovery| crate::prompt::ToolDiscoveryMetadata {
+                namespace: discovery.namespace.clone(),
+                label: discovery.label.clone(),
+                alias: discovery.alias.clone(),
+                description: discovery.description.clone(),
+                instructions: discovery.instructions.clone(),
+            }),
+            is_mcp: tool.identity.is_some(),
+        })
+        .collect()
+}
+
+/// A context-meter tool carrying its MCP discovery and identity, so connector tools and server
+/// guidance are counted as `mcp-tools` rather than built-in tools.
+fn mcp_context_tool(mut tool: ContextTool, metadata: &[aiden_mcp::identity::McpAgentTool]) -> ContextTool {
+    let Some(mcp) = metadata.iter().find(|entry| entry.name == tool.name) else {
+        return tool;
+    };
+    tool.codemode = mcp.codemode;
+    tool.discovery = mcp.discovery.as_ref().map(|discovery| crate::generation::ContextToolDiscovery {
+        namespace: discovery.namespace.clone(),
+        label: discovery.label.clone(),
+        alias: discovery.alias.clone(),
+        description: discovery.description.clone(),
+        instructions: discovery.instructions.clone(),
+    });
+    tool.mcp_identity = mcp.identity.as_ref().map(|identity| (identity.server_id.clone(), identity.tool_name.clone()));
+    tool
 }
 
 #[cfg(test)]

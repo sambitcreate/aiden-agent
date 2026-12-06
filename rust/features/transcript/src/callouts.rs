@@ -158,7 +158,6 @@ pub fn agent_activity<H: TranscriptHost + 'static>(
             .key("agent-activity")
             .role("status")
             .live_region(LiveRegion::Polite)
-            .label(a.label.clone())
             .items_center()
             .gap(8.0)
             .min_w(0.0)

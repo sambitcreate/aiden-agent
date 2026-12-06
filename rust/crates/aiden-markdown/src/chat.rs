@@ -1,9 +1,13 @@
 //! `Markdown` / `MarkdownInline` (`renderer/components/markdown.tsx`): chat Markdown on
 //! `rune_kit::Markdown`, with Aiden's code frame, highlighter, link routing and image consent.
 //!
-//! Math (v0.1, master plan 8.3): no TeX layout ships yet, so `$…$` and `$$…$$` show as typed,
-//! which is what the TS renderer shows until KaTeX loads.
+//! Math (master plan 8.3): the host hands every message one shared [`MathTypesetter`]. While it
+//! is unloaded the document shows `$…$` as typed; after [`ChatMarkdown::math`] is given a loaded
+//! engine each `$…$`/`$$…$$` is replaced with its typeset text before Markdown parses it, so the
+//! transcript view never sees the TeX source. Once loaded, a re-parse reuses the cached formulas
+//! and a streaming document leaves its trailing partial formula out of the cache.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -15,6 +19,7 @@ use rune_kit::syntax::{Highlighter, Paint};
 use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
 use crate::highlight::highlight_fence;
 use crate::images::{ImageRef, Inline, Segment, segment};
+use crate::math::MathTypesetter;
 use crate::strings::{EXTERNAL_IMAGE, LOAD_IMAGE, LOADING_IMAGE};
 use crate::theme::MarkdownTheme;
 
@@ -62,6 +67,8 @@ pub struct ChatMarkdown<S> {
     copied: Option<usize>,
     images: Rc<dyn Fn(&str) -> ImageView>,
     svg: Rc<dyn Fn(&str) -> SvgDrawing>,
+    /// The host's shared math engine; an unloaded one leaves `$…$` as typed.
+    math: Rc<RefCell<MathTypesetter>>,
     on_event: EventFn<S>,
 }
 
@@ -124,6 +131,7 @@ impl<S: 'static> ChatMarkdown<S> {
             copied: None,
             images: Rc::new(|_| ImageView::default()),
             svg: Rc::new(|_| SvgDrawing::Pending),
+            math: Rc::new(RefCell::new(MathTypesetter::new())),
             on_event: Rc::new(|_, _, _| {}),
         }
     }
@@ -170,6 +178,13 @@ impl<S: 'static> ChatMarkdown<S> {
         self
     }
 
+    /// The chat's shared math engine (`subscribeMarkdownMath`'s module engine in TS). A loaded
+    /// engine typesets every formula in this document and caches it for the next parse.
+    pub fn math(mut self, engine: Rc<RefCell<MathTypesetter>>) -> Self {
+        self.math = engine;
+        self
+    }
+
     /// Where reader actions go.
     pub fn on_event(mut self, f: impl Fn(&mut S, MarkdownEvent, &mut Tx) + 'static) -> Self {
         self.on_event = Rc::new(f);
@@ -177,6 +192,15 @@ impl<S: 'static> ChatMarkdown<S> {
     }
 
     fn markdown(&self, src: String, fence_offset: usize, theme: &MarkdownTheme, part: &str) -> El {
+        // `markdownMathPlugins`: a loaded engine replaces each formula with its typeset output
+        // before Markdown parses the document; plain text passes through untouched.
+        // A reply without `$` (most of them) skips the engine and keeps its own buffer, so a view
+        // build never copies plain text; formulas are cached, so only new ones typeset.
+        let src = if crate::math::content_may_contain_math(&src) && self.math.borrow().is_loaded() {
+            self.math.borrow_mut().render_content(&src, self.streaming)
+        } else {
+            src
+        };
         let mut style = theme
             .style()
             .code_block(aiden_ui::pal::CLEAR, aiden_ui::pal::CLEAR)
@@ -356,6 +380,7 @@ impl<S: 'static> ChatMarkdown<S> {
             copied: self.copied,
             images: self.images.clone(),
             svg: self.svg.clone(),
+            math: self.math.clone(),
             on_event: self.on_event.clone(),
         }
     }

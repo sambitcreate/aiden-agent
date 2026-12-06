@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use aiden_core::{Clock, IdSource};
@@ -30,8 +30,9 @@ use tokio::sync::watch;
 
 use aiden_agent_core::{
     AfterToolCallContext, AfterToolCallResult, Agent, AgentContext, AgentError, AgentEvent, AgentHooks, AgentListener,
-    AgentMessage, AgentOptions, AgentState, AgentTool, BeforeToolCallContext, BeforeToolCallResult, CancelSignal,
-    CompletedTurn, QueueMode, RequestSnapshot, StreamFn, ToolExecution, TurnAction, TurnUpdate, convert_to_llm,
+    AgentMessage, AgentOptions, AgentState, AgentTool, AssistantEventStream, BeforeToolCallContext,
+    BeforeToolCallResult, CancelSignal, CompletedTurn, QueueMode, RequestSnapshot, StreamFn, StreamRequest,
+    ToolExecution, TurnAction, TurnUpdate, convert_to_llm,
 };
 
 use crate::cut_off::{CutOffReason, cut_off_continuation_message, kept_cut_off_reply};
@@ -41,10 +42,18 @@ use crate::effects::{
 use crate::harness_context::{
     GenerationContextOptions, GenerationContextTransform, pi_runtime_private_failure, project_next_context_usage,
 };
-use crate::harness_contributions::new_durable_section_messages;
-use crate::ports::{CompactionFailure, CompactionPort, RuntimeExtension};
+use crate::harness_contributions::{
+    RuntimeContributionSnapshot, RuntimeResourceSnapshot, apply_provider_request_patch, compose_entry_projectors,
+    new_durable_section_messages, public_provider_response_headers, resolve_extension_contribution_snapshot,
+    snapshot_extension,
+};
+use crate::ports::{
+    CompactionFailure, CompactionPort, ProviderHookStream, ProviderPayloadCallback, ProviderPayloadContext,
+    ProviderRequestContext, ProviderRequestOptions, ProviderResponseCallback, ProviderResponseContext,
+    ProviderResponseSnapshot, RuntimeExtension,
+};
 use crate::retry::PI_RUNTIME_MAX_ATTEMPTS;
-use crate::session::SessionPort;
+use crate::session::{ProjectedSession, SessionPort};
 use crate::side_by_side::SideBySideTools;
 
 /// `MAX_ACCEPTED_QUEUE_MESSAGES`.
@@ -139,10 +148,22 @@ pub struct TerminalOutcome {
 /// Where a fault came from (`PiHarnessFault.source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FaultSource {
+    /// `extension_context`.
+    ExtensionContext,
     /// `extension_finish_turn`.
     ExtensionFinishTurn,
     /// `extension_tool_call`.
     ExtensionToolCall,
+    /// `extension_after_tool`.
+    ExtensionAfterTool,
+    /// `extension_before_provider`.
+    ExtensionBeforeProvider,
+    /// `extension_provider_payload`.
+    ExtensionProviderPayload,
+    /// `extension_after_provider`.
+    ExtensionAfterProvider,
+    /// `extension_runtime_observer`.
+    ExtensionRuntimeObserver,
     /// `host_tool_call`.
     HostToolCall,
     /// `host_context`.
@@ -159,14 +180,22 @@ pub enum FaultSource {
     Compaction,
     /// `lifecycle_subscriber`.
     LifecycleSubscriber,
+    /// `extension_observer`: a passive extension observer failed.
+    ExtensionObserver,
 }
 
 impl FaultSource {
     /// The wire string.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ExtensionContext => "extension_context",
             Self::ExtensionFinishTurn => "extension_finish_turn",
             Self::ExtensionToolCall => "extension_tool_call",
+            Self::ExtensionAfterTool => "extension_after_tool",
+            Self::ExtensionBeforeProvider => "extension_before_provider",
+            Self::ExtensionProviderPayload => "extension_provider_payload",
+            Self::ExtensionAfterProvider => "extension_after_provider",
+            Self::ExtensionRuntimeObserver => "extension_runtime_observer",
             Self::HostToolCall => "host_tool_call",
             Self::HostContext => "host_context",
             Self::HostProviderHook => "host_provider_hook",
@@ -175,7 +204,13 @@ impl FaultSource {
             Self::Session => "session",
             Self::Compaction => "compaction",
             Self::LifecycleSubscriber => "lifecycle_subscriber",
+            Self::ExtensionObserver => "extension_observer",
         }
+    }
+
+    /// True when this fault comes from a passive observer and must not fail a prompt/run.
+    pub fn is_passive(self) -> bool {
+        matches!(self, Self::ExtensionObserver | Self::ExtensionAfterProvider | Self::ExtensionRuntimeObserver)
     }
 }
 
@@ -338,17 +373,37 @@ pub trait AppendMessages: Send + Sync {
     }
 }
 
-/// `appendPiMessages`: one entry per message.
+/// `appendPiMessages`: one transaction holding every entry of the batch (and its visible-chat
+/// marker), so a torn write rolls the whole batch back together.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AppendEach;
 
 #[async_trait]
 impl AppendMessages for AppendEach {
     async fn append(&self, session: &dyn SessionPort, messages: &[AgentMessage]) -> Result<(), AgentError> {
-        for message in messages {
-            session.append_message(message).await.map_err(|e| AgentError::new(e.0))?;
-        }
-        Ok(())
+        self.append_with_visible_id(session, messages, None).await
+    }
+
+    async fn append_with_visible_id(
+        &self,
+        session: &dyn SessionPort,
+        messages: &[AgentMessage],
+        visible_chat_message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
+        let transaction_id = aiden_core::RandomIds.uuid();
+        crate::session::append_transaction(session, &transaction_id, async {
+            for message in messages {
+                session.append_message(message).await?;
+            }
+            if let Some(id) = visible_chat_message_id {
+                session
+                    .append_custom_entry("aiden.chat-message.v1", aiden_json::json!({ "chatMessageId": id }))
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| AgentError::new(e.0))
     }
 }
 
@@ -506,6 +561,10 @@ pub type DiagnosticObserver = Arc<dyn Fn(&ProviderFailureDiagnosticFields) + Sen
 pub struct HarnessExtras {
     /// Foreground projection for queued user input (`beforeQueuedUser`).
     pub before_queued_user: Option<Arc<dyn BeforeQueuedUser>>,
+    /// The visible chat message the run's input was already saved as (`llm-client.ts`
+    /// `appendInput`: the journaled user message and its `aiden.chat-message.v1` marker are one
+    /// append). `None` journals the input without a marker.
+    pub input_visible_id: Option<String>,
     /// Parent cancellation signal (`durability.signal`).
     pub parent_signal: Option<CancelSignal>,
     /// Initial seed messages written once per managed session (`durability.initialMessages`).
@@ -528,6 +587,20 @@ pub struct HarnessExtras {
     pub on_provider_diagnostic: Option<DiagnosticObserver>,
     /// Canonical runtime event identity (`PiRuntimeIdentity`).
     pub runtime_identity: Option<PiRuntimeIdentity>,
+    /// Pre-resolved contribution snapshot (`contributions`). When set, its tools and system
+    /// prompt win over initial tools/prompt.
+    pub contributions: Option<RuntimeContributionSnapshot>,
+    /// Base host resources (`resources`) merged with extension resources.
+    pub resources: RuntimeResourceSnapshot,
+    /// Optional hook-aware provider stream (`streamFn` receiving curated options, `onPayload`,
+    /// and `onResponse`). When absent, falls back to `options.stream`.
+    pub provider_stream: Option<Arc<dyn ProviderHookStream>>,
+    /// Base curated provider request options (headers, metadata, maxRetries, etc.).
+    pub provider_request_options: ProviderRequestOptions,
+    /// Host `onPayload` callback run after extension `beforeProviderPayload` hooks.
+    pub on_payload: Option<ProviderPayloadCallback>,
+    /// Host `onResponse` callback run before extension `afterProviderResponse` observers.
+    pub on_response: Option<ProviderResponseCallback>,
 }
 
 /// Extra per-run options for [`RuntimeHarness::run_managed_with_extras`].
@@ -629,6 +702,10 @@ struct Inner {
     /// `running || managedRunning`: one run at a time.
     busy: AtomicBool,
     side_by_side: SideBySideTools,
+    resources: RuntimeResourceSnapshot,
+    contribution_revision: u64,
+    passive_observer_abort: CancelSignal,
+    provider_observer_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// Why a durable flush did not land.
@@ -709,6 +786,54 @@ impl AgentListener for SubscriberGuard {
     }
 }
 
+/// At most this many passive observations run at once; later events are dropped for that
+/// observer set (`passiveAgentObservers.size >= 128`).
+const MAX_PASSIVE_OBSERVATIONS: usize = 128;
+
+/// One extension's `onEvent`: never part of Pi's serial lifecycle. Each event is snapshotted
+/// (the observer cannot reach the objects the next model turn is built from), the observation is
+/// spawned so it cannot delay settlement, and a failure is an `extension_observer` fault.
+struct PassiveObserver {
+    harness: Weak<Inner>,
+    extension: Arc<dyn RuntimeExtension>,
+    in_flight: Arc<AtomicUsize>,
+    signal: CancelSignal,
+}
+
+#[async_trait]
+impl AgentListener for PassiveObserver {
+    async fn on_event(&self, event: &AgentEvent, _signal: &CancelSignal) -> Result<(), AgentError> {
+        if self.in_flight.load(Ordering::SeqCst) >= MAX_PASSIVE_OBSERVATIONS {
+            return Ok(());
+        }
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let snapshot = event.clone();
+        let extension = self.extension.clone();
+        let harness = self.harness.clone();
+        let in_flight = self.in_flight.clone();
+        let signal = self.signal.clone();
+        let mut observation: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+            if let Err(error) = extension.on_event(snapshot, signal).await
+                && let Some(inner) = harness.upgrade()
+            {
+                RuntimeHarness(inner).report_fault(HarnessFault {
+                    source: FaultSource::ExtensionObserver,
+                    extension_id: Some(extension.id().to_owned()),
+                    message: error.0,
+                });
+            }
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+        });
+        // Like Pi's `Promise.resolve().then(observer)`: the observer's synchronous part runs now;
+        // whatever is still pending continues on its own task and never holds up the run.
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        if observation.as_mut().poll(&mut context).is_pending() {
+            tokio::spawn(observation);
+        }
+        Ok(())
+    }
+}
+
 struct TokioRuntimeEventSpawner;
 
 impl RuntimeEventSpawn for TokioRuntimeEventSpawner {
@@ -727,6 +852,194 @@ fn new_runtime_event_channel(identity: &PiRuntimeIdentity, clock: &Arc<dyn Clock
     )
 }
 
+struct ProviderHookStreamAdapter {
+    harness: Weak<Inner>,
+    fallback_stream: Arc<dyn StreamFn>,
+    provider_stream: Option<Arc<dyn ProviderHookStream>>,
+    base_options: ProviderRequestOptions,
+    host_on_payload: Option<ProviderPayloadCallback>,
+    host_on_response: Option<ProviderResponseCallback>,
+}
+
+#[async_trait]
+impl StreamFn for ProviderHookStreamAdapter {
+    async fn stream(&self, request: StreamRequest) -> Result<AssistantEventStream, AgentError> {
+        let Some(inner) = self.harness.upgrade() else {
+            return self.fallback_stream.stream(request).await;
+        };
+        let harness = RuntimeHarness(inner);
+        let mut stream_options = self.base_options.clone();
+        for extension in &harness.0.extensions {
+            if !extension.has_before_provider_request() {
+                continue;
+            }
+            let curated = ProviderRequestContext {
+                model: request.model.clone(),
+                session_id: request.session_id.clone(),
+                options: stream_options.clone(),
+            };
+            match extension.before_provider_request(curated, &request.signal).await {
+                Ok(Some(patch)) => match apply_provider_request_patch(&stream_options, &patch) {
+                    Ok(next) => stream_options = next,
+                    Err(error) => {
+                        *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
+                        lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                        lock(&harness.0.scratch).policy_fault = true;
+                        harness.report_fault(HarnessFault {
+                            source: FaultSource::ExtensionBeforeProvider,
+                            extension_id: Some(extension.id().to_owned()),
+                            message: error.0,
+                        });
+                        return Err(AgentError::new("An active Pi runtime extension policy failed."));
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
+                    lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                    lock(&harness.0.scratch).policy_fault = true;
+                    harness.report_fault(HarnessFault {
+                        source: FaultSource::ExtensionBeforeProvider,
+                        extension_id: Some(extension.id().to_owned()),
+                        message: error.0,
+                    });
+                    return Err(AgentError::new("An active Pi runtime extension policy failed."));
+                }
+            }
+        }
+
+        let has_payload_ext = harness.0.extensions.iter().any(|ext| ext.has_before_provider_payload());
+        let on_payload: Option<ProviderPayloadCallback> = if has_payload_ext {
+            let weak = self.harness.clone();
+            let host_on_payload = self.host_on_payload.clone();
+            let signal = request.signal.clone();
+            Some(Arc::new(move |payload: Value, payload_model: Model| {
+                let weak = weak.clone();
+                let host_on_payload = host_on_payload.clone();
+                let signal = signal.clone();
+                Box::pin(async move {
+                    let mut current = payload;
+                    if let Some(inner) = weak.upgrade() {
+                        let harness = RuntimeHarness(inner);
+                        for extension in &harness.0.extensions {
+                            if !extension.has_before_provider_payload() {
+                                continue;
+                            }
+                            let ctx = ProviderPayloadContext { model: payload_model.clone(), payload: current.clone() };
+                            match extension.before_provider_payload(ctx, &signal).await {
+                                Ok(Some(replacement)) => current = replacement,
+                                Ok(None) => {}
+                                Err(error) => {
+                                    *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
+                                    lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                                    lock(&harness.0.scratch).policy_fault = true;
+                                    harness.report_fault(HarnessFault {
+                                        source: FaultSource::ExtensionProviderPayload,
+                                        extension_id: Some(extension.id().to_owned()),
+                                        message: error.0,
+                                    });
+                                    return Err(AgentError::new("An active Pi runtime extension policy failed."));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(host) = host_on_payload
+                        && let Some(host_replacement) = host(current.clone(), payload_model).await?
+                    {
+                        return Ok(Some(host_replacement));
+                    }
+                    Ok(Some(current))
+                })
+            }))
+        } else {
+            self.host_on_payload.clone()
+        };
+
+        let has_response_ext = harness.0.extensions.iter().any(|ext| ext.has_after_provider_response());
+        let on_response: Option<ProviderResponseCallback> = if has_response_ext {
+            let weak = self.harness.clone();
+            let host_on_response = self.host_on_response.clone();
+            Some(Arc::new(move |response: ProviderResponseSnapshot, response_model: Model| {
+                let weak = weak.clone();
+                let host_on_response = host_on_response.clone();
+                Box::pin(async move {
+                    if let Some(host) = host_on_response {
+                        host(response.clone(), response_model.clone()).await?;
+                    }
+                    if let Some(inner) = weak.upgrade() {
+                        let harness = RuntimeHarness(inner);
+                        let sanitized = ProviderResponseSnapshot {
+                            status: response.status,
+                            headers: public_provider_response_headers(&response.headers),
+                        };
+                        let abort_signal = harness.0.passive_observer_abort.clone();
+                        let extensions = harness.0.extensions.clone();
+                        let weak_inner = Arc::downgrade(&harness.0);
+                        let handle = tokio::spawn(async move {
+                            if abort_signal.is_cancelled() {
+                                return;
+                            }
+                            for extension in &extensions {
+                                if !extension.has_after_provider_response() {
+                                    continue;
+                                }
+                                let ctx = ProviderResponseContext {
+                                    model: response_model.clone(),
+                                    response: sanitized.clone(),
+                                };
+                                if let Err(error) = extension.after_provider_response(ctx, abort_signal.clone()).await
+                                    && let Some(inner) = weak_inner.upgrade()
+                                {
+                                    RuntimeHarness(inner).report_fault(HarnessFault {
+                                        source: FaultSource::ExtensionAfterProvider,
+                                        extension_id: Some(extension.id().to_owned()),
+                                        message: error.0,
+                                    });
+                                }
+                            }
+                        });
+                        lock(&harness.0.provider_observer_tasks).push(handle);
+                    }
+                    Ok(())
+                })
+            }))
+        } else {
+            self.host_on_response.clone()
+        };
+
+        if let Some(provider_stream) = &self.provider_stream {
+            provider_stream.stream_with_hooks(request, stream_options, on_payload, on_response).await
+        } else {
+            let resp_model = request.model.clone();
+            let stream = self.fallback_stream.stream(request).await?;
+            if let Some(on_response) = on_response {
+                on_response(ProviderResponseSnapshot { status: 200, headers: BTreeMap::new() }, resp_model).await.ok();
+            }
+            Ok(stream)
+        }
+    }
+}
+
+fn replace_or_insert_system_prompt(messages: &mut Vec<AgentMessage>, prompt: &str) {
+    if prompt.is_empty() {
+        return;
+    }
+    if let Some(AgentMessage::System(sys)) = messages.iter_mut().find(|m| matches!(m, AgentMessage::System(_))) {
+        sys.content = aiden_pi_ai::MessageContent::Text(prompt.to_owned());
+    } else {
+        messages.insert(
+            0,
+            AgentMessage::System(aiden_pi_ai::SystemMessage {
+                content: aiden_pi_ai::MessageContent::Text(prompt.to_owned()),
+                sections: None,
+                tools_added: None,
+                tools_removed: None,
+                timestamp: 0.0,
+            }),
+        );
+    }
+}
+
 impl RuntimeHarness {
     /// `new PiAgentRuntimeHarness(options)`.
     pub fn new(options: HarnessOptions) -> Self {
@@ -735,7 +1048,60 @@ impl RuntimeHarness {
 
     /// `new PiAgentRuntimeHarness(options)` with optional extras (queue projection, parent
     /// signal, durable sections, context transform/meter, steering/compaction observers).
+    #[allow(clippy::expect_used, reason = "infallible convenience wrapper over try_with_extras")]
     pub fn with_extras(options: HarnessOptions, extras: HarnessExtras) -> Self {
+        Self::try_with_extras(options, extras).expect("invalid PiAgentRuntimeHarness extensions or contributions")
+    }
+
+    /// Fallible constructor validating extension identities, duplicate tools/resources, and
+    /// reserved `aiden.*` custom entry projectors.
+    pub fn try_with_extras(mut options: HarnessOptions, extras: HarnessExtras) -> Result<Self, AgentError> {
+        let base_sys_prompt = {
+            let sys: Vec<Message> = options
+                .messages
+                .iter()
+                .filter_map(|m| match m {
+                    AgentMessage::System(s) => Some(Message::System(s.clone())),
+                    _ => None,
+                })
+                .collect();
+            current_system_message(&sys).as_ref().map(system_message_text).unwrap_or_default()
+        };
+
+        let (extensions, tools, resources, contribution_revision) = if let Some(snapshot) = &extras.contributions {
+            let exts = if !snapshot.extensions.is_empty() {
+                snapshot.extensions.clone()
+            } else {
+                options.extensions.into_iter().map(snapshot_extension).collect()
+            };
+            replace_or_insert_system_prompt(&mut options.messages, &snapshot.system_prompt);
+            (exts, snapshot.tools.clone(), snapshot.resources.clone(), snapshot.revision)
+        } else {
+            let exts: Vec<Arc<dyn RuntimeExtension>> = options.extensions.into_iter().map(snapshot_extension).collect();
+            let has_resources = !extras.resources.skills.is_empty() || !extras.resources.prompt_templates.is_empty();
+            if !exts.is_empty() || has_resources {
+                let snapshot = resolve_extension_contribution_snapshot(
+                    &base_sys_prompt,
+                    &options.tools,
+                    &extras.resources,
+                    &exts,
+                    0,
+                )?;
+                replace_or_insert_system_prompt(&mut options.messages, &snapshot.system_prompt);
+                (snapshot.extensions, snapshot.tools, snapshot.resources, snapshot.revision)
+            } else {
+                (exts, options.tools, extras.resources.clone(), 0)
+            }
+        };
+
+        let entry_projectors = compose_entry_projectors(&extensions)?;
+        let durability = options.durability.map(|mut d| {
+            if !entry_projectors.is_empty() {
+                d.session = Arc::new(ProjectedSession::new(d.session).with_context_projectors(entry_projectors));
+            }
+            d
+        });
+
         let initial_sys_prompt = {
             let sys: Vec<Message> = options
                 .messages
@@ -749,26 +1115,63 @@ impl RuntimeHarness {
         };
         let initial_projection_opts = extras.context_projection_options.clone().or_else(|| {
             if options.model.context_window > 0.0 {
-                Some(GenerationContextOptions::for_model(&options.model, initial_sys_prompt, options.tools.clone()))
+                Some(GenerationContextOptions::for_model(&options.model, initial_sys_prompt, tools.clone()))
             } else {
                 None
             }
         });
-        let runtime_events = extras.runtime_identity.as_ref().map(|id| new_runtime_event_channel(id, &options.clock));
+        let mut runtime_events =
+            extras.runtime_identity.as_ref().map(|id| new_runtime_event_channel(id, &options.clock));
+        let runtime_observers: Vec<Arc<dyn RuntimeExtension>> =
+            extensions.iter().filter(|ext| ext.observes_runtime_events()).cloned().collect();
+        if !runtime_observers.is_empty() && runtime_events.is_none() {
+            let identity = PiRuntimeIdentity {
+                run_id: "pi-runtime".to_owned(),
+                session_id: durability
+                    .as_ref()
+                    .map(|d| d.session.session_id())
+                    .unwrap_or_else(|| "pi-runtime".to_owned()),
+                lane: PiRuntimeLane::Foreground,
+                parent_run_id: None,
+            };
+            runtime_events = Some(new_runtime_event_channel(&identity, &options.clock));
+        }
         let session_id = extras
             .runtime_identity
             .as_ref()
             .map(|id| id.session_id.clone())
-            .or_else(|| options.durability.as_ref().map(|d| d.session.session_id()));
+            .or_else(|| durability.as_ref().map(|d| d.session.session_id()));
+        let has_provider_hooks = extras.provider_stream.is_some()
+            || extras.on_payload.is_some()
+            || extras.on_response.is_some()
+            || extensions.iter().any(|ext| {
+                ext.has_before_provider_request()
+                    || ext.has_before_provider_payload()
+                    || ext.has_after_provider_response()
+            });
+        let passive_observer_abort = CancelSignal::new();
+
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
             let hooks = Arc::new(HarnessHooks(weak.clone()));
+            let stream: Arc<dyn StreamFn> = if has_provider_hooks {
+                Arc::new(ProviderHookStreamAdapter {
+                    harness: weak.clone(),
+                    fallback_stream: options.stream,
+                    provider_stream: extras.provider_stream.clone(),
+                    base_options: extras.provider_request_options.clone(),
+                    host_on_payload: extras.on_payload.clone(),
+                    host_on_response: extras.on_response.clone(),
+                })
+            } else {
+                options.stream
+            };
             let agent = Agent::new(AgentOptions {
                 model: options.model,
                 thinking_level: options.thinking_level,
-                tools: options.tools,
+                tools,
                 messages: options.messages,
                 hooks,
-                stream: options.stream,
+                stream,
                 clock: options.clock.clone(),
                 tool_execution: options.tool_execution,
                 steering_mode: QueueMode::OneAtATime,
@@ -776,13 +1179,46 @@ impl RuntimeHarness {
                 session_id,
             });
             agent.subscribe(Arc::new(HarnessListener(weak.clone())));
+            let passive_in_flight = Arc::new(AtomicUsize::new(0));
+            for extension in extensions.iter().filter(|extension| extension.observes_events()) {
+                agent.subscribe(Arc::new(PassiveObserver {
+                    harness: weak.clone(),
+                    extension: extension.clone(),
+                    in_flight: passive_in_flight.clone(),
+                    signal: passive_observer_abort.clone(),
+                }));
+            }
+            if let Some(channel) = runtime_events.as_mut() {
+                for ext in &runtime_observers {
+                    let ext = ext.clone();
+                    let weak_inner = weak.clone();
+                    let abort_sig = passive_observer_abort.clone();
+                    channel.observe(Arc::new(move |event, _signal| {
+                        let ext = ext.clone();
+                        let weak_inner = weak_inner.clone();
+                        let abort_sig = abort_sig.clone();
+                        Box::pin(async move {
+                            if let Err(error) = ext.on_runtime_event(event, abort_sig).await
+                                && let Some(inner) = weak_inner.upgrade()
+                            {
+                                RuntimeHarness(inner).report_fault(HarnessFault {
+                                    source: FaultSource::ExtensionRuntimeObserver,
+                                    extension_id: Some(ext.id().to_owned()),
+                                    message: error.0,
+                                });
+                            }
+                            Ok(())
+                        })
+                    }));
+                }
+            }
             Inner {
                 agent,
                 host: options.host,
-                extensions: options.extensions,
+                extensions,
                 spending_limit_reached: options.spending_limit_reached,
                 on_fault: options.on_fault,
-                durability: options.durability,
+                durability,
                 accounting: options.accounting,
                 clock: options.clock,
                 ids: options.ids,
@@ -808,9 +1244,23 @@ impl RuntimeHarness {
                 settled: Mutex::new(None),
                 busy: AtomicBool::new(false),
                 side_by_side: SideBySideTools::default(),
+                resources,
+                contribution_revision,
+                passive_observer_abort,
+                provider_observer_tasks: Mutex::new(Vec::new()),
             }
         });
-        Self(inner)
+        Ok(Self(inner))
+    }
+
+    /// `getResources()`: snapshotted skills and prompt templates.
+    pub fn resources(&self) -> RuntimeResourceSnapshot {
+        self.0.resources.clone()
+    }
+
+    /// `getContributionRevision()`: revision of the resolved contribution snapshot.
+    pub fn contribution_revision(&self) -> u64 {
+        self.0.contribution_revision
     }
 
     /// Subscribes an external listener through the harness's critical-fault boundary.
@@ -845,11 +1295,15 @@ impl RuntimeHarness {
         lock(&self.0.runtime_events).as_ref().map(PiRuntimeEventChannel::snapshot)
     }
 
-    /// Waits for active canonical runtime event observers to settle.
+    /// Waits for active canonical runtime event observers and provider response observers to settle.
     pub async fn settle_runtime_observers(&self) {
         let fut = lock(&self.0.runtime_events).as_ref().map(PiRuntimeEventChannel::settle_observers);
         if let Some(fut) = fut {
             fut.await;
+        }
+        let handles: Vec<tokio::task::JoinHandle<()>> = std::mem::take(&mut *lock(&self.0.provider_observer_tasks));
+        for handle in handles {
+            handle.await.ok();
         }
     }
 
@@ -1001,7 +1455,8 @@ impl RuntimeHarness {
             return Err(AgentError::new("An active Pi runtime extension policy failed."));
         }
         let faults = lock(&self.0.faults);
-        match faults.get(before..).and_then(|f| f.first()) {
+        // Passive observer faults are reported only; they never fail the turn.
+        match faults.get(before..).and_then(|f| f.iter().find(|fault| !fault.source.is_passive())) {
             Some(fault) => {
                 *lock(&self.0.last_host_fault) = Some(HostFaultKind::Policy);
                 Err(AgentError::new(fault.message.clone()))
@@ -1074,6 +1529,7 @@ impl RuntimeHarness {
     /// `dispose()`.
     pub fn dispose(&self) {
         *lock(&self.0.disposed) = true;
+        self.0.passive_observer_abort.cancel();
         self.abort();
     }
 
@@ -1334,17 +1790,28 @@ impl RuntimeHarness {
         self.0.agent.state().messages
     }
 
+    /// Seeds the agent from a replayed context (the journal's branch, a compacted branch).
+    ///
+    /// The live context is the host's authority for the turn's head: its leading system
+    /// messages (`createInitialSystemMessage`: the prompt and tools) and the section patches it
+    /// appends after the replayed history (`AGENTS.md`, `mcp_servers`, `llmClient.start`'s
+    /// `[head, ...journalContext, ...sectionPatches]`) stay exactly where the host put them, so a
+    /// section that changed between turns only replaces the tail of the cached prefix.
     fn install_messages(&self, messages: Vec<AgentMessage>) {
         let state = self.0.agent.state();
-        let leading: Vec<AgentMessage> =
-            state.messages.iter().take_while(|m| matches!(m, AgentMessage::System(_))).cloned().collect();
-        let next = if leading.is_empty() {
-            messages
-        } else {
-            let mut out = leading;
-            out.extend(messages.into_iter().skip_while(|m| matches!(m, AgentMessage::System(_))));
-            out
-        };
+        let mut leading: Vec<AgentMessage> = Vec::new();
+        let mut patches: Vec<AgentMessage> = Vec::new();
+        let mut past_leading = false;
+        for message in &state.messages {
+            match message {
+                AgentMessage::System(_) if !past_leading => leading.push(message.clone()),
+                AgentMessage::System(_) => patches.push(message.clone()),
+                _ => past_leading = true,
+            }
+        }
+        let mut next = leading;
+        next.extend(messages.into_iter().skip_while(|m| matches!(m, AgentMessage::System(_))));
+        next.extend(patches);
         self.0.agent.set_messages(next);
     }
 
@@ -1675,8 +2142,25 @@ impl RuntimeHarness {
         match managed(signal, durability.compaction.prepare_for_prompt(&live)).await {
             None => return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await,
             Some(Ok(check)) => {
-                if let Some(messages) = check.messages.clone() {
-                    self.install_messages(messages);
+                if check.messages.is_some() {
+                    if self.0.extensions.iter().any(|e| !e.entry_projectors().is_empty()) {
+                        match managed(signal, durability.session.build_context()).await {
+                            None => return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await,
+                            Some(Ok(context)) => self.install_messages(context.messages),
+                            Some(Err(error)) => {
+                                self.report_fault(HarnessFault {
+                                    source: FaultSource::Session,
+                                    extension_id: None,
+                                    message: error.0,
+                                });
+                                return self
+                                    .finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts)
+                                    .await;
+                            }
+                        }
+                    } else if let Some(messages) = check.messages.clone() {
+                        self.install_messages(messages);
+                    }
                 }
                 match check.failure_code {
                     Some(CompactionFailure::SessionFailed | CompactionFailure::UnsafeRollback) => {
@@ -1762,8 +2246,9 @@ impl RuntimeHarness {
             let append = durability.append_messages.clone();
             let session = durability.session.clone();
             let batch = journal.clone();
+            let visible_id = self.0.extras.input_visible_id.clone();
             tokio::spawn(async move {
-                let res = append.append(session.as_ref(), &batch).await;
+                let res = append.append_with_visible_id(session.as_ref(), &batch, visible_id.as_deref()).await;
                 res_tx.send(res).ok();
                 done_tx.send(true).ok();
             });
@@ -1867,7 +2352,24 @@ impl RuntimeHarness {
                         _ => {}
                     }
                     if let Some(messages) = check.messages {
-                        self.install_messages(messages);
+                        if self.0.extensions.iter().any(|e| !e.entry_projectors().is_empty()) {
+                            match managed(signal, durability.session.build_context()).await {
+                                None => return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await,
+                                Some(Ok(context)) => self.install_messages(context.messages),
+                                Some(Err(error)) => {
+                                    self.report_fault(HarnessFault {
+                                        source: FaultSource::Session,
+                                        extension_id: None,
+                                        message: error.0,
+                                    });
+                                    return self
+                                        .finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts)
+                                        .await;
+                                }
+                            }
+                        } else {
+                            self.install_messages(messages);
+                        }
                         let refreshed = project_next_context_usage(&self.live_messages(), &proj_opts);
                         self.emit_context_projection(&refreshed);
                     }
@@ -2707,7 +3209,27 @@ impl AgentHooks for HarnessHooks {
             }
             next
         };
-        let transformed = match harness.0.host.transform_context(messages, signal).await {
+        let mut current = messages;
+        for extension in &harness.0.extensions {
+            if !extension.has_transform_context() {
+                continue;
+            }
+            match extension.transform_context(current.clone(), signal).await {
+                Ok(next) => current = next,
+                Err(error) => {
+                    *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
+                    lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                    lock(&harness.0.scratch).policy_fault = true;
+                    harness.report_fault(HarnessFault {
+                        source: FaultSource::ExtensionContext,
+                        extension_id: Some(extension.id().to_owned()),
+                        message: error.0,
+                    });
+                    return Err(AgentError::new("A Pi runtime context extension failed."));
+                }
+            }
+        }
+        let transformed = match harness.0.host.transform_context(current, signal).await {
             Ok(msgs) => preserve_system(msgs),
             Err(error) => {
                 *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
@@ -2816,8 +3338,27 @@ impl AgentHooks for HarnessHooks {
         }
         let mut patch = harness.0.host.after_tool_call(call, signal).await?;
         for extension in &harness.0.extensions {
-            if let Some(next) = extension.after_tool_call(call).await? {
-                patch = Some(next);
+            match extension.after_tool_call(call).await {
+                Ok(Some(next)) => patch = Some(next),
+                Ok(None) => {}
+                Err(error) => {
+                    *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
+                    lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                    lock(&harness.0.scratch).policy_fault = true;
+                    harness.report_fault(HarnessFault {
+                        source: FaultSource::ExtensionAfterTool,
+                        extension_id: Some(extension.id().to_owned()),
+                        message: error.0,
+                    });
+                    harness.0.agent.abort();
+                    return Ok(Some(AfterToolCallResult {
+                        content: Some(vec![Content::text("The host could not safely finalize this tool result.")]),
+                        details: Some(aiden_json::json!({})),
+                        is_error: Some(true),
+                        terminate: Some(true),
+                        ..AfterToolCallResult::default()
+                    }));
+                }
             }
         }
         Ok(patch)

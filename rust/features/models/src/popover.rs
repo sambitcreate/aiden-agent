@@ -487,9 +487,15 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
     let mut body = col().pt(10.0).pb(6.0);
     if let Some((slider, views, position)) = slider_state(host) {
         let count = views.len();
+        let drag_stop = host.models_ui().popover.drag_stop;
+        let display_pos = if let Some(idx) = drag_stop.filter(|&i| i < count) {
+            AgentSliderPosition { stop_index: Some(idx), thumb_index: idx, custom: false }
+        } else {
+            position
+        };
         let home = home_stop_index(&slider);
         let custom = custom_detail(host);
-        let shown = if position.custom { None } else { position.stop_index.and_then(|i| views.get(i)) };
+        let shown = if display_pos.custom { None } else { display_pos.stop_index.and_then(|i| views.get(i)) };
         let heading = shown.map_or_else(|| "Custom".to_owned(), |v| v.label.clone());
         let detail = match shown {
             Some(v) if v.available => [v.model_label.clone(), v.effort_label.clone()]
@@ -530,16 +536,63 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
                     .child(text(detail).font(t.small).color(p.text2).truncate()),
             )
             .child(reset);
-        let fraction = stop_fraction(position.thumb_index, count);
+        let fraction = stop_fraction(display_pos.thumb_index, count);
         let usable = TRACK_W - THUMB - INSET * 2.0;
+        let handle_drag = move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx, offset_x: f32, down_stop: Option<usize>| {
+            if s.generation_busy() {
+                return;
+            }
+            let stop_at_x = |track_x: f32| -> usize {
+                if count <= 1 {
+                    return 0;
+                }
+                let t = ((track_x - (INSET + THUMB / 2.0)) / usable).clamp(0.0, 1.0);
+                (t * (count - 1) as f32).round() as usize
+            };
+            match d.phase {
+                rune::Phase::Down => {
+                    tx.focus(THUMB_KEY, false);
+                    let idx = down_stop.unwrap_or_else(|| stop_at_x(offset_x + d.x));
+                    s.models_ui_mut().popover.drag_stop = Some(idx);
+                }
+                rune::Phase::Move => {
+                    if s.models_ui().popover.drag_stop.is_some() {
+                        let idx = stop_at_x(offset_x + d.x);
+                        if let Some((_, views, _)) = slider_state(s) {
+                            let target = if views.get(idx).is_some_and(|v| v.available) {
+                                idx
+                            } else {
+                                views
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, v)| v.available)
+                                    .min_by_key(|(i, _)| i.abs_diff(idx))
+                                    .map(|(i, _)| i)
+                                    .unwrap_or(idx)
+                            };
+                            s.models_ui_mut().popover.drag_stop = Some(target);
+                        }
+                    }
+                }
+                rune::Phase::Up => {
+                    if let Some(idx) = s.models_ui_mut().popover.drag_stop.take()
+                        && !d.cancelled()
+                    {
+                        press_stop(s, idx, tx);
+                    }
+                }
+            }
+        };
         let mut track =
             el().key("agent-slider-track").mx(4.0).mt(12.0).h(32.0).w(TRACK_W).radius(RADII.pill).fill(p.control);
         track = if busy {
             track.opacity(aiden_ui::components::DISABLED_OPACITY)
         } else {
-            track.hover_fill(p.control_hover)
+            track.hover_fill(p.control_hover).on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
+                handle_drag(s, d, tx, 0.0, None);
+            })
         };
-        if !position.custom {
+        if !display_pos.custom {
             track = track.child(
                 el().pin(Some(0.0), Some(0.0), None, Some(0.0))
                     .w(THUMB + INSET * 2.0 + usable * fraction)
@@ -548,7 +601,7 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
             );
         }
         for (index, view) in views.iter().enumerate() {
-            let lit = !position.custom && view.available && index <= position.thumb_index;
+            let lit = !display_pos.custom && view.available && index <= display_pos.thumb_index;
             let centre = INSET + THUMB / 2.0 + usable * stop_fraction(index, count);
             let size = if view.available { 6.0 } else { 8.0 };
             let mut dot = el()
@@ -575,24 +628,33 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
             if !view.available {
                 target = target.help(format!("{}: {}", view.label, view.reason_text.clone().unwrap_or_default()));
             }
-            track = track.child(target.on_press_tx(move |s: &mut H, tx| press_stop(s, index, tx)));
+            track = track.child(target.on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
+                handle_drag(s, d, tx, left, Some(index));
+            }));
         }
-        let value_text = agent_slider_value_text(&views, &position, &custom);
+        let value_text = agent_slider_value_text(&views, &display_pos, &custom);
+        let thumb_left = INSET + usable * fraction;
         let mut thumb = el()
             .key(THUMB_KEY)
             .role("slider")
             .label("Agent Slider")
             .orientation(rune::Orientation::Horizontal)
-            .range_value((position.thumb_index + 1) as f64, 1.0, count as f64)
+            .range_value((display_pos.thumb_index + 1) as f64, 1.0, count as f64)
             .a11y_value(value_text)
             .aria_disabled(busy)
             .focusable(true)
-            .pin(Some(INSET + usable * fraction), Some(INSET), None, None)
+            .pin(Some(thumb_left), Some(INSET), None, None)
             .size(THUMB, THUMB)
             .radius(RADII.pill)
             .focus_default(p)
             .on_key(move |s: &mut H, ev, tx| thumb_keys(s, ev, tx));
-        thumb = if position.custom {
+        if !busy {
+            let thumb_idx = display_pos.thumb_index;
+            thumb = thumb.on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
+                handle_drag(s, d, tx, thumb_left, Some(thumb_idx));
+            });
+        }
+        thumb = if display_pos.custom {
             thumb.border(2.0, p.text4)
         } else {
             let mut th = thumb.fill(p.fill_accent.foreground);

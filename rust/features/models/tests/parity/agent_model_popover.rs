@@ -62,12 +62,23 @@ fn button(h: &Harness<FakeModelsHost>, name: &str) -> aiden_rune_test::Node {
         .unwrap_or_else(|| panic!("button {name}"))
 }
 
+/// `document.activeElement === element`: the focused element's tree path (one element, never a
+/// suffix match on keys).
+fn focused_path<S>(h: &Harness<S>) -> Option<String> {
+    h.focused_node().map(|n| n.info.path)
+}
+
+/// The tree path of the one element keyed `key` (it must be drawn).
+fn element_path<S>(h: &Harness<S>, key: &str) -> Option<String> {
+    Some(h.by_key(key).unwrap_or_else(|| panic!("{key} is drawn")).info.path)
+}
+
 /// ts: typing on the slider opens the model list filtered by that key
 #[test]
 fn typing_on_the_slider_opens_the_model_list_filtered_by_that_key() {
     let mut h = open_popover(Some(slider()));
     assert!(h.by_role("slider", "Agent Slider").is_some());
-    assert!(h.focused().is_some_and(|k| k.ends_with("agent-slider-thumb")), "opening focuses the thumb");
+    assert_eq!(focused_path(&h), element_path(&h, THUMB_KEY), "opening focuses the thumb");
     h.press("o");
     assert!(h.by_role("combobox", "Chat model").is_some());
     assert_eq!(h.state().ui.popover.list.search.text, "o");
@@ -267,7 +278,7 @@ fn each_stop_that_can_t_run_has_a_keyboard_path_to_choosing_its_model() {
     let spare = fixes[1].clone();
     assert!(spare.info.focusable);
     h.focus(spare.key());
-    assert_eq!(h.focused().as_deref().map(|k| k.ends_with(spare.key())), Some(true), "the button takes keyboard focus");
+    assert_eq!(focused_path(&h), Some(spare.info.path.clone()), "the button takes keyboard focus");
     h.click_node(&spare);
     h.settle();
     assert!(h.by_role("heading", "Choose a model for Spare").is_some());
@@ -320,4 +331,44 @@ fn a_stop_list_where_nothing_can_run_leaves_the_chat_in_custom() {
     h.settle();
     assert!(h.by_role("heading", "Choose a model for C").is_some());
     assert!(h.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("gone was removed"))));
+}
+
+/// ts: a drag snaps the thumb from stop to stop and moves the chat once, where it is let go
+#[test]
+fn a_drag_snaps_the_thumb_from_stop_to_stop_and_moves_the_chat_once_where_it_is_let_go() {
+    let mut h = open_popover(Some(slider()));
+    let track = h.by_key("agent-slider-track").expect("slider track").info.rect;
+    let cy = track[1] + track[3] / 2.0;
+    let start_x = track[0] + track[2] * 0.25;
+    let smart_x = track[0] + track[2] * 0.78;
+
+    h.rt.pointer_down(start_x, cy);
+    h.rt.frame(0.0);
+    h.rt.pointer_move(smart_x, cy);
+    h.rt.frame(0.0);
+    assert_eq!(thumb(&h).1, "Smart, Smart Model, High");
+    let while_dragging_x = h.by_key(THUMB_KEY).expect("thumb").info.rect[0];
+    assert!(h.state().stops.is_empty(), "a drag moves the chat only when it is let go");
+
+    h.rt.pointer_up(smart_x, cy);
+    h.settle();
+    assert_eq!(h.state().stops, vec![("acme".to_owned(), "smart-model".to_owned(), Some("high".to_owned()))]);
+    assert_eq!(thumb(&h).0, 4.0);
+    let after_x = h.by_key(THUMB_KEY).expect("thumb").info.rect[0];
+    assert!((after_x - while_dragging_x).abs() < 0.5, "mid-drag the thumb already sat on Smart");
+}
+
+/// ts: AgentSlider syncs its thumb element with both object and callback thumbRef props and focuses on track press
+#[test]
+fn agent_slider_syncs_its_thumb_element_and_focuses_on_track_press() {
+    let mut h = open_popover(Some(slider()));
+    h.update(|_, tx| tx.blur());
+    h.settle();
+    let track = h.by_key("agent-slider-track").expect("slider track").info.rect;
+    let cy = track[1] + track[3] / 2.0;
+    h.rt.pointer_down(track[0] + 10.0, cy);
+    h.rt.frame(0.0);
+    assert_eq!(focused_path(&h), element_path(&h, THUMB_KEY), "track press focuses the thumb");
+    h.rt.pointer_up(track[0] + 10.0, cy);
+    h.settle();
 }

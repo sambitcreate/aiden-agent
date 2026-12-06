@@ -46,7 +46,7 @@ impl ComposerHost for App {
             SendMode::Send => {
                 let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
                 let chat_id = self.composer_chat_id();
-                if let Err(err) = self.send_message_with(&draft.text, draft.attachments) {
+                if let Err(err) = self.send_message_with_skill(&draft.text, draft.attachments, draft.skill) {
                     crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
                     return Err(err);
                 }
@@ -61,7 +61,7 @@ impl ComposerHost for App {
                 let chat_id = self.composer_chat_id();
                 if !self.open_chat_busy() && !self.turns.manual_compacting.contains_key(&chat_id) {
                     let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
-                    if let Err(err) = self.send_message_with(&draft.text, draft.attachments) {
+                    if let Err(err) = self.send_message_with_skill(&draft.text, draft.attachments, draft.skill) {
                         crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
                         return Err(err);
                     }
@@ -153,8 +153,93 @@ impl ComposerHost for App {
             Err(e) => self.toast_error_now("The folder could not be added.", Some(&e)),
         }
     }
-    fn answer_question(&mut self, _response: AskUserQuestionResponse) {}
-    fn run_slash_command(&mut self, name: &str, _argument: &str) {
+    fn home_dir(&self) -> Option<PathBuf> {
+        Some(self.paths.home.clone())
+    }
+    fn inspect_workspace_path(
+        &mut self,
+        query: &str,
+        relative_to_workspace_id: Option<&str>,
+    ) -> Option<aiden_feature_composer::WorkspacePathInspection> {
+        Some(crate::workspace_intake::inspect_path(self, query, relative_to_workspace_id))
+    }
+    fn open_workspace_path(
+        &mut self,
+        query: &str,
+        create: bool,
+        relative_to_workspace_id: Option<&str>,
+    ) -> Result<aiden_feature_composer::WorkspaceEntry, String> {
+        crate::workspace_intake::open_workspace_path(self, query, create, relative_to_workspace_id)
+    }
+    fn supports_workspace_clone(&self) -> bool {
+        true
+    }
+    fn preview_workspace_clone(&mut self, url: &str) -> Option<aiden_feature_composer::WorkspaceClonePreview> {
+        Some(crate::workspace_intake::preview_clone(self, url))
+    }
+    fn start_workspace_clone(
+        &mut self,
+        request: aiden_feature_composer::WorkspaceCloneRequest,
+    ) -> Option<aiden_feature_composer::WorkspaceCloneOutcome> {
+        crate::workspace_intake::start_clone(self, request)
+    }
+    fn cancel_workspace_clone(&mut self, clone_id: &str) {
+        self.workspace_clones.cancel(clone_id);
+    }
+    fn register_cloned_workspace(&mut self, _workspace: aiden_feature_composer::WorkspaceEntry) {
+        self.reload_workspaces();
+    }
+    fn select_cloned_workspace(&mut self, id: &str) -> bool {
+        ComposerHost::select_workspace(self, id);
+        true
+    }
+    fn context_bar_summary(&self, p: &Pal, t: &Type) -> Option<El> {
+        let ws = self.top_bar_workspace_entry()?;
+        let perm = self.workspace_permission_for(&ws.id);
+        let mut items = Vec::new();
+        if perm == "none" {
+            items.push(
+                aiden_ui::components::button::Button::<App>::new("composer-approvals-chat-only", "Chat only")
+                    .variant(aiden_ui::components::button::Variant::Bar)
+                    .size(aiden_ui::components::button::Size::Small)
+                    .aria_label("Approvals: Chat only. Workspace access is off.")
+                    .on_press(|_, _| {})
+                    .build(p, t),
+            );
+        } else if self.environment_ui.git_probe.is_repo
+            && let Some(branch) = &self.environment_ui.git_probe.branch
+        {
+            items.push(
+                // `GitBranchPicker`'s composer trigger: transparent small, `gap-1.5 px-2`,
+                // `GitBranch` icon in `text-tertiary`, disabled while the chat generates.
+                aiden_ui::components::button::Button::<App>::new("composer-branch-summary", branch.clone())
+                    .variant(aiden_ui::components::button::Variant::Transparent)
+                    .size(aiden_ui::components::button::Size::Small)
+                    .icon(&aiden_icons::lucide::GIT_BRANCH)
+                    .tint(p.text3)
+                    .gap(6.0)
+                    .padding(8.0)
+                    .disabled(self.composer_snap.is_generating)
+                    .on_press(|_, _| {})
+                    .build(p, t),
+            );
+        }
+        if items.is_empty() {
+            return None;
+        }
+        let mut r = rune::row().items_center().gap(4.0);
+        for item in items {
+            r = r.child(item);
+        }
+        Some(r)
+    }
+    fn answer_question(&mut self, response: AskUserQuestionResponse) {
+        self.services.extensions.respond_question(&response.prompt_id, &response);
+        self.turns.pending_questions.retain(|_, p| p.prompt_id != response.prompt_id);
+        self.composer.question.submitting = false;
+        self.sync();
+    }
+    fn run_slash_command(&mut self, name: &str, argument: &str) {
         match name {
             "new" => App::new_chat(self, None),
             "settings" => App::navigate(self, Route::Settings { section: None }),
@@ -164,8 +249,31 @@ impl ComposerHost for App {
                     self.toast_error_now(&error, None);
                 }
             }
+            "btw" => crate::turns::btw::start_btw_from_slash(self, argument),
             _ => {}
         }
+    }
+    fn supports_argument_slash_commands(&self) -> bool {
+        true
+    }
+    fn skill_workspace_id(&self) -> Option<String> {
+        if let Some(chat_id) = self.open_chat_id()
+            && let Ok(Some(meta)) = self.services.chats.get_meta(chat_id)
+            && let Some(ws) = meta.get("workspaceId").and_then(Value::as_str).filter(|s| !s.is_empty())
+        {
+            return Some(ws.to_owned());
+        }
+        self.composer_snap.active_workspace_id.clone().or_else(|| self.workspaces.first().map(|w| w.id.clone()))
+    }
+    fn skill_catalog(&self) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
+        let Some(ws_id) = ComposerHost::skill_workspace_id(self) else {
+            return Vec::new();
+        };
+        crate::turns::skills::catalog_for_workspace(self, &ws_id)
+    }
+    fn open_settings_section(&mut self, section: &str) {
+        let target = (!section.is_empty()).then(|| section.to_owned());
+        App::navigate(self, Route::Settings { section: target });
     }
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
         match slot {
@@ -173,13 +281,71 @@ impl ComposerHost for App {
                 let look = aiden_feature_models::Look { p: *p, t: *t, m: Motion::new(self.applied.reduce_motion) };
                 Some(aiden_feature_models::popover::agent_model_popover(self, &look))
             }
-            ComposerSlot::ThinkingControl => None,
+            ComposerSlot::ThinkingControl => {
+                let (Some(provider_label), cfg) = self.active_thinking_levels() else {
+                    return None;
+                };
+                if cfg.levels.is_empty() {
+                    return None;
+                }
+                let sel = aiden_feature_models::ModelsHost::model_selection(self);
+                let level = self
+                    .effective_thinking_level(sel.thinking_level.as_deref())
+                    .or_else(|| cfg.default_level.map(str::to_owned))
+                    .unwrap_or_else(|| cfg.levels[0].to_owned());
+                let provider_can_disable = self
+                    .providers
+                    .list
+                    .iter()
+                    .find(|p| p.id == sel.provider_id)
+                    .and_then(|p| p.metadata(&sel.model))
+                    .and_then(|m| m.thinking_can_disable)
+                    .unwrap_or(true);
+                let busy = self.open_chat_id().is_some_and(|id| self.turns.live.contains_key(id));
+                Some(aiden_feature_models::thinking::thinking_control(
+                    aiden_feature_models::thinking::ThinkingProps {
+                        key: "composer-thinking",
+                        level: &level,
+                        levels: &cfg.levels,
+                        can_disable: provider_can_disable,
+                        disabled: busy,
+                        disabled_reason: None,
+                        provider_label: &provider_label,
+                        on_change: |app: &mut App, next| {
+                            if let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
+                                let sel = aiden_feature_models::ModelsHost::model_selection(app);
+                                if let Err(err) = app.services.chats.set_chat_model_selection(
+                                    &chat_id,
+                                    &sel.provider_id,
+                                    &sel.model,
+                                    None,
+                                    Some(Some(next)),
+                                ) {
+                                    app.toast_error_now(
+                                        "This chat's thinking level could not be changed.",
+                                        Some(&err.to_string()),
+                                    );
+                                }
+                            }
+                            app.providers.selection.thinking_level = Some(next.to_owned());
+                            app.save_selection();
+                        },
+                        ui: |app: &mut App| &mut app.models_ui.thinking,
+                    },
+                    &self.models_ui.thinking,
+                    p,
+                    t,
+                ))
+            }
             ComposerSlot::ApprovalCard => {
                 // The card while one waits, then its status line (`ApprovalStatusLine`).
                 (self.approvals.pending.is_some() || self.approvals.answered.is_some())
                     .then(|| aiden_feature_approvals::view_with(self, p, t))
             }
         }
+    }
+    fn context_bar_extra(&self, p: &Pal, t: &Type) -> Option<El> {
+        crate::workspace_folder::composer_branch_control(self, p, t)
     }
 
     // -------------------------------------------------------------------------------------

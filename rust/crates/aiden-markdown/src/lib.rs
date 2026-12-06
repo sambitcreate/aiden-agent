@@ -7,7 +7,8 @@
 //! - [`images`]: image consent splitting;
 //! - [`chat`]: the chat document builder the transcript renders.
 //!
-//! Math policy (v0.1): inline `$…$` and display `$$…$$` show as typed; typesetting is v0.2.
+//! Math: [`math::MathTypesetter`] typesets `$…$` and `$$…$$` through [`ChatMarkdown::math`]; a
+//! document without one shows formulas as typed.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +16,7 @@ pub mod chat;
 pub mod code_block;
 pub mod highlight;
 pub mod images;
+pub mod math;
 pub mod strings;
 pub mod theme;
 

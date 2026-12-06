@@ -264,7 +264,15 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.2",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_platform_contract.rs"
+    ],
+    "reason": "aiden-remote-server::bonjour publishes the `_aiden-agent._tcp` record (name/TXT/dns-sd args, macOS dns-sd vs in-process backend) and the router gate refuses Bot routes and advertises no Bot capability while HostSupport.bots is false; the one TS case is a source grep, replaced by these behavioral assertions (Bot routes themselves are v0.5).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "a1c9acaa0374a9a2e001b29af6916911ed625f682b34e9729d23e8d037488b00"
+    }
   },
   {
     "ts": "main/services/aiden-remote-schedules.test.ts",
@@ -673,8 +681,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/remote_pairing_request_sheet.rs"
+    ],
+    "reason": "All 5 cases ported 1:1 in aiden-feature-settings::remote_access::request_sheet (format_pairing_match_code, next_pairing_request, pairing_request_seconds_left, pairing_request_sheet_body, accept_connection_requests_field) and rendered in Remote Access settings.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "eaa3d8e4f50cf7d90526e828c27c505efd9a3269328418c2a6863657ae67e6b7"
+    }
   },
   {
     "ts": "renderer/components/settings/aiden-mcp-settings.test.tsx",
@@ -689,8 +705,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/remote_access_settings.rs"
+    ],
+    "reason": "All 23 cases ported 1:1 in aiden-feature-settings::remote_access::view and wired to aiden-desktop Settings -> Connections -> Remote Access backed by RemoteAccessService.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e20c1c54144f88265b1e4c7b957ab4d3dfe38b273b1863e6572b9dc225c3faf3"
+    }
   },
   {
     "ts": "renderer/components/sidebar-remote.test.tsx",
@@ -865,16 +889,32 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/remote_pairing_lifecycle.rs"
+    ],
+    "reason": "All 4 cases ported 1:1 in aiden-feature-settings::remote_access::lifecycle and driven by Settings -> Connections -> Remote Access in aiden-desktop.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "cff8ecb193a5a0d4c19acc900548071af02622b69795ae9375f8d19d7f99039e"
+    }
   },
   {
     "ts": "renderer/lib/remote-settings-polling.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/remote_settings_polling.rs"
+    ],
+    "reason": "All 2 cases ported 1:1 in aiden-feature-settings::remote_access::polling (RemoteSettingsPoller). The desktop drives the live cadence: App::poll -> aiden-desktop remote_access::tick -> remote_access::tick_live_poll mounts a live observer while Settings -> Control this device is on screen and re-reads DesktopRemoteHost every 10 s. The always-mounted idle Remote badge has no Rust surface yet.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "cf48c5992cecbe38427d65e174aacf4f8d5c765624996f218e91b2d1a92be27e"
+    }
   },
   {
     "ts": "renderer/lib/sidebar-remote-groups.test.ts",
@@ -985,7 +1025,32 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a connection request that replaces the one on screen starts back on Deny",
+        "milestone": "v0.4",
+        "reason": "Desktop-to-desktop pairing requests (/pairing/requests, peer-host-pairing) belong to v0.4 Paired computers per docs/plans/rust-rune-port-plan.md section 10."
+      },
+      {
+        "title": "adding another computer by setup code reports an unreachable address and returns to the form",
+        "milestone": "v0.4",
+        "reason": "Control other devices / Paired computers (aiden-peer, peer-pairing-client) and Apps using Aiden belong to v0.4 per docs/plans/rust-rune-port-plan.md section 10."
+      },
+      {
+        "title": "paired-computer load and removal failures preserve context and offer recovery",
+        "milestone": "v0.4",
+        "reason": "Paired computers (remote:peersList, remote:peersRemove, aiden-peer) belong to v0.4 per docs/plans/rust-rune-port-plan.md section 10."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/remote_access_lifecycle.rs"
+    ],
+    "reason": "v0.2 guided phone setup & window-close survival case runs end-to-end against real aiden-desktop + loopback RemoteAccessService; 3 peer/paired-computer cases excluded to v0.4 per plan §10.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "2f06a4c419e24023278d21a974f566d42695a8e0a7de9ce19565f5a9d76d4ab9"
+    }
   }
 ]

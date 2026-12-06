@@ -226,7 +226,11 @@ fn the_live_edge_shows_progress_between_reasoning_prose_and_late_tool_call_ident
     }));
     // `[data-agent-activity="thinking"]` stays on the live edge until the call has an id.
     app.wait_until("thinking activity before the tool call id", |a| {
-        a.h.by_key("agent-activity").is_some() && a.role("status", "Thinking").is_some()
+        // TS: the slot's unnamed `role="status"` has the text "Thinking".
+        a.h.all_by_role("status").into_iter().filter(|n| n.key().ends_with("agent-activity")).any(|status| {
+            let prefix = format!("{}/", status.info.path);
+            a.h.elements().into_iter().any(|e| e.path.starts_with(&prefix) && e.text.as_deref() == Some("Thinking"))
+        })
     });
 
     // Late toolCallId promotes the step into the live timeline as Preparing Write file.

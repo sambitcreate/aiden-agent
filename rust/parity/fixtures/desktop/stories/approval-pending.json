@@ -1,5 +1,6 @@
 {
-  "about": "desktop/approval-pending: streaming scene-chat with pending run_command approval.",
+  "about": "desktop/approval-pending: in-window streaming scene-chat with pending run_command approval.",
+  "seededUuids": true,
   "localStorage": {
     "aiden-agent.providerId": "custom:lmstudio",
     "aiden-agent.model": "aiden-e2e-vision",
@@ -119,69 +120,64 @@
         "reconciliation": null
       }
     },
-    "chats:activitySnapshot": {
-      "revision": 1,
-      "activeChatIds": [
-        "scene-chat"
-      ],
-      "approvalChatIds": [
-        "scene-chat"
-      ]
-    },
-    "runs:observeLocal": {
-      "subscriptionId": "sub-scene",
-      "key": "scene-chat",
-      "runId": "scene-stream",
-      "chatId": "scene-chat",
-      "state": "streaming",
-      "truncated": false,
-      "events": [
+    "chats:appendMessage": {
+      "id": "scene-chat",
+      "workspaceId": "aiden-e2e-workspace",
+      "title": "Plan the launch checklist",
+      "createdAt": 1764000000000,
+      "updatedAt": 1764000002000,
+      "messages": [
         {
-          "protocolVersion": 1,
-          "streamId": "scene-stream",
-          "sequence": 1,
-          "timestamp": "1970-01-01T00:00:00.001Z",
-          "type": "run.started",
-          "terminal": false,
-          "payload": {
-            "chatId": "scene-chat",
-            "origin": "local"
-          }
+          "id": "m1",
+          "role": "user",
+          "content": "Help me plan the launch checklist.",
+          "createdAt": 1764000000000
         },
         {
-          "protocolVersion": 1,
-          "streamId": "scene-stream",
-          "sequence": 2,
-          "timestamp": "1970-01-01T00:00:00.002Z",
-          "type": "text_delta",
-          "terminal": false,
-          "payload": {
-            "text": "Next, check the release notes.\n\n"
-          }
+          "id": "m2",
+          "role": "assistant",
+          "content": "Here is a short checklist:\n\n1. Freeze the release branch.\n2. Run the full test suite.\n3. Write the release notes.",
+          "createdAt": 1764000001000
+        },
+        {
+          "id": "m3",
+          "role": "user",
+          "content": "What should we check next?",
+          "createdAt": 1764000002000
         }
       ]
     },
-    "runs:unobserveLocal": true,
-    "remote:runtimeLoaded": true,
-    "remote:getPendingApproval": {
-      "approvalId": "scene-approval",
-      "streamId": "scene-stream",
-      "chatId": "scene-chat",
-      "toolCallId": "call-scene-approval",
-      "toolName": "run_command",
-      "summary": "Run npm test",
-      "canAllow": true,
-      "scopes": [
-        "once",
-        "chat",
-        "workspace"
-      ],
-      "reading": {
-        "command": "npm test",
-        "summary": "Run npm test",
-        "tags": []
-      },
-      "expiresAt": "2099-01-01T00:00:00.000Z"
+    "chat:start": {
+      "streamId": "$lastStreamId",
+      "accepted": true,
+      "started": true
+    },
+    "chats:activitySnapshot": {
+      "revision": 1,
+      "activeChatIds": []
+    },
+    "chats:contextPressure": {
+      "contextTokens": 260,
+      "contextWindow": 128000,
+      "inputBudgetTokens": 105216,
+      "reservedTokens": 22784,
+      "percentOfWindow": 0.203125,
+      "percentOfUsableInput": 0.24711070559610707,
+      "shouldCompact": false,
+      "messageTokens": 46,
+      "staticTokens": 214,
+      "compressibleHistoryMessages": 0,
+      "source": "estimated",
+      "computedAt": 1767225600016,
+      "breakdown": {
+        "categories": [
+          {
+            "id": "system-prompt",
+            "tokens": 214
+          }
+        ],
+        "deferred": []
+      }
     }
   }
 }
