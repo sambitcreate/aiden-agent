@@ -408,10 +408,11 @@ The hub's exec route is never relayed and the hub stays bound to loopback. Relay
 
 ### Scheduled tasks
 
-- `GET|POST /scheduled-tasks`
-- `GET|PATCH|DELETE /scheduled-tasks/{taskId}`
-- `POST /scheduled-tasks/{taskId}/pause|resume|run`
-- `GET /scheduled-tasks/{taskId}/runs`
+- `GET /scheduled-tasks` (pass `?includeTriggers=1` to include trigger and one-shot `runAt` tasks with redacted `trigger`, `triggerLabel`, `runAt`, `expiresAt`, `completedAt`, and `precheck` projections; omitted keeps rev-74 cron-only filtering); `POST /scheduled-tasks` creates cron tasks without query params
+- `GET|DELETE /scheduled-tasks/{taskId}` (`?includeTriggers=1` enables inspecting and deleting trigger/one-shot tasks); `PATCH /scheduled-tasks/{taskId}` updates cron tasks without query params
+- `POST /scheduled-tasks/{taskId}/pause|resume|run` (`?includeTriggers=1` operates on trigger/one-shot tasks)
+- `POST /scheduled-tasks/{taskId}/test-check` (`schedule:write` — executes the task's codemode check, MCP event filter, or cron pre-check with live read/approved tool calls, 5s cooldown, single in-flight per task, without advancing state or calling a model)
+- `GET /scheduled-tasks/{taskId}/runs` (`?includeTriggers=1` reads runs for trigger/one-shot tasks)
 - `GET /scheduled-tasks/notifications?since=<epoch-ms>` — completed runs across all tasks, newest first (max 100 per poll). The cursor is inclusive so same-millisecond runs are never skipped; when the window overflows, the oldest runs are returned and the remainder arrives on the next poll rather than being dropped. The response carries `now` (the server's epoch-ms clock) — clients baseline their first-poll cursor to it instead of the device clock, mark the returned ids delivered, and suppress the history so neither clock skew nor a fresh install can replay or permanently skip runs. Per-item `summary` is redacted and bounded (2,000 chars) so the feed stays under the 1 MB response cap.
 - `POST /scheduled-tasks/preview`
 - `GET /scheduled-tasks/scripts?workspaceId=...` — lists valid scripts with Workspace/Global location labels and binds each opaque `scriptId` handle to the current host selection; invalid or disappearing entries are isolated per entry instead of failing the inventory. Creating or editing a script task verifies that bound file identity before saving, and legacy unbound script tasks stay paused until refreshed, reselected, and saved again. File identities stay on the host and the wire format is unchanged. See [scheduled scripts](scheduled-scripts.md).

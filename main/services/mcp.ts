@@ -403,7 +403,16 @@ class McpManager {
     ReturnType<typeof mcpRuntimeConnectionSnapshot>
   >();
   private readonly disconnecting = new Set<Promise<void>>();
+  private readonly connectedListeners = new Set<(id: string) => void>();
   private idleSweep: ReturnType<typeof setInterval> | undefined;
+
+  /** Notify listeners whenever an MCP client finishes connecting (used by push-event triggers). */
+  onConnected(listener: (id: string) => void): () => void {
+    this.connectedListeners.add(listener);
+    return () => {
+      this.connectedListeners.delete(listener);
+    };
+  }
 
   get isShutDown(): boolean {
     return this.closed;
@@ -447,6 +456,13 @@ class McpManager {
         );
         this.activity.touch(server.id);
         this.scheduleIdleSweep();
+        for (const listener of this.connectedListeners) {
+          try {
+            listener(server.id);
+          } catch {
+            // Listeners must not disrupt MCP connection setup.
+          }
+        }
         return client;
       },
     });
@@ -613,6 +629,11 @@ class McpManager {
     } finally {
       end();
     }
+  }
+
+  /** Return an already-connected MCP client for read-only inspection or push subscription; never reconnects. */
+  peekConnectedClient(id: string): McpClient | undefined {
+    return this.clients.peekConnected(id);
   }
 
   /** An accepted watch may keep an existing approved session; it never reconnects it. */

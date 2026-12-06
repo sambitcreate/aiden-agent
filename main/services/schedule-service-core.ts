@@ -128,6 +128,30 @@ export const CHAT_TASK_FAILURES_TO_PAUSE = 3;
 
 const TOO_LATE_OUTPUT =
   "Skipped: this run was more than 12 hours late (the computer was asleep or Aiden was closed). The task runs again at its next time.";
+const EXPIRED_OUTPUT =
+  "Skipped: this task passed its expiry deadline before running. It has been turned off.";
+
+/**
+ * Compute the next scheduled run timestamp for a task at `now`:
+ * - trigger tasks have no clock schedule (`undefined`)
+ * - expired tasks (`now >= expiresAt`) have no future run (`undefined`)
+ * - one-shot `runAt` tasks run once at `runAt` if still in the future and not past `expiresAt`
+ * - cron tasks return `undefined` if the next occurrence exceeds `expiresAt`
+ */
+export function computeNextRun(
+  task: Pick<ScheduledTask, "trigger" | "expiresAt" | "runAt" | "cron" | "timezone">,
+  now: number = Date.now(),
+): number | undefined {
+  if (task.trigger) return undefined;
+  if (task.expiresAt !== undefined && now >= task.expiresAt) return undefined;
+  if (task.runAt !== undefined) {
+    if (task.expiresAt !== undefined && task.runAt > task.expiresAt) return undefined;
+    return task.runAt > now ? task.runAt : undefined;
+  }
+  const next = nextScheduledRun(task.cron, task.timezone, new Date(now));
+  if (task.expiresAt !== undefined && next > task.expiresAt) return undefined;
+  return next;
+}
 
 /**
  * A chat task's missed fire runs once only when its most recent missed time
@@ -271,6 +295,7 @@ export interface ScheduleServiceDependencies {
 export function createScheduleServiceCore(dependencies: ScheduleServiceDependencies) {
   const { store, execution } = dependencies;
   const jobs = new Map<string, Cron>();
+  const oneShotTimers = new Map<string, { timer?: ReturnType<typeof setTimeout>; token: symbol }>();
   const runningTasks = new Map<string, RunningTask>();
   const lifecycleTails = new Map<string, Promise<void>>();
   const blockedWorkspaces = new Set<string>();
@@ -311,6 +336,20 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   function stopJob(taskId: string): void {
     jobs.get(taskId)?.stop();
     jobs.delete(taskId);
+    const oneShot = oneShotTimers.get(taskId);
+    if (oneShot) {
+      if (oneShot.timer !== undefined) clearTimeout(oneShot.timer);
+      oneShotTimers.delete(taskId);
+    }
+  }
+
+  function stopAllJobs(): void {
+    for (const job of jobs.values()) job.stop();
+    jobs.clear();
+    for (const oneShot of oneShotTimers.values()) {
+      if (oneShot.timer !== undefined) clearTimeout(oneShot.timer);
+    }
+    oneShotTimers.clear();
   }
 
   async function advanceBeforeRun(
@@ -321,9 +360,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   ): Promise<ScheduledTask> {
     if (task.botId) {
       const nextRunAt =
-        task.routineSchedule?.kind === "once"
-          ? undefined
-          : nextScheduledRun(task.cron, task.timezone, new Date(Date.now() + 1));
+        task.routineSchedule?.kind === "once" ? undefined : computeNextRun(task, Date.now() + 1);
       return store.claimRoutineFire(
         task.id,
         fireTime,
@@ -345,12 +382,15 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     if (task.routineSchedule?.kind === "once") {
       return store.updateRuntime(task.id, { enabled: false, nextRunAt: undefined }, isCurrent);
     }
+    // Clear nextRunAt on claim so a one-shot task cannot be double-claimed while running;
+    // it is marked disabled and completed once the run finishes.
+    if (task.runAt !== undefined) {
+      return store.updateRuntime(task.id, { nextRunAt: undefined }, isCurrent);
+    }
     return store.updateRuntime(
       task.id,
       {
-        nextRunAt: task.enabled
-          ? nextScheduledRun(task.cron, task.timezone, new Date(Date.now() + 1))
-          : undefined,
+        nextRunAt: task.enabled ? computeNextRun(task, Date.now() + 1) : undefined,
       },
       isCurrent,
     );
@@ -385,9 +425,11 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     }
   }
 
-  /** A run that failed or was refused; a stopped run isn't a failure. */
+  /** A run that failed or was refused; a stopped, silent, precheck_silent, or expired run isn't a failure. */
   const failedRun = (value: ScheduledRun) =>
-    value.result === "error" || (value.result === "blocked" && !value.cancelled);
+    (value.result === "error" || (value.result === "blocked" && !value.cancelled)) &&
+    value.reason !== "precheck_silent" &&
+    value.reason !== "expired";
 
   /**
    * After an unattended run fails: the third failure in a row (since the last
@@ -428,6 +470,8 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           (value) =>
             value.startedAt > since &&
             value.result !== "skipped" &&
+            value.reason !== "precheck_silent" &&
+            value.reason !== "expired" &&
             !value.cancelled &&
             !(value.byHand && failedRun(value)),
         )
@@ -557,7 +601,45 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           !options.recovery &&
           options.missedAt !== undefined &&
           task.nextRunAt !== options.missedAt;
-        if (missedFireClaimed || (fireTime !== undefined && fireTime > Date.now())) {
+        if (missedFireClaimed) {
+          throw new UnclaimableScheduledFire(`Scheduled task ${taskId} has no due fire to claim.`);
+        }
+        const nowMs = Date.now();
+        // Allow up to 5s of timer-wakeup jitter when a scheduled fire lands exactly on expiresAt
+        // (e.g. a one-shot task with runAt === expiresAt), while still refusing runs after expiresAt.
+        const effectiveExpiry =
+          task.expiresAt !== undefined && event === undefined && fireTime === task.expiresAt
+            ? task.expiresAt + 5_000
+            : task.expiresAt;
+        if (
+          ((options.automatic && !options.recovery) || event !== undefined) &&
+          effectiveExpiry !== undefined &&
+          nowMs > effectiveExpiry
+        ) {
+          await store.updateRuntime(
+            task.id,
+            { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+            isCurrent,
+          );
+          if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
+          const skipped = await store.recordRun(
+            {
+              id: `expired:${task.id}:${nowMs}`,
+              taskId: task.id,
+              startedAt: nowMs,
+              finishedAt: nowMs,
+              result: "skipped",
+              reason: "expired",
+              output: EXPIRED_OUTPUT,
+              chatId: task.chatId,
+            },
+            isCurrent,
+          );
+          stopJob(task.id);
+          dependencies.broadcast({ taskId: task.id });
+          return skipped;
+        }
+        if (fireTime !== undefined && fireTime > nowMs) {
           throw new UnclaimableScheduledFire(`Scheduled task ${taskId} has no due fire to claim.`);
         }
         // A chat task's fire more than 12 hours late (startup catch-up or a
@@ -571,6 +653,18 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           const claimed = await advanceBeforeRun(task, fireTime!, isCurrent);
           if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
           const at = Date.now();
+          if (
+            claimed.enabled &&
+            (task.runAt !== undefined ||
+              (task.expiresAt !== undefined && claimed.nextRunAt === undefined))
+          ) {
+            await store.updateRuntime(
+              task.id,
+              { enabled: false, completedAt: at, nextRunAt: undefined },
+              isCurrent,
+            );
+            if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
+          }
           const skipped = await store.recordRun(
             {
               id: `late:${task.id}:${fireTime}`,
@@ -584,7 +678,13 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
             },
             isCurrent,
           );
-          if (!claimed.enabled) stopJob(task.id);
+          if (
+            !claimed.enabled ||
+            task.runAt !== undefined ||
+            (task.expiresAt !== undefined && claimed.nextRunAt === undefined)
+          ) {
+            stopJob(task.id);
+          }
           dependencies.broadcast({ taskId: task.id });
           return skipped;
         }
@@ -657,6 +757,25 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           pendingFire?.requestId ?? options.runId,
           trigger,
         );
+        // When a one-shot runAt task finishes, or a cron task's next occurrence
+        // exceeds its expiresAt deadline, complete and disable the task.
+        if (
+          options.automatic &&
+          !options.recovery &&
+          !task.trigger &&
+          isCurrent() &&
+          (task.runAt !== undefined ||
+            (task.expiresAt !== undefined && computeNextRun(claimed, Date.now()) === undefined))
+        ) {
+          const finishedAt = Date.now();
+          await store.updateRuntime(
+            task.id,
+            { enabled: false, completedAt: finishedAt, nextRunAt: undefined },
+            isCurrent,
+          );
+          stopJob(task.id);
+          dependencies.broadcast({ taskId: task.id });
+        }
         // Only unattended runs pause a task; one you started by hand never does.
         if (task.botId === undefined && (options.automatic || event !== undefined)) {
           await pauseAfterRepeatedFailures(task.id, run, isCurrent);
@@ -721,6 +840,69 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     }
     // A trigger task has no cron: its watch or link starts it (runEvent).
     if (task.trigger) return;
+    if (task.runAt !== undefined) {
+      const token = Symbol(`oneshot:${task.id}`);
+      const handle: { timer?: ReturnType<typeof setTimeout>; token: symbol } = { token };
+      const ownsOneShot = () =>
+        isCurrent() && started && globallyEnabled && oneShotTimers.get(task.id) === handle;
+      oneShotTimers.set(task.id, handle);
+      const nowMs = Date.now();
+      const nextRunAt = computeNextRun(task, nowMs);
+      if (!preserveNextRunAt) {
+        if (nextRunAt === undefined) {
+          stopJob(task.id);
+          await store.updateRuntime(
+            task.id,
+            { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+            isCurrent,
+          );
+          dependencies.broadcast({ taskId: task.id });
+          return;
+        }
+        await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
+        if (!ownsOneShot()) {
+          stopJob(task.id);
+          return;
+        }
+      }
+      // Overdue startup one-shot fires are enqueued into catchUp by start().
+      if (preserveNextRunAt && task.runAt < nowMs) return;
+      const fireAt = task.runAt;
+      const arm = () => {
+        if (!ownsOneShot()) return;
+        const remaining = fireAt - Date.now();
+        if (remaining <= 0) {
+          handle.timer = undefined;
+          const result = dispatch(task.id, { automatic: true, isCurrent: ownsOneShot });
+          if (result.kind === "dispatched") {
+            void result.completion
+              .catch((error) =>
+                error instanceof UnclaimableScheduledFire
+                  ? undefined
+                  : recordUnexpectedFailure(task, error, ownsOneShot),
+              )
+              .finally(() => {
+                if (oneShotTimers.get(task.id) === handle) oneShotTimers.delete(task.id);
+              });
+          } else if (oneShotTimers.get(task.id) === handle) {
+            oneShotTimers.delete(task.id);
+          }
+          return;
+        }
+        // Cap each sleep slice at 30s (matching croner) so waking from OS sleep
+        // checks the wall clock promptly instead of drifting by hours spent asleep.
+        const ONE_SHOT_TIMER_SLICE_MS = 30_000;
+        const delay = Math.min(remaining, ONE_SHOT_TIMER_SLICE_MS);
+        const timer = setTimeout(() => {
+          handle.timer = undefined;
+          arm();
+        }, delay);
+        timer.unref?.();
+        handle.timer = timer;
+      };
+      arm();
+      return;
+    }
     const job = new Cron(
       task.cron,
       {
@@ -750,7 +932,18 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     );
     const ownsJob = () => isCurrent() && started && globallyEnabled && jobs.get(task.id) === job;
     jobs.set(task.id, job);
-    const nextRunAt = job.nextRun()?.getTime();
+    const nowMs = Date.now();
+    const nextRunAt = computeNextRun(task, nowMs);
+    if (!preserveNextRunAt && task.expiresAt !== undefined && nowMs > task.expiresAt) {
+      stopJob(task.id);
+      await store.updateRuntime(
+        task.id,
+        { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+        isCurrent,
+      );
+      dependencies.broadcast({ taskId: task.id });
+      return;
+    }
     // An overdue startup task stays due until dispatch publishes its claim.
     if (!preserveNextRunAt) await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
     if (!ownsJob()) {
@@ -761,8 +954,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   }
 
   async function rescheduleAll(): Promise<void> {
-    for (const job of jobs.values()) job.stop();
-    jobs.clear();
+    stopAllJobs();
     if (!started || !globallyEnabled) return;
     for (const task of await store.list()) {
       if (!task.enabled) continue;
@@ -1017,8 +1209,11 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           const missed = latest.nextRunAt !== undefined && latest.nextRunAt < now;
           if (missed) {
             const job = jobs.get(latest.id);
-            if (!job) continue;
-            const ownsCatchup = () => isCurrent() && jobs.get(latest.id) === job;
+            const oneShot = oneShotTimers.get(latest.id);
+            if (!job && !oneShot) continue;
+            const ownsCatchup = () =>
+              isCurrent() &&
+              (job ? jobs.get(latest.id) === job : oneShotTimers.get(latest.id) === oneShot);
             // Claim exactly the fire that was missed: if the Cron claims it first
             // while this entry waits (deferred or staggered), there is nothing to run.
             const missedAt = latest.nextRunAt;
@@ -1044,8 +1239,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         if (!isCurrent()) return;
         started = false;
         stopPendingRetryTimer();
-        for (const job of jobs.values()) job.stop();
-        jobs.clear();
+        stopAllJobs();
         throw error;
       }
     },
@@ -1055,8 +1249,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       started = false;
       stopPendingRetryTimer();
       catchUp.clear();
-      for (const job of jobs.values()) job.stop();
-      jobs.clear();
+      stopAllJobs();
       for (const state of runningTasks.values()) state.cancelRequested = true;
       execution.cancelAll();
     },
@@ -1331,6 +1524,31 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       return result.kind === "dispatched" ? result.completion : undefined;
     },
 
+    /**
+     * Mark a task completed and turn it off (for codemode `{ done: true }` self-stopping monitors).
+     * Safe to invoke from inside an active run without deadlocking on lifecycle serialization.
+     */
+    async completeTask(taskId: string, reason?: string, expectedUpdatedAt?: number): Promise<void> {
+      await withTaskLifecycle(taskId, async () => {
+        const current = await store.get(taskId);
+        if (!current) return;
+        if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) return;
+        stopJob(taskId);
+        if (!current.enabled && current.completedAt !== undefined) return;
+        const completedAt = Date.now();
+        await store.updateRuntime(taskId, {
+          enabled: false,
+          completedAt,
+          nextRunAt: undefined,
+        });
+        dependencies.broadcast({
+          taskId,
+          completed: true,
+          ...(reason ? { reason } : {}),
+        });
+      });
+    },
+
     async setGlobalEnabled(enabled: boolean): Promise<void> {
       // Explicit settings changes own scheduling from this point onward;
       // pending startup reads must not restore old settings or dispatch catch-up.
@@ -1338,8 +1556,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       globallyEnabled = enabled;
       if (!enabled) {
         stopPendingRetryTimer();
-        for (const job of jobs.values()) job.stop();
-        jobs.clear();
+        stopAllJobs();
         await cancelAndSettle();
       } else {
         subscribePendingRoutineFires();

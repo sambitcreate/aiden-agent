@@ -15,7 +15,8 @@ type ScheduledTaskExecutionBoundary = Pick<
   | "model"
   | "providerFingerprint"
   | "webSearchEnabled"
->;
+> &
+  Partial<Pick<ScheduledTask, "trigger">>;
 
 export const SCHEDULED_TASK_MCP_SERVER_LIMIT = 16;
 export const SCHEDULED_TASK_MCP_SERVER_ID_LIMIT = 160;
@@ -74,11 +75,22 @@ export function assertAssistantScheduleExecutionBoundary(
   task: ScheduledTaskExecutionBoundary,
 ): void {
   const mcpServerIds = task.mcpServerIds ?? [];
-  const hasMcpAccess = mcpServerIds.length > 0;
+  const mcpEventServerId = task.trigger?.kind === "mcp_event" ? task.trigger.serverId : undefined;
+  const hasMcpAccess = mcpServerIds.length > 0 || mcpEventServerId !== undefined;
   if (task.workspaceId !== undefined && hasMcpAccess) {
     throw new Error(
       "Scheduled tasks must choose either one project or MCP servers, not both. Split local project work and external-service access into separate tasks.",
     );
+  }
+  if (mcpEventServerId !== undefined) {
+    if (task.permission !== "full") {
+      throw new Error(
+        "MCP push event triggers require Full permission with the target MCP server selected.",
+      );
+    }
+    if (!mcpServerIds.includes(mcpEventServerId)) {
+      throw new Error("Include the MCP push event's server in the task's approved MCP servers.");
+    }
   }
   if (task.executionProfile !== ASSISTANT_SCHEDULE_EXECUTION_PROFILE) return;
   const hasExactMcpBindings =

@@ -1509,6 +1509,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           models,
           idempotency,
           persistIdempotency: (snapshot) => operationStore.save(snapshot),
+          testCodemode: (input) => scheduledTaskApplicationService.testCodemode(input),
           // Revision 71: the Scheduled tasks keep-awake switch on phones.
           keepAwake: {
             supported: hostPlatformCapabilities().keepAwake,

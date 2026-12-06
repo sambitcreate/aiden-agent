@@ -1764,7 +1764,7 @@ test("(hk6) a PreCompact hook's messages reach the person through the Bot's repo
   deps.hooks!.report = (_botId, lines) => {
     reported.push(...lines);
   };
-  deps.beforeCompact = async () => ({ summary: "Kept." });
+  deps.beforeCompact = async () => ({ kind: "summary", summary: "Kept." });
   const { harness, root } = await openBotHarness({
     botId: "bot-1",
     deps,

@@ -14,12 +14,14 @@ import {
   validateScheduledMcpServerIds,
 } from "./schedule-guard.js";
 import type {
+  ScheduledCodemodeBinding,
   ScheduledRun,
   ScheduledRunResult,
   ScheduledRunSkipReason,
   ScheduledTask,
   ScheduledTaskInput,
 } from "./types.js";
+import type { ScheduledTask as RendererScheduledTask } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import { validateScheduledMcpServerBindings } from "./schedule-mcp-binding.js";
 import { acpHarnessUnavailableReason } from "../../renderer/shared/acp-harness.js";
 import { parseBotRoutineFailure } from "../../renderer/shared/bot-routine-failure.js";
@@ -33,8 +35,11 @@ import {
 import { isPathSafeBotCapabilityId } from "../../renderer/shared/bot-capabilities.js";
 import { BOT_LIMITS } from "../../renderer/shared/bots.js";
 import {
+  SCHEDULED_TASK_TIME_LIMITS,
   TASK_CONNECTOR_NEEDS_SOURCE,
+  parseScheduledTaskPrecheck,
   parseScheduledTaskTrigger,
+  type ScheduledTaskCodemodePrecheck,
   type ScheduledTaskTrigger,
 } from "../../renderer/shared/scheduled-task-trigger.js";
 
@@ -49,6 +54,89 @@ interface Persistence<T> {
 
 function finiteTimestamp(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function parseFiniteTimestamp(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a valid timestamp.`);
+  }
+  return value;
+}
+
+function triggerCodemodeCode(trigger: ScheduledTaskTrigger | undefined): string | undefined {
+  if (trigger?.kind === "watch" && trigger.source.type === "codemode") {
+    return trigger.source.code;
+  }
+  if (trigger?.kind === "mcp_event" && trigger.code !== undefined) {
+    return trigger.code;
+  }
+  return undefined;
+}
+
+function assertSubMinuteCodemodeWatchExpiry(
+  trigger: ScheduledTaskTrigger | undefined,
+  expiresAt: number | undefined,
+): void {
+  if (
+    trigger?.kind === "watch" &&
+    trigger.source.type === "codemode" &&
+    trigger.everySeconds !== undefined &&
+    trigger.everySeconds < 60 &&
+    expiresAt === undefined
+  ) {
+    throw new Error("A sub-minute codemode watch requires an expiresAt deadline.");
+  }
+}
+
+export function normalizeScheduledCodemodeBinding(
+  value: unknown,
+): ScheduledCodemodeBinding | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    !Object.keys(record).every(
+      (key) => key === "digest" || key === "approvedTools" || key === "approvedAt",
+    ) ||
+    typeof record.digest !== "string" ||
+    !record.digest.trim() ||
+    record.digest.length > 128 ||
+    record.digest.includes("\0") ||
+    !Array.isArray(record.approvedTools) ||
+    record.approvedTools.length > 64 ||
+    !record.approvedTools.every(
+      (tool) => typeof tool === "string" && tool.trim().length > 0 && tool.length <= 200,
+    ) ||
+    typeof record.approvedAt !== "number" ||
+    !Number.isSafeInteger(record.approvedAt) ||
+    record.approvedAt < 0
+  ) {
+    return undefined;
+  }
+  return {
+    digest: record.digest.trim(),
+    approvedTools: [...new Set(record.approvedTools.map((tool) => tool.trim()))],
+    approvedAt: record.approvedAt,
+  };
+}
+
+/** Strip main-only bindings, fingerprints, and Bot routine state before projecting a task to renderer surfaces. */
+export function projectScheduledTaskForRenderer(task: ScheduledTask): RendererScheduledTask {
+  const {
+    pendingRoutineFires: _pendingRoutineFires,
+    enabledAt: _enabledAt,
+    providerFingerprint: _providerFingerprint,
+    scriptBinding: _scriptBinding,
+    codemodeBinding: _codemodeBinding,
+    precheckBinding: _precheckBinding,
+    mcpServerBindings: _mcpServerBindings,
+    botId: _botId,
+    routineSchedule: _routineSchedule,
+    sourceProposalId: _sourceProposalId,
+    wakeUp: _wakeUp,
+    failurePausedAt: _failurePausedAt,
+    ...projected
+  } = task;
+  return projected;
 }
 
 function isWakeUpMarker(value: unknown): value is NonNullable<ScheduledTask["wakeUp"]> {
@@ -285,8 +373,76 @@ function normalizeInput(
       : input.trigger !== undefined
         ? storedTrigger(parseScheduledTaskTrigger(input.trigger))
         : existing?.trigger;
-  const cron = trigger ? "" : routineSchedule ? botRoutineCron(routineSchedule) : input.cron.trim();
+  const runAt =
+    input.runAt === null
+      ? undefined
+      : input.runAt !== undefined
+        ? parseFiniteTimestamp(input.runAt, "One-shot run time")
+        : existing?.runAt;
+  if (trigger && runAt !== undefined) {
+    throw new Error("A scheduled task cannot have both a trigger and a one-shot run time.");
+  }
+  if (botId !== undefined && runAt !== undefined) {
+    throw new Error("A Bot routine uses routineSchedule instead of a one-shot run time.");
+  }
+  const expiresAt =
+    input.expiresAt === null
+      ? undefined
+      : input.expiresAt !== undefined
+        ? parseFiniteTimestamp(input.expiresAt, "Expiry time")
+        : existing?.expiresAt;
+  const cron =
+    trigger || runAt !== undefined
+      ? ""
+      : routineSchedule
+        ? botRoutineCron(routineSchedule)
+        : input.cron.trim();
   const enabled = input.enabled ?? existing?.enabled ?? true;
+  if (runAt !== undefined) {
+    if (runAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+      throw new Error("One-shot run time cannot be more than one year ahead.");
+    }
+    const mustBeFuture = existing === undefined || enabled || runAt !== existing.runAt;
+    if (mustBeFuture && runAt <= now) {
+      throw new Error("One-shot run time must be in the future.");
+    }
+  }
+  if (expiresAt !== undefined) {
+    if (expiresAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+      throw new Error("Expiry time cannot be more than one year ahead.");
+    }
+    if (enabled && expiresAt <= now) {
+      throw new Error("Expiry time must be in the future.");
+    }
+    if (runAt !== undefined && expiresAt < runAt) {
+      throw new Error("Expiry time must be at or after the one-shot run time.");
+    }
+  }
+  assertSubMinuteCodemodeWatchExpiry(trigger, expiresAt);
+  if (
+    trigger?.kind === "watch" &&
+    trigger.source.type === "codemode" &&
+    trigger.everySeconds !== undefined &&
+    trigger.everySeconds < 60 &&
+    expiresAt !== undefined &&
+    expiresAt > now + 24 * 60 * 60_000
+  ) {
+    throw new Error("Sub-minute codemode watches must stop automatically within 24 hours.");
+  }
+  const precheck: ScheduledTaskCodemodePrecheck | undefined =
+    input.precheck === null
+      ? undefined
+      : input.precheck !== undefined
+        ? parseScheduledTaskPrecheck(input.precheck)
+        : existing?.precheck;
+  if (precheck !== undefined) {
+    if (input.mode !== "llm") {
+      throw new Error("Only Ask Aiden tasks can use a codemode pre-check.");
+    }
+    if (trigger !== undefined) {
+      throw new Error("A trigger task cannot use a codemode pre-check.");
+    }
+  }
   const prompt = input.mode === "llm" ? cleanOptional(input.prompt, 32 * 1024) : undefined;
   const script = input.mode === "script" ? validateScriptName(input.script ?? "") : undefined;
   if (input.mode === "llm" && !prompt) throw new Error("LLM tasks require a prompt.");
@@ -394,9 +550,38 @@ function normalizeInput(
   ) {
     throw new Error(SCRIPT_REVIEW_REQUIRED);
   }
+  const currentTriggerCodemode = triggerCodemodeCode(trigger);
+  const existingTriggerCodemode = triggerCodemodeCode(existing?.trigger);
+  let codemodeBinding: ScheduledCodemodeBinding | undefined;
+  if (currentTriggerCodemode !== undefined) {
+    if (input.codemodeBinding !== undefined) {
+      codemodeBinding = normalizeScheduledCodemodeBinding(input.codemodeBinding);
+      if (!codemodeBinding) throw new Error("Invalid codemode binding.");
+    } else if (existingTriggerCodemode === currentTriggerCodemode) {
+      codemodeBinding = existing?.codemodeBinding;
+    }
+  }
+  let precheckBinding: ScheduledCodemodeBinding | undefined;
+  if (precheck !== undefined) {
+    if (input.precheckBinding !== undefined) {
+      precheckBinding = normalizeScheduledCodemodeBinding(input.precheckBinding);
+      if (!precheckBinding) throw new Error("Invalid pre-check binding.");
+    } else if (existing?.precheck?.code === precheck.code) {
+      precheckBinding = existing?.precheckBinding;
+    }
+  }
   // A trigger task has no cron: it runs when its trigger sees a change.
-  const nextRunAt =
-    enabled && !trigger ? nextScheduledRun(cron, timezone, new Date(now)) : undefined;
+  let nextRunAt: number | undefined;
+  if (enabled && !trigger) {
+    if (expiresAt !== undefined && now >= expiresAt) {
+      nextRunAt = undefined;
+    } else if (runAt !== undefined) {
+      nextRunAt = runAt > now ? runAt : undefined;
+    } else {
+      const next = nextScheduledRun(cron, timezone, new Date(now));
+      nextRunAt = expiresAt !== undefined && next > expiresAt ? undefined : next;
+    }
+  }
   if (
     routineSchedule?.kind === "once" &&
     nextRunAt !== undefined &&
@@ -415,9 +600,12 @@ function normalizeInput(
           ? existing.originChatId
           : undefined
         : cleanOptional(input.originChatId, 200);
-  // Triggers don't use the cron floor: the chat's hourly task-run share and
+  // Triggers and one-shot tasks don't use the cron floor: the chat's hourly task-run share and
   // the trigger's own gap bound how often they post.
-  if (originChatId && !trigger) assertChatTaskCadence(cron, timezone, new Date(now));
+  if (originChatId && !trigger && runAt === undefined) {
+    assertChatTaskCadence(cron, timezone, new Date(now));
+  }
+  const completedAt = !enabled ? existing?.completedAt : undefined;
   const retiredRetries =
     existing &&
     (!enabled ||
@@ -445,6 +633,8 @@ function normalizeInput(
     prompt,
     script,
     ...(scriptBinding ? { scriptBinding } : {}),
+    ...(codemodeBinding ? { codemodeBinding } : {}),
+    ...(precheckBinding ? { precheckBinding } : {}),
     permission,
     mcpServerIds,
     mcpServerBindings,
@@ -453,6 +643,10 @@ function normalizeInput(
     chatId: workspaceId === existing?.workspaceId ? existing?.chatId : undefined,
     ...(originChatId ? { originChatId } : {}),
     ...(trigger ? { trigger } : {}),
+    ...(runAt !== undefined ? { runAt } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    ...(precheck ? { precheck } : {}),
     ...(botId !== undefined ? { botId, routineSchedule } : {}),
     ...(botId !== undefined &&
     (existing && !existing.enabled && enabled ? now : existing?.enabledAt) !== undefined
@@ -504,7 +698,9 @@ function isSkipReason(value: unknown): value is ScheduledRunSkipReason {
     value === "paused_by_person" ||
     value === "chat_busy" ||
     value === "chat_budget" ||
-    value === "too_late"
+    value === "too_late" ||
+    value === "precheck_silent" ||
+    value === "expired"
   );
 }
 
@@ -603,10 +799,41 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
   let routineSchedule: BotRoutineSchedule | undefined;
   let trigger: ScheduledTaskTrigger | undefined;
   let scriptBinding: ScheduledTask["scriptBinding"];
+  let codemodeBinding: ScheduledTask["codemodeBinding"];
+  let precheckBinding: ScheduledTask["precheckBinding"];
+  let runAt: number | undefined;
+  let expiresAt: number | undefined;
+  let precheck: ScheduledTaskCodemodePrecheck | undefined;
+  const completedAt = finiteTimestamp(task.completedAt);
   try {
     if (task.trigger !== undefined) {
       trigger = storedTrigger(parseScheduledTaskTrigger(task.trigger));
       assertTriggerShape(trigger, { botId, mode: task.mode, permission: task.permission });
+    }
+    if (task.runAt !== undefined) {
+      runAt = parseFiniteTimestamp(task.runAt, "One-shot run time");
+      if (trigger) {
+        throw new Error("A scheduled task cannot have both a trigger and a one-shot run time.");
+      }
+      if (botId !== undefined) {
+        throw new Error("A Bot routine uses routineSchedule instead of a one-shot run time.");
+      }
+    }
+    if (task.expiresAt !== undefined) {
+      expiresAt = parseFiniteTimestamp(task.expiresAt, "Expiry time");
+      if (runAt !== undefined && expiresAt < runAt) {
+        throw new Error("Expiry time must be at or after the one-shot run time.");
+      }
+    }
+    assertSubMinuteCodemodeWatchExpiry(trigger, expiresAt);
+    if (task.precheck !== undefined) {
+      precheck = parseScheduledTaskPrecheck(task.precheck);
+      if (task.mode !== "llm") {
+        throw new Error("Only Ask Aiden tasks can use a codemode pre-check.");
+      }
+      if (trigger !== undefined) {
+        throw new Error("A trigger task cannot use a codemode pre-check.");
+      }
     }
     const triggerScript =
       trigger?.kind === "watch" && trigger.source.type === "script"
@@ -617,6 +844,12 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
       boundScriptName !== undefined
         ? normalizeScheduledScriptBinding(task.scriptBinding)
         : undefined;
+    codemodeBinding =
+      triggerCodemodeCode(trigger) !== undefined
+        ? normalizeScheduledCodemodeBinding(task.codemodeBinding)
+        : undefined;
+    precheckBinding =
+      precheck !== undefined ? normalizeScheduledCodemodeBinding(task.precheckBinding) : undefined;
     if (botId !== undefined) {
       routineSchedule = parseBotRoutineSchedule(task.routineSchedule);
       assertBotRoutineShape({
@@ -640,8 +873,8 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     }
     mcpServerIds = validateScheduledMcpServerIds(task.mcpServerIds);
     mcpServerBindings = validateScheduledMcpServerBindings(task.mcpServerBindings);
-    // A trigger task has no cron to check.
-    if (!trigger) nextScheduledRun(task.cron, task.timezone);
+    // A trigger or one-shot runAt task has no cron to check.
+    if (!trigger && runAt === undefined) nextScheduledRun(task.cron, task.timezone);
     if (task.mode === "llm") {
       if (!prompt?.trim()) {
         throw new Error("LLM tasks require a prompt.");
@@ -706,6 +939,8 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     prompt,
     script,
     ...(scriptBinding ? { scriptBinding } : {}),
+    ...(codemodeBinding ? { codemodeBinding } : {}),
+    ...(precheckBinding ? { precheckBinding } : {}),
     permission: task.permission,
     mcpServerIds,
     mcpServerBindings,
@@ -718,6 +953,10 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     // An unreadable trigger is dropped: the task stays off ("Needs attention")
     // until the person picks a schedule or a new trigger in the editor.
     ...(trigger ? { trigger } : {}),
+    ...(runAt !== undefined ? { runAt } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    ...(precheck ? { precheck } : {}),
     ...(botId !== undefined ? { botId, ...(routineSchedule ? { routineSchedule } : {}) } : {}),
     ...(botId !== undefined && typeof task.enabledAt === "number" && Number.isFinite(task.enabledAt)
       ? { enabledAt: task.enabledAt }
@@ -888,6 +1127,7 @@ export function createScheduleStore(
         | "chatId"
         | "enabled"
         | "failurePausedAt"
+        | "completedAt"
       >
     >,
     isCurrent: () => boolean = () => true,
@@ -900,11 +1140,14 @@ export function createScheduleStore(
         assertAssistantScheduleExecutionBoundary(existing);
         assertScriptBindingPresent(existing);
       }
-      const task = {
+      const task: ScheduledTask = {
         ...existing,
         ...patch,
         updatedAt: nextTaskRevision(now(), existing.updatedAt),
       };
+      if (patch.completedAt === undefined && "completedAt" in patch) {
+        delete task.completedAt;
+      }
       draft[index] = task;
       return structuredClone(task);
     }, isCurrent);
@@ -962,13 +1205,38 @@ export function createScheduleStore(
       const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
       const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
       if (!existing) throw new Error(`Scheduled task ${id} not found.`);
+      const timestamp = now();
       if (enabled) {
         assertAssistantScheduleExecutionBoundary(existing);
         assertScriptBindingPresent(existing);
+        if (existing.expiresAt !== undefined && existing.expiresAt <= timestamp) {
+          throw new Error("Expiry time must be in the future.");
+        }
+        if (existing.runAt !== undefined) {
+          if (existing.runAt <= timestamp) {
+            throw new Error("One-shot run time must be in the future.");
+          }
+          if (existing.runAt > timestamp + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+            throw new Error("One-shot run time cannot be more than one year ahead.");
+          }
+        }
       }
-      const timestamp = now();
+      let nextRunAt: number | undefined;
+      if (enabled && !existing.trigger) {
+        if (existing.runAt !== undefined) {
+          nextRunAt = existing.runAt;
+        } else {
+          const next = nextScheduledRun(existing.cron, existing.timezone, new Date(timestamp));
+          nextRunAt =
+            existing.expiresAt !== undefined && next > existing.expiresAt ? undefined : next;
+        }
+      }
+      const { completedAt: existingCompletedAt, ...existingWithoutCompletedAt } = existing;
       const task: ScheduledTask = {
-        ...existing,
+        ...existingWithoutCompletedAt,
+        ...(!enabled && existingCompletedAt !== undefined
+          ? { completedAt: existingCompletedAt }
+          : {}),
         enabled,
         ...(!enabled &&
           !options &&
@@ -980,10 +1248,7 @@ export function createScheduleStore(
             (fire) => !fire.retry || fire.requestId === options.clearRoutineRetriesExcept,
           ),
         }),
-        nextRunAt:
-          enabled && !existing.trigger
-            ? nextScheduledRun(existing.cron, existing.timezone, new Date(timestamp))
-            : undefined,
+        nextRunAt,
         // Turning a chat task back on starts a new count of failed runs.
         ...(existing.botId === undefined && enabled && !existing.enabled
           ? { failurePausedAt: timestamp }

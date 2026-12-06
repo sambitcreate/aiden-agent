@@ -7,6 +7,7 @@ import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { botWakeUpWhen } from "../../shared/bot-wake-ups";
 import { queryKeys } from "../../lib/queries";
+import { buildFixBotRoutinePrompt } from "../../lib/scheduled-task-view";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import type { BotDefinition } from "../../shared/bots";
 import { formatBotRoutineLabel } from "../../shared/bot-routine-label";
@@ -26,10 +27,13 @@ type Editing = BotRoutine | "new" | "suggestion" | null;
 export function BotRoutines({
   bot,
   compact = false,
+  onFixWithAiden,
 }: {
   bot: Pick<BotDefinition, "id" | "name">;
   /** The side panel's narrower column: the same smaller heading as Memory there. */
   compact?: boolean;
+  /** Optional handler for one-click repair of a failing routine; defaults to sending to the Bot chat. */
+  onFixWithAiden?: (prompt: string, routine: BotRoutine) => void | Promise<void>;
 }) {
   const qc = useQueryClient();
   const routines = useQuery({
@@ -40,8 +44,10 @@ export function BotRoutines({
   const [editorSession, setEditorSession] = React.useState(0);
   const [togglingIds, setTogglingIds] = React.useState<ReadonlySet<string>>(() => new Set());
   const [cancellingIds, setCancellingIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [fixingIds, setFixingIds] = React.useState<ReadonlySet<string>>(() => new Set());
   const togglingRef = React.useRef<Set<string>>(new Set());
   const cancellingRef = React.useRef<Set<string>>(new Set());
+  const fixingRef = React.useRef<Set<string>>(new Set());
   const sectionRef = React.useRef<HTMLElement>(null);
   const addButtonRef = React.useRef<HTMLButtonElement>(null);
   const setEditing = (next: Editing) => {
@@ -124,6 +130,32 @@ export function BotRoutines({
       cancellingRef.current.delete(routine.id);
       setCancellingIds(new Set(cancellingRef.current));
       void qc.invalidateQueries({ queryKey: key });
+    }
+  };
+
+  const fixRoutine = async (routine: BotRoutine) => {
+    if (fixingRef.current.has(routine.id)) return;
+    fixingRef.current.add(routine.id);
+    setFixingIds(new Set(fixingRef.current));
+    const prompt = buildFixBotRoutinePrompt(routine);
+    try {
+      if (onFixWithAiden) {
+        await onFixWithAiden(prompt, routine);
+      } else {
+        const requestId =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `fix-${routine.id}-${Date.now()}`;
+        await botsApi.send({ botId: bot.id, text: prompt, requestId });
+        toast.success(`Asked ${bot.name} to fix ${routine.name}.`);
+      }
+    } catch (error) {
+      toast.error(
+        userFacingErrorMessage(error, `Aiden couldn’t send the fix request for ${routine.name}.`),
+      );
+    } finally {
+      fixingRef.current.delete(routine.id);
+      setFixingIds(new Set(fixingRef.current));
     }
   };
 
@@ -210,84 +242,121 @@ export function BotRoutines({
           </>
         ) : (
           <ul aria-label="Routines">
-            {list.map((routine, index) => (
-              <li key={routine.id} className={`${rowSeparator} flex min-w-0 items-center`}>
-                {routine.wakeUp ? (
-                  <div className="flex w-full min-w-0 items-center gap-3 px-4 py-3">
-                    <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-strong font-medium text-primary">
-                        {routine.name}
-                        {routine.nextRunAt !== undefined ? (
-                          <span className="font-normal text-secondary">
-                            {" "}
-                            {botWakeUpWhen(routine.nextRunAt, Date.now())}
+            {list.map((routine, index) => {
+              const hasError = Boolean(routine.lastError) || routine.lastResult === "error";
+              return (
+                <li key={routine.id} className={`${rowSeparator} flex min-w-0 items-center`}>
+                  {routine.wakeUp ? (
+                    <div className="flex w-full min-w-0 items-center gap-3 px-4 py-3">
+                      <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-strong font-medium text-primary">
+                          {routine.name}
+                          {routine.nextRunAt !== undefined ? (
+                            <span className="font-normal text-secondary">
+                              {" "}
+                              {botWakeUpWhen(routine.nextRunAt, Date.now())}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 block truncate text-small text-secondary">
+                          {routine.prompt}
+                        </span>
+                        {routine.lastError ? (
+                          <span className="mt-0.5 block truncate text-small text-status-red">
+                            {routine.lastError}
                           </span>
                         ) : null}
                       </span>
-                      <span className="mt-0.5 block truncate text-small text-secondary">
-                        {routine.prompt}
-                      </span>
-                    </span>
-                    {/* A wake-up turned off before it fired can still be cancelled; one mid-fire can't. */}
-                    {routine.enabled || routine.pendingFireCount === 0 ? (
-                      <Button
-                        size="small"
-                        variant="filled"
-                        disabled={cancellingIds.has(routine.id)}
-                        onClick={() => void cancelWakeUp(routine)}
-                      >
-                        Cancel
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : (
-                  <FieldRowButton
-                    disabled={togglingIds.has(routine.id)}
-                    className={
-                      index === 0
-                        ? "bot-panel-row min-h-0 flex-1 pr-2 first:rounded-tr-none! last:rounded-b-none! after:hidden"
-                        : "bot-panel-row min-h-0 flex-1 pr-2 first:rounded-t-none! last:rounded-b-none! after:hidden"
-                    }
-                    onClick={() => setEditing(routine)}
-                  >
-                    <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-strong font-medium text-primary">
-                        {routine.name}
-                      </span>
-                      <span className="mt-0.5 block truncate text-small text-secondary">
-                        {routine.label}
-                      </span>
-                      {routine.pendingFireCount > 0 ? (
-                        <span className="mt-0.5 block text-small text-status-warning">
-                          Finishing an earlier run
-                        </span>
-                      ) : routine.overdueSince !== undefined ? (
-                        <span className="mt-0.5 block text-small text-status-warning">
-                          Overdue since {new Date(routine.overdueSince).toLocaleString()}
-                        </span>
-                      ) : null}
-                    </span>
-                  </FieldRowButton>
-                )}
-                {!routine.wakeUp ? (
-                  <div className="flex shrink-0 items-center gap-1 pr-3">
-                    <BotRoutineModelButton
-                      botId={bot.id}
-                      routineId={routine.id}
-                      routineName={routine.name}
-                    />
-                    <Switch
-                      checked={routine.enabled}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {hasError ? (
+                          <Button
+                            size="small"
+                            variant="filled"
+                            aria-label={`Fix ${routine.name} with Aiden`}
+                            disabled={fixingIds.has(routine.id)}
+                            onClick={() => void fixRoutine(routine)}
+                          >
+                            Fix with Aiden
+                          </Button>
+                        ) : null}
+                        {/* A wake-up turned off before it fired can still be cancelled; one mid-fire can't. */}
+                        {routine.enabled || routine.pendingFireCount === 0 ? (
+                          <Button
+                            size="small"
+                            variant="filled"
+                            disabled={cancellingIds.has(routine.id)}
+                            onClick={() => void cancelWakeUp(routine)}
+                          >
+                            Cancel
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : (
+                    <FieldRowButton
                       disabled={togglingIds.has(routine.id)}
-                      aria-label={`Enable ${routine.name}`}
-                      onCheckedChange={(next) => void toggleEnabled(routine, next)}
-                    />
-                  </div>
-                ) : null}
-              </li>
-            ))}
+                      className={
+                        index === 0
+                          ? "bot-panel-row min-h-0 flex-1 pr-2 first:rounded-tr-none! last:rounded-b-none! after:hidden"
+                          : "bot-panel-row min-h-0 flex-1 pr-2 first:rounded-t-none! last:rounded-b-none! after:hidden"
+                      }
+                      onClick={() => setEditing(routine)}
+                    >
+                      <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-strong font-medium text-primary">
+                          {routine.name}
+                        </span>
+                        <span className="mt-0.5 block truncate text-small text-secondary">
+                          {routine.label}
+                        </span>
+                        {routine.pendingFireCount > 0 ? (
+                          <span className="mt-0.5 block text-small text-status-warning">
+                            Finishing an earlier run
+                          </span>
+                        ) : routine.overdueSince !== undefined ? (
+                          <span className="mt-0.5 block text-small text-status-warning">
+                            Overdue since {new Date(routine.overdueSince).toLocaleString()}
+                          </span>
+                        ) : null}
+                        {routine.lastError ? (
+                          <span className="mt-0.5 block truncate text-small text-status-red">
+                            {routine.lastError}
+                          </span>
+                        ) : null}
+                      </span>
+                    </FieldRowButton>
+                  )}
+                  {!routine.wakeUp ? (
+                    <div className="flex shrink-0 items-center gap-1 pr-3">
+                      {hasError ? (
+                        <Button
+                          size="small"
+                          variant="filled"
+                          aria-label={`Fix ${routine.name} with Aiden`}
+                          disabled={fixingIds.has(routine.id)}
+                          onClick={() => void fixRoutine(routine)}
+                        >
+                          Fix with Aiden
+                        </Button>
+                      ) : null}
+                      <BotRoutineModelButton
+                        botId={bot.id}
+                        routineId={routine.id}
+                        routineName={routine.name}
+                      />
+                      <Switch
+                        checked={routine.enabled}
+                        disabled={togglingIds.has(routine.id)}
+                        aria-label={`Enable ${routine.name}`}
+                        onCheckedChange={(next) => void toggleEnabled(routine, next)}
+                      />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
         <FieldRowButton

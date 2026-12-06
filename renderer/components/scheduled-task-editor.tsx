@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ChevronRight, ShieldAlert } from "lucide-react";
 import {
+  Badge,
   Button,
   Callout,
   Dialog,
@@ -23,6 +24,8 @@ import { ProviderIcon } from "./provider-icon";
 import { useProvidersModelInfo } from "../lib/queries";
 import {
   cronFromScheduleDraft,
+  formatExpiryLabel,
+  formatOneShotSchedule,
   formatSchedule,
   scheduleDraftFromCron,
   scheduledTaskProviderGuardrail,
@@ -44,11 +47,16 @@ import { isAcpHarnessProvider } from "../shared/acp-harness";
 import { mcpServerOffersTools } from "../shared/mcp-exposure";
 import { isNoWorkspace } from "../lib/no-workspace";
 import {
+  SCHEDULED_TASK_CODEMODE_LIMITS,
   SCHEDULED_TASK_CONNECTOR_INTERVALS,
+  SCHEDULED_TASK_TIME_LIMITS,
   SCHEDULED_TASK_WATCH_INTERVALS,
   formatScheduledTaskTriggerLabel,
+  type ScheduledTaskCodemodePrecheck,
+  type ScheduledTaskCodemodeTestResult,
   type ScheduledTaskConnectorTrigger,
   type ScheduledTaskLinkTrigger,
+  type ScheduledTaskMcpEventTrigger,
   type ScheduledTaskWatchTrigger,
 } from "../shared/scheduled-task-trigger";
 import {
@@ -69,6 +77,7 @@ function upcomingLabel(timestamp: number): string {
 }
 
 const CADENCE_OPTIONS: Array<{ value: ScheduledTaskCadence; label: string }> = [
+  { value: "once", label: "Once (one-shot)" },
   { value: "minutes", label: "Every few minutes" },
   { value: "hourly", label: "Every hour" },
   { value: "daily", label: "Every day" },
@@ -77,6 +86,132 @@ const CADENCE_OPTIONS: Array<{ value: ScheduledTaskCadence; label: string }> = [
   { value: "monthly", label: "Every month" },
   { value: "custom", label: "Custom schedule" },
 ];
+
+const CODEMODE_SUBMINUTE_SECONDS = [15, 30] as const;
+const CODEMODE_MINUTE_INTERVALS = [1, 2, ...SCHEDULED_TASK_WATCH_INTERVALS] as const;
+
+function toDatetimeLocalValue(timestamp: number | null | undefined): string {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return "";
+  const date = new Date(timestamp);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${year}-${month}-${day}T${hours}:${minutes}`;
+}
+
+function fromDatetimeLocalValue(value: string): number | undefined {
+  if (!value.trim()) return undefined;
+  const parsed = new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function parseOptionalJsonArgs(
+  raw: string,
+): { ok: true; value: unknown } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    return { ok: false, error: "Arguments must be valid JSON." };
+  }
+}
+
+function CodemodeTestResultPanel({
+  result,
+  error,
+}: {
+  result: ScheduledTaskCodemodeTestResult | null;
+  error: string | null;
+}) {
+  if (error) {
+    return (
+      <Callout color="red" role="alert">
+        <Text variant="small" color="secondary" className="break-words">
+          {error}
+        </Text>
+      </Callout>
+    );
+  }
+  if (!result) return null;
+  if (!result.ok || result.error) {
+    return (
+      <Callout color="red" role="alert">
+        <div className="grid gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge color="red">Check failed</Badge>
+            <Text variant="small" color="tertiary">
+              {result.durationMs} ms
+            </Text>
+          </div>
+          <Text variant="small" color="secondary" className="whitespace-pre-wrap break-words">
+            {result.error ?? "Dry-run check failed."}
+          </Text>
+          {result.approvedTools.length > 0 ? (
+            <Text variant="small" color="tertiary">
+              Approved tools: {result.approvedTools.join(", ")}
+            </Text>
+          ) : null}
+          {result.logs.length > 0 ? (
+            <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-small text-secondary">
+              {result.logs.join("\n")}
+            </pre>
+          ) : null}
+        </div>
+      </Callout>
+    );
+  }
+  return (
+    <div className="grid gap-2 rounded-control bg-background p-3" role="status">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge color={result.wouldWake ? "green" : "gray"}>
+          {result.wouldWake ? "Would wake Aiden" : "Would stay quiet (0 tokens)"}
+        </Badge>
+        {result.done ? <Badge color="gray">Marks task done</Badge> : null}
+        <Text variant="small" color="tertiary">
+          {result.durationMs} ms
+        </Text>
+      </div>
+      {result.wakeSummary || result.wakePrompt ? (
+        <Text variant="small" color="secondary" className="whitespace-pre-wrap break-words">
+          {result.wakeSummary ?? result.wakePrompt}
+        </Text>
+      ) : null}
+      {result.approvedTools.length > 0 ? (
+        <Text variant="small" color="tertiary">
+          Approved tools: {result.approvedTools.join(", ")}
+        </Text>
+      ) : null}
+      {result.toolCalls.length > 0 ? (
+        <Text variant="small" color="tertiary">
+          Tool calls: {result.toolCalls.join(", ")}
+        </Text>
+      ) : null}
+      {result.logs.length > 0 ? (
+        <div>
+          <Text variant="small" color="tertiary">
+            Logs
+          </Text>
+          <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-small text-secondary">
+            {result.logs.join("\n")}
+          </pre>
+        </div>
+      ) : null}
+      {result.nextState !== undefined ? (
+        <div>
+          <Text variant="small" color="tertiary">
+            Next state
+          </Text>
+          <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-small text-secondary">
+            {JSON.stringify(result.nextState, null, 2)}
+          </pre>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 const WEEKDAYS = [
   "Sunday",
@@ -150,35 +285,124 @@ export function WatchTriggerFields({
   scripts,
   fullAccess,
   onChange,
+  hasExpiresAt = false,
+  workspaceId,
+  mcpServerIds,
+  permission,
+  testCodemode = scheduleApi.testCodemode,
+  onArgsErrorChange,
 }: {
   trigger: ScheduledTaskWatchTrigger;
   scripts: string[];
   fullAccess: boolean;
   onChange: (trigger: ScheduledTaskWatchTrigger) => void;
+  hasExpiresAt?: boolean;
+  workspaceId?: string;
+  mcpServerIds?: string[];
+  permission?: ScheduledTaskPermission;
+  testCodemode?: typeof scheduleApi.testCodemode;
+  onArgsErrorChange?: (hasError: boolean) => void;
 }) {
   const source = trigger.source;
+  const [argsText, setArgsText] = React.useState(() =>
+    source.type === "codemode" && source.args !== undefined
+      ? JSON.stringify(source.args, null, 2)
+      : "",
+  );
+  const [argsError, setArgsError] = React.useState<string | null>(null);
+  const [testing, setTesting] = React.useState(false);
+  const [testResult, setTestResult] = React.useState<ScheduledTaskCodemodeTestResult | null>(null);
+  const [testError, setTestError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (source.type !== "codemode") {
+      setArgsText("");
+      setArgsError(null);
+      setTestResult(null);
+      setTestError(null);
+      onArgsErrorChange?.(false);
+    }
+  }, [onArgsErrorChange, source.type]);
+
   const urlInvalid =
     source.type === "url" && source.url.trim() !== "" && parseBotWatchUrl(source.url) === undefined;
+  const subMinuteActive = trigger.everySeconds !== undefined && trigger.everySeconds < 60;
+  const subMinuteNeedsExpiry = source.type === "codemode" && subMinuteActive && !hasExpiresAt;
   const intervals = [
     ...new Set<number>([...SCHEDULED_TASK_WATCH_INTERVALS, trigger.everyMinutes]),
   ].sort((a, b) => a - b);
+  const codemodeSeconds = [
+    ...new Set<number>([
+      ...CODEMODE_SUBMINUTE_SECONDS,
+      ...(trigger.everySeconds !== undefined && trigger.everySeconds < 60
+        ? [trigger.everySeconds]
+        : []),
+    ]),
+  ].sort((a, b) => a - b);
+  const codemodeMinutes = [
+    ...new Set<number>([...CODEMODE_MINUTE_INTERVALS, Math.max(1, trigger.everyMinutes)]),
+  ].sort((a, b) => a - b);
+  const codemodeIntervalValue =
+    trigger.everySeconds !== undefined && trigger.everySeconds < 60
+      ? `s:${trigger.everySeconds}`
+      : `m:${Math.max(1, trigger.everyMinutes)}`;
+
+  const runDryTest = async () => {
+    if (source.type !== "codemode" || testing || !source.code.trim() || argsError) return;
+    setTesting(true);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      const result = await testCodemode({
+        code: source.code,
+        ...(source.args !== undefined ? { args: source.args } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(mcpServerIds?.length ? { mcpServerIds } : {}),
+        permission: permission ?? (fullAccess ? "full" : "read-only"),
+      });
+      setTestResult(result);
+    } catch (error) {
+      setTestError(error instanceof Error ? error.message : "Could not run dry-run check.");
+    } finally {
+      setTesting(false);
+    }
+  };
+
   return (
     <>
       <Field
         label="Check"
-        description="An address is fetched without your cookies or sign-ins. A script runs from the project's .aiden/scripts folder; it reports something by printing it."
+        description="An address is fetched without your cookies or sign-ins. A script runs from the project's .aiden/scripts folder; it reports something by printing it. A JS check runs in QuickJS with 0 LLM tokens."
       >
         <Select
           value={source.type}
-          onValueChange={(type) =>
+          onValueChange={(type) => {
+            setTestResult(null);
+            setTestError(null);
+            setArgsError(null);
+            onArgsErrorChange?.(false);
+            if (type === "codemode") {
+              setArgsText("");
+              onChange({
+                ...trigger,
+                everyMinutes: Math.max(1, trigger.everyMinutes),
+                source: {
+                  type: "codemode",
+                  code: source.type === "codemode" ? source.code : "return { wake: false };",
+                },
+              });
+              return;
+            }
+            const { everySeconds: _, ...rest } = trigger;
             onChange({
-              ...trigger,
+              ...rest,
+              everyMinutes: Math.max(5, rest.everyMinutes),
               source:
                 type === "script"
                   ? { type: "script", script: scripts[0] ?? "" }
                   : { type: "url", url: "" },
-            })
-          }
+            });
+          }}
         >
           <SelectTrigger aria-label="What the task checks">
             <SelectValue />
@@ -186,6 +410,7 @@ export function WatchTriggerFields({
           <SelectContent>
             <SelectItem value="url">A web address</SelectItem>
             <SelectItem value="script">A project script</SelectItem>
+            <SelectItem value="codemode">JS check (Codemode)</SelectItem>
           </SelectContent>
         </Select>
       </Field>
@@ -201,7 +426,7 @@ export function WatchTriggerFields({
             aria-invalid={urlInvalid}
           />
         </Field>
-      ) : (
+      ) : source.type === "script" ? (
         <Field
           label="Script"
           description={
@@ -226,32 +451,401 @@ export function WatchTriggerFields({
             </SelectContent>
           </Select>
         </Field>
+      ) : (
+        <>
+          <Field
+            label="JS check code"
+            description="Plain JS (top-level await allowed) executed in QuickJS with 0 tokens. Return { wake: true, prompt, state, done } or { wake: false, state }."
+            orientation="vertical"
+          >
+            <Textarea
+              value={source.code}
+              rows={5}
+              className="min-h-28 font-mono"
+              onChange={(event) =>
+                onChange({
+                  ...trigger,
+                  source: { ...source, code: event.target.value },
+                })
+              }
+              placeholder="return { wake: false };"
+              aria-label="JS check code"
+            />
+          </Field>
+          <Field
+            label="Arguments (JSON)"
+            description="Optional JSON passed as input.args on every check."
+            orientation="vertical"
+          >
+            <Textarea
+              value={argsText}
+              rows={2}
+              className="font-mono"
+              onChange={(event) => {
+                const raw = event.target.value;
+                setArgsText(raw);
+                const parsed = parseOptionalJsonArgs(raw);
+                if (!parsed.ok) {
+                  setArgsError(parsed.error);
+                  onArgsErrorChange?.(true);
+                  return;
+                }
+                setArgsError(null);
+                onArgsErrorChange?.(false);
+                const nextSource: Extract<
+                  ScheduledTaskWatchTrigger["source"],
+                  { type: "codemode" }
+                > = {
+                  type: "codemode",
+                  code: source.code,
+                  ...(parsed.value !== undefined ? { args: parsed.value } : {}),
+                };
+                onChange({ ...trigger, source: nextSource });
+              }}
+              placeholder='{"threshold": 5}'
+              aria-label="JS check JSON arguments"
+              aria-invalid={Boolean(argsError)}
+            />
+            {argsError ? (
+              <Text role="alert" variant="small" color="red" className="mt-1 block">
+                {argsError}
+              </Text>
+            ) : null}
+          </Field>
+          <Field
+            label="Dry run"
+            description="Test this JS check without advancing state or waking a model."
+            orientation="vertical"
+          >
+            <div className="grid gap-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  size="small"
+                  variant="filled"
+                  disabled={testing || !source.code.trim() || Boolean(argsError)}
+                  onClick={() => void runDryTest()}
+                >
+                  {testing ? "Testing…" : "Test check"}
+                </Button>
+              </div>
+              <CodemodeTestResultPanel result={testResult} error={testError} />
+            </div>
+          </Field>
+        </>
       )}
-      <Field
-        label="Check every"
-        description="Runs at most once every 5 minutes and 48 times a day."
-      >
-        <Select
-          value={String(trigger.everyMinutes)}
-          onValueChange={(value) => onChange({ ...trigger, everyMinutes: Number(value) })}
+      {source.type === "codemode" ? (
+        <Field
+          label="Check every"
+          description={
+            hasExpiresAt
+              ? "Zero-token JS checks can run as often as every 15 seconds while Stop automatically is set."
+              : "Set “Stop automatically” below to unlock 15s and 30s checks."
+          }
         >
-          <SelectTrigger aria-label="How often to check">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {intervals.map((minutes) => (
-              <SelectItem value={String(minutes)} key={minutes}>
-                {formatBotWatchInterval(minutes)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
+          <Select
+            value={codemodeIntervalValue}
+            onValueChange={(value) => {
+              if (value.startsWith("s:")) {
+                const seconds = Number(value.slice(2));
+                onChange({
+                  ...trigger,
+                  everyMinutes: Math.max(1, trigger.everyMinutes),
+                  everySeconds: seconds,
+                });
+                return;
+              }
+              const minutes = Math.max(1, Number(value.slice(2)));
+              const { everySeconds: _, ...rest } = trigger;
+              onChange({ ...rest, everyMinutes: minutes });
+            }}
+          >
+            <SelectTrigger aria-label="How often to check">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {codemodeSeconds.map((seconds) => (
+                <SelectItem value={`s:${seconds}`} key={`s:${seconds}`} disabled={!hasExpiresAt}>
+                  {hasExpiresAt
+                    ? `${seconds} seconds`
+                    : `${seconds} seconds (requires Stop automatically)`}
+                </SelectItem>
+              ))}
+              {codemodeMinutes.map((minutes) => (
+                <SelectItem value={`m:${minutes}`} key={`m:${minutes}`}>
+                  {formatBotWatchInterval(minutes)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : (
+        <Field
+          label="Check every"
+          description="Runs at most once every 5 minutes and 48 times a day."
+        >
+          <Select
+            value={String(trigger.everyMinutes)}
+            onValueChange={(value) => onChange({ ...trigger, everyMinutes: Number(value) })}
+          >
+            <SelectTrigger aria-label="How often to check">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {intervals.map((minutes) => (
+                <SelectItem value={String(minutes)} key={minutes}>
+                  {formatBotWatchInterval(minutes)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      )}
       {source.type === "url" && urlInvalid ? (
         <Text role="alert" variant="small" color="red">
           Use an https address, or http only on this computer.
         </Text>
       ) : null}
+      {subMinuteNeedsExpiry ? (
+        <Text role="alert" variant="small" color="red">
+          Sub-minute JS checks require a Stop automatically date and time.
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+type AdvertisedMcpEvent = {
+  serverId: string;
+  event: string;
+  description?: string;
+  resourceUri?: string;
+};
+
+/** What an "MCP push event" task subscribes to and optionally filters with zero-token JS. */
+export function McpEventTriggerFields({
+  trigger,
+  mcpServers,
+  workspaceId,
+  mcpServerIds,
+  permission,
+  onChange,
+  loadMcpEvents = scheduleApi.mcpEvents,
+  testCodemode = scheduleApi.testCodemode,
+}: {
+  trigger: ScheduledTaskMcpEventTrigger;
+  mcpServers: readonly Pick<McpServer, "id" | "name" | "enabled">[];
+  workspaceId?: string;
+  mcpServerIds?: string[];
+  permission?: ScheduledTaskPermission;
+  onChange: (trigger: ScheduledTaskMcpEventTrigger) => void;
+  loadMcpEvents?: typeof scheduleApi.mcpEvents;
+  testCodemode?: typeof scheduleApi.testCodemode;
+}) {
+  const [events, setEvents] = React.useState<AdvertisedMcpEvent[] | null>(null);
+  const [loadingEvents, setLoadingEvents] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [testing, setTesting] = React.useState(false);
+  const [testResult, setTestResult] = React.useState<ScheduledTaskCodemodeTestResult | null>(null);
+  const [testError, setTestError] = React.useState<string | null>(null);
+
+  const serverChoices = React.useMemo(() => {
+    const list = mcpServers.filter((server) => server.enabled || server.id === trigger.serverId);
+    if (trigger.serverId && !list.some((server) => server.id === trigger.serverId)) {
+      list.push({
+        id: trigger.serverId,
+        name: `Unavailable connector (${trigger.serverId})`,
+        enabled: false,
+      });
+    }
+    return list;
+  }, [mcpServers, trigger.serverId]);
+
+  const handleLoadEvents = async () => {
+    if (!trigger.serverId || loadingEvents) return;
+    setLoadingEvents(true);
+    setLoadError(null);
+    try {
+      const next = await loadMcpEvents(trigger.serverId);
+      setEvents(next);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not load MCP events.");
+    } finally {
+      setLoadingEvents(false);
+    }
+  };
+
+  const handleTestFilter = async () => {
+    if (!trigger.code?.trim() || testing) return;
+    setTesting(true);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      const result = await testCodemode({
+        code: trigger.code,
+        ...(trigger.args !== undefined ? { args: trigger.args } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(mcpServerIds?.length ? { mcpServerIds } : {}),
+        permission,
+      });
+      setTestResult(result);
+    } catch (error) {
+      setTestError(error instanceof Error ? error.message : "Could not run filter dry-run.");
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <>
+      <Field
+        label="MCP server"
+        description="Choose the connected MCP server that pushes this event."
+      >
+        <div className="flex items-center gap-2">
+          <Select
+            value={trigger.serverId || undefined}
+            onValueChange={(serverId) => {
+              setEvents(null);
+              setLoadError(null);
+              onChange({ ...trigger, serverId });
+            }}
+          >
+            <SelectTrigger aria-label="MCP event server">
+              <SelectValue placeholder={serverChoices.length ? "Choose a server" : "No servers"} />
+            </SelectTrigger>
+            <SelectContent>
+              {serverChoices.map((server) => (
+                <SelectItem value={server.id} key={server.id}>
+                  {server.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            size="small"
+            variant="filled"
+            disabled={!trigger.serverId || loadingEvents}
+            onClick={() => void handleLoadEvents()}
+          >
+            {loadingEvents ? "Loading…" : "Load events"}
+          </Button>
+        </div>
+      </Field>
+      {loadError ? (
+        <Text role="alert" variant="small" color="red">
+          {loadError}
+        </Text>
+      ) : null}
+      {events !== null ? (
+        <Field label="Advertised events" orientation="vertical">
+          {events.length > 0 ? (
+            <Select
+              value={
+                events.some(
+                  (item) =>
+                    item.event === trigger.event &&
+                    (item.resourceUri ?? "") === (trigger.resourceUri ?? ""),
+                )
+                  ? `${trigger.event}\u0000${trigger.resourceUri ?? ""}`
+                  : ""
+              }
+              onValueChange={(encoded) => {
+                const chosen = events.find(
+                  (item) => `${item.event}\u0000${item.resourceUri ?? ""}` === encoded,
+                );
+                if (!chosen) return;
+                const next: ScheduledTaskMcpEventTrigger = {
+                  ...trigger,
+                  event: chosen.event,
+                };
+                if (chosen.resourceUri) next.resourceUri = chosen.resourceUri;
+                else delete next.resourceUri;
+                onChange(next);
+              }}
+            >
+              <SelectTrigger aria-label="Advertised MCP events">
+                <SelectValue placeholder="Pick an advertised event" />
+              </SelectTrigger>
+              <SelectContent>
+                {events.map((item) => {
+                  const key = `${item.event}\u0000${item.resourceUri ?? ""}`;
+                  return (
+                    <SelectItem value={key} key={key}>
+                      {item.event}
+                      {item.resourceUri ? ` · ${item.resourceUri}` : ""}
+                      {item.description ? ` — ${item.description}` : ""}
+                    </SelectItem>
+                  );
+                })}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Text variant="small" color="tertiary">
+              No advertised push events found for this server. Enter the event name below.
+            </Text>
+          )}
+        </Field>
+      ) : null}
+      <Field
+        label="Event"
+        description="Notification or push event name, such as notifications/resources/updated."
+      >
+        <Input
+          value={trigger.event}
+          onChange={(event) => onChange({ ...trigger, event: event.target.value })}
+          placeholder="notifications/resources/updated"
+          aria-label="MCP event name"
+        />
+      </Field>
+      <Field
+        label="Resource URI"
+        description="Optional. Used when subscribing to a specific MCP resource."
+      >
+        <Input
+          value={trigger.resourceUri ?? ""}
+          onChange={(event) => {
+            const next = { ...trigger };
+            const value = event.target.value.trim();
+            if (value) next.resourceUri = value;
+            else delete next.resourceUri;
+            onChange(next);
+          }}
+          placeholder="file:///path/to/resource"
+          aria-label="MCP resource URI"
+        />
+      </Field>
+      <Field
+        label="JS filter (optional)"
+        description="Optional zero-token QuickJS filter receiving input.event. Return { wake: false } to ignore an event."
+        orientation="vertical"
+      >
+        <div className="grid gap-2">
+          <Textarea
+            value={trigger.code ?? ""}
+            rows={4}
+            className="font-mono"
+            onChange={(event) => {
+              const next = { ...trigger };
+              if (event.target.value.trim()) next.code = event.target.value;
+              else delete next.code;
+              onChange(next);
+            }}
+            placeholder="return { wake: Boolean(input.event) };"
+            aria-label="MCP event JS filter code"
+          />
+          <div className="flex items-center gap-2">
+            <Button
+              size="small"
+              variant="filled"
+              disabled={testing || !trigger.code?.trim()}
+              onClick={() => void handleTestFilter()}
+            >
+              {testing ? "Testing…" : "Test filter"}
+            </Button>
+          </div>
+          <CodemodeTestResultPanel result={testResult} error={testError} />
+        </div>
+      </Field>
     </>
   );
 }
@@ -685,6 +1279,17 @@ function PostsInField({
   );
 }
 
+function initialScheduleDraftFor(initial: ScheduledTaskInput): ScheduledTaskScheduleDraft {
+  if (!initial.trigger && typeof initial.runAt === "number") {
+    return {
+      ...scheduleDraftFromCron("0 9 * * 1-5"),
+      cadence: "once",
+      customCron: "",
+    };
+  }
+  return scheduleDraftFromCron(initial.cron);
+}
+
 export function ScheduledTaskEditor({
   open,
   initial,
@@ -720,12 +1325,20 @@ export function ScheduledTaskEditor({
   const [preparingScript, setPreparingScript] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState(initial);
-  const [scheduleDraft, setScheduleDraft] = React.useState(() =>
-    scheduleDraftFromCron(initial.cron),
-  );
+  const [scheduleDraft, setScheduleDraft] = React.useState(() => initialScheduleDraftFor(initial));
   const [preview, setPreview] = React.useState<number[]>([]);
   const [previewError, setPreviewError] = React.useState<string | null>(null);
   const [scripts, setScripts] = React.useState<string[]>([]);
+  const [codemodeArgsError, setCodemodeArgsError] = React.useState(false);
+  const [precheckOpen, setPrecheckOpen] = React.useState(() => Boolean(initial.precheck));
+  const [precheckArgsText, setPrecheckArgsText] = React.useState(() =>
+    initial.precheck?.args !== undefined ? JSON.stringify(initial.precheck.args, null, 2) : "",
+  );
+  const [precheckArgsError, setPrecheckArgsError] = React.useState<string | null>(null);
+  const [testingPrecheck, setTestingPrecheck] = React.useState(false);
+  const [precheckTestResult, setPrecheckTestResult] =
+    React.useState<ScheduledTaskCodemodeTestResult | null>(null);
+  const [precheckTestError, setPrecheckTestError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -733,7 +1346,16 @@ export function ScheduledTaskEditor({
       setScriptLabel(null);
       setPreparingScript(false);
       setSaveError(null);
-      setScheduleDraft(scheduleDraftFromCron(initial.cron));
+      setCodemodeArgsError(false);
+      setPrecheckOpen(Boolean(initial.precheck));
+      setPrecheckArgsText(
+        initial.precheck?.args !== undefined ? JSON.stringify(initial.precheck.args, null, 2) : "",
+      );
+      setPrecheckArgsError(null);
+      setTestingPrecheck(false);
+      setPrecheckTestResult(null);
+      setPrecheckTestError(null);
+      setScheduleDraft(initialScheduleDraftFor(initial));
       setDraft({
         ...initial,
         scriptSelection: undefined,
@@ -750,7 +1372,29 @@ export function ScheduledTaskEditor({
     const cron = cronFromScheduleDraft(next);
     if (next.cadence !== "custom") next = { ...next, customCron: cron };
     setScheduleDraft(next);
-    setDraft((task) => ({ ...task, cron }));
+    setDraft((task) => {
+      if (next.cadence === "once") {
+        const defaultRunAt =
+          typeof task.runAt === "number"
+            ? task.runAt
+            : typeof initial.runAt === "number"
+              ? initial.runAt
+              : Math.ceil((Date.now() + 60 * 60_000) / 60_000) * 60_000;
+        return {
+          ...task,
+          cron: "",
+          runAt: defaultRunAt,
+          ...(task.precheck ? { precheck: initial.precheck ? null : undefined } : {}),
+        };
+      }
+      return {
+        ...task,
+        cron,
+        ...(task.runAt !== undefined || initial.runAt !== undefined
+          ? { runAt: initial.runAt !== undefined ? null : undefined }
+          : {}),
+      };
+    });
   };
 
   React.useEffect(() => {
@@ -803,9 +1447,12 @@ export function ScheduledTaskEditor({
       mode,
       permission: mode === "script" ? "full" : current.permission,
       mcpServerIds: mode === "script" ? [] : current.mcpServerIds,
-      // Only "Ask Aiden" tasks run when something changes.
+      // Only "Ask Aiden" tasks run when something changes or use a JS pre-check.
       ...(mode === "script" && current.trigger
         ? { trigger: initial.trigger ? null : undefined }
+        : {}),
+      ...(mode === "script" && current.precheck
+        ? { precheck: initial.precheck ? null : undefined }
         : {}),
     }));
   };
@@ -835,18 +1482,60 @@ export function ScheduledTaskEditor({
     });
   };
   const trigger = draft.trigger ?? undefined;
+  const nowMs = Date.now();
+  const maxHorizonMs = nowMs + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs;
+  const minDatetime = toDatetimeLocalValue(nowMs);
+  const maxDatetime = toDatetimeLocalValue(maxHorizonMs);
+  const hasExpiresAt = typeof draft.expiresAt === "number" && Number.isFinite(draft.expiresAt);
+  const expiresAtInvalid =
+    hasExpiresAt &&
+    ((draft.expiresAt as number) <= nowMs || (draft.expiresAt as number) > maxHorizonMs);
+  const isOneShot = !trigger && scheduleDraft.cadence === "once";
+  const runAtValid =
+    typeof draft.runAt === "number" &&
+    Number.isFinite(draft.runAt) &&
+    draft.runAt > nowMs &&
+    draft.runAt <= maxHorizonMs;
+  const precheckActive = !trigger && draft.mode === "llm" && !isOneShot && Boolean(draft.precheck);
+  const precheckValid =
+    !precheckActive ||
+    (Boolean(draft.precheck?.code.trim()) &&
+      (draft.precheck?.code.length ?? 0) <= SCHEDULED_TASK_CODEMODE_LIMITS.maxCodeChars &&
+      !precheckArgsError);
   const triggerValid =
     !trigger ||
     (draft.mode === "llm" &&
       (trigger.kind === "webhook" ||
         (trigger.kind === "connector" && connectorTriggerReady(trigger, initial.trigger)) ||
+        (trigger.kind === "mcp_event" &&
+          Boolean(trigger.serverId.trim()) &&
+          Boolean(trigger.event.trim()) &&
+          (trigger.code === undefined ||
+            (Boolean(trigger.code.trim()) &&
+              trigger.code.length <= SCHEDULED_TASK_CODEMODE_LIMITS.maxCodeChars))) ||
         (trigger.kind === "watch" &&
           (trigger.source.type === "url"
             ? parseBotWatchUrl(trigger.source.url) !== undefined
-            : Boolean(trigger.source.script) && draft.permission === "full"))));
+            : trigger.source.type === "script"
+              ? Boolean(trigger.source.script) && draft.permission === "full"
+              : Boolean(trigger.source.code.trim()) &&
+                trigger.source.code.length <= SCHEDULED_TASK_CODEMODE_LIMITS.maxCodeChars &&
+                !codemodeArgsError &&
+                (trigger.everySeconds === undefined ||
+                  trigger.everySeconds >= 60 ||
+                  (hasExpiresAt && !expiresAtInvalid))))));
+  const scheduleValid = trigger
+    ? triggerValid
+    : isOneShot
+      ? runAtValid && Boolean(draft.timezone?.trim())
+      : Boolean(draft.cron.trim()) &&
+        Boolean(draft.timezone?.trim()) &&
+        !previewError &&
+        precheckValid;
   const valid =
     draft.name.trim() &&
-    (trigger ? triggerValid : draft.cron.trim() && draft.timezone?.trim() && !previewError) &&
+    scheduleValid &&
+    !expiresAtInvalid &&
     (draft.mode === "llm" ? draft.prompt?.trim() : draft.script?.trim()) &&
     selectedMcpIds.length <= 16 &&
     !(draft.workspaceId && selectedMcpIds.length > 0) &&
@@ -857,6 +1546,27 @@ export function ScheduledTaskEditor({
         draft.permission === initial.permission &&
         draft.webSearchEnabled === initial.webSearchEnabled &&
         JSON.stringify(selectedMcpIds) === JSON.stringify(initial.mcpServerIds ?? [])));
+
+  const runPrecheckTest = async () => {
+    if (!draft.precheck?.code.trim() || testingPrecheck || precheckArgsError) return;
+    setTestingPrecheck(true);
+    setPrecheckTestResult(null);
+    setPrecheckTestError(null);
+    try {
+      const result = await scheduleApi.testCodemode({
+        code: draft.precheck.code,
+        ...(draft.precheck.args !== undefined ? { args: draft.precheck.args } : {}),
+        ...(draft.workspaceId ? { workspaceId: draft.workspaceId } : {}),
+        ...(selectedMcpIds.length ? { mcpServerIds: selectedMcpIds } : {}),
+        permission: draft.permission ?? "read-only",
+      });
+      setPrecheckTestResult(result);
+    } catch (error) {
+      setPrecheckTestError(error instanceof Error ? error.message : "Could not run dry-run check.");
+    } finally {
+      setTestingPrecheck(false);
+    }
+  };
   const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const timezoneOptions = React.useMemo(() => {
     let supported: string[] = [];
@@ -979,13 +1689,21 @@ export function ScheduledTaskEditor({
         <FieldSet title="Review your task">
           <Field
             label={draft.name}
-            description={
+            description={[
               trigger
                 ? trigger.kind === "watch" && trigger.source.type === "script" && scriptLabel
                   ? `${formatScheduledTaskTriggerLabel(trigger)} (${scriptLabel})`
                   : formatScheduledTaskTriggerLabel(trigger)
-                : formatSchedule(draft.cron, draft.timezone ?? localTimezone)
-            }
+                : typeof draft.runAt === "number"
+                  ? formatOneShotSchedule(draft.runAt, draft.timezone ?? localTimezone)
+                  : formatSchedule(draft.cron, draft.timezone ?? localTimezone),
+              !trigger && draft.precheck ? "JS pre-check" : null,
+              hasExpiresAt
+                ? formatExpiryLabel(draft.expiresAt as number, draft.timezone ?? localTimezone)
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           >
             <Button variant="transparent" size="small" onClick={() => setReviewing(false)}>
               Edit choices
@@ -1136,13 +1854,16 @@ export function ScheduledTaskEditor({
                       ? "Another app or service calls the task's private link, and what it sends reaches Aiden as data."
                       : trigger?.kind === "connector"
                         ? "Aiden checks a mailbox or calendar on its own and runs the task when something new arrives. A check never uses a model."
-                        : "Runs at the times you choose."
+                        : trigger?.kind === "mcp_event"
+                          ? "A connected MCP server pushes a notification or resource update to trigger this task."
+                          : "Runs at the times you choose."
                 }
               >
                 <Select
                   disabled={assistantOwned}
                   value={trigger?.kind ?? "schedule"}
-                  onValueChange={(value) =>
+                  onValueChange={(value) => {
+                    setCodemodeArgsError(false);
                     setDraft((current) => ({
                       ...current,
                       // Leaving a trigger task's trigger sends null so main removes it.
@@ -1169,11 +1890,29 @@ export function ScheduledTaskEditor({
                                 : initial.trigger?.kind === "connector"
                                   ? initial.trigger
                                   : newConnectorTrigger()
-                              : initial.trigger
-                                ? null
-                                : undefined,
-                    }))
-                  }
+                              : value === "mcp_event"
+                                ? current.trigger?.kind === "mcp_event"
+                                  ? current.trigger
+                                  : initial.trigger?.kind === "mcp_event"
+                                    ? initial.trigger
+                                    : {
+                                        kind: "mcp_event",
+                                        serverId:
+                                          visibleMcpServers.find((server) => server.enabled)?.id ??
+                                          "",
+                                        event: "",
+                                      }
+                                : initial.trigger
+                                  ? null
+                                  : undefined,
+                      ...(value !== "schedule" && current.runAt !== undefined
+                        ? { runAt: initial.runAt !== undefined ? null : undefined }
+                        : {}),
+                      ...(value !== "schedule" && current.precheck
+                        ? { precheck: initial.precheck ? null : undefined }
+                        : {}),
+                    }));
+                  }}
                 >
                   <SelectTrigger aria-label="When the task runs">
                     <SelectValue />
@@ -1183,6 +1922,7 @@ export function ScheduledTaskEditor({
                     <SelectItem value="watch">When something changes</SelectItem>
                     <SelectItem value="webhook">When its link is called</SelectItem>
                     <SelectItem value="connector">When a connected app has news</SelectItem>
+                    <SelectItem value="mcp_event">MCP push event</SelectItem>
                   </SelectContent>
                 </Select>
               </Field>
@@ -1192,6 +1932,11 @@ export function ScheduledTaskEditor({
                 trigger={trigger}
                 scripts={scripts}
                 fullAccess={draft.permission === "full"}
+                hasExpiresAt={hasExpiresAt && !expiresAtInvalid}
+                workspaceId={draft.workspaceId}
+                mcpServerIds={selectedMcpIds}
+                permission={draft.permission ?? "read-only"}
+                onArgsErrorChange={setCodemodeArgsError}
                 onChange={(next) => setDraft((current) => ({ ...current, trigger: next }))}
               />
             ) : trigger?.kind === "webhook" ? (
@@ -1205,6 +1950,15 @@ export function ScheduledTaskEditor({
                 savedKind={
                   initial.trigger?.kind === "connector" ? initial.trigger.condition.kind : undefined
                 }
+                onChange={(next) => setDraft((current) => ({ ...current, trigger: next }))}
+              />
+            ) : trigger?.kind === "mcp_event" ? (
+              <McpEventTriggerFields
+                trigger={trigger}
+                mcpServers={mcpServers}
+                workspaceId={draft.workspaceId}
+                mcpServerIds={selectedMcpIds}
+                permission={draft.permission ?? "read-only"}
                 onChange={(next) => setDraft((current) => ({ ...current, trigger: next }))}
               />
             ) : (
@@ -1231,6 +1985,38 @@ export function ScheduledTaskEditor({
                     </SelectContent>
                   </Select>
                 </Field>
+                {scheduleDraft.cadence === "once" ? (
+                  <Field
+                    label="Run at"
+                    description={
+                      typeof draft.runAt === "number" && runAtValid
+                        ? formatOneShotSchedule(draft.runAt, draft.timezone ?? localTimezone)
+                        : "Runs once at this date and time, up to 1 year ahead."
+                    }
+                  >
+                    <Input
+                      type="datetime-local"
+                      value={toDatetimeLocalValue(draft.runAt)}
+                      min={minDatetime}
+                      max={maxDatetime}
+                      onChange={(event) => {
+                        const parsed = fromDatetimeLocalValue(event.target.value);
+                        setDraft((current) => ({
+                          ...current,
+                          cron: "",
+                          runAt: parsed ?? (initial.runAt !== undefined ? null : undefined),
+                        }));
+                      }}
+                      aria-label="One-shot run date and time"
+                      aria-invalid={!runAtValid}
+                    />
+                  </Field>
+                ) : null}
+                {scheduleDraft.cadence === "once" && !runAtValid ? (
+                  <Text role="alert" variant="small" color="red" className="px-4 pb-2 block">
+                    Choose a date and time in the future (up to 1 year ahead).
+                  </Text>
+                ) : null}
                 {scheduleDraft.cadence === "minutes" ? (
                   <Field label="Interval" description="From 2 to 59 minutes.">
                     <div className="flex items-center gap-2">
@@ -1353,58 +2139,239 @@ export function ScheduledTaskEditor({
                     </SelectContent>
                   </Select>
                 </Field>
-                <Field
-                  label="Schedule"
-                  description={formatSchedule(draft.cron, draft.timezone ?? localTimezone)}
-                  orientation="vertical"
-                >
-                  <div className="grid gap-2">
-                    {previewError ? (
-                      <Text role="alert" variant="small" color="red">
-                        {previewError}
-                      </Text>
-                    ) : preview.length > 0 ? (
-                      <ol className="grid gap-1 text-small text-secondary">
-                        {preview.map((timestamp) => (
-                          <li key={timestamp}>{upcomingLabel(timestamp)}</li>
-                        ))}
-                      </ol>
-                    ) : (
-                      <Text variant="small" color="tertiary">
-                        Choose a schedule to preview its next runs.
-                      </Text>
-                    )}
-                  </div>
-                </Field>
-                <details className="group px-4 py-3">
-                  <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">
-                    <ChevronRight className="size-4 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-90 motion-reduce:transition-none" />
-                    Advanced schedule
-                  </summary>
-                  <div className="mt-3 grid gap-3 pl-6">
-                    <Text variant="small" color="secondary">
-                      Keep a custom cron expression only when the repeat controls do not describe
-                      the schedule you need. Existing custom schedules are preserved until you
-                      change them.
-                    </Text>
-                    <Input
-                      value={scheduleDraft.customCron}
-                      onChange={(event) => {
-                        const customCron = event.target.value;
-                        updateSchedule((current) => ({
-                          ...current,
-                          cadence: "custom",
-                          customCron,
-                        }));
-                      }}
-                      placeholder="0 9 * * 1-5"
-                      aria-label="Custom cron schedule"
-                      aria-invalid={scheduleDraft.cadence === "custom" && Boolean(previewError)}
-                    />
-                  </div>
-                </details>
+                {scheduleDraft.cadence !== "once" ? (
+                  <>
+                    <Field
+                      label="Schedule"
+                      description={formatSchedule(draft.cron, draft.timezone ?? localTimezone)}
+                      orientation="vertical"
+                    >
+                      <div className="grid gap-2">
+                        {previewError ? (
+                          <Text role="alert" variant="small" color="red">
+                            {previewError}
+                          </Text>
+                        ) : preview.length > 0 ? (
+                          <ol className="grid gap-1 text-small text-secondary">
+                            {preview.map((timestamp) => (
+                              <li key={timestamp}>{upcomingLabel(timestamp)}</li>
+                            ))}
+                          </ol>
+                        ) : (
+                          <Text variant="small" color="tertiary">
+                            Choose a schedule to preview its next runs.
+                          </Text>
+                        )}
+                      </div>
+                    </Field>
+                    <details className="group px-4 py-3">
+                      <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">
+                        <ChevronRight className="size-4 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-90 motion-reduce:transition-none" />
+                        Advanced schedule
+                      </summary>
+                      <div className="mt-3 grid gap-3 pl-6">
+                        <Text variant="small" color="secondary">
+                          Keep a custom cron expression only when the repeat controls do not
+                          describe the schedule you need. Existing custom schedules are preserved
+                          until you change them.
+                        </Text>
+                        <Input
+                          value={scheduleDraft.customCron}
+                          onChange={(event) => {
+                            const customCron = event.target.value;
+                            updateSchedule((current) => ({
+                              ...current,
+                              cadence: "custom",
+                              customCron,
+                            }));
+                          }}
+                          placeholder="0 9 * * 1-5"
+                          aria-label="Custom cron schedule"
+                          aria-invalid={scheduleDraft.cadence === "custom" && Boolean(previewError)}
+                        />
+                      </div>
+                    </details>
+                    {draft.mode === "llm" ? (
+                      <details
+                        className="group px-4 py-3"
+                        open={precheckOpen}
+                        onToggle={(event) => setPrecheckOpen(event.currentTarget.open)}
+                      >
+                        <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">
+                          <ChevronRight className="size-4 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-90 motion-reduce:transition-none" />
+                          Zero-token JS pre-check
+                        </summary>
+                        <div className="mt-3 grid gap-3 pl-6">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <Text variant="small-strong">Enable zero-token JS pre-check</Text>
+                              <Text as="p" variant="small" color="secondary" className="mt-0.5">
+                                Run a QuickJS check before waking the model. Return{" "}
+                                {"{ wake: false }"} to skip the run with 0 tokens.
+                              </Text>
+                            </div>
+                            <Switch
+                              checked={Boolean(draft.precheck)}
+                              onCheckedChange={(enabled) => {
+                                setPrecheckTestResult(null);
+                                setPrecheckTestError(null);
+                                setPrecheckArgsError(null);
+                                if (enabled) {
+                                  const code = initial.precheck?.code ?? "return { wake: true };";
+                                  const args = initial.precheck?.args;
+                                  setPrecheckArgsText(
+                                    args !== undefined ? JSON.stringify(args, null, 2) : "",
+                                  );
+                                  setDraft((current) => ({
+                                    ...current,
+                                    precheck: {
+                                      code,
+                                      ...(args !== undefined ? { args } : {}),
+                                    },
+                                  }));
+                                } else {
+                                  setPrecheckArgsText("");
+                                  setDraft((current) => ({
+                                    ...current,
+                                    precheck: initial.precheck ? null : undefined,
+                                  }));
+                                }
+                              }}
+                              aria-label="Enable zero-token JS pre-check"
+                            />
+                          </div>
+                          {draft.precheck ? (
+                            <>
+                              <Textarea
+                                value={draft.precheck.code}
+                                rows={4}
+                                className="font-mono"
+                                onChange={(event) => {
+                                  const code = event.target.value;
+                                  setDraft((current) => ({
+                                    ...current,
+                                    precheck: { ...(current.precheck ?? { code: "" }), code },
+                                  }));
+                                }}
+                                placeholder="return { wake: true };"
+                                aria-label="Pre-check JS code"
+                              />
+                              <Textarea
+                                value={precheckArgsText}
+                                rows={2}
+                                className="font-mono"
+                                onChange={(event) => {
+                                  const raw = event.target.value;
+                                  setPrecheckArgsText(raw);
+                                  const parsed = parseOptionalJsonArgs(raw);
+                                  if (!parsed.ok) {
+                                    setPrecheckArgsError(parsed.error);
+                                    return;
+                                  }
+                                  setPrecheckArgsError(null);
+                                  setDraft((current) => {
+                                    if (!current.precheck) return current;
+                                    const next: ScheduledTaskCodemodePrecheck = {
+                                      code: current.precheck.code,
+                                    };
+                                    if (parsed.value !== undefined) next.args = parsed.value;
+                                    return { ...current, precheck: next };
+                                  });
+                                }}
+                                placeholder='Optional JSON args, e.g. {"threshold": 5}'
+                                aria-label="Pre-check JSON arguments"
+                                aria-invalid={Boolean(precheckArgsError)}
+                              />
+                              {precheckArgsError ? (
+                                <Text role="alert" variant="small" color="red">
+                                  {precheckArgsError}
+                                </Text>
+                              ) : null}
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  size="small"
+                                  variant="filled"
+                                  disabled={
+                                    testingPrecheck ||
+                                    !draft.precheck.code.trim() ||
+                                    Boolean(precheckArgsError)
+                                  }
+                                  onClick={() => void runPrecheckTest()}
+                                >
+                                  {testingPrecheck ? "Testing…" : "Test check"}
+                                </Button>
+                              </div>
+                              <CodemodeTestResultPanel
+                                result={precheckTestResult}
+                                error={precheckTestError}
+                              />
+                            </>
+                          ) : null}
+                        </div>
+                      </details>
+                    ) : null}
+                  </>
+                ) : null}
               </>
             )}
+            {!isOneShot ? (
+              <>
+                <Field
+                  label="Stop automatically"
+                  description="Optional. Task stops for good after this date and time (required for sub-minute JS checks)."
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="datetime-local"
+                      value={toDatetimeLocalValue(draft.expiresAt)}
+                      min={minDatetime}
+                      max={maxDatetime}
+                      onChange={(event) => {
+                        const parsed = fromDatetimeLocalValue(event.target.value);
+                        setDraft((current) => ({
+                          ...current,
+                          expiresAt: parsed ?? (initial.expiresAt !== undefined ? null : undefined),
+                        }));
+                      }}
+                      aria-label="Stop automatically date and time"
+                      aria-invalid={expiresAtInvalid}
+                    />
+                    {hasExpiresAt ? (
+                      <Button
+                        size="small"
+                        variant="transparent"
+                        onClick={() =>
+                          setDraft((current) => ({
+                            ...current,
+                            expiresAt: initial.expiresAt !== undefined ? null : undefined,
+                            ...(current.trigger?.kind === "watch" &&
+                            current.trigger.everySeconds !== undefined &&
+                            current.trigger.everySeconds < 60
+                              ? {
+                                  trigger: (() => {
+                                    const { everySeconds: _, ...rest } = current.trigger;
+                                    return {
+                                      ...rest,
+                                      everyMinutes: Math.max(1, rest.everyMinutes),
+                                    };
+                                  })(),
+                                }
+                              : {}),
+                          }))
+                        }
+                      >
+                        Clear
+                      </Button>
+                    ) : null}
+                  </div>
+                </Field>
+                {expiresAtInvalid ? (
+                  <Text role="alert" variant="small" color="red" className="px-4 pb-2 block">
+                    Choose a stop date and time in the future (up to 1 year ahead).
+                  </Text>
+                ) : null}
+              </>
+            ) : null}
           </FieldSet>
           <FieldSet title="Run context">
             {draft.mode === "llm" ? (

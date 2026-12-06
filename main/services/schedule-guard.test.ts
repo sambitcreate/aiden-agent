@@ -235,3 +235,61 @@ test("only an Assistant-profile exact [SILENT] response suppresses scheduled out
     false,
   );
 });
+
+test("mcp_event triggers enforce MCP scope, full permission, and explicit server membership", () => {
+  const trigger = {
+    kind: "mcp_event" as const,
+    serverId: "linear",
+    event: "issue.updated",
+  };
+  assert.doesNotThrow(() =>
+    assertAssistantScheduleExecutionBoundary({
+      executionProfile: undefined,
+      mode: "llm",
+      permission: "full",
+      script: undefined,
+      workspaceId: undefined,
+      mcpServerIds: ["linear"],
+      trigger,
+    }),
+  );
+  assert.throws(
+    () =>
+      assertAssistantScheduleExecutionBoundary({
+        executionProfile: undefined,
+        mode: "llm",
+        permission: "full",
+        script: undefined,
+        workspaceId: "workspace-1",
+        mcpServerIds: undefined,
+        trigger,
+      }),
+    /either one project or MCP servers, not both/iu,
+  );
+  assert.throws(
+    () =>
+      assertAssistantScheduleExecutionBoundary({
+        executionProfile: undefined,
+        mode: "llm",
+        permission: "read-only",
+        script: undefined,
+        workspaceId: undefined,
+        mcpServerIds: ["linear"],
+        trigger,
+      }),
+    /Full permission/iu,
+  );
+  assert.throws(
+    () =>
+      assertAssistantScheduleExecutionBoundary({
+        executionProfile: undefined,
+        mode: "llm",
+        permission: "full",
+        script: undefined,
+        workspaceId: undefined,
+        mcpServerIds: ["github"],
+        trigger,
+      }),
+    /Include the MCP push event's server/iu,
+  );
+});

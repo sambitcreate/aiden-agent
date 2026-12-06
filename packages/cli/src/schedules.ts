@@ -1,29 +1,212 @@
+import type { AgentTool, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
+import { loadQuickJSWasm, type CodemodeSandboxOptions } from "@earendil-works/pi-codemode";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fenceAsData } from "../../../renderer/shared/agent-notices.js";
+import { mcpServerOffersTools } from "../../../renderer/shared/mcp-exposure.js";
+import {
+  parseScheduledTaskPrecheck,
+  parseScheduledTaskTrigger,
+  SCHEDULED_TASK_TIME_LIMITS,
+  SCHEDULED_TASK_TRIGGER_LIMITS,
+  type ScheduledTaskCodemodeTestResult,
+} from "../../../renderer/shared/scheduled-task-trigger.js";
+import {
+  createScheduledCodemodeBinding,
+  runScheduledCodemodeCheck,
+  scanScheduledCodemodeAst,
+  testScheduledCodemodeCheck,
+} from "../../../main/services/scheduled-codemode.js";
 import {
   createBotRoutineExecutor,
   type BotRoutineExecutorPorts,
 } from "../../../main/services/scheduled-bot-routines.js";
-import { scheduledMcpServerBinding } from "../../../main/services/schedule-mcp-binding.js";
-import { storeFor } from "./mcp.ts";
-import { runScheduledInference } from "./scheduled-inference.ts";
-import { join } from "node:path";
-import { readFileSync } from "node:fs";
-import { remoteDaemonCommand } from "./daemon-control.ts";
-import { createHash } from "node:crypto";
+import {
+  assertScheduledMcpServerBindings,
+  scheduledMcpServerBinding,
+} from "../../../main/services/schedule-mcp-binding.js";
 import {
   createScheduleStore,
   nextScheduledRuns,
 } from "../../../main/services/schedule-store-core.js";
 import { createScheduleServiceCore } from "../../../main/services/schedule-service-core.js";
 import { scheduledTaskScriptName } from "../../../main/services/schedule-script-policy.js";
-import type { ScheduledTaskInput, ScheduledRun } from "../../../main/services/types.js";
-import { JsonStore, acquireLease, readJson } from "./state.ts";
-import { workspaceStore, accessFor, assertCliWorkspaceFolderPresent } from "./workspaces.ts";
 import {
   assertScheduledScriptBinding,
   bindScheduledScript,
   runBoundScheduledScript,
 } from "../../../main/services/schedule-script.js";
+import type {
+  ScheduledRun,
+  ScheduledTask,
+  ScheduledTaskInput,
+} from "../../../main/services/types.js";
+import { remoteDaemonCommand } from "./daemon-control.ts";
+import { createCliMcpPool, storeFor } from "./mcp.ts";
 import { createCliModelRuntime } from "./providers.ts";
+import { runScheduledInference } from "./scheduled-inference.ts";
+import { JsonStore, acquireLease, readJson } from "./state.ts";
+import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
+import { accessFor, assertCliWorkspaceFolderPresent, workspaceStore } from "./workspaces.ts";
+
+export interface CodemodeStateEntry {
+  state?: unknown;
+  runs: number;
+  updatedAt: number;
+  dayKey?: string;
+  runsToday?: number;
+  lastWakeAt?: number;
+}
+
+export type CodemodeStateMap = Record<string, CodemodeStateEntry>;
+
+export interface CliCodemodeWakeReservation {
+  admitted: true;
+  dayKey: string;
+  now: number;
+  nextRunsToday: number;
+  prevDayKey?: string;
+  prevRunsToday?: number;
+  prevLastWakeAt?: number;
+}
+
+/**
+ * Durable per-task codemode wake rate limiter backed by `schedule-codemode-state.json`.
+ * Reserves the 5-minute gap and 48/day slot BEFORE delivery so a crash during or right
+ * after delivery cannot admit duplicate wakes on restart; refunds only known failures.
+ */
+export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeStateMap>) {
+  return {
+    async reserve(
+      taskId: string,
+      now: number,
+    ): Promise<{ admitted: false } | CliCodemodeWakeReservation> {
+      const dayKey = localDayKey(now);
+      return stateStore.update((draft) => {
+        const current = draft[taskId];
+        const prevDayKey = current?.dayKey;
+        const prevRunsToday = current?.runsToday;
+        const prevLastWakeAt =
+          typeof current?.lastWakeAt === "number" ? current.lastWakeAt : undefined;
+        const currentRunsToday =
+          prevDayKey === dayKey && typeof prevRunsToday === "number" ? prevRunsToday : 0;
+        if (
+          prevLastWakeAt !== undefined &&
+          now - prevLastWakeAt < SCHEDULED_TASK_TRIGGER_LIMITS.minGapMs
+        ) {
+          return { admitted: false as const };
+        }
+        if (currentRunsToday >= SCHEDULED_TASK_TRIGGER_LIMITS.perDay) {
+          return { admitted: false as const };
+        }
+        const nextRunsToday = currentRunsToday + 1;
+        draft[taskId] = {
+          ...(current ?? { runs: 0, updatedAt: now }),
+          dayKey,
+          runsToday: nextRunsToday,
+          lastWakeAt: now,
+        };
+        return {
+          admitted: true as const,
+          dayKey,
+          now,
+          nextRunsToday,
+          ...(prevDayKey !== undefined ? { prevDayKey } : {}),
+          ...(prevRunsToday !== undefined ? { prevRunsToday } : {}),
+          ...(prevLastWakeAt !== undefined ? { prevLastWakeAt } : {}),
+        };
+      });
+    },
+
+    async refund(taskId: string, reservation: CliCodemodeWakeReservation): Promise<void> {
+      await stateStore.update((draft) => {
+        const current = draft[taskId];
+        if (!current || current.lastWakeAt !== reservation.now) return;
+        const next: CodemodeStateEntry = {
+          ...("state" in current ? { state: current.state } : {}),
+          runs: current.runs,
+          updatedAt: current.updatedAt,
+          ...(reservation.prevDayKey !== undefined ? { dayKey: reservation.prevDayKey } : {}),
+          ...(reservation.prevRunsToday !== undefined
+            ? { runsToday: reservation.prevRunsToday }
+            : {}),
+          ...(reservation.prevLastWakeAt !== undefined
+            ? { lastWakeAt: reservation.prevLastWakeAt }
+            : {}),
+        };
+        draft[taskId] = next;
+      });
+    },
+
+    async commitState(
+      taskId: string,
+      outcome: { hasState: boolean; state?: unknown },
+    ): Promise<void> {
+      await stateStore.update((draft) => {
+        const current = draft[taskId];
+        draft[taskId] = {
+          ...(outcome.hasState
+            ? { state: outcome.state }
+            : current && "state" in current
+              ? { state: current.state }
+              : {}),
+          runs: (current?.runs ?? 0) + 1,
+          updatedAt: Date.now(),
+          ...(current?.dayKey !== undefined ? { dayKey: current.dayKey } : {}),
+          ...(current?.runsToday !== undefined ? { runsToday: current.runsToday } : {}),
+          ...(current?.lastWakeAt !== undefined ? { lastWakeAt: current.lastWakeAt } : {}),
+        };
+      });
+    },
+  };
+}
+
+type CliSandboxOptions = Pick<CodemodeSandboxOptions, "workerUrl" | "wasm">;
+
+let cachedCliSandboxOptions: CliSandboxOptions | undefined;
+
+/**
+ * Resolve the bundled CLI's QuickJS worker and wasm when running from `dist/app/cli.js`.
+ * Outside the bundled CLI (e.g. direct `tsx` tests), return `{}` so pi-codemode resolves normally.
+ */
+function cliCodemodeSandboxOptions(): CliSandboxOptions {
+  if (cachedCliSandboxOptions) return cachedCliSandboxOptions;
+  const cliEntry = process.env.AIDEN_CLI_ENTRY;
+  if (!cliEntry) {
+    const empty: CliSandboxOptions = {};
+    cachedCliSandboxOptions = empty;
+    return empty;
+  }
+  const worker = join(dirname(cliEntry), "chunks", "codemode-worker.js");
+  const resolved: CliSandboxOptions = {
+    workerUrl: new URL(`data:text/javascript;base64,${readFileSync(worker).toString("base64")}`),
+    wasm: loadQuickJSWasm(createRequire(import.meta.url).resolve("quickjs-wasi/quickjs.wasm")),
+  };
+  cachedCliSandboxOptions = resolved;
+  return resolved;
+}
+
+function localDayKey(nowMs: number): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(nowMs));
+}
+
+export interface CliScheduleValidationResult {
+  valid: boolean;
+  approvedTools?: string[];
+  digest?: string;
+  error?: string;
+}
+
+const DESKTOP_ONLY_TRIGGER_ERROR =
+  "Tasks that run when a page or script changes, from a link or from a connected app run in the desktop app only.";
+
+const WATCH_FAILURES_TO_PAUSE = 3;
 
 async function providerFingerprint(
   agentDir: string,
@@ -49,11 +232,275 @@ async function providerFingerprint(
     .digest("hex");
 }
 
+function isCodemodeWatchTrigger(trigger: ScheduledTask["trigger"]): trigger is Extract<
+  NonNullable<ScheduledTask["trigger"]>,
+  { kind: "watch" }
+> & {
+  source: { type: "codemode"; code: string; args?: unknown };
+} {
+  return trigger?.kind === "watch" && trigger.source.type === "codemode";
+}
+
+function codemodeWatchIntervalMs(
+  trigger: Extract<NonNullable<ScheduledTask["trigger"]>, { kind: "watch" }>,
+): number {
+  return trigger.everySeconds !== undefined
+    ? trigger.everySeconds * 1_000
+    : trigger.everyMinutes * 60_000;
+}
+
+function extractTaskCodemodeSource(
+  task: ScheduledTask,
+): { code: string; args?: unknown; binding?: ScheduledTask["codemodeBinding"] } | undefined {
+  if (isCodemodeWatchTrigger(task.trigger)) {
+    return {
+      code: task.trigger.source.code,
+      args: task.trigger.source.args,
+      binding: task.codemodeBinding,
+    };
+  }
+  if (task.trigger?.kind === "mcp_event" && task.trigger.code) {
+    return {
+      code: task.trigger.code,
+      args: task.trigger.args,
+      binding: task.codemodeBinding,
+    };
+  }
+  if (task.precheck) {
+    return {
+      code: task.precheck.code,
+      args: task.precheck.args,
+      binding: task.precheckBinding,
+    };
+  }
+  return undefined;
+}
+
+async function executeCodemodeTool(
+  tools: readonly AgentTool[],
+  name: string,
+  args: unknown,
+  signal: AbortSignal,
+): Promise<AgentToolCallOutcome> {
+  const tool = tools.find((entry) => entry.name === name);
+  const callId = `codemode_${randomBytes(8).toString("hex")}`;
+  const safeArgs =
+    args && typeof args === "object" && !Array.isArray(args)
+      ? (args as AgentToolCallOutcome["toolCall"]["arguments"])
+      : ({} as AgentToolCallOutcome["toolCall"]["arguments"]);
+  const toolCall: AgentToolCallOutcome["toolCall"] = {
+    type: "toolCall",
+    id: callId,
+    name,
+    arguments: safeArgs,
+  };
+  if (!tool) {
+    return {
+      toolCall,
+      result: {
+        content: [{ type: "text", text: `Tool "${name}" is not available.` }],
+        details: null,
+        isError: true,
+      },
+      isError: true,
+    };
+  }
+  const startedAt = Date.now();
+  try {
+    const prepared = tool.prepareArguments ? tool.prepareArguments(safeArgs) : safeArgs;
+    const result = await tool.execute(callId, prepared, signal);
+    return {
+      toolCall,
+      result,
+      isError: result.isError === true,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  } catch (error) {
+    return {
+      toolCall,
+      result: {
+        content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+        details: null,
+        isError: true,
+      },
+      isError: true,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+}
+
+async function withCodemodeTools<T>(
+  agentDir: string,
+  task: Pick<ScheduledTask, "workspaceId" | "mcpServerIds" | "mcpServerBindings">,
+  options: { strictLive: boolean; signal?: AbortSignal },
+  run: (tools: AgentTool[]) => Promise<T>,
+): Promise<T> {
+  const pool = createCliMcpPool(agentDir);
+  try {
+    const tools: AgentTool[] = [];
+    if (task.workspaceId) {
+      const workspace = (await workspaceStore(agentDir).load()).find(
+        (entry) => entry.id === task.workspaceId,
+      );
+      if (!workspace) {
+        throw new Error("Register and select a workspace before running a schedule.");
+      }
+      await assertCliWorkspaceFolderPresent(workspace, "scheduled");
+      const currentAccess = accessFor(agentDir, workspace.folderPath);
+      if (options.strictLive) {
+        if (workspace.access !== "full" || currentAccess !== "full") {
+          throw new Error("Unattended work requires the workspace's explicit full access tier.");
+        }
+      } else if (workspace.access === "none" || currentAccess === "none") {
+        throw new Error("This workspace has No Access enabled.");
+      }
+      tools.push(...cliWorkspaceCodingTools(workspace.folderPath, true));
+    }
+    const mcpServerIds = task.mcpServerIds ?? [];
+    if (mcpServerIds.length > 0) {
+      const servers = await pool.listServers();
+      const selected = mcpServerIds.map((id) => {
+        const server = servers.find(
+          (item) => item.enabled && mcpServerOffersTools(item) && item.id === id,
+        );
+        if (!server) throw new Error("An approved scheduled MCP connection is unavailable.");
+        return server;
+      });
+      if (options.strictLive) {
+        assertScheduledMcpServerBindings(selected, task.mcpServerBindings ?? []);
+      }
+      const mcpTools = (
+        await Promise.all(selected.map((server) => pool.agentTools(server, options.signal)))
+      ).flat();
+      tools.push(...mcpTools);
+    }
+    return await run(tools);
+  } finally {
+    await pool.close();
+  }
+}
+
+function validateCliTaskFile(filePath: string): CliScheduleValidationResult {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(filePath, "utf8"));
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { valid: false, error: "Task file must contain a JSON object." };
+  }
+  const input = raw as Record<string, unknown>;
+  try {
+    const now = Date.now();
+    const hasTrigger = input.trigger !== undefined && input.trigger !== null;
+    const hasPrecheck = input.precheck !== undefined && input.precheck !== null;
+    const hasRunAt = input.runAt !== undefined && input.runAt !== null;
+    const hasExpiresAt = input.expiresAt !== undefined && input.expiresAt !== null;
+
+    if (input.mode !== undefined && input.mode !== "llm" && input.mode !== "script") {
+      return { valid: false, error: 'Task mode must be "llm" or "script".' };
+    }
+    if (hasRunAt) {
+      if (typeof input.runAt !== "number" || !Number.isSafeInteger(input.runAt)) {
+        return { valid: false, error: "runAt must be a finite epoch-millisecond integer." };
+      }
+      if (hasTrigger) {
+        return { valid: false, error: "runAt cannot be combined with a trigger." };
+      }
+      if (input.enabled !== false && input.runAt <= now) {
+        return { valid: false, error: "runAt must be in the future." };
+      }
+      if (input.runAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+        return { valid: false, error: "runAt cannot be more than one year ahead." };
+      }
+    }
+    if (hasExpiresAt) {
+      if (typeof input.expiresAt !== "number" || !Number.isSafeInteger(input.expiresAt)) {
+        return { valid: false, error: "expiresAt must be a finite epoch-millisecond integer." };
+      }
+      if (input.enabled !== false && input.expiresAt <= now) {
+        return { valid: false, error: "expiresAt must be in the future." };
+      }
+      if (input.expiresAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+        return { valid: false, error: "expiresAt cannot be more than one year ahead." };
+      }
+      if (hasRunAt && input.expiresAt < (input.runAt as number)) {
+        return { valid: false, error: "expiresAt must be at or after runAt." };
+      }
+    }
+
+    let approvedTools: string[] | undefined;
+    let digest: string | undefined;
+
+    if (hasTrigger) {
+      const trigger = parseScheduledTaskTrigger(input.trigger);
+      if (!isCodemodeWatchTrigger(trigger)) {
+        return { valid: false, error: DESKTOP_ONLY_TRIGGER_ERROR };
+      }
+      if (input.mode !== undefined && input.mode !== "llm") {
+        return { valid: false, error: "Codemode watches require Ask Aiden (llm) mode." };
+      }
+      if (trigger.everySeconds !== undefined && trigger.everySeconds < 60 && !hasExpiresAt) {
+        return {
+          valid: false,
+          error: "Sub-minute codemode watches require an expiration time (expiresAt).",
+        };
+      }
+      const scan = scanScheduledCodemodeAst(trigger.source.code);
+      if (!scan.ok) {
+        return { valid: false, error: scan.error };
+      }
+      approvedTools = scan.tools;
+      digest = scan.digest;
+    }
+
+    if (hasPrecheck) {
+      if (hasTrigger) {
+        return { valid: false, error: "Pre-checks cannot be combined with a trigger." };
+      }
+      if (input.mode !== undefined && input.mode !== "llm") {
+        return { valid: false, error: "Pre-checks require Ask Aiden (llm) mode." };
+      }
+      const precheck = parseScheduledTaskPrecheck(input.precheck);
+      const scan = scanScheduledCodemodeAst(precheck.code);
+      if (!scan.ok) {
+        return { valid: false, error: scan.error };
+      }
+      approvedTools = scan.tools;
+      digest = scan.digest;
+    }
+
+    if (!hasTrigger && !hasRunAt) {
+      if (typeof input.cron !== "string" || !input.cron.trim()) {
+        return { valid: false, error: "Provide a cron expression, runAt timestamp, or trigger." };
+      }
+      const timezone =
+        typeof input.timezone === "string" && input.timezone.trim()
+          ? input.timezone.trim()
+          : Intl.DateTimeFormat().resolvedOptions().timeZone;
+      nextScheduledRuns(input.cron.trim(), timezone, 1);
+    }
+
+    return {
+      valid: true,
+      ...(approvedTools !== undefined ? { approvedTools } : {}),
+      ...(digest !== undefined ? { digest } : {}),
+    };
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 const SCHEDULE_USAGE =
-  "Usage: schedule list|status | save <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|run|pause|resume|remove <id>";
+  "Usage: schedule list|status | save <json-file> | validate <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|test|run|pause|resume|remove <id>";
 
 export function createCliScheduler(agentDir: string) {
   const persistence = new JsonStore<unknown[]>(join(agentDir, "schedules.json"), []);
+  const codemodeStateStore = new JsonStore<CodemodeStateMap>(
+    join(agentDir, "schedule-codemode-state.json"),
+    {},
+  );
   const tasks = {
     load: () => persistence.load(),
     update<R>(
@@ -77,7 +524,32 @@ export function createCliScheduler(agentDir: string) {
     },
     broadcast: () => {},
   });
-  const service = createScheduleServiceCore({
+
+  const wakeLimiter = createCliCodemodeWakeLimiter(codemodeStateStore);
+
+  async function persistCodemodeState(
+    taskId: string,
+    outcome: { hasState: boolean; state?: unknown },
+  ): Promise<void> {
+    await wakeLimiter.commitState(taskId, outcome);
+  }
+
+  let baseService!: ReturnType<typeof createScheduleServiceCore>;
+
+  async function markTaskCompleted(taskId: string, reason?: string): Promise<void> {
+    const maybeComplete = (
+      baseService as typeof baseService & {
+        completeTask?: (id: string, reason?: string) => Promise<void>;
+      }
+    ).completeTask;
+    if (maybeComplete) {
+      await maybeComplete(taskId, reason);
+      return;
+    }
+    await baseService.pause(taskId);
+  }
+
+  baseService = createScheduleServiceCore({
     store,
     globallyEnabled: async () =>
       readJson<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {})
@@ -111,6 +583,8 @@ export function createCliScheduler(agentDir: string) {
         active.set(task.id, controller);
         let output = "",
           error: string | undefined;
+        let completeAfterRun = false;
+        let pendingPrecheckState: { hasState: boolean; state?: unknown } | undefined;
         try {
           if (task.botId)
             return await routineExecutor.run(task, { runId, trigger, signal: controller.signal });
@@ -147,6 +621,65 @@ export function createCliScheduler(agentDir: string) {
               );
             output = result.stdout;
           } else {
+            let effectivePrompt = task.prompt ?? "";
+            if (task.precheck) {
+              const savedEntry = (await codemodeStateStore.load())[task.id];
+              const outcome = await withCodemodeTools(
+                agentDir,
+                task,
+                { strictLive: true, signal: controller.signal },
+                (tools) =>
+                  runScheduledCodemodeCheck({
+                    code: task.precheck!.code,
+                    binding: task.precheckBinding,
+                    args: task.precheck!.args,
+                    state: savedEntry?.state,
+                    now: Date.now(),
+                    runs: savedEntry?.runs ?? 0,
+                    tools,
+                    executeTool: (name, args, signal) =>
+                      executeCodemodeTool(tools, name, args, signal),
+                    signal: controller.signal,
+                    ...cliCodemodeSandboxOptions(),
+                  }),
+              );
+              if (!outcome.ok) {
+                return store.recordRun({
+                  taskId: task.id,
+                  startedAt,
+                  finishedAt: Date.now(),
+                  result: outcome.unavailable ? "skipped" : "error",
+                  output: outcome.unavailable ? outcome.error : "",
+                  error: outcome.error,
+                  ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
+                });
+              }
+              if (!outcome.woke) {
+                await persistCodemodeState(task.id, outcome);
+                if (outcome.done) await markTaskCompleted(task.id, "done");
+                return store.recordRun({
+                  taskId: task.id,
+                  startedAt,
+                  finishedAt: Date.now(),
+                  result: "silent",
+                  reason: "precheck_silent",
+                  output: "",
+                  ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
+                });
+              }
+              pendingPrecheckState = outcome;
+              effectivePrompt = [
+                effectivePrompt,
+                fenceAsData("Pre-check output", outcome.wakePrompt!),
+              ]
+                .filter(Boolean)
+                .join("\n\n");
+              completeAfterRun = outcome.done;
+            } else if (trigger?.kind === "event" && trigger.payload) {
+              effectivePrompt = [effectivePrompt, fenceAsData("Trigger event", trigger.payload)]
+                .filter(Boolean)
+                .join("\n\n");
+            }
             if (
               !task.providerFingerprint ||
               (await providerFingerprint(agentDir, task.providerId, task.model)) !==
@@ -158,7 +691,7 @@ export function createCliScheduler(agentDir: string) {
             output = await runScheduledInference(
               agentDir,
               workspace.folderPath,
-              task,
+              { ...task, prompt: effectivePrompt },
               controller.signal,
               async () => {
                 const current = (await workspaceStore(agentDir).load()).find(
@@ -179,7 +712,7 @@ export function createCliScheduler(agentDir: string) {
         } finally {
           active.delete(task.id);
         }
-        return store.recordRun({
+        const recorded = await store.recordRun({
           taskId: task.id,
           startedAt,
           finishedAt: Date.now(),
@@ -189,20 +722,352 @@ export function createCliScheduler(agentDir: string) {
           // A run started by hand never counts toward pausing the task.
           ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
         });
+        if (!error) {
+          if (pendingPrecheckState) {
+            await persistCodemodeState(task.id, pendingPrecheckState).catch(() => {});
+          }
+          if (completeAfterRun) {
+            await markTaskCompleted(task.id, "done").catch(() => {});
+          }
+        }
+        return recorded;
       },
     },
   });
+
+  interface WatchEntry {
+    intervalMs: number;
+    timer?: ReturnType<typeof setTimeout>;
+    controller?: AbortController;
+    inFlight?: Promise<void>;
+    failures: number;
+    dayKey: string;
+    runsToday: number;
+    lastWakeAt?: number;
+  }
+
+  let watchesRunning = false;
+  const watchEntries = new Map<string, WatchEntry>();
+
+  function clearWatchTimer(entry: WatchEntry): void {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+  }
+
+  function armWatch(taskId: string, entry: WatchEntry): void {
+    clearWatchTimer(entry);
+    if (!watchesRunning || !baseService.isActive()) return;
+    const timer = setTimeout(() => {
+      entry.timer = undefined;
+      void tickWatch(taskId, entry);
+    }, entry.intervalMs);
+    timer.unref?.();
+    entry.timer = timer;
+  }
+
+  async function tickWatch(taskId: string, entry: WatchEntry): Promise<void> {
+    if (!watchesRunning || !baseService.isActive() || entry.inFlight) return;
+    const controller = new AbortController();
+    entry.controller = controller;
+    const work = (async () => {
+      try {
+        const task = await store.get(taskId);
+        const trigger = task?.trigger;
+        if (!task || !task.enabled || !isCodemodeWatchTrigger(trigger)) {
+          watchEntries.delete(taskId);
+          return;
+        }
+        const now = Date.now();
+        if (task.expiresAt !== undefined && now >= task.expiresAt) {
+          await store.recordRun({
+            taskId: task.id,
+            startedAt: now,
+            finishedAt: now,
+            result: "skipped",
+            reason: "expired",
+            output: "Skipped: this task reached its expiration time.",
+          });
+          await markTaskCompleted(task.id, "expired");
+          watchEntries.delete(taskId);
+          return;
+        }
+        const savedEntry = (await codemodeStateStore.load())[task.id];
+        const outcome = await withCodemodeTools(
+          agentDir,
+          task,
+          { strictLive: true, signal: controller.signal },
+          (tools) =>
+            runScheduledCodemodeCheck({
+              code: trigger.source.code,
+              binding: task.codemodeBinding,
+              args: trigger.source.args,
+              state: savedEntry?.state,
+              now,
+              runs: savedEntry?.runs ?? 0,
+              tools,
+              executeTool: (name, args, signal) => executeCodemodeTool(tools, name, args, signal),
+              signal: controller.signal,
+              ...cliCodemodeSandboxOptions(),
+            }),
+        );
+        if (!watchesRunning || controller.signal.aborted) return;
+        if (!outcome.ok) {
+          if (outcome.unavailable) {
+            process.stderr.write(`aiden: codemode watch ${task.id} skipped: ${outcome.error}\n`);
+            return;
+          }
+          entry.failures += 1;
+          await store.recordRun({
+            taskId: task.id,
+            startedAt: now,
+            finishedAt: Date.now(),
+            result: "error",
+            output: "",
+            error: outcome.error,
+          });
+          if (entry.failures >= WATCH_FAILURES_TO_PAUSE) {
+            await baseService.pause(task.id).catch(() => {});
+            watchEntries.delete(taskId);
+          }
+          return;
+        }
+        entry.failures = 0;
+        if (!outcome.woke) {
+          await persistCodemodeState(task.id, outcome);
+          if (outcome.done) {
+            await markTaskCompleted(task.id, "done");
+            watchEntries.delete(taskId);
+          }
+          return;
+        }
+        const reservation = await wakeLimiter.reserve(task.id, now);
+        if (!reservation.admitted) return;
+        entry.dayKey = reservation.dayKey;
+        entry.runsToday = reservation.nextRunsToday;
+        entry.lastWakeAt = reservation.now;
+
+        const restoreEntry = () => {
+          entry.dayKey = reservation.prevDayKey ?? localDayKey(now);
+          entry.runsToday =
+            reservation.prevDayKey === entry.dayKey && typeof reservation.prevRunsToday === "number"
+              ? reservation.prevRunsToday
+              : 0;
+          entry.lastWakeAt = reservation.prevLastWakeAt;
+        };
+
+        const eventId = `watch_${randomBytes(12).toString("base64url")}`;
+        const runId = `run_${randomBytes(16).toString("base64url")}`;
+        let delivered = false;
+        try {
+          const run = await baseService.runEvent(
+            task.id,
+            {
+              kind: "event",
+              eventId,
+              source: "watch",
+              payload: outcome.wakePrompt!,
+            },
+            runId,
+          );
+          delivered = run.result === "success" || run.result === "silent";
+        } catch (error) {
+          restoreEntry();
+          await wakeLimiter.refund(task.id, reservation).catch(() => {});
+          throw error;
+        }
+        if (!delivered) {
+          restoreEntry();
+          await wakeLimiter.refund(task.id, reservation).catch(() => {});
+          return;
+        }
+        await persistCodemodeState(task.id, outcome);
+        if (outcome.done) {
+          await markTaskCompleted(task.id, "done");
+          watchEntries.delete(taskId);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          process.stderr.write(`aiden: codemode watch ${taskId} failed: ${String(error)}\n`);
+        }
+      } finally {
+        if (entry.controller === controller) entry.controller = undefined;
+        entry.inFlight = undefined;
+        if (watchesRunning && watchEntries.get(taskId) === entry) {
+          const latest = await store.get(taskId).catch(() => undefined);
+          if (latest?.enabled && isCodemodeWatchTrigger(latest.trigger)) {
+            entry.intervalMs = codemodeWatchIntervalMs(latest.trigger);
+            armWatch(taskId, entry);
+          } else {
+            watchEntries.delete(taskId);
+          }
+        }
+      }
+    })();
+    entry.inFlight = work;
+    await work;
+  }
+
+  async function syncCodemodeWatches(): Promise<void> {
+    if (!watchesRunning || !baseService.isActive()) {
+      for (const entry of watchEntries.values()) {
+        clearWatchTimer(entry);
+        entry.controller?.abort();
+      }
+      watchEntries.clear();
+      return;
+    }
+    const allTasks = await store.list();
+    const persistedCodemode = await codemodeStateStore.load().catch(() => ({}) as CodemodeStateMap);
+    const activeIds = new Set<string>();
+    const now = Date.now();
+    const todayKey = localDayKey(now);
+    for (const task of allTasks) {
+      if (!task.enabled || !isCodemodeWatchTrigger(task.trigger)) continue;
+      if (task.expiresAt !== undefined && now >= task.expiresAt) {
+        await store.recordRun({
+          taskId: task.id,
+          startedAt: now,
+          finishedAt: now,
+          result: "skipped",
+          reason: "expired",
+          output: "Skipped: this task reached its expiration time.",
+        });
+        await markTaskCompleted(task.id, "expired").catch(() => {});
+        continue;
+      }
+      activeIds.add(task.id);
+      const intervalMs = codemodeWatchIntervalMs(task.trigger);
+      const existing = watchEntries.get(task.id);
+      if (!existing) {
+        const saved = persistedCodemode[task.id];
+        const hydratedRunsToday =
+          saved?.dayKey === todayKey && typeof saved.runsToday === "number" ? saved.runsToday : 0;
+        const entry: WatchEntry = {
+          intervalMs,
+          failures: 0,
+          dayKey: todayKey,
+          runsToday: hydratedRunsToday,
+          ...(typeof saved?.lastWakeAt === "number" ? { lastWakeAt: saved.lastWakeAt } : {}),
+        };
+        watchEntries.set(task.id, entry);
+        armWatch(task.id, entry);
+      } else if (existing.intervalMs !== intervalMs) {
+        existing.intervalMs = intervalMs;
+        if (!existing.inFlight) armWatch(task.id, existing);
+      }
+    }
+    for (const [id, entry] of watchEntries) {
+      if (!activeIds.has(id)) {
+        clearWatchTimer(entry);
+        entry.controller?.abort();
+        watchEntries.delete(id);
+      }
+    }
+  }
+
+  async function stopCodemodeWatches(): Promise<void> {
+    watchesRunning = false;
+    const inflight: Promise<void>[] = [];
+    for (const entry of watchEntries.values()) {
+      clearWatchTimer(entry);
+      entry.controller?.abort();
+      if (entry.inFlight) inflight.push(entry.inFlight);
+    }
+    watchEntries.clear();
+    if (inflight.length > 0) await Promise.allSettled(inflight);
+  }
+
+  async function testTaskCodemode(taskId: string): Promise<ScheduledTaskCodemodeTestResult> {
+    const task = await store.get(taskId);
+    if (!task) throw new Error(`Scheduled task ${taskId} not found.`);
+    const source = extractTaskCodemodeSource(task);
+    if (!source) {
+      throw new Error("This scheduled task does not have a codemode check or pre-check.");
+    }
+    const savedEntry = (await codemodeStateStore.load())[task.id];
+    return withCodemodeTools(agentDir, task, { strictLive: false }, (tools) =>
+      testScheduledCodemodeCheck({
+        code: source.code,
+        args: source.args,
+        state: savedEntry?.state,
+        now: Date.now(),
+        runs: savedEntry?.runs ?? 0,
+        tools,
+        executeTool: (name, args, signal) => executeCodemodeTool(tools, name, args, signal),
+        ...cliCodemodeSandboxOptions(),
+      }),
+    );
+  }
+
   async function saveInput(
     input: ScheduledTaskInput,
     options?: { expectedUpdatedAt?: number; signal?: AbortSignal; bindFromDisk?: boolean },
   ) {
     input = structuredClone(input);
-    // The server has no watch, link or connector runner, so a task that would run from one never starts here.
-    if (input.trigger)
-      throw new Error(
-        "Tasks that run when something changes, from a link or from a connected app run in the desktop app only.",
-      );
-    if (input.botId) return service.save(input, options);
+    const now = Date.now();
+    if (input.trigger !== undefined && input.trigger !== null) {
+      const trigger = parseScheduledTaskTrigger(input.trigger);
+      // The server runs zero-token codemode watches; desktop-only url, script, link and connector triggers stay refused.
+      if (!isCodemodeWatchTrigger(trigger)) {
+        throw new Error(DESKTOP_ONLY_TRIGGER_ERROR);
+      }
+      if (input.mode !== "llm") {
+        throw new Error("Codemode watches require Ask Aiden (llm) mode.");
+      }
+      if (
+        trigger.everySeconds !== undefined &&
+        trigger.everySeconds < 60 &&
+        (input.expiresAt === undefined || input.expiresAt === null)
+      ) {
+        throw new Error("Sub-minute codemode watches require an expiration time (expiresAt).");
+      }
+      input.trigger = trigger;
+      input.codemodeBinding = createScheduledCodemodeBinding(trigger.source.code, now);
+    } else if (input.trigger === null) {
+      delete input.codemodeBinding;
+    }
+
+    if (input.precheck !== undefined && input.precheck !== null) {
+      if (input.mode !== "llm") {
+        throw new Error("Pre-checks require Ask Aiden (llm) mode.");
+      }
+      if (input.trigger !== undefined && input.trigger !== null) {
+        throw new Error("Pre-checks cannot be combined with a trigger.");
+      }
+      const precheck = parseScheduledTaskPrecheck(input.precheck);
+      input.precheck = precheck;
+      input.precheckBinding = createScheduledCodemodeBinding(precheck.code, now);
+    } else if (input.precheck === null) {
+      delete input.precheckBinding;
+    }
+
+    if (input.runAt !== undefined && input.runAt !== null) {
+      if (typeof input.runAt !== "number" || !Number.isSafeInteger(input.runAt)) {
+        throw new Error("runAt must be a finite epoch-millisecond integer.");
+      }
+      if (input.trigger !== undefined && input.trigger !== null) {
+        throw new Error("runAt cannot be combined with a trigger.");
+      }
+      if (input.runAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+        throw new Error("runAt cannot be more than one year ahead.");
+      }
+    }
+
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      if (typeof input.expiresAt !== "number" || !Number.isSafeInteger(input.expiresAt)) {
+        throw new Error("expiresAt must be a finite epoch-millisecond integer.");
+      }
+      if (input.expiresAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+        throw new Error("expiresAt cannot be more than one year ahead.");
+      }
+      if (input.runAt !== undefined && input.runAt !== null && input.expiresAt < input.runAt) {
+        throw new Error("expiresAt must be at or after runAt.");
+      }
+    }
+
+    if (input.botId) return baseService.save(input, options);
     if (input.mode === "script") {
       if (input.permission !== "full")
         throw new Error("Script schedules require explicit full permission.");
@@ -242,8 +1107,64 @@ export function createCliScheduler(agentDir: string) {
       if (input.mode === "llm" && input.enabled !== false)
         throw new Error("Enabled LLM schedules require an explicit provider and model.");
     }
-    return service.save(input, options);
+    const saved = await baseService.save(input, options);
+    await syncCodemodeWatches();
+    return saved;
   }
+
+  const service = {
+    ...baseService,
+    async start() {
+      await baseService.start();
+      watchesRunning = true;
+      await syncCodemodeWatches();
+    },
+    stop() {
+      watchesRunning = false;
+      for (const entry of watchEntries.values()) {
+        clearWatchTimer(entry);
+        entry.controller?.abort();
+      }
+      watchEntries.clear();
+      baseService.stop();
+    },
+    async stopAndSettle() {
+      await stopCodemodeWatches();
+      await baseService.stopAndSettle();
+    },
+    save: saveInput,
+    async pause(...args: Parameters<typeof baseService.pause>) {
+      const paused = await baseService.pause(...args);
+      await syncCodemodeWatches();
+      return paused;
+    },
+    async resume(...args: Parameters<typeof baseService.resume>) {
+      const resumed = await baseService.resume(...args);
+      await syncCodemodeWatches();
+      return resumed;
+    },
+    async remove(...args: Parameters<typeof baseService.remove>) {
+      const [id] = args;
+      await baseService.remove(...args);
+      await codemodeStateStore.update((draft) => {
+        delete draft[id];
+      });
+      await syncCodemodeWatches();
+    },
+    async setGlobalEnabled(enabled: boolean) {
+      await baseService.setGlobalEnabled(enabled);
+      await syncCodemodeWatches();
+    },
+    async cancelWorkspace(workspaceId: string) {
+      await baseService.cancelWorkspace(workspaceId);
+      await syncCodemodeWatches();
+    },
+    async resumeWorkspace(workspaceId: string) {
+      await baseService.resumeWorkspace(workspaceId);
+      await syncCodemodeWatches();
+    },
+  };
+
   async function command(args: string[]): Promise<unknown> {
     const [action = "list", value, timezone] = args;
     // Only `preview` takes a third argument; extra words are a mistake, not something to ignore.
@@ -345,7 +1266,17 @@ export function createCliScheduler(agentDir: string) {
         if (!value) throw new Error("Provide a JSON file containing ScheduledTaskInput.");
         const parsed = JSON.parse(readFileSync(value, "utf8")) as ScheduledTaskInput;
         delete parsed.scriptBinding;
+        delete parsed.codemodeBinding;
+        delete parsed.precheckBinding;
         return saveInput(parsed, { bindFromDisk: true });
+      }
+      case "validate": {
+        if (!value) throw new Error("Provide a JSON file containing ScheduledTaskInput.");
+        return validateCliTaskFile(value);
+      }
+      case "test": {
+        if (!value) throw new Error("Provide a task id.");
+        return testTaskCodemode(value);
       }
       case "remove":
         await service.remove(value);
@@ -362,7 +1293,7 @@ export function createCliScheduler(agentDir: string) {
   }
   return {
     store,
-    service: { ...service, save: saveInput },
+    service,
     command,
     setBotPorts(ports: BotRoutineExecutorPorts) {
       botPorts = ports;

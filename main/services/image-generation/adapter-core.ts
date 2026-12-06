@@ -80,13 +80,14 @@ export function requestScope(options: ImagesOptions | undefined, deps: AdapterDe
 }
 
 /**
- * The aspect ratio a caller asked for, carried as `options.metadata.aspectRatio`
- * (see `imageRequestOptions`). Anything other than a known ratio is ignored.
+ * The aspect ratio a caller asked for, carried as native `options.aspectRatio`
+ * or `options.metadata.aspectRatio` (see `imageRequestOptions`). Anything other
+ * than a known ratio is ignored.
  */
 export function requestedAspectRatio(
   options: ImagesOptions | undefined,
 ): ImageAspectRatio | undefined {
-  const value = options?.metadata?.aspectRatio;
+  const value = options?.aspectRatio ?? options?.metadata?.aspectRatio;
   return isImageAspectRatio(value) ? value : undefined;
 }
 

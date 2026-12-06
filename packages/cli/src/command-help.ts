@@ -18,7 +18,7 @@ export const CLI_COMMAND_HELP = `Aiden commands:
   mcp list|presets|add|preset|login|logout|remove  MCP servers and browser OAuth
   hooks list|approve <id> <digest>|disable <id>|enable <id>|test <id> <digest>|pause|resume
                                             Commands Aiden runs on chat, Bot and routine events
-  schedule list|status|save <file>|preview <cron> [timezone]|runs|notifications [since-ms]|run|pause|resume|remove <id>
+  schedule list|status|save <file>|validate <file>|preview <cron> [timezone]|runs|notifications [since-ms]|test|run|pause|resume|remove <id>
   bots list|get|catalog|notice|acknowledge|create|update|access|chat|chat-access|pause|unpause <id>
   bots enable-durable                       Back up legacy Bot history; restart daemon to switch
   bots session|send|resume|dismiss|stop|delete|approvals|approve

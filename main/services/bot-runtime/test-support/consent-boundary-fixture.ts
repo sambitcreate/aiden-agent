@@ -251,7 +251,7 @@ export async function openConsentBoundaryFixture(
       } finally {
         currentSlot = undefined;
       }
-      return { summary };
+      return { kind: "summary", summary };
     };
   const service = await createBotSessionService({
     profileDir: root,

@@ -193,11 +193,22 @@ export type ScheduledRunSkipReason =
   /** The task posts into a chat that already ran its hourly share of task runs. */
   | "chat_budget"
   /** A chat task's automatic fire more than 12 hours late (asleep or closed); it waits for its next time. */
-  | "too_late";
+  | "too_late"
+  /** A zero-token codemode pre-check returned no wake prompt, so the LLM turn was skipped. */
+  | "precheck_silent"
+  /** The task passed its `expiresAt` deadline before firing. */
+  | "expired";
 
 export interface ScheduledMcpServerBinding {
   id: string;
   fingerprint: string;
+}
+
+/** Main-owned SHA-256 digest and statically extracted tool list approved once at creation. */
+export interface ScheduledCodemodeBinding {
+  digest: string;
+  approvedTools: string[];
+  approvedAt: number;
 }
 
 /** A Bot's own wake-up: when the Bot set it, for the "You set this wake-up at …" framing. */
@@ -229,6 +240,10 @@ export interface ScheduledTask extends SharedScheduledTask {
   providerFingerprint?: string;
   /** Main-owned device-local script selection and environment consent. */
   scriptBinding?: ScheduledScriptBinding;
+  /** Main-owned SHA-256 + AST-approved tool binding for a codemode trigger or MCP event filter script. */
+  codemodeBinding?: ScheduledCodemodeBinding;
+  /** Main-owned SHA-256 + AST-approved tool binding for a cron task's zero-token codemode pre-check. */
+  precheckBinding?: ScheduledCodemodeBinding;
   /** Main-owned immutable connection fingerprints for Assistant-approved MCP scope. */
   mcpServerBindings?: ScheduledMcpServerBinding[];
   /**
@@ -272,7 +287,11 @@ export interface ScheduledTaskInput extends SharedScheduledTaskInput {
   providerFingerprint?: string;
   /** Main-owned device-local script selection and environment consent. */
   scriptBinding?: ScheduledScriptBinding;
-  /** Main-owned immutable connection fingerprints. Renderer mutations cannot set this field. */
+  /** Main-owned SHA-256 + AST-approved tool binding for a codemode trigger or MCP event filter script. */
+  codemodeBinding?: ScheduledCodemodeBinding;
+  /** Main-owned SHA-256 + AST-approved tool binding for a cron task's zero-token codemode pre-check. */
+  precheckBinding?: ScheduledCodemodeBinding;
+  /** Main-owned immutable connection fingerprints for Assistant-approved MCP scope. */
   mcpServerBindings?: ScheduledMcpServerBinding[];
   /** Main-owned runtime profile. Renderer task mutations cannot set this field. */
   executionProfile?: ScheduledTaskExecutionProfile;

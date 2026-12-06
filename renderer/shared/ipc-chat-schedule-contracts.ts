@@ -247,6 +247,14 @@ export interface ScheduledTask {
   originChatId?: string;
   /** What starts the task instead of its schedule; `cron` is empty when set. */
   trigger?: ScheduledTaskTrigger;
+  /** Optional one-shot execution timestamp (epoch ms, up to 1 year ahead); `cron` is empty when set. */
+  runAt?: number;
+  /** Optional auto-stop timestamp (epoch ms) after which the task stops for good. */
+  expiresAt?: number;
+  /** Main-owned timestamp when a one-shot, expiring, or `{ done: true }` codemode task completed. */
+  completedAt?: number;
+  /** Optional zero-token JS codemode pre-check gate that runs before invoking the LLM on cron runs. */
+  precheck?: import("./scheduled-task-trigger.js").ScheduledTaskCodemodePrecheck;
   notify: boolean;
   lastResult?: ScheduledRunResult;
   lastError?: string;
@@ -288,7 +296,21 @@ export interface ScheduledTaskInput {
   webSearchEnabled?: boolean;
   /** What starts the task instead of `cron`; `null` turns a trigger task back into a scheduled one. */
   trigger?: ScheduledTaskTrigger | null;
+  /** Optional one-shot execution timestamp (epoch ms); `null` clears it. */
+  runAt?: number | null;
+  /** Optional auto-stop timestamp (epoch ms); `null` clears it. */
+  expiresAt?: number | null;
+  /** Optional zero-token JS codemode pre-check gate; `null` clears it. */
+  precheck?: import("./scheduled-task-trigger.js").ScheduledTaskCodemodePrecheck | null;
   notify?: boolean;
+}
+
+export interface ScheduledTaskQuietHours {
+  enabled: boolean;
+  /** Local wall-clock HH:MM (24-hour), e.g. "22:00". */
+  start: string;
+  /** Local wall-clock HH:MM (24-hour), e.g. "07:00". */
+  end: string;
 }
 
 export interface ScheduledTaskSettings {
@@ -306,6 +328,10 @@ export interface ScheduledTaskSettings {
    * `/server/keep-awake` (Aiden Remote contract revision 71).
    */
   keepAwakeWhileWorking: boolean;
+  /** Optional quiet hours for scheduled task OS notifications (defers to a morning digest). */
+  quietHours?: ScheduledTaskQuietHours;
+  /** Optional daily cap on unprompted scheduled task OS notifications (0 disables cap; default 20). */
+  dailyNotificationLimit?: number;
 }
 
 /** Shared generation-start parameters; main adds `messages` and unattended Assistant modes. */

@@ -421,6 +421,8 @@ const SCHEDULED_TASK_CHANNELS = [
   "schedule:preview",
   "schedule:prepareScript",
   "schedule:scripts",
+  "schedule:testCodemode",
+  "schedule:mcpEvents",
   "schedule:keepAwakeStatus",
   "schedule:settings",
 ] as const;

@@ -29,6 +29,7 @@ import { buildSubagentCapabilityTools } from "./subagents/capability-tools.js";
 import type { SubagentCapabilityRequest } from "./subagents/capability-profile.js";
 import { createAssistantProjectTool } from "./assistant/project-tool.js";
 import { createAssistantMcpServerTool } from "./assistant/mcp-tool.js";
+import { createListMcpEventsTool, type ListMcpEventsToolDependencies } from "./mcp-push-events.js";
 import { buildTelegramAgentTools } from "./telegram/telegram-agent-tools.js";
 import { createShareImageTool } from "./share-image-tool.js";
 
@@ -119,6 +120,8 @@ export interface AgentToolSources {
   skillsEnabled(): Promise<boolean>;
   /** Workspace skill snapshot used when the generation did not supply one. */
   skillSnapshot(workspaceId: string): Promise<SkillRegistrySnapshot | undefined>;
+  /** Optional read-only listing of already-connected MCP servers for push-event discovery. */
+  listConnectedMcpServers?: ListMcpEventsToolDependencies["listConnectedServers"];
 }
 
 export function buildSchedulingTools(
@@ -202,6 +205,23 @@ export async function assembleAgentTools(
       createAssistantProjectTool(),
       createAssistantMcpServerTool(undefined, ctx.disabledMcpServerIds),
     );
+    if (
+      sources.listConnectedMcpServers &&
+      ctx.allowMcpTools !== false &&
+      ctx.permission !== "none"
+    ) {
+      const disabled = new Set(ctx.disabledMcpServerIds ?? []);
+      tools.push(
+        createListMcpEventsTool({
+          listConnectedServers: async () => {
+            const entries = await sources.listConnectedMcpServers!();
+            return disabled.size === 0
+              ? entries
+              : entries.filter((entry) => !disabled.has(entry.serverId));
+          },
+        }),
+      );
+    }
   }
   tools.push(...buildSchedulingTools(ctx));
   if (ctx.allowSubagents === true) {

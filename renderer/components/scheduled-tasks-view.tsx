@@ -9,13 +9,17 @@ import {
   ChevronDown,
   CircleGauge,
   Clock3,
+  Code2,
   FileClock,
   Folder,
   MessageSquare,
   MoreHorizontal,
   Play,
+  Radio,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -29,6 +33,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   ScrollArea,
   Separator,
   Switch,
@@ -45,8 +53,11 @@ import { queryKeys, useChats, useProviders, useSettings } from "../lib/queries";
 import { useMcpServers } from "../lib/queries-settings";
 import { useScheduledTasks, useScheduledTaskSettings } from "../lib/queries-schedule";
 import {
+  buildFixScheduledTaskPrompt,
   filterScheduledTasks,
+  formatExpiryLabel,
   formatNextRun,
+  formatOneShotSchedule,
   formatSchedule,
   formatTaskWhen,
   scheduledTaskProviderPin,
@@ -104,6 +115,9 @@ function taskInput(task: ScheduledTask, mcpServers: McpServer[]): ScheduledTaskI
     mode: task.mode,
     cron: task.cron,
     ...(task.trigger ? { trigger: task.trigger } : {}),
+    ...(task.runAt !== undefined ? { runAt: task.runAt } : {}),
+    ...(task.expiresAt !== undefined ? { expiresAt: task.expiresAt } : {}),
+    ...(task.precheck ? { precheck: task.precheck } : {}),
     timezone: task.timezone,
     workspaceId: task.workspaceId,
     providerId: task.providerId,
@@ -179,6 +193,169 @@ function usesLegacyInheritedMcp(task: ScheduledTask): boolean {
   );
 }
 
+const QUIET_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/u;
+
+function NotificationSettingsPopover({
+  settings,
+  disabled,
+  onSave,
+}: {
+  settings: ScheduledTaskSettings | undefined;
+  disabled: boolean;
+  onSave: (
+    patch: Pick<ScheduledTaskSettings, "quietHours" | "dailyNotificationLimit">,
+  ) => Promise<void>;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [quietEnabled, setQuietEnabled] = React.useState(false);
+  const [quietStart, setQuietStart] = React.useState("22:00");
+  const [quietEnd, setQuietEnd] = React.useState("07:00");
+  const [dailyLimitText, setDailyLimitText] = React.useState("20");
+  const [saving, setSaving] = React.useState(false);
+  const wasOpenRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    setQuietEnabled(settings?.quietHours?.enabled ?? false);
+    setQuietStart(settings?.quietHours?.start ?? "22:00");
+    setQuietEnd(settings?.quietHours?.end ?? "07:00");
+    setDailyLimitText(String(settings?.dailyNotificationLimit ?? 20));
+  }, [open, settings]);
+
+  const parsedLimit = /^\d+$/u.test(dailyLimitText.trim())
+    ? Number(dailyLimitText.trim())
+    : Number.NaN;
+  const limitValid = Number.isInteger(parsedLimit) && parsedLimit >= 0 && parsedLimit <= 50;
+  const timesValid =
+    !quietEnabled || (QUIET_TIME_PATTERN.test(quietStart) && QUIET_TIME_PATTERN.test(quietEnd));
+  const canSave = limitValid && timesValid && !saving;
+
+  const handleSave = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    try {
+      await onSave({
+        quietHours: {
+          enabled: quietEnabled,
+          start: quietStart,
+          end: quietEnd,
+        },
+        dailyNotificationLimit: parsedLimit,
+      });
+      setOpen(false);
+    } catch {
+      // Keep the popover open so the user can adjust values; caller surfaces the toast.
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="filled" iconOnly aria-label="Notification settings" disabled={disabled}>
+          <SlidersHorizontal className="size-4" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 p-4">
+        <div className="grid gap-3">
+          <div>
+            <Text variant="strong">Notification settings</Text>
+            <Text as="p" variant="small" color="secondary" className="mt-0.5">
+              Defer notifications during quiet hours and limit daily alerts.
+            </Text>
+          </div>
+          <Separator />
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <Text variant="small-strong">Quiet hours</Text>
+              <Text as="p" variant="small" color="secondary" className="mt-0.5">
+                Hold notifications until quiet hours end.
+              </Text>
+            </div>
+            <Switch
+              checked={quietEnabled}
+              onCheckedChange={setQuietEnabled}
+              aria-label="Quiet hours"
+            />
+          </div>
+          {quietEnabled ? (
+            <div className="grid grid-cols-2 gap-2">
+              <label className="grid gap-1">
+                <Text variant="small" color="tertiary">
+                  Start
+                </Text>
+                <Input
+                  type="time"
+                  value={quietStart}
+                  onChange={(event) => setQuietStart(event.target.value)}
+                  aria-label="Quiet hours start"
+                  aria-invalid={!QUIET_TIME_PATTERN.test(quietStart)}
+                />
+              </label>
+              <label className="grid gap-1">
+                <Text variant="small" color="tertiary">
+                  End
+                </Text>
+                <Input
+                  type="time"
+                  value={quietEnd}
+                  onChange={(event) => setQuietEnd(event.target.value)}
+                  aria-label="Quiet hours end"
+                  aria-invalid={!QUIET_TIME_PATTERN.test(quietEnd)}
+                />
+              </label>
+            </div>
+          ) : null}
+          <Separator />
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <Text variant="small-strong">Daily notification limit</Text>
+              <Text as="p" variant="small" color="secondary" className="mt-0.5">
+                0 disables the cap (max 50).
+              </Text>
+            </div>
+            <Input
+              type="number"
+              min={0}
+              max={50}
+              value={dailyLimitText}
+              onChange={(event) => setDailyLimitText(event.target.value)}
+              aria-label="Daily notification limit"
+              aria-invalid={!limitValid}
+              className="w-20"
+            />
+          </div>
+          {!limitValid ? (
+            <Text role="alert" variant="small" color="red">
+              Enter a whole number from 0 to 50.
+            </Text>
+          ) : !timesValid ? (
+            <Text role="alert" variant="small" color="red">
+              Enter valid 24-hour HH:MM quiet hours.
+            </Text>
+          ) : null}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button size="small" variant="transparent" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="small"
+              variant="accent"
+              disabled={!canSave}
+              onClick={() => void handleSave()}
+            >
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function ScheduledTaskDetail({
   task,
   workspaceName,
@@ -208,14 +385,23 @@ function ScheduledTaskDetail({
 }) {
   const status = statusPresentation(task);
   const cadence = formatTaskWhen(task);
+  const codemodeCode =
+    task.trigger?.kind === "watch" && task.trigger.source.type === "codemode"
+      ? task.trigger.source.code
+      : task.trigger?.kind === "mcp_event"
+        ? task.trigger.code
+        : undefined;
+  const hasError = Boolean(task.lastError) || task.lastResult === "error";
   return (
     <aside
       className="scheduled-task-detail sticky top-4 min-w-0 self-start overflow-hidden rounded-card bg-well"
       data-state="open"
       aria-label={`Details for ${task.name}`}
     >
-      <div className="flex items-center gap-3 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
         <Badge color={status.badge}>{status.label}</Badge>
+        {task.precheck ? <Badge>JS pre-check</Badge> : null}
+        {task.completedAt !== undefined ? <Badge color="gray">Completed</Badge> : null}
         <span className="min-w-0 flex-1" />
         <Button variant="transparent" iconOnly aria-label="Close task details" onClick={onClose}>
           <X className="size-4" />
@@ -226,15 +412,21 @@ function ScheduledTaskDetail({
           {task.name}
         </Text>
         <Text as="p" variant="small" color="secondary" className="mt-1">
-          {!task.enabled
-            ? "Automatic runs are paused"
-            : task.trigger?.kind === "webhook"
-              ? "Runs when its link is called"
-              : task.trigger?.kind === "connector"
-                ? "Runs when a connected app has news"
-                : task.trigger
-                  ? "Runs when something changes"
-                  : `Next run ${formatNextRun(task.nextRunAt)}`}
+          {task.completedAt !== undefined
+            ? `Completed ${formatNextRun(task.completedAt)}`
+            : !task.enabled
+              ? "Automatic runs are paused"
+              : task.trigger?.kind === "webhook"
+                ? "Runs when its link is called"
+                : task.trigger?.kind === "connector"
+                  ? "Runs when a connected app has news"
+                  : task.trigger?.kind === "mcp_event"
+                    ? "Runs when an MCP event arrives"
+                    : task.trigger
+                      ? "Runs when something changes"
+                      : task.runAt !== undefined
+                        ? `Runs once ${formatNextRun(task.runAt)}`
+                        : `Next run ${formatNextRun(task.nextRunAt)}`}
         </Text>
 
         <div className="mt-4 rounded-control bg-background px-3 py-2.5">
@@ -246,14 +438,79 @@ function ScheduledTaskDetail({
           </Text>
         </div>
 
+        {codemodeCode ? (
+          <div className="mt-3 rounded-control bg-background px-3 py-2.5">
+            <Text variant="small" color="tertiary">
+              {task.trigger?.kind === "mcp_event" ? "JS event filter" : "JS check (Codemode)"}
+            </Text>
+            <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-words font-mono text-small text-primary">
+              {codemodeCode}
+            </pre>
+          </div>
+        ) : null}
+
+        {task.precheck ? (
+          <div className="mt-3 rounded-control bg-background px-3 py-2.5">
+            <Text variant="small" color="tertiary">
+              Zero-token JS pre-check
+            </Text>
+            <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-words font-mono text-small text-primary">
+              {task.precheck.code}
+            </pre>
+          </div>
+        ) : null}
+
         <dl className="mt-4 divide-y divide-separator">
           <div className="flex items-start gap-3 py-3">
             <Clock3 className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <dt className="text-small text-tertiary">{task.trigger ? "When" : "Schedule"}</dt>
               <dd className="mt-0.5 text-small text-primary">{cadence}</dd>
+              {task.runAt !== undefined ? (
+                <dd className="mt-0.5 text-small text-secondary">
+                  {formatOneShotSchedule(task.runAt, task.timezone)}
+                </dd>
+              ) : null}
+              {task.expiresAt !== undefined ? (
+                <dd className="mt-0.5 text-small text-secondary">
+                  {formatExpiryLabel(task.expiresAt, task.timezone)}
+                </dd>
+              ) : null}
+              {task.completedAt !== undefined ? (
+                <dd className="mt-0.5 text-small text-secondary">
+                  Completed{" "}
+                  {formatOneShotSchedule(task.completedAt, task.timezone).replace(/^Once on /u, "")}
+                </dd>
+              ) : null}
             </div>
           </div>
+          {task.trigger?.kind === "mcp_event" ? (
+            <div className="flex items-start gap-3 py-3">
+              <Radio className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <dt className="text-small text-tertiary">MCP event</dt>
+                <dd className="mt-0.5 break-words text-small text-primary">
+                  {task.trigger.serverId} · {task.trigger.event}
+                </dd>
+                {task.trigger.resourceUri ? (
+                  <dd className="mt-0.5 break-all text-small text-secondary">
+                    {task.trigger.resourceUri}
+                  </dd>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {task.precheck ? (
+            <div className="flex items-start gap-3 py-3">
+              <Code2 className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <dt className="text-small text-tertiary">Pre-check</dt>
+                <dd className="mt-0.5 text-small text-primary">
+                  Zero-token JS check runs before waking Aiden
+                </dd>
+              </div>
+            </div>
+          ) : null}
           <div className="flex items-start gap-3 py-3">
             <Folder className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden="true" />
             <div className="min-w-0 flex-1">
@@ -290,11 +547,27 @@ function ScheduledTaskDetail({
           <ScheduledTaskLinkPanel taskId={task.id} busy={busy} />
         ) : null}
 
-        {task.lastError ? (
+        {hasError ? (
           <Callout className="mb-3" color="red">
-            <Text variant="small" color="secondary">
-              {task.lastError}
-            </Text>
+            <div className="grid gap-2">
+              <Text variant="small" color="secondary" className="break-words">
+                {task.lastError ?? "The last run failed."}
+              </Text>
+              <div className="flex justify-start">
+                <Button
+                  size="small"
+                  variant="filled"
+                  aria-label={`Fix ${task.name} with Aiden`}
+                  disabled={busy}
+                  onClick={() =>
+                    requestAssistantAutomationComposer(buildFixScheduledTaskPrompt(task))
+                  }
+                >
+                  <Wrench className="size-4" aria-hidden="true" />
+                  Fix with Aiden
+                </Button>
+              </div>
+            </div>
           </Callout>
         ) : null}
 
@@ -450,6 +723,18 @@ export function ScheduledTasksView() {
       setEnablingAll(false);
     }
   };
+  const saveNotificationSettings = async (
+    patch: Pick<ScheduledTaskSettings, "quietHours" | "dailyNotificationLimit">,
+  ) => {
+    try {
+      const next = await scheduleApi.settings(patch);
+      queryClient.setQueryData(queryKeys.scheduledSettings, next);
+      toast.success("Notification settings saved.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn't save notification settings.");
+      throw error;
+    }
+  };
   const manualCreationUnavailable =
     settings.isLoading ||
     settings.isError ||
@@ -464,6 +749,11 @@ export function ScheduledTasksView() {
         title="Scheduled tasks"
         actions={
           <div className="flex items-center gap-1.5">
+            <NotificationSettingsPopover
+              settings={settings.data}
+              disabled={settings.isLoading || settings.isError}
+              onSave={saveNotificationSettings}
+            />
             <Button variant="accent" onClick={() => requestAssistantAutomationComposer()}>
               Create with Aiden
             </Button>
@@ -653,13 +943,18 @@ export function ScheduledTasksView() {
                                 (mcpServers.data ?? []).some((server) => server.enabled)) ? (
                                 <Badge>MCP</Badge>
                               ) : null}
+                              {task.precheck ? <Badge>Pre-check</Badge> : null}
                             </span>
                             <Text variant="small" color="secondary" truncate className="mt-1 block">
                               {formatTaskWhen(task)}
                               {task.mode === "script" && task.script ? ` · ${task.script}` : ""}
-                              {task.enabled
-                                ? ` · Next run ${formatNextRun(task.nextRunAt)}`
-                                : " · Automatic runs paused"}
+                              {task.completedAt !== undefined
+                                ? ""
+                                : !task.enabled
+                                  ? " · Automatic runs paused"
+                                  : task.trigger && task.nextRunAt === undefined
+                                    ? ""
+                                    : ` · Next run ${formatNextRun(task.nextRunAt)}`}
                             </Text>
                             {task.lastError ? (
                               <Text variant="small" color="red" truncate className="mt-1 block">

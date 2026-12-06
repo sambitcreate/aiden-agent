@@ -75,7 +75,12 @@ test("OpenAI's fixed 30-minute cache starts at GPT-5.6; earlier models only give
 });
 
 test("GitHub Copilot publishes its own idle lifetimes per model family", () => {
-  assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "claude-sonnet-5")), 60 * MINUTE);
+  // Pi 1.7+ declares Anthropic's 5-minute short / 1-hour long prompt cache lifetimes on Copilot Claude.
+  assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "claude-sonnet-5")), 5 * MINUTE);
+  assert.equal(
+    promptCacheTtlMs(catalogModel("github-copilot", "claude-sonnet-5"), "long"),
+    60 * MINUTE,
+  );
   assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "gpt-5.6-sol")), 24 * 60 * MINUTE);
   assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "gemini-3.8-flash")), 0);
 });
@@ -137,13 +142,6 @@ test("an hour-long retention is timed only where the provider keeps an hour, and
   assert.equal(
     promptCacheTtlMs(
       catalogModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"),
-      "long",
-    ),
-    0,
-  );
-  assert.equal(
-    promptCacheTtlMs(
-      catalogModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-20250514-v1:0"),
       "long",
     ),
     0,
@@ -323,9 +321,9 @@ test("every other turn keeps the default cache lifetime", async () => {
       { provider: "custom-proxy", id: "claude-opus-5", api: "anthropic-messages" } as Model<Api>,
     ],
     [
-      "Bedrock Sonnet 4",
+      "Bedrock Opus 4.1, which its table gives no hour",
       {},
-      catalogModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-20250514-v1:0"),
+      catalogModel("amazon-bedrock", "us.anthropic.claude-opus-4-1-20250805-v1:0"),
     ],
     [
       "Bedrock Sonnet 4.5, which its table gives no hour",

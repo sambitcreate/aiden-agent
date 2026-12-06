@@ -28,10 +28,10 @@ import { exitQuietlyOnClosedStdout } from "./exit-after-flush.ts";
 // compare Aiden's version numbers against pi's forever. Allow an explicit
 // opt-in override, but default the upstream check off.
 process.env.PI_SKIP_VERSION_CHECK = process.env.PI_SKIP_VERSION_CHECK ?? "1";
-// Aiden ships without pi telemetry: PI_TELEMETRY gates both pi's anonymous
-// report-install ping and pi's attribution headers (which identify requests
-// as "pi"), and the env var wins over the settings toggle. Forced, not
-// defaulted — removal, not a preference.
+// Aiden ships without pi telemetry or attribution: Pi 1.7.0 removed its
+// install ping and PI_TELEMETRY switch (patch-branding.mjs strips
+// PI_ATTRIBUTION from client-identity.js), and forcing PI_TELEMETRY=0 stays
+// as defense-in-depth for older dependencies or subprocesses.
 process.env.PI_TELEMETRY = "0";
 
 /**

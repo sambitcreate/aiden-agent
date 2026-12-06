@@ -5,10 +5,121 @@ import {
   requiredString,
 } from "./scheduled-tasks-parse.js";
 import { scheduledTaskApplicationService } from "../services/scheduled-task-application-service-main.js";
-import { scheduledTaskRevision } from "../services/scheduled-task-application-service.js";
+import {
+  scheduledTaskRevision,
+  type ScheduledTaskTestCodemodeInput,
+} from "../services/scheduled-task-application-service.js";
+import { validateScheduledMcpServerIds } from "../services/schedule-guard.js";
 import { systemTimezone } from "../services/schedule-store.js";
 import { saveConnectorTask } from "../services/scheduled-task-connector-trigger.js";
 import { keepAwakeStatus } from "../services/keep-awake/keep-awake-main.js";
+import {
+  parseScheduledDailyNotificationLimit,
+  parseScheduledQuietHours,
+} from "../services/scheduled-settings-core.js";
+import {
+  parseScheduledTaskPrecheck,
+  SCHEDULED_TASK_CODEMODE_LIMITS,
+  type ScheduledTaskCodemodePrecheck,
+} from "../../renderer/shared/scheduled-task-trigger.js";
+import type { ScheduledTaskInput, ScheduledTaskPermission } from "../services/types.js";
+
+function parseSafeTimestamp(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Expected a valid timestamp for "${name}".`);
+  }
+  return value;
+}
+
+function parseBoundedJson(value: unknown, maxBytes: number, label: string): unknown {
+  if (value === undefined) return undefined;
+  let encoded: string | undefined;
+  try {
+    encoded = JSON.stringify(value);
+  } catch {
+    throw new Error(`${label} must be JSON-serializable.`);
+  }
+  if (encoded === undefined || Buffer.byteLength(encoded, "utf8") > maxBytes) {
+    throw new Error(`${label} exceeds the ${maxBytes}-byte limit.`);
+  }
+  return JSON.parse(encoded);
+}
+
+function parseScheduledTaskSaveInput(value: unknown): ScheduledTaskInput {
+  const record = (
+    value && typeof value === "object" && !Array.isArray(value) ? value : {}
+  ) as Record<string, unknown>;
+
+  let runAt: number | null | undefined;
+  if (Object.prototype.hasOwnProperty.call(record, "runAt") && record.runAt !== undefined) {
+    runAt = record.runAt === null ? null : parseSafeTimestamp(record.runAt, "runAt");
+  }
+
+  let expiresAt: number | null | undefined;
+  if (Object.prototype.hasOwnProperty.call(record, "expiresAt") && record.expiresAt !== undefined) {
+    expiresAt =
+      record.expiresAt === null ? null : parseSafeTimestamp(record.expiresAt, "expiresAt");
+  }
+
+  let precheck: ScheduledTaskCodemodePrecheck | null | undefined;
+  if (Object.prototype.hasOwnProperty.call(record, "precheck") && record.precheck !== undefined) {
+    precheck = record.precheck === null ? null : parseScheduledTaskPrecheck(record.precheck);
+  }
+
+  const hasTrigger =
+    Object.prototype.hasOwnProperty.call(record, "trigger") &&
+    record.trigger !== undefined &&
+    record.trigger !== null;
+  const needsOneShotCronBypass =
+    typeof runAt === "number" &&
+    !hasTrigger &&
+    (typeof record.cron !== "string" || !record.cron.trim());
+  const parsed = needsOneShotCronBypass
+    ? { ...parseScheduledTaskInput({ ...record, cron: "0 0 1 1 *" }), cron: "" }
+    : parseScheduledTaskInput(value);
+
+  return {
+    ...parsed,
+    ...(runAt !== undefined ? { runAt } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(precheck !== undefined ? { precheck } : {}),
+  };
+}
+
+function parseTestCodemodeInput(value: unknown): ScheduledTaskTestCodemodeInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Expected an object for codemode test input.");
+  }
+  const record = value as Record<string, unknown>;
+  const code = requiredString(record.code, "code");
+  const args = parseBoundedJson(
+    record.args,
+    SCHEDULED_TASK_CODEMODE_LIMITS.maxArgsBytes,
+    "Check arguments",
+  );
+  const state = parseBoundedJson(
+    record.state,
+    SCHEDULED_TASK_CODEMODE_LIMITS.maxStateBytes,
+    "Check state",
+  );
+  const workspaceId = optionalString(record.workspaceId);
+  const mcpServerIds = validateScheduledMcpServerIds(record.mcpServerIds);
+  let permission: ScheduledTaskPermission | undefined;
+  if (record.permission !== undefined) {
+    if (record.permission !== "read-only" && record.permission !== "full") {
+      throw new Error("Invalid scheduled task permission.");
+    }
+    permission = record.permission;
+  }
+  return {
+    code,
+    ...(args !== undefined ? { args } : {}),
+    ...(state !== undefined ? { state } : {}),
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(mcpServerIds !== undefined ? { mcpServerIds } : {}),
+    ...(permission !== undefined ? { permission } : {}),
+  };
+}
 
 function requiredUpdatedAt(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -36,7 +147,7 @@ async function idWithRevision(
 export function registerScheduledTaskHandlers(): void {
   ipcMain.handle("schedule:list", () => scheduledTaskApplicationService.list());
   ipcMain.handle("schedule:save", async (_event, input: unknown, updatedAt?: unknown) => {
-    const parsed = parseScheduledTaskInput(input);
+    const parsed = parseScheduledTaskSaveInput(input);
     const revision = parsed.id ? await revisionFor(parsed.id, updatedAt) : undefined;
     if (parsed.trigger?.kind !== "connector")
       return scheduledTaskApplicationService.save(parsed, { expectedRevision: revision });
@@ -110,13 +221,34 @@ export function registerScheduledTaskHandlers(): void {
   ipcMain.handle("schedule:scripts", (_event, workspaceId?: unknown) =>
     scheduledTaskApplicationService.scripts(optionalString(workspaceId)),
   );
+  ipcMain.handle("schedule:testCodemode", async (_event, rawInput: unknown) =>
+    scheduledTaskApplicationService.testCodemode({
+      ...parseTestCodemodeInput(rawInput),
+      signal: AbortSignal.timeout(35_000),
+    }),
+  );
+  ipcMain.handle("schedule:mcpEvents", async (_event, serverId: unknown) =>
+    scheduledTaskApplicationService.listMcpEvents(
+      requiredString(serverId, "serverId"),
+      AbortSignal.timeout(15_000),
+    ),
+  );
   ipcMain.handle("schedule:keepAwakeStatus", () => keepAwakeStatus());
   ipcMain.handle("schedule:settings", async (_event, patch?: unknown) => {
     const current = await scheduledTaskApplicationService.settings();
     if (patch === undefined) return current.value;
-    const input = (
+    const raw = (
       patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {}
     ) as Record<string, unknown>;
+    const input: Record<string, unknown> = { ...raw };
+    if (input.quietHours !== undefined) {
+      input.quietHours = parseScheduledQuietHours(input.quietHours);
+    }
+    if (input.dailyNotificationLimit !== undefined) {
+      input.dailyNotificationLimit = parseScheduledDailyNotificationLimit(
+        input.dailyNotificationLimit,
+      );
+    }
     return (await scheduledTaskApplicationService.updateSettings(current.revision, input)).value;
   });
 }
