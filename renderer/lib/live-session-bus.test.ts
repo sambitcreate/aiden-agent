@@ -126,3 +126,75 @@ test("voice inputs get rising ids and reach every listener; notes need a session
   assert.equal(await bus.note("It finished."), true);
   assert.deepEqual(log, [{ sessionId: "s1", note: "It finished." }]);
 });
+
+test("tool requests wait for lazy host registration instead of failing tool_unavailable", async () => {
+  const bus = new LiveSessionBus();
+  const log: Array<{ sessionId: string; requestId: string; response: Record<string, unknown> }> =
+    [];
+  bus.setSession("s1", transport(log));
+  const releaseHost = bus.beginToolHostLoad();
+
+  // First request arrives before the lazy tool host has mounted and registered its tool.
+  const firstRequest = bus.runToolRequest({
+    sessionId: "s1",
+    requestId: "r1",
+    name: "read_open_chat",
+    args: { limit: 5 },
+  });
+  await Promise.resolve();
+  assert.equal(log.length, 0, "request waits while tool host is loading");
+
+  // Lazy host mounts and registers the tool — queued request executes immediately.
+  bus.registerTool("read_open_chat", (args) => ({ ok: true, limit: args.limit }));
+  await firstRequest;
+  assert.deepEqual(log, [{ sessionId: "s1", requestId: "r1", response: { ok: true, limit: 5 } }]);
+
+  // A tool that never gets registered reports tool_unavailable once host load finishes.
+  const missingRequest = bus.runToolRequest({
+    sessionId: "s1",
+    requestId: "r2",
+    name: "nonexistent_tool",
+    args: {},
+  });
+  await Promise.resolve();
+  assert.equal(log.length, 1);
+  releaseHost();
+  await missingRequest;
+  assert.equal(log.length, 2);
+  assert.deepEqual(log[1], {
+    sessionId: "s1",
+    requestId: "r2",
+    response: {
+      ok: false,
+      error: { code: "tool_unavailable", message: "That part of Aiden is not open right now." },
+    },
+  });
+});
+
+test("queued tool requests during lazy host load are dropped cleanly if the session changes", async () => {
+  const bus = new LiveSessionBus();
+  const log: unknown[] = [];
+  let executed = 0;
+  bus.setSession("s1", transport(log));
+  const releaseHost = bus.beginToolHostLoad();
+
+  const staleRequest = bus.runToolRequest({
+    sessionId: "s1",
+    requestId: "r1",
+    name: "read_open_chat",
+    args: {},
+  });
+  await Promise.resolve();
+
+  // Session switches before host finishes loading.
+  bus.setSession("s2", transport(log));
+  bus.registerTool("read_open_chat", () => {
+    executed += 1;
+    return { ok: true };
+  });
+  releaseHost();
+  await staleRequest;
+
+  assert.equal(executed, 0, "stale-session request must never invoke the handler");
+  assert.equal(log.length, 0, "stale-session request must not report a result");
+});

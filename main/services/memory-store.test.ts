@@ -1349,7 +1349,7 @@ test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs", asyn
   );
 });
 
-test("SQLite WAL uses NORMAL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
+test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-pragmas-"));
   const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-"));
   const cliStore = new MemoryStore({ root: () => root });
@@ -1393,8 +1393,8 @@ test("SQLite WAL uses NORMAL sync durability and caps main-process busy timeout 
   spy.mock.restore();
 
   assert.deepEqual(observed, [
-    { busyTimeout: 5_000, synchronous: 1, journalMode: "wal" },
-    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 1, journalMode: "wal" },
+    { busyTimeout: 5_000, synchronous: 2, journalMode: "wal" },
+    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 2, journalMode: "wal" },
   ]);
 
   const acquireWriteLock = () =>

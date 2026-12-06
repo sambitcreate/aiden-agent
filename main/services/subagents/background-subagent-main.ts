@@ -13,7 +13,10 @@ import { gitInvalidateWorktreeDisplayCache } from "../git.js";
 import { assertManagedWorktreeAdmission } from "../managed-worktree-admission.js";
 import { resolveModelRuntime } from "../model-runtime.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
-import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
+import {
+  createBackgroundSubagentReadinessGate,
+  createBackgroundSubagentRuntimeV2,
+} from "./background-subagent-runtime-core.js";
 import { BackgroundSubagentNotices } from "./background-subagent-notices.js";
 import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
@@ -567,15 +570,18 @@ export function installBackgroundSubagentMainControls(): void {
   );
 }
 
-let startupReconciled = false;
-let backgroundReadyPromise: Promise<void> | undefined;
+const backgroundReadinessGate = createBackgroundSubagentReadinessGate({
+  installControls: installBackgroundSubagentMainControls,
+  initializeStore: () => subagentRunStore.initialize(),
+  reconcileStartup: () => backgroundSubagentMain.reconcileStartup(),
+});
 
 /**
  * Record that desktop startup has already run `backgroundSubagentMain.reconcileStartup()`,
  * so subsequent lazy `ensureBackgroundSubagentReady()` calls never interrupt live helpers.
  */
 export function noteBackgroundSubagentStartupReconciled(): void {
-  startupReconciled = true;
+  backgroundReadinessGate.noteStartupReconciled();
 }
 
 /**
@@ -583,20 +589,7 @@ export function noteBackgroundSubagentStartupReconciled(): void {
  * and run one-time startup reconciliation when cold boot skipped pre-admission loading.
  */
 export async function ensureBackgroundSubagentReady(): Promise<void> {
-  installBackgroundSubagentMainControls();
-  if (!backgroundReadyPromise) {
-    backgroundReadyPromise = (async () => {
-      await subagentRunStore.initialize();
-      if (!startupReconciled) {
-        startupReconciled = true;
-        await backgroundSubagentMain.reconcileStartup();
-      }
-    })().catch((error) => {
-      backgroundReadyPromise = undefined;
-      throw error;
-    });
-  }
-  await backgroundReadyPromise;
+  await backgroundReadinessGate.ensureReady();
 }
 
 registerLoadedSubsystem("backgroundSubagents", {

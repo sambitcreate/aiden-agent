@@ -123,6 +123,17 @@ function metadataFromLines(lines: readonly string[]): {
   return { legacyV3: false, ...(custom === undefined ? {} : { custom }) };
 }
 
+export function piSessionFileStamp(info: {
+  dev: number | bigint;
+  ino: number | bigint;
+  mode: number | bigint;
+  size: number | bigint;
+  mtimeMs: number;
+  ctimeMs: number;
+}): string {
+  return `${info.dev}:${info.ino}:${info.mode}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+}
+
 export async function inspectPiSessionFile(
   filePath: string,
   options: {
@@ -143,7 +154,7 @@ export async function inspectPiSessionFile(
     if (!info.isFile()) throw new Error("Pi journal discovery found a non-regular file.");
     size = info.size;
     mtimeMs = info.mtimeMs;
-    stamp = `${info.ino}:${info.size}:${info.mtimeMs}`;
+    stamp = piSessionFileStamp(info);
     const buffer = Buffer.alloc(METADATA_SCAN_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     prefix = buffer.subarray(0, bytesRead);
@@ -361,7 +372,7 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
         if (info.isSymbolicLink() || !info.isFile()) {
           throw new Error("Pi journal discovery found a non-regular file.");
         }
-        const stamp = `${info.ino}:${info.size}:${info.mtimeMs}`;
+        const stamp = piSessionFileStamp(info);
         if (cached.stamp === stamp) {
           if (active && cached.session) {
             return { ...cached.session, modifiedAt: info.mtimeMs };

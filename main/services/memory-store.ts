@@ -314,7 +314,7 @@ export class MemoryStore {
     database.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
+      PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS memory_facts (
         id TEXT PRIMARY KEY,
         scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),

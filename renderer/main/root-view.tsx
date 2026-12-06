@@ -959,33 +959,81 @@ const LazyAssistantDock = React.lazy(() =>
     default: module.AssistantDock,
   })),
 );
-const LazyLiveAppControlLayer = React.lazy(() =>
+const loadLiveAppControlLayer = () =>
   import("../components/assistant/live-app-control-layer").then((module) => ({
     default: module.LiveAppControlLayer,
-  })),
-);
-const LazyLiveChatToolsHost = React.lazy(() =>
+  }));
+const loadLiveChatToolsHost = () =>
   import("./live-chat-tools-host").then((module) => ({
     default: module.LiveChatToolsHost,
-  })),
-);
+  }));
+const LazyLiveAppControlLayer = React.lazy(loadLiveAppControlLayer);
+const LazyLiveChatToolsHost = React.lazy(loadLiveChatToolsHost);
+
+/** Runs after both lazy Live tool hosts mount and register their tools. */
+function LiveToolHostsReady({ onReady }: { onReady: () => void }) {
+  const onReadyRef = React.useRef(onReady);
+  onReadyRef.current = onReady;
+  React.useEffect(() => {
+    onReadyRef.current();
+  }, []);
+  return null;
+}
 
 function LiveSessionHosts({ navigationBlockedReason }: { navigationBlockedReason: string | null }) {
   const [sessionActive, setSessionActive] = React.useState(() =>
     Boolean(liveSessionBus.currentSessionId()),
   );
-  React.useEffect(() => {
-    setSessionActive(Boolean(liveSessionBus.currentSessionId()));
-    return liveSessionBus.onSession((sessionId) => {
-      setSessionActive(Boolean(sessionId));
-    });
+  const hostsReadyRef = React.useRef(false);
+  const hostLoadReleaseRef = React.useRef<(() => void) | null>(null);
+
+  const releaseHostLoad = React.useCallback(() => {
+    const release = hostLoadReleaseRef.current;
+    hostLoadReleaseRef.current = null;
+    release?.();
   }, []);
+
+  const beginHostLoad = React.useCallback(() => {
+    if (hostsReadyRef.current || hostLoadReleaseRef.current) return;
+    hostLoadReleaseRef.current = liveSessionBus.beginToolHostLoad();
+    void Promise.all([loadLiveAppControlLayer(), loadLiveChatToolsHost()]).catch(() => {
+      releaseHostLoad();
+    });
+  }, [releaseHostLoad]);
+
+  React.useEffect(() => {
+    if (liveSessionBus.currentSessionId()) {
+      beginHostLoad();
+      setSessionActive(true);
+    }
+    const unsubscribe = liveSessionBus.onSession((sessionId) => {
+      if (sessionId) {
+        beginHostLoad();
+        setSessionActive(true);
+      } else {
+        hostsReadyRef.current = false;
+        releaseHostLoad();
+        setSessionActive(false);
+      }
+    });
+    return () => {
+      unsubscribe();
+      hostsReadyRef.current = false;
+      releaseHostLoad();
+    };
+  }, [beginHostLoad, releaseHostLoad]);
+
+  const handleHostsReady = React.useCallback(() => {
+    hostsReadyRef.current = true;
+    releaseHostLoad();
+  }, [releaseHostLoad]);
 
   if (!sessionActive) return null;
   return (
     <React.Suspense fallback={null}>
       <LazyLiveAppControlLayer />
       <LazyLiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
+      <LiveToolHostsReady onReady={handleHostsReady} />
     </React.Suspense>
   );
 }

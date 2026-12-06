@@ -6011,6 +6011,7 @@ test("GitService hashes cold untracked review files in a single pass and batches
 
 test("GitService invalidates remote hints on remote set-head and shares branches ref query", async (t) => {
   const repository = await createRepository(t);
+  const canonicalRepository = await fs.realpath(repository);
   const remote = path.join(path.dirname(repository), "upstream.git");
   await fs.mkdir(remote);
   await git(remote, ["init", "--bare", "--initial-branch=trunk"]);
@@ -6029,7 +6030,7 @@ test("GitService invalidates remote hints on remote set-head and shares branches
   assert.equal(afterPush.hasRemote, true);
   assert.equal(afterPush.defaultBranch, undefined);
   assert.equal(
-    service.cachedRepositoryIdentity(repository)?.canonicalKey,
+    service.cachedRepositoryIdentity(canonicalRepository)?.canonicalKey,
     "example.invalid/acme/demo",
   );
 
@@ -6045,7 +6046,7 @@ test("GitService invalidates remote hints on remote set-head and shares branches
   assert.equal(steadyInfo.hasRemote, true);
   assert.equal(steadyInfo.defaultBranch, "trunk");
   assert.equal(
-    service.cachedRepositoryIdentity(repository)?.canonicalKey,
+    service.cachedRepositoryIdentity(canonicalRepository)?.canonicalKey,
     "example.invalid/acme/demo",
   );
   assert.deepEqual(

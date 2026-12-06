@@ -20,6 +20,7 @@ import type {
 import {
   createCurrentPiSessionRepository,
   inspectPiSessionFile,
+  piSessionFileStamp,
   type PiSessionRepositoryPort,
 } from "./pi-session-repository-port.js";
 import { migratePiSessionJournal, parsePiSessionMigrationReceipt } from "./pi-session-migration.js";
@@ -560,7 +561,7 @@ async function scanPiJournalTree(root: string): Promise<ScannedJournalTree> {
             abs: item.abs,
             rel: item.rel,
             depth: current.depth,
-            stamp: `${st.ino}:${st.size}:${st.mtimeMs}`,
+            stamp: piSessionFileStamp(st),
           });
         } else if (
           item.name.endsWith(".jsonl.v3-backup") ||
