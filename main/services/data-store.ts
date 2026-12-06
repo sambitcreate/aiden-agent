@@ -22,6 +22,29 @@ export function isDataStoreRecoveryFile(name: string, destination: string): bool
   );
 }
 
+/**
+ * Fail-closed check for whether a DataStore file or any of its recovery
+ * artifacts exist in `directory`. Returns `false` only on confirmed `ENOENT`
+ * for the file and no matching recovery files.
+ */
+export async function hasPersistedDataStoreFile(
+  directory: string,
+  destination: string,
+): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(directory, destination));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return true;
+  }
+  try {
+    const entries = await fs.readdir(directory);
+    return entries.some((entry) => isDataStoreRecoveryFile(entry, destination));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT";
+  }
+}
+
 export interface DataStoreOptions<T> {
   /** Validate dedicated storage before reads/writes; failures must never become defaults. */
   beforeAccess?: (ownedPublicationPaths: readonly string[]) => Promise<void>;

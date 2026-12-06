@@ -343,14 +343,14 @@ test("main announces normalized settlement only after generation ownership exits
 
 test("replacement chat reads mark bounded wait timeouts for retained renderer reconciliation", async () => {
   const [handler, llm] = await Promise.all([
-    source("main/handlers/chats.ts"),
+    source("main/handlers/chats-read.ts"),
     source("main/services/llm-client.ts"),
   ]);
   const getHandler = ipcHandlerStart(handler, "chats:get");
   assert.ok(getHandler >= 0);
   assert.match(
     handler.slice(getHandler),
-    /chatApplicationService\.get\((?:asString\(id, "id"\)|chatId)\)/u,
+    /readDesktopChatForRenderer\((?:asString\(id, "id"\)|chatId)\)/u,
   );
 
   const runReadScenario = async (scenario: { inactiveChecks: boolean[]; waitResult: boolean }) => {

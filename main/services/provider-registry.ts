@@ -48,11 +48,7 @@ import { app } from "../platform.js";
 import { join } from "node:path";
 import { createProviderLoginDeviceId } from "./provider-login-identity.js";
 import { ANTIGRAVITY_PROVIDER_ID } from "./antigravity/models.js";
-import {
-  antigravityEnabled,
-  antigravityProvider,
-  antigravityService,
-} from "./antigravity/index.js";
+import { antigravityEnabled, antigravityProvider } from "./antigravity/provider.js";
 
 /** Desktop-only ACP harness providers (they need Electron paths and process supervision). */
 function registerDesktopHarnessProviders(models: MutableModels): MutableModels {
@@ -268,6 +264,7 @@ export class ProviderRegistry {
   private async deleteCredential(providerId: string): Promise<void> {
     try {
       if (providerId === ANTIGRAVITY_PROVIDER_ID && antigravityEnabled()) {
+        const { antigravityService } = await import("./antigravity/index.js");
         await antigravityService().signOut();
       }
     } finally {

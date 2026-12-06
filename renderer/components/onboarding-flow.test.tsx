@@ -18,6 +18,7 @@ import {
 import {
   markOnboardingCheckPending,
   OnboardingGate,
+  seedInitialOnboardingNeeded,
   waitForOnboardingActiveCheck,
 } from "./onboarding-gate.js";
 import { hasOpenLayer } from "../lib/layer-stack.js";
@@ -48,6 +49,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   setWindowControlsWidth(0);
+  markOnboardingCheckPending();
 });
 
 function flush(): Promise<void> {
@@ -1215,7 +1217,7 @@ test("the gate opens the workbench as soon as main says setup is finished, witho
   await flush();
   await flush();
 
-  assert.equal(reads, 2, "the flow mounted and rechecked");
+  assert.equal(reads, 1, "the flow never mounted for a finished setup");
   assert.equal(document.querySelector("[data-onboarding-active='true']"), null);
   assert.equal(hasOpenLayer(), false);
 });
@@ -1250,18 +1252,18 @@ test("a navigation that waits on the gate's shell goes ahead once main says setu
   await flush();
 
   assert.equal(await waited, false);
-  assert.equal(reads, 2, "the flow mounted and its recheck is still out");
+  assert.equal(reads, 1, "the flow never mounted for a finished setup");
   // The pending recheck didn't put the check back: a later navigation isn't held either.
   assert.equal(await waitForOnboardingActiveCheck(50), false);
 });
 
 // The gate's finished read is enough: a pending usage notice must not wait on
-// the flow's redundant recheck, which may fail or never answer.
+// a mounted flow chunk, and nothing is sent before an answer.
 for (const [label, reread] of [
   ["never answers", () => new Promise(() => undefined)],
   ["fails", () => Promise.reject(new Error("main is busy"))],
 ] as const) {
-  test(`after the gate reads a finished setup the pending usage notice shows even when the flow's recheck ${label}, and nothing is sent before an answer`, async () => {
+  test(`after the gate reads a finished setup the pending usage notice shows even when a flow recheck ${label}, and nothing is sent before an answer`, async () => {
     let reads = 0;
     const { calls } = renderGate(
       {
@@ -1284,7 +1286,7 @@ for (const [label, reread] of [
     await flush();
     await flush();
 
-    assert.equal(reads, 2, "the flow mounted and rechecked");
+    assert.equal(reads, 1, "the flow never mounted for a finished setup");
     assert.equal(document.querySelector("[data-onboarding-active='true']"), null);
     const notice = screen.getByRole("region", { name: "Aiden now shares anonymous usage data" });
     assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), []);
@@ -1315,6 +1317,41 @@ test("the gate keeps setup blocking when main says it is unfinished, then shows 
   await flush();
   assert.ok(document.querySelector("[data-onboarding-active='true']"));
   assert.ok(screen.getByRole("heading", { name: "Connect your AI" }));
+});
+
+test("seeded returning-user bootstrap skips onboarding IPC and mounts the flow only on reopen", async () => {
+  seedInitialOnboardingNeeded(false);
+  const { calls } = renderGate(
+    {
+      "analytics:status": () => ({ ...DEFAULT_ANALYTICS_STATUS, noticePending: true }),
+      "app:setOnboardingOutcome": () =>
+        makeSnapshot({
+          outcome: "incomplete",
+          lastSatisfiedStep: "profile",
+          profileReady: true,
+        }),
+    },
+    { gate: true },
+  );
+
+  // Immediately settled with zero checking shell and zero app:getOnboardingState read.
+  assert.equal(document.querySelector("[data-onboarding-active='true']"), null);
+  assert.equal(document.querySelector("[data-onboarding-checking='true']"), null);
+  assert.equal(hasOpenLayer(), false);
+  assert.equal(await waitForOnboardingActiveCheck(50), false);
+  await flush();
+  assert.deepEqual(channelCalls(calls, "app:getOnboardingState"), []);
+  assert.deepEqual(channelCalls(calls, "providers:codex:status"), []);
+  assert.ok(screen.getByRole("region", { name: "Aiden now shares anonymous usage data" }));
+
+  // Triggering aiden:show-onboarding mounts the flow on demand with reopen=true.
+  await act(async () => {
+    window.dispatchEvent(new Event("aiden:show-onboarding"));
+  });
+  await flush();
+  await flush();
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["incomplete", undefined]]);
+  assert.ok(document.querySelector("[data-onboarding-active='true']"));
 });
 
 // Every Bot turn, a paired phone's included, is admitted under this Mac's Full

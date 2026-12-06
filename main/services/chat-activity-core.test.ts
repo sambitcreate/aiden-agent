@@ -48,7 +48,7 @@ test("activity snapshots never silently omit concurrently active chats", () => {
 
 test("generation ownership wires activity start, settlement, and reload snapshot", () => {
   const llm = readFileSync(new URL("./llm-client.ts", import.meta.url), "utf8");
-  const handlers = readFileSync(new URL("../handlers/chats.ts", import.meta.url), "utf8");
+  const handlers = readFileSync(new URL("../handlers/chats-read.ts", import.meta.url), "utf8");
   const settlement = llm.slice(
     llm.indexOf("function broadcastChatSettled"),
     llm.indexOf("function ownerForStream"),

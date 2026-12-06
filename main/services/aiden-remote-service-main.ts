@@ -83,13 +83,8 @@ import {
 } from "./aiden-mcp-server.js";
 import { AidenMcpToolRunner } from "./aiden-mcp-tools.js";
 import { audienceReportsAnalytics } from "./chat-orchestration/audience.js";
-import {
-  AidenMcpProvenanceLog,
-  emptyAidenMcpProvenanceDocument,
-  parseAidenMcpProvenanceDocument,
-  type AidenMcpChatProvenance,
-  type AidenMcpProvenanceDocument,
-} from "./aiden-mcp-provenance.js";
+import type { AidenMcpProvenanceLog } from "./aiden-mcp-provenance.js";
+import { aidenMcpChatProvenance, aidenMcpProvenanceLog } from "./aiden-mcp-provenance-main.js";
 import {
   aidenRemoteDefaultLanPort,
   aidenRemotePortCandidatesForProfile,
@@ -270,8 +265,6 @@ const STATE_FILE = AIDEN_REMOTE_STATE_FILE;
 const OPERATIONS_FILE = "aiden-remote-operations-v1.json";
 const STREAMS_FILE = "aiden-remote-streams-v1.json";
 const MAX_STATE_BYTES = AIDEN_REMOTE_STATE_MAX_BYTES;
-const MCP_PROVENANCE_FILE = "aiden-mcp-chat-provenance.json";
-const MAX_MCP_PROVENANCE_BYTES = 512 * 1_024;
 const execFileAsync = promisify(execFile);
 
 async function mapWithConcurrency<Input, Output>(
@@ -1863,19 +1856,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
       }),
     log: writeRemoteLog,
   });
-  const mcpProvenance = new AidenMcpProvenanceLog(
-    new DataStore<AidenMcpProvenanceDocument>(
-      MCP_PROVENANCE_FILE,
-      emptyAidenMcpProvenanceDocument(),
-      () => userData,
-      {
-        maxBytes: MAX_MCP_PROVENANCE_BYTES,
-        fileMode: 0o600,
-        compact: true,
-        normalize: (value) => parseAidenMcpProvenanceDocument(value),
-      },
-    ),
-  );
+  const mcpProvenance = aidenMcpProvenanceLog;
   const mcpTools = new AidenMcpToolRunner({
     services: async () => {
       const api = await remoteWorkspaceApi?.((await state.snapshot()).instanceId);
@@ -1979,12 +1960,7 @@ export async function revokeAidenMcpApp(appId: string): Promise<boolean> {
   return (await getAidenRemoteRuntime()).mcp.revokeApp(appId);
 }
 
-/** The outside app that started `chatId` through the MCP server, for the chat's "Started by" label. */
-export async function aidenMcpChatProvenance(
-  chatId: string,
-): Promise<AidenMcpChatProvenance | undefined> {
-  return (await getAidenRemoteRuntime()).mcpProvenance.get(chatId);
-}
+export { aidenMcpChatProvenance };
 
 /** The chat and stream services `child_chats` runs started chats through. */
 export async function aidenChatOrchestrationServices() {

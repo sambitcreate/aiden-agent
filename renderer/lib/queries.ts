@@ -688,11 +688,11 @@ export function useChatPullRequestPending(chatId: string | undefined, enabled: b
   });
 }
 
-export function useDiscoveredSkills(workspaceId: string | undefined) {
+export function useDiscoveredSkills(workspaceId: string | undefined, enabled = true) {
   return useQuery({
     queryKey: queryKeys.skillCatalog(workspaceId),
     queryFn: () => skillsApi.catalog(workspaceId as string),
-    enabled: Boolean(workspaceId),
+    enabled: Boolean(workspaceId) && enabled,
     staleTime: 30_000,
     refetchOnWindowFocus: true,
   });
@@ -784,8 +784,8 @@ export function useShortcuts() {
   return useQuery({ queryKey: queryKeys.shortcuts, queryFn: shortcutApi.get });
 }
 
-export function useScheduledTasks() {
-  return useQuery({ queryKey: queryKeys.scheduledTasks, queryFn: scheduleApi.list });
+export function useScheduledTasks(enabled = true) {
+  return useQuery({ queryKey: queryKeys.scheduledTasks, queryFn: scheduleApi.list, enabled });
 }
 
 export function useScheduledTaskSettings() {

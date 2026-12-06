@@ -710,6 +710,8 @@ function loadOnboardingModules(): Promise<OnboardingModules> {
 export function OnboardingFlow({
   onOpenBotChat: _onOpenBotChat,
   initiallyOpen = true,
+  reopenSeq = 0,
+  onClosed,
 }: {
   /** Retained for root-view compatibility while post-onboarding surfaces own Bot onboarding. */
   onOpenBotChat?(botId: string): void;
@@ -718,6 +720,10 @@ export function OnboardingFlow({
    * so its own recheck never puts the blocking shell back over the workbench.
    */
   initiallyOpen?: boolean;
+  /** Incremented by OnboardingGate when `aiden:show-onboarding` triggers a reopen. */
+  reopenSeq?: number;
+  /** Called by the flow once finished/closed when mounted on demand by OnboardingGate. */
+  onClosed?(): void;
 } = {}) {
   const queryClient = useQueryClient();
   const onboardingLayerRef = React.useRef<Pick<LayerHandle, "isTop"> | null>(null);
@@ -1108,6 +1114,7 @@ export function OnboardingFlow({
         setIndex(Math.min(reached, steps.length - 1));
         const nextOpen = shouldOpenOnboarding(snapshot.outcome);
         setOpen(nextOpen);
+        if (!nextOpen) onClosed?.();
         if (!background || nextOpen) settleOnboardingCheck(nextOpen);
         setUsageNoticeEligible(!reopen && !nextOpen);
         if (snapshot.profileReady && !profileInitializedRef.current) {
@@ -1135,18 +1142,23 @@ export function OnboardingFlow({
         settleOnboardingCheck(true);
       }
     },
-    [queryClient, syncOnboardingSettingsCache],
+    [onClosed, queryClient, syncOnboardingSettingsCache],
   );
 
   React.useEffect(() => {
-    void loadOnboarding();
+    void loadOnboarding(reopenSeq > 0);
+    if (onClosed) {
+      return () => {
+        loadGenerationRef.current += 1;
+      };
+    }
     const reopen = () => void loadOnboarding(true);
     window.addEventListener("aiden:show-onboarding", reopen);
     return () => {
       loadGenerationRef.current += 1;
       window.removeEventListener("aiden:show-onboarding", reopen);
     };
-  }, [loadOnboarding]);
+  }, [loadOnboarding, onClosed, reopenSeq]);
 
   React.useEffect(() => {
     if (!open || !stateReady) return;
@@ -2043,6 +2055,7 @@ export function OnboardingFlow({
       markOnboardingComplete();
       clearLegacyOnboardingCompletion();
       setOpen(false);
+      onClosed?.();
       settleOnboardingCheck(false);
       if (botAccessDisclosure === "full") {
         // This press is the go-ahead for the Bot Full access the step named. Every
@@ -2081,6 +2094,7 @@ export function OnboardingFlow({
     effectiveSettings,
     name,
     newChatActions,
+    onClosed,
     openCustomProviderEditor,
     pickedWorkspace,
     pickingFolder,
@@ -2115,7 +2129,7 @@ export function OnboardingFlow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [canContinue, customProvider, googleScope, next, open, stateReady]);
 
-  if (!open) return usageNoticeEligible ? <UsageDataNotice /> : null;
+  if (!open) return onClosed ? null : usageNoticeEligible ? <UsageDataNotice /> : null;
 
   const selectedPreset =
     appearance.light.preset !== "custom" && appearance.light.preset === appearance.dark.preset

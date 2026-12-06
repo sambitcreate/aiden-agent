@@ -31,6 +31,7 @@ import type {
   ChatSidebarPullRequests,
 } from "../../renderer/shared/chat-pull-requests.js";
 import type { ChatPullRequestStore } from "./chat-pull-request-store.js";
+import { listChatPullRequests, sidebarChatPullRequests } from "./chat-pull-request-read.js";
 import type { GitHubPullRequestService } from "./github-pull-request.js";
 import { pullRequestIdentityFromSummary } from "./github-pull-request.js";
 import {
@@ -204,10 +205,7 @@ export class ChatPullRequestService {
   }
 
   async list(chatId: string): Promise<ChatPullRequestListResult> {
-    const links = await this.deps.store.list(chatId);
-    return {
-      links: [...links].sort((a, b) => b.linkedAt - a.linkedAt).map(pullRequestViewFromLink),
-    };
+    return listChatPullRequests(this.deps.store, chatId);
   }
 
   /**
@@ -269,27 +267,7 @@ export class ChatPullRequestService {
    * for every listed chat at once; chats with neither are omitted.
    */
   async sidebar(chatIds: readonly string[]): Promise<Record<string, ChatSidebarPullRequests>> {
-    const entries = await Promise.all(
-      chatIds.map(async (chatId) => {
-        // A chat deleted while the sidebar asked has no store; it simply shows nothing.
-        const [links, dismissed] = await Promise.all([
-          this.deps.store.list(chatId).catch(() => []),
-          this.deps.store.listDismissed(chatId).catch(() => []),
-        ]);
-        return [
-          chatId,
-          resolveCurrentPullRequest(links, {}).pullRequest,
-          dismissed.map(pullRequestRefKey),
-        ] as const;
-      }),
-    );
-    const result: Record<string, ChatSidebarPullRequests> = {};
-    for (const [chatId, pullRequest, dismissed] of entries) {
-      if (pullRequest || dismissed.length > 0) {
-        result[chatId] = { ...(pullRequest ? { pullRequest } : {}), dismissed };
-      }
-    }
-    return result;
+    return sidebarChatPullRequests(this.deps.store, chatIds);
   }
 
   /** Link a pull request by pasted URL — canonical identity comes from GitHub. */

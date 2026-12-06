@@ -344,4 +344,5 @@ loadedSubsystems.registerLoadedSubsystem?.("quickChatWindow", {
   authorizeQuickChatConversation,
   isCurrentQuickChatEvent,
   revokeQuickChatConversation,
+  syncQuickChatSettings,
 });

@@ -1,6 +1,5 @@
 import type {
   AidenMcpAppView,
-  AidenMcpChatProvenanceView,
   AidenMcpIssuedAppView,
   AidenMcpServerStatusView,
 } from "../../renderer/shared/aiden-mcp.js";
@@ -24,7 +23,6 @@ export interface AidenMcpHandlerService {
   }): Promise<{ credential: string; app: AidenMcpAppRecord }>;
   listApps(): Promise<AidenMcpAppRecord[]>;
   revokeApp(appId: string): Promise<boolean>;
-  chatProvenance(chatId: string): Promise<{ name: string; startedAt: number } | undefined>;
 }
 
 const MAX_APP_NAME_LENGTH = 80;
@@ -56,12 +54,6 @@ export function parseAidenMcpAppId(value: unknown): string {
   ) {
     throw new Error("Invalid app identifier.");
   }
-  return value;
-}
-
-function parseChatId(value: unknown): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 128)
-    throw new Error("Invalid chat identifier.");
   return value;
 }
 
@@ -126,14 +118,4 @@ export function registerAidenMcpHandlers<Event>(dependencies: {
     owner(event);
     return { revoked: await service.revokeApp(id) };
   });
-
-  handle(
-    "remote:mcpChatProvenance",
-    async (event, chatId): Promise<AidenMcpChatProvenanceView | null> => {
-      const id = parseChatId(chatId);
-      owner(event);
-      const provenance = await service.chatProvenance(id);
-      return provenance ? { name: provenance.name, startedAt: provenance.startedAt } : null;
-    },
-  );
 }

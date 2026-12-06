@@ -1,4 +1,5 @@
 import type { DesignCanvasFocusRequest } from "./ipc-design";
+import type { AppBootstrapPayload, AppBootstrapRequest } from "../shared/app-bootstrap";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
@@ -524,6 +525,8 @@ export const peerHostsApi = {
 };
 
 export const appApi = {
+  bootstrap: (request: AppBootstrapRequest) =>
+    invoke<AppBootstrapPayload>("app:bootstrap", request),
   getInfo: () => invoke<AppInfo>("app:getInfo"),
   resetOnboarding: () => invoke<boolean>("app:resetOnboarding"),
   getOnboardingState: (legacyComplete: boolean) =>
@@ -1847,6 +1850,21 @@ async function invokeChatMutation<T>(channel: string, ...args: unknown[]): Promi
   }
 }
 
+export function unwrapChatReadResponse(raw: unknown, id: string) {
+  const response = parseChatReadResponse(raw as ChatReadResponse, id);
+  if (!response) throw new Error("The chat read response was invalid.");
+  if (response.reconciliation) {
+    rememberChatReadReconciliation(response.reconciliation, id);
+  }
+  return response.chat
+    ? {
+        ...response.chat,
+        imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
+        imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
+      }
+    : null;
+}
+
 export const chatsApi = {
   activitySnapshot: () => invoke<unknown>("chats:activitySnapshot"),
   readMarkers: () => invoke<unknown>("chats:readMarkers"),
@@ -1856,20 +1874,8 @@ export const chatsApi = {
   setTriage: (id: string, patch: ChatTriagePatch, ifRevision?: number) =>
     invoke<ChatTriageResult>("chats:setTriage", id, patch, ifRevision),
   list: (workspaceId?: string) => invoke<ChatMeta[]>("chats:list", workspaceId),
-  get: async (id: string) => {
-    const response = parseChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id);
-    if (!response) throw new Error("The chat read response was invalid.");
-    if (response.reconciliation) {
-      rememberChatReadReconciliation(response.reconciliation, id);
-    }
-    return response.chat
-      ? {
-          ...response.chat,
-          imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
-          imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
-        }
-      : null;
-  },
+  get: async (id: string) =>
+    unwrapChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id),
   waitUntilIdle: (id: string) => invoke<boolean>("chats:waitUntilIdle", id),
   compact: (id: string, engine?: CompactionEngine) =>
     invoke<

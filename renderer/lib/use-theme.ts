@@ -15,6 +15,20 @@ import {
   normalizeAppearanceConfig,
   type AppearanceConfig,
 } from "../shared/appearance";
+import type { AppBootstrapNativeTheme } from "../shared/app-bootstrap";
+
+let seededBootstrapTheme: {
+  appearance: AppearanceConfig;
+  nativeTheme: AppBootstrapNativeTheme;
+} | null = null;
+
+/** Seeds initial persisted appearance and native theme from `app:bootstrap`. */
+export function seedBootstrapTheme(seed: {
+  appearance: AppearanceConfig;
+  nativeTheme: AppBootstrapNativeTheme;
+}): void {
+  seededBootstrapTheme = seed;
+}
 
 export function useTheme(): void {
   React.useEffect(() => {
@@ -38,15 +52,30 @@ export function useTheme(): void {
     // change this window did not author (an agent tool, a chat control panel,
     // a paired phone). Queued behind local intents, and dropped when a newer
     // one starts, so it never rolls back an in-flight Settings or Command-K edit.
-    const hydrate = () => {
+    const hydrate = (seeded?: {
+      appearance: AppearanceConfig;
+      nativeTheme: AppBootstrapNativeTheme;
+    }) => {
+      if (
+        seeded &&
+        seeded.nativeTheme.themeSource === normalizeAppearanceConfig(seeded.appearance).mode
+      ) {
+        config = normalizeAppearanceConfig(seeded.appearance);
+        nativeDark = seeded.nativeTheme.shouldUseDarkColors;
+        nativeHighContrast = seeded.nativeTheme.shouldUseHighContrastColors === true;
+        render();
+        return;
+      }
       const hydrationRevision = readAppearanceIntentRevision();
       return runAppearanceIntent(hydrationRevision, async (isCurrent) => {
-        const appearance = await settingsApi.getAppearance();
+        const [appearance, initialThemeInfo] = seeded
+          ? [seeded.appearance, seeded.nativeTheme]
+          : await Promise.all([
+              settingsApi.getAppearance(),
+              nativeRevision.readStable(() => window.aidenAPI.nativeTheme.getInfo()),
+            ]);
         if (!active || !isCurrent()) return;
-        let themeInfo = await nativeRevision.readStable(() =>
-          window.aidenAPI.nativeTheme.getInfo(),
-        );
-        if (!active || !isCurrent()) return;
+        let themeInfo = initialThemeInfo;
         nativeDark = themeInfo.shouldUseDarkColors;
         nativeHighContrast = themeInfo.shouldUseHighContrastColors === true;
         config = normalizeAppearanceConfig(appearance);
@@ -65,7 +94,9 @@ export function useTheme(): void {
         if (active && hydrationRevision === readAppearanceIntentRevision()) render();
       });
     };
-    void hydrate();
+    const initialSeed = seededBootstrapTheme ?? undefined;
+    seededBootstrapTheme = null;
+    void hydrate(initialSeed);
     const unsubscribePersisted = onNotification("settings:appearance-changed", () => {
       if (active) void hydrate();
     });

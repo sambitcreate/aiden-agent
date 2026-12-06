@@ -23,10 +23,18 @@ import { loadRemoteCompanionHandlerGroups } from "./remote-companion-groups.js";
 import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { devicesEnabled } from "../services/devices/feature-flag.js";
 
+const APP_BOOTSTRAP_CHANNELS = ["app:bootstrap"] as const;
+
 const APP_CONTROL_CHANNELS = [
   "settings:controls:navigation-ack",
   "settings:controls:get",
   "settings:controls:apply",
+] as const;
+
+const SETTINGS_READ_CHANNELS = [
+  "settings:get",
+  "settings:getAppearance",
+  "settings:getAppearanceState",
 ] as const;
 
 const PROVIDER_CHANNELS = [
@@ -48,9 +56,6 @@ const PROVIDER_CHANNELS = [
   "providers:catalogStatus",
   "models:info",
   "providers:updateCatalogs",
-  "settings:get",
-  "settings:getAppearance",
-  "settings:getAppearanceState",
   "settings:previewAppearance",
   "settings:setGoogleThinking",
   "settings:setCodexThinking",
@@ -76,15 +81,18 @@ const ACP_HARNESS_CHANNELS = [
   "providers:harness:remove",
 ] as const;
 
-const CHAT_HISTORY_CHANNELS = [
-  "chats:createWithFirstMessage",
+const CHAT_READ_CHANNELS = [
   "chats:activitySnapshot",
   "chats:readMarkers",
   "chats:triage",
-  "chats:setTriage",
-  "chats:markRead",
   "chats:list",
   "chats:get",
+] as const;
+
+const CHAT_HISTORY_CHANNELS = [
+  "chats:createWithFirstMessage",
+  "chats:setTriage",
+  "chats:markRead",
   "chats:replyInterrupted",
   "chats:interruptedWaits",
   "chats:dismissInterruptedWait",
@@ -133,8 +141,9 @@ const CHAT_GENERATION_CHANNELS = [
   "chat:claimHandoff",
 ] as const;
 
+const WORKSPACE_READ_CHANNELS = ["workspaces:list"] as const;
+
 const WORKSPACE_CHANNELS = [
-  "workspaces:list",
   "workspaces:memoryFacts",
   "workspaces:deleteMemoryFact",
   "workspaces:get",
@@ -176,10 +185,10 @@ const WORKSPACE_CHANNELS = [
   "workspaces:openInEditor",
 ] as const;
 
+const PR_LIST_READ_CHANNELS = ["pullRequests:list", "pullRequests:sidebar"] as const;
+
 const PULL_REQUEST_CHANNELS = [
-  "pullRequests:list",
   "pullRequests:current",
-  "pullRequests:sidebar",
   "pullRequests:candidates",
   "pullRequests:link",
   "pullRequests:linkRef",
@@ -224,11 +233,12 @@ const CHAT_IMAGE_ACTION_CHANNELS = [
 
 const TRANSCRIPT_IMAGE_CHANNELS = ["chat:loadTranscriptImage"] as const;
 
+const SKILLS_READ_CHANNELS = ["skills:catalog"] as const;
+
 const PHASE2_CHANNELS = [
   "skills:list",
   "skills:save",
   "skills:remove",
-  "skills:catalog",
   "skills:workspaceChoices",
   "mcp:list",
   "mcp:presets",
@@ -501,14 +511,17 @@ const AIDEN_REMOTE_CHANNELS = [
   "remote:setAcceptPairingRequests",
 ] as const;
 
+const MCP_PROVENANCE_READ_CHANNELS = ["remote:mcpChatProvenance"] as const;
+
 const AIDEN_MCP_CHANNELS = [
   "remote:mcpStatus",
   "remote:mcpSetEnabled",
   "remote:mcpIssueApp",
   "remote:mcpListApps",
   "remote:mcpRevokeApp",
-  "remote:mcpChatProvenance",
 ] as const;
+
+const PEER_HOSTS_READ_CHANNELS = ["remote:peersList"] as const;
 
 const PEER_HOST_CHANNELS = [
   "workspaces:peerClonePreview",
@@ -519,7 +532,6 @@ const PEER_HOST_CHANNELS = [
   "remote:peerIntentsRemove",
   "remote:peerRouteRemove",
   "remote:peerRoutesRestore",
-  "remote:peersList",
   "remote:peersPair",
   "remote:peerHostStatuses",
   "remote:peerHostFeed",
@@ -561,15 +573,14 @@ const FOLLOW_THROUGH_CHANNELS = [
   "chats:followThroughCancelCheckBack",
 ] as const;
 
+const GOAL_READ_CHANNELS = ["chats:goal:get", "chats:goal:proposal", "chats:goal:view"] as const;
+
 const GOAL_CHANNELS = [
-  "chats:goal:get",
   "chats:goal:set",
-  "chats:goal:proposal",
   "chats:goal:dismissProposal",
   "chats:goal:pause",
   "chats:goal:resume",
   "chats:goal:clear",
-  "chats:goal:view",
   "chats:goal:startWindowRound",
   "chats:goal:declineWindowRound",
 ] as const;
@@ -793,6 +804,20 @@ export function registerHandlers(
   });
 
   groups.push(
+    registerLazyIpcGroup("app-bootstrap", APP_BOOTSTRAP_CHANNELS, async () => {
+      const { registerAppBootstrapHandlers } = await import("./app-bootstrap.js");
+      return () =>
+        registerAppBootstrapHandlers({
+          handle: handleIpc,
+          owner: mainWindowOwner(
+            "Bootstrap state is unavailable outside the active application window.",
+          ),
+        });
+    }),
+    registerLazyIpcGroup("settings-read", SETTINGS_READ_CHANNELS, async () => {
+      const { registerSettingsReadHandlers } = await import("./settings-read.js");
+      return () => registerSettingsReadHandlers();
+    }),
     registerLazyIpcGroup("providers", PROVIDER_CHANNELS, async () => {
       const { registerProviderHandlers } = await import("./providers.js");
       return () => registerProviderHandlers();
@@ -804,6 +829,10 @@ export function registerHandlers(
     registerLazyIpcGroup("acp-harnesses", ACP_HARNESS_CHANNELS, async () => {
       const { registerAcpHarnessHandlers } = await import("./acp-harnesses.js");
       return () => registerAcpHarnessHandlers();
+    }),
+    registerLazyIpcGroup("chats-read", CHAT_READ_CHANNELS, async () => {
+      const { registerChatReadHandlers } = await import("./chats-read.js");
+      return () => registerChatReadHandlers();
     }),
     registerLazyIpcGroup("chats", CHAT_HISTORY_CHANNELS, async () => {
       const { registerChatHistoryHandlers } = await import("./chats.js");
@@ -821,9 +850,17 @@ export function registerHandlers(
       const { registerChatGenerationHandlers } = await import("./chat.js");
       return () => registerChatGenerationHandlers();
     }),
+    registerLazyIpcGroup("workspaces-read", WORKSPACE_READ_CHANNELS, async () => {
+      const { registerWorkspaceReadHandlers } = await import("./workspaces-read.js");
+      return () => registerWorkspaceReadHandlers();
+    }),
     registerLazyIpcGroup("workspaces", WORKSPACE_CHANNELS, async () => {
       const { registerWorkspaceHandlers } = await import("./workspaces.js");
       return () => registerWorkspaceHandlers();
+    }),
+    registerLazyIpcGroup("pr-list-read", PR_LIST_READ_CHANNELS, async () => {
+      const { registerPrListReadHandlers } = await import("./pr-list-read.js");
+      return () => registerPrListReadHandlers();
     }),
     registerLazyIpcGroup("pull-requests", PULL_REQUEST_CHANNELS, async () => {
       const { registerPullRequestHandlers } = await import("./pull-requests.js");
@@ -906,6 +943,10 @@ export function registerHandlers(
             ),
           fetch: fetchTranscriptImage,
         });
+    }),
+    registerLazyIpcGroup("skills-read", SKILLS_READ_CHANNELS, async () => {
+      const { registerSkillsReadHandlers } = await import("./skills-read.js");
+      return () => registerSkillsReadHandlers();
     }),
     registerLazyIpcGroup("phase2", PHASE2_CHANNELS, async () => {
       const { registerPhase2Handlers } = await import("./phase2.js");
@@ -1142,11 +1183,23 @@ export function registerHandlers(
             loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: devicesEnabled() }),
         });
     }),
+    registerLazyIpcGroup("mcp-provenance-read", MCP_PROVENANCE_READ_CHANNELS, async () => {
+      const [{ registerMcpProvenanceReadHandlers }, { aidenMcpChatProvenance }] = await Promise.all(
+        [import("./mcp-provenance-read.js"), import("../services/aiden-mcp-provenance-main.js")],
+      );
+      return () =>
+        registerMcpProvenanceReadHandlers<IpcMainInvokeEvent>({
+          owner: mainWindowOwner(
+            "Apps using Aiden can be changed only from the active Aiden window.",
+          ),
+          handle: handleIpc,
+          chatProvenance: aidenMcpChatProvenance,
+        });
+    }),
     registerLazyIpcGroup("aiden-mcp", AIDEN_MCP_CHANNELS, async () => {
       const [
         { registerAidenMcpHandlers },
         {
-          aidenMcpChatProvenance,
           aidenMcpServerStatus,
           issueAidenMcpApp,
           listAidenMcpApps,
@@ -1169,9 +1222,12 @@ export function registerHandlers(
             issueApp: issueAidenMcpApp,
             listApps: listAidenMcpApps,
             revokeApp: revokeAidenMcpApp,
-            chatProvenance: aidenMcpChatProvenance,
           },
         });
+    }),
+    registerLazyIpcGroup("peer-hosts-read", PEER_HOSTS_READ_CHANNELS, async () => {
+      const { registerPeerHostsReadHandlers } = await import("./peer-hosts-read.js");
+      return () => registerPeerHostsReadHandlers();
     }),
     registerLazyIpcGroup("peer-hosts", PEER_HOST_CHANNELS, async () => {
       const { registerPeerHostHandlers } = await import("./peer-hosts.js");
@@ -1200,6 +1256,10 @@ export function registerHandlers(
           ensureBotsStarted(),
         ]);
         return () => registerBotRoutineHandlers();
+      },
+      botRead: async () => {
+        const { registerBotReadHandlers } = await import("./bots-read.js");
+        return () => registerBotReadHandlers();
       },
       bots: async () => {
         const [{ registerBotHandlers }] = await Promise.all([
@@ -1266,6 +1326,10 @@ export function registerHandlers(
       const { registerFollowThroughHandlers } = await import("./follow-through.js");
       return () => registerFollowThroughHandlers();
     }),
+    registerLazyIpcGroup("goals-read", GOAL_READ_CHANNELS, async () => {
+      const { registerGoalReadHandlers } = await import("./goals-read.js");
+      return () => registerGoalReadHandlers();
+    }),
     registerLazyIpcGroup("goals", GOAL_CHANNELS, async () => {
       const [
         { registerGoalHandlers },
@@ -1289,6 +1353,7 @@ export function registerHandlers(
           handle: handleIpc,
           loop: goalLoop,
           proposals: goalProposals,
+          includeReadHandlers: false,
           activeDocument: (event) => {
             rendererDocumentOwner(
               event as IpcMainInvokeEvent,

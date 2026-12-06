@@ -36,16 +36,23 @@ import type { StartTurnResult } from "../services/follow-through/notice-delivery
 import type { GoalWindowView } from "../services/goal/goal-window-rounds.js";
 import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
 import { untilGoalObjective } from "../services/follow-through/done-when.js";
+import {
+  GOAL_GET_CHANNEL,
+  GOAL_PROPOSAL_CHANNEL,
+  GOAL_VIEW_CHANNEL,
+  parseGoalChatId,
+  parseGoalRecord,
+  parseGoalToken,
+  parseGoalWindowViewInput,
+} from "./goal-params.js";
 
-export const GOAL_GET_CHANNEL = "chats:goal:get";
+export { GOAL_GET_CHANNEL, GOAL_PROPOSAL_CHANNEL, GOAL_VIEW_CHANNEL };
 export const GOAL_SET_CHANNEL = "chats:goal:set";
 export const GOAL_PAUSE_CHANNEL = "chats:goal:pause";
 export const GOAL_RESUME_CHANNEL = "chats:goal:resume";
 export const GOAL_CLEAR_CHANNEL = "chats:goal:clear";
-export const GOAL_VIEW_CHANNEL = "chats:goal:view";
 export const GOAL_START_WINDOW_ROUND_CHANNEL = "chats:goal:startWindowRound";
 export const GOAL_DECLINE_WINDOW_ROUND_CHANNEL = "chats:goal:declineWindowRound";
-export const GOAL_PROPOSAL_CHANNEL = "chats:goal:proposal";
 export const GOAL_DISMISS_PROPOSAL_CHANNEL = "chats:goal:dismissProposal";
 
 /** The sources a desktop window may claim; phone goals arrive by another route. */
@@ -64,6 +71,8 @@ export interface GoalHandlerDependencies {
     start(event: unknown, token: string, streamId: string): Promise<StartTurnResult>;
     decline(event: unknown, token: string): void;
   };
+  /** Set `false` in production so `goals-read` owns read/view handlers. */
+  includeReadHandlers?: boolean;
 }
 
 /** What `chats:goal:startWindowRound` answers: the shape of `chat:start`'s, so the window's stream handling is the same. */
@@ -74,31 +83,24 @@ export interface GoalWindowRoundStartResult {
   error?: string;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Invalid request.");
-  return value as Record<string, unknown>;
-}
-
-function chatId(value: unknown): string {
-  if (typeof value !== "string" || !value || value.length > 200) throw new Error("Invalid chat.");
-  return value;
-}
-
-function token(value: unknown): string {
-  if (typeof value !== "string" || !value || value.length > 100) throw new Error("Invalid round.");
-  return value;
-}
-
 export function registerGoalHandlers(dependencies: GoalHandlerDependencies): void {
-  const { handle, loop, activeDocument, windowRounds, proposals } = dependencies;
+  const {
+    handle,
+    loop,
+    activeDocument,
+    windowRounds,
+    proposals,
+    includeReadHandlers = true,
+  } = dependencies;
 
-  handle(GOAL_GET_CHANNEL, (_event, id): GoalView | null => loop.get(chatId(id)));
+  if (includeReadHandlers) {
+    handle(GOAL_GET_CHANNEL, (_event, id): GoalView | null => loop.get(parseGoalChatId(id)));
+  }
 
   handle(GOAL_SET_CHANNEL, async (event, input): Promise<GoalView> => {
     activeDocument(event);
-    const value = record(input);
-    const id = chatId(value.chatId);
+    const value = parseGoalRecord(input);
+    const id = parseGoalChatId(value.chatId);
     const view = await setGoal(id, value);
     // A goal is set: a suggestion waiting in the chat is answered.
     proposals?.dismiss(id);
@@ -118,46 +120,45 @@ export function registerGoalHandlers(dependencies: GoalHandlerDependencies): voi
   };
 
   if (proposals) {
-    handle(GOAL_PROPOSAL_CHANNEL, (_event, id): GoalProposalView | null =>
-      proposals.get(chatId(id)),
-    );
+    if (includeReadHandlers) {
+      handle(GOAL_PROPOSAL_CHANNEL, (_event, id): GoalProposalView | null =>
+        proposals.get(parseGoalChatId(id)),
+      );
+    }
     handle(GOAL_DISMISS_PROPOSAL_CHANNEL, (event, input): void => {
       activeDocument(event);
-      proposals.dismiss(chatId(record(input).chatId));
+      proposals.dismiss(parseGoalChatId(parseGoalRecord(input).chatId));
     });
   }
 
   handle(GOAL_PAUSE_CHANNEL, (event, input): GoalView | null => {
     activeDocument(event);
-    return loop.pause(chatId(record(input).chatId));
+    return loop.pause(parseGoalChatId(parseGoalRecord(input).chatId));
   });
 
   handle(GOAL_RESUME_CHANNEL, (event, input): Promise<GoalView | null> => {
     activeDocument(event);
-    return loop.resume(chatId(record(input).chatId));
+    return loop.resume(parseGoalChatId(parseGoalRecord(input).chatId));
   });
 
   handle(GOAL_CLEAR_CHANNEL, (event, input): void => {
     activeDocument(event);
-    loop.clear(chatId(record(input).chatId));
+    loop.clear(parseGoalChatId(parseGoalRecord(input).chatId));
   });
 
   if (!windowRounds) return;
 
-  handle(GOAL_VIEW_CHANNEL, (event, input): void => {
-    const value = record(input);
-    if (typeof value.focused !== "boolean") throw new Error("Invalid view.");
-    windowRounds.report(event, {
-      chatId: value.chatId === null ? null : chatId(value.chatId),
-      focused: value.focused,
+  if (includeReadHandlers) {
+    handle(GOAL_VIEW_CHANNEL, (event, input): void => {
+      windowRounds.report(event, parseGoalWindowViewInput(input));
     });
-  });
+  }
 
   handle(
     GOAL_START_WINDOW_ROUND_CHANNEL,
     async (event, input): Promise<GoalWindowRoundStartResult> => {
-      const value = record(input);
-      const round = token(value.token);
+      const value = parseGoalRecord(input);
+      const round = parseGoalToken(value.token);
       if (!isSafeSubagentIdentifier(value.streamId))
         throw new Error("Invalid chat stream identifier.");
       const streamId = value.streamId;
@@ -177,6 +178,6 @@ export function registerGoalHandlers(dependencies: GoalHandlerDependencies): voi
   );
 
   handle(GOAL_DECLINE_WINDOW_ROUND_CHANNEL, (event, input): void => {
-    windowRounds.decline(event, token(record(input).token));
+    windowRounds.decline(event, parseGoalToken(parseGoalRecord(input).token));
   });
 }

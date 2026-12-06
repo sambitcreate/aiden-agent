@@ -1,9 +1,11 @@
 import type { ChatPendingAttention } from "../../renderer/shared/chat-pending-attention.js";
 import { isFailedBotSession, isLocalInboxChat } from "../../renderer/shared/inbox-state.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { app, ipcMain, logger, onBroadcast } from "../platform.js";
 import { chatActivityRegistry } from "./chat-activity.js";
 import { pendingAttentionForChat, readInterruptedRunWaits } from "./chat-pending-attention.js";
 import { detachedPromptLog } from "./chat-pending-attention-main.js";
+import { hasPersistedGoals } from "./goal/goal-persisted-check.js";
 import { chatReadMarkers } from "./chat-read-markers-main.js";
 import { chatStore } from "./chat-store.js";
 import { chatTriage } from "./chat-triage-main.js";
@@ -105,14 +107,19 @@ async function readLocal(): Promise<InboxBadgeLocal> {
         logger.warn("inbox", "Could not read interrupted waits for the Dock badge.", error),
     },
   );
-  const { goalNeedsYou } = await import("./goal/goal-main.js");
+  let goalNeedsYouForChat = peekLoadedSubsystem("goalLoop")?.goalNeedsYou;
+  if (!goalNeedsYouForChat && (await hasPersistedGoals(app.getPath("userData")))) {
+    const goalMain = await import("./goal/goal-main.js");
+    goalMain.startGoalLoop();
+    goalNeedsYouForChat = goalMain.goalNeedsYou;
+  }
   const pending = new Map<string, ChatPendingAttention>();
   for (const chat of listed) {
     const attention = pendingAttentionForChat(chat.id, {
       runs: hostRunRegistry,
       detached: detachedPromptLog,
       interrupted: interrupted.get(chat.id),
-      goal: goalNeedsYou(chat.id),
+      goal: goalNeedsYouForChat?.(chat.id),
     });
     if (attention) pending.set(chat.id, attention);
   }

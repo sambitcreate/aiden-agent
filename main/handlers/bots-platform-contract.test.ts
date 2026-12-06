@@ -10,6 +10,7 @@ import {
   BOT_BUBBLE_CHANNELS,
   BOT_CHANNELS,
   BOT_COMPUTER_CHANNELS,
+  BOT_READ_CHANNELS,
   BOT_ROUTINE_CHANNELS,
   registerBotSurfaceLazyGroups,
 } from "./bot-lazy-groups.js";
@@ -42,6 +43,7 @@ test("Bot IPC registration is narrowed by the main-owned host policy", () => {
           loadRegistrar,
         ),
       botRoutines: async () => () => undefined,
+      botRead: async () => () => undefined,
       bots: async () => () => undefined,
       botBubbles: async () => () => undefined,
       botComputers: async () => () => undefined,
@@ -52,11 +54,13 @@ test("Bot IPC registration is narrowed by the main-owned host policy", () => {
   assert.deepEqual(collectRegisteredChannels(hostPlatformCapabilities("win32", "x64")), []);
   assert.deepEqual(collectRegisteredChannels(hostPlatformCapabilities("linux", "x64")), [
     ...BOT_ROUTINE_CHANNELS,
+    ...BOT_READ_CHANNELS,
     ...BOT_CHANNELS,
     ...BOT_BUBBLE_CHANNELS,
   ]);
   assert.deepEqual(collectRegisteredChannels(hostPlatformCapabilities("darwin", "arm64")), [
     ...BOT_ROUTINE_CHANNELS,
+    ...BOT_READ_CHANNELS,
     ...BOT_CHANNELS,
     ...BOT_BUBBLE_CHANNELS,
     ...BOT_COMPUTER_CHANNELS,

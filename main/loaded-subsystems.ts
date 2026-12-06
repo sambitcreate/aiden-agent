@@ -74,8 +74,10 @@ import type {
   destroyQuickChat,
   isCurrentQuickChatEvent,
   revokeQuickChatConversation,
+  syncQuickChatSettings,
 } from "./windows/quick-chat-window.js";
 import type {
+  botBubbleOverlayAccess,
   destroyBotBubbleOverlays,
   releaseBotBubbleOverlays,
 } from "./windows/bot-bubbles-window.js";
@@ -85,7 +87,9 @@ import type { shutdownFollowThrough } from "./services/follow-through/follow-thr
 import type {
   goalLoop,
   goalNeedsYou,
+  goalProposals,
   onGoalLookingChanged,
+  reportGoalWindowView,
   shutdownGoalLoop,
 } from "./services/goal/goal-main.js";
 import type { stopKeepAwake } from "./services/keep-awake/keep-awake-main.js";
@@ -168,8 +172,10 @@ export interface LoadedSubsystemMap {
     authorizeQuickChatConversation: typeof authorizeQuickChatConversation;
     isCurrentQuickChatEvent: typeof isCurrentQuickChatEvent;
     revokeQuickChatConversation: typeof revokeQuickChatConversation;
+    syncQuickChatSettings: typeof syncQuickChatSettings;
   };
   botBubblesWindow: {
+    botBubbleOverlayAccess: typeof botBubbleOverlayAccess;
     destroyBotBubbleOverlays: typeof destroyBotBubbleOverlays;
     releaseBotBubbleOverlays: typeof releaseBotBubbleOverlays;
   };
@@ -180,7 +186,9 @@ export interface LoadedSubsystemMap {
   followThrough: { shutdownFollowThrough: typeof shutdownFollowThrough };
   goalLoop: {
     goalLoop: typeof goalLoop;
+    goalProposals: typeof goalProposals;
     goalNeedsYou: typeof goalNeedsYou;
+    reportGoalWindowView: typeof reportGoalWindowView;
     onGoalLookingChanged: typeof onGoalLookingChanged;
     shutdownGoalLoop: typeof shutdownGoalLoop;
   };

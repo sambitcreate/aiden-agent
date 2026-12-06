@@ -625,11 +625,11 @@ function WorkspaceChatSidebar({
   const [remoteRenaming, setRemoteRenaming] = React.useState<RemoteRenameTarget | null>(null);
   const [remoteRenameBusy, setRemoteRenameBusy] = React.useState(false);
   const [deleting, setDeleting] = React.useState<ChatMeta | null>(null);
-  const scheduledTasks = useScheduledTasks();
+  const [bulkDeleting, setBulkDeleting] = React.useState<ChatMeta[] | null>(null);
+  const scheduledTasks = useScheduledTasks(Boolean(deleting || bulkDeleting));
   // The row a Delete from its menu returns focus to; it leaves once the chat
   // is gone and focus recovery moves on to the next row.
   const deleteReturnRef = React.useRef<HTMLElement | null>(null);
-  const [bulkDeleting, setBulkDeleting] = React.useState<ChatMeta[] | null>(null);
   const deleteTaskNote = deleting ? chatDeleteTaskNote(scheduledTasks.data, [deleting.id]) : "";
   const bulkDeleteTaskNote = bulkDeleting
     ? chatDeleteTaskNote(

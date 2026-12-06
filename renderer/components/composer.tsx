@@ -1094,24 +1094,6 @@ export function Composer({
   // Read at transcript time so dictionary edits apply to an in-flight recording.
   const dictationDictionaryRef = React.useRef<unknown>(undefined);
   dictationDictionaryRef.current = settings.data?.dictationDictionary;
-  // A remote chat's skills come from its host; this Mac's catalog is never read for it.
-  const localSkillCatalog = useDiscoveredSkills(hostSkills ? undefined : workspace?.id);
-  const skillCatalog: ComposerSkillCatalog | typeof localSkillCatalog =
-    hostSkills ?? localSkillCatalog;
-  const skillScopeId = hostSkills ? hostSkills.scopeId : workspace?.id;
-  const skillsOffered = surfaces.slashCommands || Boolean(hostSkills);
-  const selectedSkillState = React.useMemo(
-    () =>
-      selectedSkill
-        ? selectedSkillStatus(
-            selectedSkill,
-            skillScopeId,
-            skillCatalog.data,
-            skillCatalog.isError ? "error" : skillCatalog.isFetching ? "loading" : "ready",
-          )
-        : undefined,
-    [selectedSkill, skillCatalog.data, skillCatalog.isError, skillCatalog.isFetching, skillScopeId],
-  );
   /**
    * Where dictation lands, fixed when recording starts. Live words show at this
    * spot in a read-only draft until the final text replaces them.
@@ -1184,19 +1166,6 @@ export function Composer({
   const composerValue = dictationPreviewing
     ? dictationInsertion(text, dictationAnchor, liveDictation).text
     : text;
-  // While live words show, the draft on screen is not the draft that would be
-  // sent, so sending waits for the final text.
-  const canSend =
-    (text.trim().length > 0 ||
-      attachments.length > 0 ||
-      grabbedElements.length > 0 ||
-      mentions.length > 0 ||
-      commentTray !== null ||
-      elementChips.length > 0) &&
-    submissionAllowed &&
-    !composing &&
-    !dictationPreviewing &&
-    (!selectedSkillState || selectedSkillState.state === "valid");
 
   // With an empty draft, Send's place starts Aiden Live; anything to send,
   // a running turn or dictation keeps Send (or Stop).
@@ -1358,6 +1327,7 @@ export function Composer({
     return filterForkTurnChoices(completedForkTurns, forkQuery);
   }, [completedForkTurns, forkQuery]);
 
+  const skillsOffered = surfaces.slashCommands || Boolean(hostSkills);
   const slashSession = React.useMemo(() => {
     const session =
       !skillsOffered ||
@@ -1396,6 +1366,40 @@ export function Composer({
     slashPaletteBlocked,
     text,
   ]);
+  // A remote chat's skills come from its host; this Mac's catalog is never read for it.
+  // Deferred until the slash/skill palette is open or a skill pill is active.
+  const localSkillCatalog = useDiscoveredSkills(
+    hostSkills ? undefined : workspace?.id,
+    Boolean(slashSession) || Boolean(selectedSkill),
+  );
+  const skillCatalog: ComposerSkillCatalog | typeof localSkillCatalog =
+    hostSkills ?? localSkillCatalog;
+  const skillScopeId = hostSkills ? hostSkills.scopeId : workspace?.id;
+  const selectedSkillState = React.useMemo(
+    () =>
+      selectedSkill
+        ? selectedSkillStatus(
+            selectedSkill,
+            skillScopeId,
+            skillCatalog.data,
+            skillCatalog.isError ? "error" : skillCatalog.isFetching ? "loading" : "ready",
+          )
+        : undefined,
+    [selectedSkill, skillCatalog.data, skillCatalog.isError, skillCatalog.isFetching, skillScopeId],
+  );
+  // While live words show, the draft on screen is not the draft that would be
+  // sent, so sending waits for the final text.
+  const canSend =
+    (text.trim().length > 0 ||
+      attachments.length > 0 ||
+      grabbedElements.length > 0 ||
+      mentions.length > 0 ||
+      commentTray !== null ||
+      elementChips.length > 0) &&
+    submissionAllowed &&
+    !composing &&
+    !dictationPreviewing &&
+    (!selectedSkillState || selectedSkillState.state === "valid");
   const designCommandOffered = designControls !== null;
   const slashCommands = React.useMemo(
     () =>

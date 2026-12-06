@@ -33,6 +33,8 @@ export const BOT_COMPUTER_CHANNELS = [
   "botComputers:pointer",
 ] as const;
 
+export const BOT_READ_CHANNELS = ["bots:list"] as const;
+
 export const BOT_CHANNELS = [
   "bots:getAccessNotice",
   "bots:acknowledgeAccessNotice",
@@ -42,7 +44,6 @@ export const BOT_CHANNELS = [
   "bots:getModelThinkingLevels",
   "bots:getBotAccess",
   "bots:updateBotAccess",
-  "bots:list",
   "bots:get",
   "bots:getCanonicalPhoto",
   "bots:sessionState",
@@ -150,6 +151,7 @@ export interface BotSurfaceLazyGroupOptions<TEvent = unknown> {
     loadRegistrar: () => Promise<() => void>,
   ) => LazyIpcGroup<TEvent>;
   botRoutines: () => Promise<() => void>;
+  botRead: () => Promise<() => void>;
   bots: () => Promise<() => void>;
   botBubbles: () => Promise<() => void>;
   botComputers: () => Promise<() => void>;
@@ -167,6 +169,7 @@ export function registerBotSurfaceLazyGroups<TEvent = unknown>(
   if (options.capabilities.bots) {
     groups.push(
       options.registerGroup("bot-routines", BOT_ROUTINE_CHANNELS, options.botRoutines),
+      options.registerGroup("bots-read", BOT_READ_CHANNELS, options.botRead),
       options.registerGroup("bots", BOT_CHANNELS, options.bots),
       options.registerGroup("bot-bubbles", BOT_BUBBLE_CHANNELS, options.botBubbles),
     );
