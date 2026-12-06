@@ -3,7 +3,7 @@
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { configStore } from "./config-store.js";
-import { collectMcpAgentTools } from "./mcp.js";
+import { collectMcpAgentTools, mcpManager } from "./mcp.js";
 import { skillRegistry } from "./skill-registry-main.js";
 import { selectedMcpServers } from "./mcp-selection.js";
 import { withoutWorkspaceDisabledMcpServers } from "./workspace-capabilities.js";
@@ -40,6 +40,20 @@ const mainAgentToolSources: AgentToolSources = {
   webSearchToolForGeneration: () => webSearchService.toolForGeneration(),
   skillsEnabled: async () => (await configStore.getSettings()).skillsEnabled !== false,
   skillSnapshot: (workspaceId) => skillRegistry.snapshot(workspaceId),
+  listConnectedMcpServers: async () => {
+    const servers = await configStore.listMcpServers();
+    const connected: Array<{
+      serverId: string;
+      name?: string;
+      client: NonNullable<ReturnType<typeof mcpManager.peekConnectedClient>>;
+    }> = [];
+    for (const server of servers) {
+      if (!server.enabled) continue;
+      const client = mcpManager.peekConnectedClient(server.id);
+      if (client) connected.push({ serverId: server.id, name: server.name, client });
+    }
+    return connected;
+  },
 };
 
 export async function buildAgentTools(ctx: ToolContext): Promise<AgentTool[]> {

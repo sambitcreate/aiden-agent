@@ -1,4 +1,15 @@
+import type { ScheduledTaskQuietHours } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import type { AppSettings } from "./types.js";
+
+const HH_MM_24H = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+export const SCHEDULED_DAILY_NOTIFICATION_LIMIT_MAX = 50;
+
+export interface ScheduledNotificationAppSettings {
+  scheduledQuietHours?: ScheduledTaskQuietHours;
+  scheduledDailyNotificationLimit?: number;
+}
+
+export type ScheduledSettingsPatch = Partial<AppSettings> & ScheduledNotificationAppSettings;
 
 function requiredString(value: unknown, name: string): string {
   if (typeof value !== "string" || !value.trim()) {
@@ -7,11 +18,53 @@ function requiredString(value: unknown, name: string): string {
   return value;
 }
 
+export function parseScheduledQuietHours(value: unknown): ScheduledTaskQuietHours {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(
+      'Invalid "quietHours": expected { enabled: boolean, start: "HH:MM", end: "HH:MM" }.',
+    );
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (
+    keys.length !== 3 ||
+    !keys.every((key) => key === "enabled" || key === "start" || key === "end") ||
+    typeof record.enabled !== "boolean" ||
+    typeof record.start !== "string" ||
+    !HH_MM_24H.test(record.start) ||
+    typeof record.end !== "string" ||
+    !HH_MM_24H.test(record.end)
+  ) {
+    throw new Error(
+      'Invalid "quietHours": expected { enabled: boolean, start: "HH:MM", end: "HH:MM" } in 24-hour format.',
+    );
+  }
+  return {
+    enabled: record.enabled,
+    start: record.start,
+    end: record.end,
+  };
+}
+
+export function parseScheduledDailyNotificationLimit(value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > SCHEDULED_DAILY_NOTIFICATION_LIMIT_MAX
+  ) {
+    throw new Error(
+      `Invalid "dailyNotificationLimit": expected an integer between 0 and ${SCHEDULED_DAILY_NOTIFICATION_LIMIT_MAX}.`,
+    );
+  }
+  return value;
+}
+
 export function scheduledSettingsPatch(
   input: Record<string, unknown>,
   validateTimezone: (value: string) => string,
-): Partial<AppSettings> {
-  const patch: Partial<AppSettings> = {};
+): ScheduledSettingsPatch {
+  const patch: ScheduledSettingsPatch = {};
   if (typeof input.enabled === "boolean") patch.scheduledTasksEnabled = input.enabled;
   if (input.defaultMode === "llm" || input.defaultMode === "script") {
     patch.scheduledDefaultMode = input.defaultMode;
@@ -32,6 +85,14 @@ export function scheduledSettingsPatch(
   if (input.defaultTimezone !== undefined) {
     patch.scheduledDefaultTimezone = validateTimezone(
       requiredString(input.defaultTimezone, "defaultTimezone"),
+    );
+  }
+  if (input.quietHours !== undefined) {
+    patch.scheduledQuietHours = parseScheduledQuietHours(input.quietHours);
+  }
+  if (input.dailyNotificationLimit !== undefined) {
+    patch.scheduledDailyNotificationLimit = parseScheduledDailyNotificationLimit(
+      input.dailyNotificationLimit,
     );
   }
   return patch;

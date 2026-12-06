@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
+import type { ScheduledTaskCodemodeTestResult } from "../../renderer/shared/scheduled-task-trigger.js";
+import {
+  listMcpPushEvents,
+  type McpLiveClientLike,
+  type McpPushEventDescriptor,
+} from "./mcp-push-events.js";
+import { validateScheduledMcpServerIds } from "./schedule-guard.js";
+import { assertScheduledMcpServerBindings } from "./schedule-mcp-binding.js";
 import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
 import {
   scheduledTaskScriptName,
@@ -7,15 +16,40 @@ import {
   scriptLocationLabel,
   type ScheduledScriptBinding,
 } from "./schedule-script-policy.js";
+import {
+  createScheduledCodemodeBinding,
+  FORBIDDEN_SCHEDULED_CODEMODE_TOOLS,
+  scanScheduledCodemodeAst,
+  testScheduledCodemodeCheck,
+  type ScheduledCodemodeEventInput,
+} from "./scheduled-codemode.js";
+import type {
+  ScheduledNotificationAppSettings,
+  ScheduledSettingsPatch,
+} from "./scheduled-settings-core.js";
 import type {
   AppSettings,
   McpServer,
+  ScheduledMcpServerBinding,
   ScheduledRun,
   ScheduledTask,
   ScheduledTaskInput,
+  ScheduledTaskPermission,
   ScheduledTaskSettings,
   Workspace,
 } from "./types.js";
+
+export interface ScheduledTaskTestCodemodeInput {
+  code: string;
+  args?: unknown;
+  state?: unknown;
+  workspaceId?: string;
+  mcpServerIds?: string[];
+  mcpServerBindings?: ScheduledMcpServerBinding[];
+  permission?: ScheduledTaskPermission;
+  event?: ScheduledCodemodeEventInput;
+  signal?: AbortSignal;
+}
 
 export interface ScheduledTaskApplicationDependencies {
   store: {
@@ -52,8 +86,10 @@ export interface ScheduledTaskApplicationDependencies {
     setGlobalEnabled(enabled: boolean): Promise<void>;
     isRunning(id: string): boolean;
   };
-  getSettings(): Promise<AppSettings>;
-  setSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  getSettings(): Promise<AppSettings & ScheduledNotificationAppSettings>;
+  setSettings(
+    patch: ScheduledSettingsPatch,
+  ): Promise<AppSettings & ScheduledNotificationAppSettings>;
   getWorkspace(id: string): Promise<Workspace | undefined>;
   listMcpServers(): Promise<McpServer[]>;
   validateMcpSelection(configured: readonly McpServer[], selected: readonly string[]): void;
@@ -61,10 +97,16 @@ export interface ScheduledTaskApplicationDependencies {
   nextRuns(cron: string, timezone: string, count: number): number[];
   systemTimezone(): string;
   validateTimezone(value: string): string;
-  settingsPatch(input: Record<string, unknown>): Partial<AppSettings>;
+  settingsPatch(input: Record<string, unknown>): ScheduledSettingsPatch;
   notifyChanged(payload: Record<string, unknown>): void;
   /** "Let chats check back later" changed; off cancels every pending check-back. */
   chatCheckBacksChanged?(enabled: boolean): void | Promise<void>;
+  /** Optional seam for assembling read-only workspace tools for codemode dry-runs. */
+  buildWorkspaceTools?(workspace: Workspace): Promise<AgentTool[]> | AgentTool[];
+  /** Optional seam for collecting bound MCP tools for codemode dry-runs. */
+  collectMcpTools?(servers: McpServer[]): Promise<AgentTool[]>;
+  /** Optional seam for inspecting an already-connected MCP client (never connects). */
+  getLiveMcpClient?(serverId: string): McpLiveClientLike | undefined;
 }
 
 export interface RevisionedScheduledTaskSettings {
@@ -73,7 +115,7 @@ export interface RevisionedScheduledTaskSettings {
 }
 
 function settingsValue(
-  input: AppSettings,
+  input: AppSettings & ScheduledNotificationAppSettings,
   dependencies: Pick<ScheduledTaskApplicationDependencies, "systemTimezone" | "validateTimezone">,
 ): ScheduledTaskSettings {
   return {
@@ -87,6 +129,10 @@ function settingsValue(
       input.scheduledDefaultTimezone ?? dependencies.systemTimezone(),
     ),
     chatCheckBacks: input.chatCheckBacks !== false,
+    ...(input.scheduledQuietHours !== undefined ? { quietHours: input.scheduledQuietHours } : {}),
+    ...(input.scheduledDailyNotificationLimit !== undefined
+      ? { dailyNotificationLimit: input.scheduledDailyNotificationLimit }
+      : {}),
   };
 }
 
@@ -159,6 +205,9 @@ export function createScheduledTaskApplicationService(
     input: ScheduledTaskInput,
     scriptName: string | undefined,
   ): Promise<void> => {
+    if (input.workspaceId && (input.mcpServerIds?.length ?? 0) > 0) {
+      throw new Error("Scheduled tasks must choose either one project or MCP servers, not both.");
+    }
     if (input.workspaceId) {
       const workspace = await dependencies.getWorkspace(input.workspaceId);
       if (!workspace) throw new Error(`Workspace ${input.workspaceId} not found.`);
@@ -205,6 +254,11 @@ export function createScheduledTaskApplicationService(
       trigger: effectiveTrigger,
     });
     await validateInput(input, scriptName);
+    if (effectiveTrigger?.kind === "mcp_event") {
+      dependencies.validateMcpSelection(await dependencies.listMcpServers(), [
+        effectiveTrigger.serverId,
+      ]);
+    }
     if (scriptName !== undefined) {
       const selected = input.scriptSelection
         ? scriptSelections.get(input.scriptSelection)
@@ -231,6 +285,24 @@ export function createScheduledTaskApplicationService(
       delete input.scriptBinding;
       delete input.scriptSelection;
     }
+    const triggerCodemodeCode =
+      effectiveTrigger?.kind === "watch" && effectiveTrigger.source.type === "codemode"
+        ? effectiveTrigger.source.code
+        : effectiveTrigger?.kind === "mcp_event"
+          ? effectiveTrigger.code
+          : undefined;
+    if (triggerCodemodeCode !== undefined) {
+      input.codemodeBinding = createScheduledCodemodeBinding(triggerCodemodeCode);
+    } else {
+      delete input.codemodeBinding;
+    }
+    const effectivePrecheck =
+      input.precheck === null ? undefined : (input.precheck ?? existing?.precheck);
+    if (effectivePrecheck !== undefined) {
+      input.precheckBinding = createScheduledCodemodeBinding(effectivePrecheck.code);
+    } else {
+      delete input.precheckBinding;
+    }
     const task = await dependencies.service.save(input, {
       ...(existing
         ? { expectedUpdatedAt: expectedTaskRevision(existing, options.expectedRevision) }
@@ -239,6 +311,155 @@ export function createScheduledTaskApplicationService(
     });
     dependencies.notifyChanged({ taskId: task.id });
     return task;
+  };
+
+  const testCodemode = async (
+    input: ScheduledTaskTestCodemodeInput,
+  ): Promise<ScheduledTaskCodemodeTestResult> => {
+    const startedAt = Date.now();
+    const scan = scanScheduledCodemodeAst(input.code);
+    if (!scan.ok) {
+      return {
+        ok: false,
+        wouldWake: false,
+        logs: [],
+        toolCalls: [],
+        approvedTools: [],
+        durationMs: Math.max(0, Date.now() - startedAt),
+        error: scan.error,
+      };
+    }
+    const workspaceId = input.workspaceId?.trim() || undefined;
+    const mcpServerIds =
+      input.mcpServerIds !== undefined
+        ? (validateScheduledMcpServerIds(input.mcpServerIds) ?? [])
+        : [];
+    if (workspaceId && mcpServerIds.length > 0) {
+      throw new Error("Scheduled tasks must choose either one project or MCP servers, not both.");
+    }
+    let tools: AgentTool[] = [];
+    if (workspaceId) {
+      const workspace = await dependencies.getWorkspace(workspaceId);
+      if (!workspace) throw new Error(`Workspace ${workspaceId} not found.`);
+      if (workspace.permission === "none") {
+        throw new Error("Scheduled tasks require a workspace with local access.");
+      }
+      if (dependencies.buildWorkspaceTools) {
+        const { APPROVAL_TOOL_NAMES } = await import("./coding-tools.js");
+        tools = (await dependencies.buildWorkspaceTools(workspace)).filter(
+          (tool) => !APPROVAL_TOOL_NAMES.has(tool.name),
+        );
+      } else if (workspace.folderPath) {
+        const { APPROVAL_TOOL_NAMES, buildCodingTools } = await import("./coding-tools.js");
+        tools = buildCodingTools(workspace.folderPath).filter(
+          (tool) => !APPROVAL_TOOL_NAMES.has(tool.name),
+        );
+      }
+    } else if (mcpServerIds.length > 0) {
+      if (input.permission === "read-only") {
+        throw new Error("MCP-enabled scheduled tasks require Full permission.");
+      }
+      const configured = await dependencies.listMcpServers();
+      dependencies.validateMcpSelection(configured, mcpServerIds);
+      const selectedIds = new Set(mcpServerIds);
+      const servers = configured.filter(
+        (server) => selectedIds.has(server.id) && server.enabled && mcpServerOffersTools(server),
+      );
+      if (input.mcpServerBindings) {
+        assertScheduledMcpServerBindings(servers, input.mcpServerBindings);
+      }
+      if (dependencies.collectMcpTools) {
+        tools = await dependencies.collectMcpTools(servers);
+      } else {
+        const { collectMcpAgentTools } = await import("./mcp.js");
+        tools = await collectMcpAgentTools(servers, { strict: true });
+      }
+    }
+    const permittedTools = tools.filter(
+      (tool) => !FORBIDDEN_SCHEDULED_CODEMODE_TOOLS.has(tool.name),
+    );
+    const toolByName = new Map(permittedTools.map((tool) => [tool.name, tool]));
+    let callSeq = 0;
+    const executeTool = async (
+      name: string,
+      args: unknown,
+      signal: AbortSignal,
+    ): Promise<AgentToolCallOutcome> => {
+      callSeq += 1;
+      const callId = `codemode-test-${callSeq}`;
+      const normalizedArgs =
+        args && typeof args === "object" && !Array.isArray(args)
+          ? (args as AgentToolCall["arguments"])
+          : {};
+      const toolCall: AgentToolCall = {
+        type: "toolCall",
+        id: callId,
+        name,
+        arguments: normalizedArgs,
+      };
+      const tool = toolByName.get(name);
+      if (!tool) {
+        return {
+          toolCall,
+          isError: true,
+          result: {
+            content: [{ type: "text", text: `Tool ${name} is not permitted.` }],
+            details: null,
+          },
+        };
+      }
+      try {
+        const toolResult = await tool.execute(callId, normalizedArgs, signal);
+        return { toolCall, isError: false, result: toolResult };
+      } catch (error) {
+        return {
+          toolCall,
+          isError: true,
+          result: {
+            content: [
+              { type: "text", text: error instanceof Error ? error.message : String(error) },
+            ],
+            details: null,
+          },
+        };
+      }
+    };
+    return testScheduledCodemodeCheck({
+      code: input.code,
+      args: input.args,
+      state: input.state,
+      now: Date.now(),
+      runs: 0,
+      ...(input.event ? { event: input.event } : {}),
+      tools: permittedTools,
+      executeTool,
+      signal: input.signal,
+    });
+  };
+
+  const listMcpEvents = async (
+    serverId: string,
+    signal?: AbortSignal,
+  ): Promise<McpPushEventDescriptor[]> => {
+    const id = serverId.trim();
+    if (!id) throw new Error('Expected a non-empty string for "serverId".');
+    const configured = await dependencies.listMcpServers();
+    const server = configured.find((entry) => entry.id === id);
+    if (!server || !server.enabled || !mcpServerOffersTools(server)) return [];
+    let client: McpLiveClientLike | undefined;
+    if (dependencies.getLiveMcpClient) {
+      client = dependencies.getLiveMcpClient(id);
+    } else {
+      const { mcpManager } = await import("./mcp.js");
+      if (!mcpManager.hasExistingConnector(id)) return [];
+      const manager = mcpManager as unknown as {
+        peekConnectedClient?: (targetId: string) => McpLiveClientLike | undefined;
+        clients?: { peekConnected?: (targetId: string) => McpLiveClientLike | undefined };
+      };
+      client = manager.peekConnectedClient?.(id) ?? manager.clients?.peekConnected?.(id);
+    }
+    if (!client) return [];
+    return listMcpPushEvents(id, client, signal);
   };
 
   const mutateExisting = async <T>(
@@ -353,6 +574,8 @@ export function createScheduledTaskApplicationService(
       (await dependencies.listMcpServers())
         .filter((server) => server.enabled && mcpServerOffersTools(server))
         .map((server) => ({ id: server.id, name: server.name })),
+    testCodemode,
+    listMcpEvents,
     settings,
     updateSettings,
     isRunning: (id: string) => dependencies.service.isRunning(id),

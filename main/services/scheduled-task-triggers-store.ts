@@ -18,6 +18,7 @@ import {
   BOT_WATCH_LIMITS,
 } from "../../renderer/shared/bot-routine-trigger.js";
 import {
+  SCHEDULED_TASK_CODEMODE_LIMITS,
   SCHEDULED_TASK_LINK_LIMITS,
   SCHEDULED_TASK_TRIGGER_LIMITS,
   type ScheduledTaskTrigger,
@@ -43,6 +44,33 @@ export const SCHEDULED_TASK_TRIGGERS_FILE = "scheduled-task-triggers.json";
 
 /** One event's payload bound: a link batch holds up to 20 calls. */
 export const TASK_TRIGGER_PAYLOAD_CHARS = SCHEDULED_TASK_TRIGGER_LIMITS.eventTextChars;
+
+/** Maximum UTF-8 bytes persisted for a task's most recent codemode logs. */
+export const CODEMODE_LAST_LOGS_MAX_BYTES = 4 * 1024;
+const EVENT_CURSOR_MAX_CHARS = 512;
+
+export interface CodemodeStateSnapshot {
+  state: unknown;
+  runs: number;
+  lastLogs?: string;
+  eventCursor?: string | null;
+}
+
+export interface CodemodeStateCommitPatch {
+  /** JSON-serializable state (<= 32 KiB). Applied when `hasState` is true or `state` is present and `hasState !== false`. */
+  state?: unknown;
+  hasState?: boolean;
+  /** Increment `codemodeRuns` by 1 when true (ignored if `runs` is explicitly provided). */
+  incrementRuns?: boolean;
+  /** Explicitly set `codemodeRuns`. */
+  runs?: number;
+  /** Logs from the run (capped to 4 KiB UTF-8). */
+  lastLogs?: string | readonly string[];
+  /** Update the persisted `mcp_event` resumption cursor (`null` clears it). */
+  eventCursor?: string | null;
+  /** Optional revision guard: skip the commit if the task book's revision moved. */
+  expectedRevision?: number;
+}
 
 /** What happened to one call of a task's link (newest last, 50 kept). */
 export interface TaskLinkLogEntry {
@@ -113,6 +141,14 @@ export interface TaskTriggerRoutine extends EventRoutine {
   checkRuns: number;
   /** A connected-app task's exact source; until one is bound the routine stays off. */
   connectorSource?: TaskConnectorSource;
+  /** Persisted JSON state for codemode watches and MCP event filter scripts. */
+  codemodeState?: unknown;
+  /** Completed codemode executions for this trigger. */
+  codemodeRuns?: number;
+  /** Bounded logs from the most recent codemode execution (<= 4 KiB). */
+  codemodeLastLogs?: string;
+  /** Persisted resumption cursor for an `mcp_event` trigger. */
+  eventCursor?: string | null;
 }
 
 interface TaskTriggerBook {
@@ -141,6 +177,14 @@ interface TaskTriggerBook {
    * one out. A key goes in the write that clears its notice. Never shown.
    */
   appliedLogKeys?: string[];
+  /** Transactional JSON state persisted across codemode watch and MCP event runs (<= 32 KiB). */
+  codemodeState?: unknown;
+  /** Completed codemode run count. */
+  codemodeRuns?: number;
+  /** Bounded logs from the most recent codemode run (<= 4 KiB UTF-8). */
+  codemodeLastLogs?: string;
+  /** Persisted resumption cursor for an `mcp_event` subscription. */
+  eventCursor?: string | null;
 }
 
 interface Persistence<T> {
@@ -171,12 +215,14 @@ function isTriggerTask(task: ScheduledTask): task is TriggerTask {
   return task.trigger !== undefined && task.botId === undefined && task.mode === "llm";
 }
 
-function fingerprintOf(task: TriggerTask): string {
+export function triggerFingerprint(task: TriggerTask): string {
   return JSON.stringify({
     trigger: task.trigger,
     prompt: task.prompt ?? "",
     enabled: task.enabled,
     ...(task.scriptBinding ? { scriptBinding: task.scriptBinding } : {}),
+    ...(task.codemodeBinding ? { codemodeBinding: task.codemodeBinding } : {}),
+    ...(task.expiresAt !== undefined ? { expiresAt: task.expiresAt } : {}),
   });
 }
 
@@ -202,9 +248,29 @@ const sourceKey = (trigger: ScheduledTaskTrigger | undefined) =>
         ? [trigger.kind, trigger.source]
         : trigger.kind === "connector"
           ? [trigger.kind, trigger.condition, trigger.source]
-          : [trigger.kind]
+          : trigger.kind === "mcp_event"
+            ? [
+                trigger.kind,
+                trigger.serverId,
+                trigger.event,
+                trigger.resourceUri ?? null,
+                trigger.args ?? null,
+                trigger.code ?? null,
+              ]
+            : [trigger.kind]
       : null,
   );
+
+function watchIntervalMs(trigger: ScheduledTaskTrigger | undefined): number | undefined {
+  if (!trigger) return undefined;
+  if (trigger.kind === "watch") {
+    return trigger.everySeconds !== undefined
+      ? trigger.everySeconds * 1_000
+      : trigger.everyMinutes * 60_000;
+  }
+  if (trigger.kind === "connector") return trigger.everyMinutes * 60_000;
+  return undefined;
+}
 
 /** The shared core's trigger shape: a task's watch has the same fields as a Bot watch. */
 function coreTrigger(trigger: ScheduledTaskTrigger, taskId: string): BotRoutineTrigger {
@@ -215,11 +281,64 @@ function coreTrigger(trigger: ScheduledTaskTrigger, taskId: string): BotRoutineT
       source: { type: "connector", watchId: taskId },
       everyMinutes: trigger.everyMinutes,
     };
+  if (trigger.kind === "mcp_event")
+    return {
+      kind: "mcp_event",
+      serverId: trigger.serverId,
+      event: trigger.event,
+    } as unknown as BotRoutineTrigger;
+  if (trigger.source.type === "codemode")
+    return {
+      kind: "codemode_watch",
+      everyMinutes: trigger.everyMinutes,
+      ...(trigger.everySeconds !== undefined ? { everySeconds: trigger.everySeconds } : {}),
+    } as unknown as BotRoutineTrigger;
   return {
     kind: "watch",
     source: { ...trigger.source },
     everyMinutes: trigger.everyMinutes,
   } as BotRoutineTrigger;
+}
+
+function capUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let end = Math.min(text.length, maxBytes);
+  while (end > 0 && Buffer.byteLength(text.slice(0, end), "utf8") > maxBytes) {
+    end = Math.floor(end * 0.85);
+  }
+  while (end < text.length) {
+    const code = text.charCodeAt(end);
+    const step = code >= 0xd800 && code <= 0xdbff && end + 1 < text.length ? 2 : 1;
+    if (Buffer.byteLength(text.slice(0, end + step), "utf8") > maxBytes) break;
+    end += step;
+  }
+  return text.slice(0, end);
+}
+
+function normalizeCodemodeState(value: unknown): { ok: true; value: unknown } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined };
+  let encoded: string | undefined;
+  try {
+    encoded = JSON.stringify(value);
+  } catch {
+    return { ok: false };
+  }
+  if (
+    encoded === undefined ||
+    Buffer.byteLength(encoded, "utf8") > SCHEDULED_TASK_CODEMODE_LIMITS.maxStateBytes
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: JSON.parse(encoded) };
+}
+
+function normalizeEventCursor(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "string" && value.length > 0 && value.length <= EVENT_CURSOR_MAX_CHARS) {
+    return value;
+  }
+  return undefined;
 }
 
 const finite = (value: unknown): value is number =>
@@ -398,6 +517,8 @@ function parseBook(value: unknown): TaskTriggerBook | undefined {
         })
         .slice(-SCHEDULED_TASK_LINK_LIMITS.log)
     : [];
+  const parsedCodemodeState = normalizeCodemodeState(row.codemodeState);
+  const eventCursor = normalizeEventCursor(row.eventCursor);
   return {
     fingerprint: row.fingerprint,
     revision: row.revision,
@@ -426,6 +547,14 @@ function parseBook(value: unknown): TaskTriggerBook | undefined {
       ? { needsNewLink: true as const }
       : {}),
     ...appliedLogKeysOf(row.appliedLogKeys),
+    ...(parsedCodemodeState.ok && parsedCodemodeState.value !== undefined
+      ? { codemodeState: parsedCodemodeState.value }
+      : {}),
+    ...(finite(row.codemodeRuns) ? { codemodeRuns: row.codemodeRuns } : {}),
+    ...(typeof row.codemodeLastLogs === "string"
+      ? { codemodeLastLogs: capUtf8Bytes(row.codemodeLastLogs, CODEMODE_LAST_LOGS_MAX_BYTES) }
+      : {}),
+    ...(eventCursor !== undefined ? { eventCursor } : {}),
   };
 }
 
@@ -449,7 +578,7 @@ export function reconcileTaskTriggerBook(
   task: TriggerTask,
   now: number,
 ): TaskTriggerBook {
-  const fingerprint = fingerprintOf(task);
+  const fingerprint = triggerFingerprint(task);
   if (!book) {
     return {
       fingerprint,
@@ -497,16 +626,38 @@ export function reconcileTaskTriggerBook(
       before.trigger.condition.kind !== task.trigger.condition.kind
     )
       delete next.connector;
+    const sameMcpTarget =
+      before.trigger?.kind === "mcp_event" &&
+      task.trigger.kind === "mcp_event" &&
+      before.trigger.serverId === task.trigger.serverId &&
+      before.trigger.event === task.trigger.event &&
+      before.trigger.resourceUri === task.trigger.resourceUri;
+    if (!sameMcpTarget) {
+      delete next.eventCursor;
+    }
+    const sameCodemodeKind =
+      sameMcpTarget ||
+      (before.trigger?.kind === "watch" &&
+        before.trigger.source.type === "codemode" &&
+        task.trigger.kind === "watch" &&
+        task.trigger.source.type === "codemode");
+    if (!sameCodemodeKind) {
+      delete next.codemodeState;
+      delete next.codemodeRuns;
+      delete next.codemodeLastLogs;
+    }
     return next;
   }
+  const beforeInterval = watchIntervalMs(before.trigger);
+  const nextInterval = watchIntervalMs(task.trigger);
   if (
-    (before.trigger?.kind === "watch" || before.trigger?.kind === "connector") &&
-    (task.trigger.kind === "watch" || task.trigger.kind === "connector") &&
-    before.trigger.everyMinutes !== task.trigger.everyMinutes
+    beforeInterval !== undefined &&
+    nextInterval !== undefined &&
+    beforeInterval !== nextInterval
   ) {
     watch = {
       ...watch,
-      nextCheckAt: (watch.lastCheckAt ?? now) + task.trigger.everyMinutes * 60_000,
+      nextCheckAt: (watch.lastCheckAt ?? now) + nextInterval,
     };
   }
   if (before.enabled === false && task.enabled) watch = { ...watch, failures: 0, nextCheckAt: now };
@@ -551,6 +702,12 @@ function routineOf(task: TriggerTask, book: TaskTriggerBook): TaskTriggerRoutine
     task,
     checkRuns: book.checkRuns,
     ...(book.connector ? { connectorSource: structuredClone(book.connector) } : {}),
+    ...(book.codemodeState !== undefined
+      ? { codemodeState: structuredClone(book.codemodeState) }
+      : {}),
+    ...(book.codemodeRuns !== undefined ? { codemodeRuns: book.codemodeRuns } : {}),
+    ...(book.codemodeLastLogs !== undefined ? { codemodeLastLogs: book.codemodeLastLogs } : {}),
+    ...(book.eventCursor !== undefined ? { eventCursor: book.eventCursor } : {}),
   };
 }
 
@@ -568,11 +725,15 @@ function bookOf(routine: TaskTriggerRoutine, base: TaskTriggerBook): TaskTrigger
       : {}),
     ...(routine.watch ? { watch: routine.watch } : {}),
     checkRuns: routine.checkRuns,
-    // The token and the call log change only through their own methods.
+    // The token, call log, connector, and codemode state/cursor change only through their own methods.
     ...(base.tokenHash ? { tokenHash: base.tokenHash } : {}),
     ...(base.log ? { log: base.log } : {}),
     ...(base.connector ? { connector: base.connector } : {}),
     ...(base.needsNewLink ? { needsNewLink: true as const } : {}),
+    ...(base.codemodeState !== undefined ? { codemodeState: base.codemodeState } : {}),
+    ...(base.codemodeRuns !== undefined ? { codemodeRuns: base.codemodeRuns } : {}),
+    ...(base.codemodeLastLogs !== undefined ? { codemodeLastLogs: base.codemodeLastLogs } : {}),
+    ...(base.eventCursor !== undefined ? { eventCursor: base.eventCursor } : {}),
     // A key leaves with its notice: once the notice is cleared, nothing retries its line.
     ...appliedLogKeysOf(
       base.appliedLogKeys?.filter((key) =>
@@ -717,7 +878,7 @@ export function createScheduledTaskTriggerStore(
           );
           // The pause is part of this change: same revision, so the work it
           // held stays tied to it until the person turns the task back on.
-          fingerprint = fingerprintOf({ ...current.task, enabled: false });
+          fingerprint = triggerFingerprint({ ...current.task, enabled: false });
         }
         await dependencies.persistence.update((draft) => {
           const record =
@@ -883,6 +1044,113 @@ export function createScheduledTaskTriggerStore(
           if (base) stored[id] = { ...base, checkRuns: base.checkRuns + 1 };
         });
       });
+    },
+
+    /** Persisted codemode JSON state, run count, bounded last logs, and MCP event cursor for one task. */
+    getCodemodeState(taskId: string): Promise<CodemodeStateSnapshot | undefined> {
+      return serial(async () => {
+        const routine = (await load()).get(taskId);
+        if (!routine) return undefined;
+        return {
+          state:
+            routine.codemodeState !== undefined
+              ? structuredClone(routine.codemodeState)
+              : undefined,
+          runs: routine.codemodeRuns ?? 0,
+          ...(routine.codemodeLastLogs !== undefined ? { lastLogs: routine.codemodeLastLogs } : {}),
+          ...(routine.eventCursor !== undefined ? { eventCursor: routine.eventCursor } : {}),
+        };
+      });
+    },
+
+    /**
+     * Transactionally commits codemode JSON state (<= 32 KiB), run count, bounded
+     * logs (<= 4 KiB), and/or MCP event cursor for a task.
+     */
+    commitCodemodeState(taskId: string, patch: CodemodeStateCommitPatch): Promise<boolean> {
+      return serial(async () => {
+        const routine = (await load()).get(taskId);
+        if (!routine) return false;
+        const shouldUpdateState =
+          patch.hasState === true || (patch.hasState === undefined && "state" in patch);
+        let nextState: unknown;
+        if (shouldUpdateState) {
+          const normalized = normalizeCodemodeState(patch.state);
+          if (!normalized.ok) {
+            throw new Error("Codemode state must be JSON under 32 KB.");
+          }
+          nextState = normalized.value;
+        }
+        const nextLogs =
+          patch.lastLogs !== undefined
+            ? capUtf8Bytes(
+                typeof patch.lastLogs === "string" ? patch.lastLogs : patch.lastLogs.join("\n"),
+                CODEMODE_LAST_LOGS_MAX_BYTES,
+              )
+            : undefined;
+        const hasCursor = "eventCursor" in patch && patch.eventCursor !== undefined;
+        const nextCursor = hasCursor ? normalizeEventCursor(patch.eventCursor) : undefined;
+        if (hasCursor && nextCursor === undefined) {
+          throw new Error("Invalid MCP event cursor.");
+        }
+
+        let committed = false;
+        await dependencies.persistence.update((draft) => {
+          const record =
+            draft && typeof draft === "object" && !Array.isArray(draft)
+              ? (draft as Record<string, unknown>)
+              : {};
+          const stored = books(record);
+          const base = parseBook(stored[taskId]);
+          if (!base) return;
+          if (patch.expectedRevision !== undefined && base.revision !== patch.expectedRevision) {
+            return;
+          }
+          const nextBook: TaskTriggerBook = { ...base };
+          if (shouldUpdateState) {
+            if (nextState === undefined) delete nextBook.codemodeState;
+            else nextBook.codemodeState = nextState;
+          }
+          if (patch.runs !== undefined) {
+            if (!finite(patch.runs)) throw new Error("Invalid codemode run count.");
+            nextBook.codemodeRuns = patch.runs;
+          } else if (patch.incrementRuns) {
+            nextBook.codemodeRuns = (base.codemodeRuns ?? 0) + 1;
+          }
+          if (nextLogs !== undefined) {
+            nextBook.codemodeLastLogs = nextLogs;
+          }
+          if (hasCursor) {
+            nextBook.eventCursor = nextCursor ?? null;
+          }
+          stored[taskId] = nextBook;
+          record.version = 1;
+          record.tasks = stored;
+          committed = true;
+        });
+        return committed;
+      });
+    },
+
+    /** Every enabled `mcp_event` trigger routine, reconciled with saved tasks. */
+    listActiveMcpEvents(): Promise<TaskTriggerRoutine[]> {
+      return serial(async () =>
+        [...(await load()).values()].filter(
+          (routine) => routine.enabled && routine.task.trigger.kind === "mcp_event",
+        ),
+      );
+    },
+
+    /** Every enabled codemode watch trigger routine, reconciled with saved tasks. */
+    listActiveCodemodeWatches(): Promise<TaskTriggerRoutine[]> {
+      return serial(async () =>
+        [...(await load()).values()].filter(
+          (routine) =>
+            routine.enabled &&
+            routine.task.trigger.kind === "watch" &&
+            routine.task.trigger.source.type === "codemode",
+        ),
+      );
     },
   } satisfies EventRoutineStore<TaskTriggerRoutine> & Record<string, unknown>;
 }
