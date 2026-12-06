@@ -55,6 +55,9 @@ interface CodemodeStateEntry {
   state?: unknown;
   runs: number;
   updatedAt: number;
+  dayKey?: string;
+  runsToday?: number;
+  lastWakeAt?: number;
 }
 
 type CodemodeStateMap = Record<string, CodemodeStateEntry>;
@@ -424,9 +427,13 @@ export function createCliScheduler(agentDir: string) {
   async function persistCodemodeState(
     taskId: string,
     outcome: { hasState: boolean; state?: unknown },
+    wakeLimiter?: { dayKey: string; runsToday: number; lastWakeAt: number },
   ): Promise<void> {
     await codemodeStateStore.update((draft) => {
       const current = draft[taskId];
+      const dayKey = wakeLimiter?.dayKey ?? current?.dayKey;
+      const runsToday = wakeLimiter?.runsToday ?? current?.runsToday;
+      const lastWakeAt = wakeLimiter?.lastWakeAt ?? current?.lastWakeAt;
       draft[taskId] = {
         ...(outcome.hasState
           ? { state: outcome.state }
@@ -435,6 +442,9 @@ export function createCliScheduler(agentDir: string) {
             : {}),
         runs: (current?.runs ?? 0) + 1,
         updatedAt: Date.now(),
+        ...(dayKey !== undefined ? { dayKey } : {}),
+        ...(runsToday !== undefined ? { runsToday } : {}),
+        ...(lastWakeAt !== undefined ? { lastWakeAt } : {}),
       };
     });
   }
@@ -748,9 +758,21 @@ export function createCliScheduler(agentDir: string) {
           return;
         }
         const dayKey = localDayKey(now);
+        const persistedRunsToday =
+          savedEntry?.dayKey === dayKey && typeof savedEntry.runsToday === "number"
+            ? savedEntry.runsToday
+            : 0;
         if (entry.dayKey !== dayKey) {
           entry.dayKey = dayKey;
-          entry.runsToday = 0;
+          entry.runsToday = persistedRunsToday;
+        } else {
+          entry.runsToday = Math.max(entry.runsToday, persistedRunsToday);
+        }
+        if (typeof savedEntry?.lastWakeAt === "number") {
+          entry.lastWakeAt =
+            entry.lastWakeAt !== undefined
+              ? Math.max(entry.lastWakeAt, savedEntry.lastWakeAt)
+              : savedEntry.lastWakeAt;
         }
         const withinMinGap =
           entry.lastWakeAt !== undefined &&
@@ -771,7 +793,11 @@ export function createCliScheduler(agentDir: string) {
           if (run.result === "success" || run.result === "silent") {
             entry.lastWakeAt = now;
             entry.runsToday += 1;
-            await persistCodemodeState(task.id, outcome);
+            await persistCodemodeState(task.id, outcome, {
+              dayKey,
+              runsToday: entry.runsToday,
+              lastWakeAt: entry.lastWakeAt,
+            });
             if (outcome.done) {
               await markTaskCompleted(task.id, "done");
               watchEntries.delete(taskId);
@@ -810,8 +836,10 @@ export function createCliScheduler(agentDir: string) {
       return;
     }
     const allTasks = await store.list();
+    const persistedCodemode = await codemodeStateStore.load().catch(() => ({}) as CodemodeStateMap);
     const activeIds = new Set<string>();
     const now = Date.now();
+    const todayKey = localDayKey(now);
     for (const task of allTasks) {
       if (!task.enabled || !isCodemodeWatchTrigger(task.trigger)) continue;
       if (task.expiresAt !== undefined && now >= task.expiresAt) {
@@ -830,11 +858,15 @@ export function createCliScheduler(agentDir: string) {
       const intervalMs = codemodeWatchIntervalMs(task.trigger);
       const existing = watchEntries.get(task.id);
       if (!existing) {
+        const saved = persistedCodemode[task.id];
+        const hydratedRunsToday =
+          saved?.dayKey === todayKey && typeof saved.runsToday === "number" ? saved.runsToday : 0;
         const entry: WatchEntry = {
           intervalMs,
           failures: 0,
-          dayKey: localDayKey(now),
-          runsToday: 0,
+          dayKey: todayKey,
+          runsToday: hydratedRunsToday,
+          ...(typeof saved?.lastWakeAt === "number" ? { lastWakeAt: saved.lastWakeAt } : {}),
         };
         watchEntries.set(task.id, entry);
         armWatch(task.id, entry);
