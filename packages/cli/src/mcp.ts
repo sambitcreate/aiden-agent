@@ -561,6 +561,20 @@ export async function mcpCommand(agentDir: string, args: string[]) {
     if (action === "preset" && !preset) throw new Error("MCP preset not found.");
     if (preset?.transport === "stdio")
       throw new Error(`Set up ${preset.name} in Settings → Connectors in Aiden Agent.`);
+    // Without its key the server could never connect, and a key typed on the
+    // command line would land in shell history: the key goes in a server file.
+    if (preset?.auth.kind === "apiKey") {
+      const { headerName, headerValuePrefix = "", keyLabel } = preset.auth;
+      const template = {
+        ...serverFromPreset(preset),
+        headers: { [headerName]: `${headerValuePrefix}<key>` },
+      };
+      throw new Error(
+        `${preset.name}: ${keyLabel} needed, and the CLI doesn't take keys on the command line. ` +
+          `Save this in a file, replace <key> with yours, and run \`aiden mcp add <file>\`: ` +
+          JSON.stringify(template),
+      );
+    }
     const parsed = validateMcpServer(
       preset ? serverFromPreset(preset) : JSON.parse(readFileSync(value, "utf8")),
     );
