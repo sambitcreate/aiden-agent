@@ -124,6 +124,9 @@ const NO_PROVIDERS: Provider[] = [];
 /** Chat rows the palette renders before a Show more row. */
 const CHAT_RESULTS_PAGE = 50;
 const SHOWN_ALL_CHATS = paletteResult("show-more-chats", "", [], { disabled: true });
+/** Model rows the palette renders before a Show more row. */
+const MODEL_RESULTS_PAGE = 50;
+const SHOWN_ALL_MODELS = paletteResult("show-more-models", "", [], { disabled: true });
 
 const MODE_LABELS: Record<CommandPaletteMode, string> = {
   root: "Commands",
@@ -198,6 +201,23 @@ export function AppCommandPalette({
   navigationBlockedReason: string | null;
 }) {
   const capabilities = useAppCapabilities();
+  const palette = useCommandPalette();
+  useCommandHandler("chat.search", () => palette.openMode("chats"));
+  useCommandHandler("model.change", () => palette.openMode("models"));
+  useCommandHandler("provider.manage", () => palette.openMode("providers"));
+  useCommandHandler("settings.search", () => palette.openMode("settings"));
+  useCommandHandler("bots.search", () => palette.openMode("bots"), capabilities.bots);
+
+  if (!palette.open) return null;
+  return <AppCommandPaletteContent navigationBlockedReason={navigationBlockedReason} />;
+}
+
+export function AppCommandPaletteContent({
+  navigationBlockedReason,
+}: {
+  navigationBlockedReason: string | null;
+}) {
+  const capabilities = useAppCapabilities();
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -206,7 +226,7 @@ export function AppCommandPalette({
   const palette = useCommandPalette();
   const { canExecute } = useCommandAvailability(palette.open);
   useLayer(palette.open, "modal", { name: COMMAND_PALETTE_LAYER });
-  const chats = useChats(activeId);
+  const chats = useChats(activeId, palette.open && palette.mode === "chats");
   const newChat = useNewChatActions();
   const pathPreferences = useWorkspacePathPreferences();
   const choosingWorkspace = palette.open && palette.mode === "newChatIn";
@@ -235,10 +255,12 @@ export function AppCommandPalette({
     }
   });
   // The same cached model names the composer's picker reads, so a model is named alike in both.
-  const modelInfo = useProvidersModelInfo(providers.data ?? NO_PROVIDERS);
+  const modelInfo = useProvidersModelInfo(
+    palette.mode === "models" ? (providers.data ?? NO_PROVIDERS) : NO_PROVIDERS,
+  );
   const models = React.useMemo(
     () =>
-      settings.data
+      palette.mode === "models" && settings.data
         ? visibleModelEntries(
             createModelEntries(
               providers.data ?? [],
@@ -247,19 +269,27 @@ export function AppCommandPalette({
             settings.data?.hiddenModelsByProvider,
           )
         : [],
-    [providers.data, settings.data, modelInfo.data],
+    [palette.mode, providers.data, settings.data, modelInfo.data],
   );
   const unavailableModelProviders = React.useMemo(
-    () => (providers.data ?? []).filter((provider) => !isUsable(provider)),
-    [providers.data],
+    () =>
+      palette.mode === "models"
+        ? (providers.data ?? []).filter((provider) => !isUsable(provider))
+        : NO_PROVIDERS,
+    [palette.mode, providers.data],
   );
   // Not memoized: which commands something on screen handles changes as views mount.
-  const recentOrder = new Map(recentCommands.map((id, index) => [id, index]));
-  const rootCommands = paletteCommands(capabilities, canExecute).sort(
-    (left, right) =>
-      (recentOrder.get(left.id) ?? Number.POSITIVE_INFINITY) -
-      (recentOrder.get(right.id) ?? Number.POSITIVE_INFINITY),
-  );
+  const rootCommands =
+    palette.mode === "root"
+      ? (() => {
+          const recentOrder = new Map(recentCommands.map((id, index) => [id, index]));
+          return paletteCommands(capabilities, canExecute).sort(
+            (left, right) =>
+              (recentOrder.get(left.id) ?? Number.POSITIVE_INFINITY) -
+              (recentOrder.get(right.id) ?? Number.POSITIVE_INFINITY),
+          );
+        })()
+      : [];
   const bots = useQuery({
     queryKey: [...queryKeys.bots, "active"],
     queryFn: () => botsApi.list(false),
@@ -267,98 +297,118 @@ export function AppCommandPalette({
   });
   const botResults = React.useMemo(
     () =>
-      (bots.data ?? []).map((bot) => ({
-        bot,
-        result: paletteResult(`bot:${bot.id}`, bot.name, [bot.description ?? ""]),
-      })),
-    [bots.data],
+      palette.mode === "bots"
+        ? (bots.data ?? []).map((bot) => ({
+            bot,
+            result: paletteResult(`bot:${bot.id}`, bot.name, [bot.description ?? ""]),
+          }))
+        : [],
+    [bots.data, palette.mode],
   );
   // Chats match on their titles only: a date in the keywords would let "11"
   // match every chat from November.
   const chatResults = React.useMemo(
     () =>
-      [...(chats.data ?? [])]
-        .sort((left, right) => right.updatedAt - left.updatedAt)
-        .map((chat) => ({ chat, result: paletteResult(`chat:${chat.id}`, chat.title) })),
-    [chats.data],
+      palette.mode === "chats"
+        ? [...(chats.data ?? [])]
+            .sort((left, right) => right.updatedAt - left.updatedAt)
+            .map((chat) => ({ chat, result: paletteResult(`chat:${chat.id}`, chat.title) }))
+        : [],
+    [chats.data, palette.mode],
   );
   const modelRows = React.useMemo(
-    () => [
-      ...models.map((entry) => ({
-        kind: "model" as const,
-        entry,
-        result: paletteResult(
-          `model:${entry.value}`,
-          entry.label,
-          [entry.model, entry.providerLabel],
-          {
-            disabled: busy,
-          },
-        ),
-      })),
-      ...unavailableModelProviders.map((provider) => ({
-        kind: "unavailable" as const,
-        provider,
-        result: paletteResult(`unavailable-provider:${provider.id}`, `${provider.label} models`, [
-          ...provider.models,
-          "unavailable setup provider",
-        ]),
-      })),
-    ],
-    [models, unavailableModelProviders, busy],
+    () =>
+      palette.mode === "models"
+        ? [
+            ...models.map((entry) => ({
+              kind: "model" as const,
+              entry,
+              result: paletteResult(
+                `model:${entry.value}`,
+                entry.label,
+                [entry.model, entry.providerLabel],
+                {
+                  disabled: busy,
+                },
+              ),
+            })),
+            ...unavailableModelProviders.map((provider) => ({
+              kind: "unavailable" as const,
+              provider,
+              result: paletteResult(
+                `unavailable-provider:${provider.id}`,
+                `${provider.label} models`,
+                [...provider.models, "unavailable setup provider"],
+              ),
+            })),
+          ]
+        : [],
+    [models, unavailableModelProviders, busy, palette.mode],
   );
   const providerResults = React.useMemo(
     () =>
-      (providers.data ?? []).map((provider) => ({
-        provider,
-        result: paletteResult(`provider:${provider.id}`, provider.label, [
-          provider.id,
-          "manage connection models",
-        ]),
-      })),
-    [providers.data],
+      palette.mode === "providers"
+        ? (providers.data ?? []).map((provider) => ({
+            provider,
+            result: paletteResult(`provider:${provider.id}`, provider.label, [
+              provider.id,
+              "manage connection models",
+            ]),
+          }))
+        : [],
+    [palette.mode, providers.data],
   );
-  const appearanceResults = [
-    { mode: "system" as const, title: "Follow system appearance", icon: Palette },
-    { mode: "light" as const, title: "Use light appearance", icon: Sun },
-    { mode: "dark" as const, title: "Use dark appearance", icon: Moon },
-  ].map((item) => ({
-    kind: "appearance" as const,
-    ...item,
-    result: paletteResult(`appearance:${item.mode}`, item.title, ["theme"], { disabled: busy }),
-  }));
-  const rootRows = [
-    ...rootCommands.map((definition) => ({
-      kind: "command" as const,
-      definition,
-      result: paletteResult(
-        `command:${definition.id}`,
-        definition.title,
-        [definition.description, ...definition.keywords],
-        { disabled: !canExecute(definition.id) },
-      ),
-    })),
-    // Appearance rows also answer a typed search at the top level ("dark").
-    ...(query.trim() ? appearanceResults : []),
-  ];
+  const appearanceResults =
+    (palette.mode === "root" && query.trim()) || palette.mode === "settings"
+      ? [
+          { mode: "system" as const, title: "Follow system appearance", icon: Palette },
+          { mode: "light" as const, title: "Use light appearance", icon: Sun },
+          { mode: "dark" as const, title: "Use dark appearance", icon: Moon },
+        ].map((item) => ({
+          kind: "appearance" as const,
+          ...item,
+          result: paletteResult(`appearance:${item.mode}`, item.title, ["theme"], {
+            disabled: busy,
+          }),
+        }))
+      : [];
+  const rootRows =
+    palette.mode === "root"
+      ? [
+          ...rootCommands.map((definition) => ({
+            kind: "command" as const,
+            definition,
+            result: paletteResult(
+              `command:${definition.id}`,
+              definition.title,
+              [definition.description, ...definition.keywords],
+              { disabled: !canExecute(definition.id) },
+            ),
+          })),
+          // Appearance rows also answer a typed search at the top level ("dark").
+          ...(query.trim() ? appearanceResults : []),
+        ]
+      : [];
   const newChatResult = paletteResult("new-chat", "New chat", ["conversation"], {
     disabled: !canExecute("chat.new"),
   });
   const workspaceResults = React.useMemo(
     () =>
-      newChatWorkspaceChoices(workspaces, allChats.data ?? [], activeId).map((choice) => {
-        const name = workspaceDisplayName(choice.workspace, workspaces);
-        return {
-          ...choice,
-          name,
-          // The folder path matches without being highlighted.
-          result: paletteResult(`new-chat-in:${choice.workspace.id}`, name, [
-            choice.workspace.name,
-            choice.workspace.folderPath ?? "",
-          ]),
-        };
-      }),
-    [activeId, allChats.data, workspaces],
+      palette.mode === "newChatIn"
+        ? newChatWorkspaceChoices(workspaces, allChats.data ?? [], activeId).map((choice) => {
+            const name = workspaceDisplayName(choice.workspace, workspaces);
+            return {
+              ...choice,
+              name,
+              // The folder path matches without being highlighted.
+              result: paletteResult(`new-chat-in:${choice.workspace.id}`, name, [
+                choice.workspace.name,
+                choice.workspace.folderPath ?? "",
+              ]),
+            };
+          })
+        : [],
+    [activeId, allChats.data, palette.mode, workspaces],
   );
   const noWorkspaceHomeId = noWorkspaceHome(workspaces)?.id;
   const noWorkspaceCurrent = isNoWorkspace(
@@ -405,32 +455,40 @@ export function AppCommandPalette({
       disabled: busy,
     },
   );
-  const settingsPages = availableSettingsPages(capabilities);
-  const settingsRows = [
-    ...appearanceResults,
-    ...availableSettingsDestinations(capabilities).map((destination) => {
-      const pageId = pageFor(destination.id).id;
-      const pageTitle = settingsPages.find((page) => page.id === pageId)?.title ?? "";
-      return {
-        kind: "destination" as const,
-        destination,
-        pageTitle,
-        result: paletteResult(`settings:${destination.id}`, settingsTabLabel(destination.id), [
-          destination.title,
-          ...destination.keywords,
-          pageTitle,
-        ]),
-      };
-    }),
-  ];
+  const settingsRows =
+    palette.mode === "settings"
+      ? (() => {
+          const settingsPages = availableSettingsPages(capabilities);
+          return [
+            ...appearanceResults,
+            ...availableSettingsDestinations(capabilities).map((destination) => {
+              const pageId = pageFor(destination.id).id;
+              const pageTitle = settingsPages.find((page) => page.id === pageId)?.title ?? "";
+              return {
+                kind: "destination" as const,
+                destination,
+                pageTitle,
+                result: paletteResult(
+                  `settings:${destination.id}`,
+                  settingsTabLabel(destination.id),
+                  [destination.title, ...destination.keywords, pageTitle],
+                ),
+              };
+            }),
+          ];
+        })()
+      : [];
   // What the open mode shows, filtered and ranked by what was typed. One
   // inventory owns both rendering and selection, in render order.
   const visible = (result: PaletteResult) => rankPaletteResults([{ result }], query)[0] ?? null;
   const shownRoot = palette.mode === "root" ? rankPaletteResults(rootRows, query) : [];
-  const shownBots = React.useMemo(() => rankPaletteResults(botResults, query), [botResults, query]);
+  const shownBots = React.useMemo(
+    () => (palette.mode === "bots" ? rankPaletteResults(botResults, query) : []),
+    [botResults, palette.mode, query],
+  );
   const matchedChats = React.useMemo(
-    () => rankPaletteResults(chatResults, query),
-    [chatResults, query],
+    () => (palette.mode === "chats" ? rankPaletteResults(chatResults, query) : []),
+    [chatResults, palette.mode, query],
   );
   const chatLimit = useListLimit(CHAT_RESULTS_PAGE, `${palette.open}:${palette.mode}:${query}`);
   const chatPage = limitRows([matchedChats], chatLimit.limit);
@@ -440,21 +498,40 @@ export function AppCommandPalette({
   const showMoreChatsResult = showMoreChats
     ? paletteResult("show-more-chats", showMoreChats.title)
     : null;
-  const shownModels = React.useMemo(() => rankPaletteResults(modelRows, query), [modelRows, query]);
+  const matchedModels = React.useMemo(
+    () => (palette.mode === "models" ? rankPaletteResults(modelRows, query) : []),
+    [modelRows, palette.mode, query],
+  );
+  const modelLimit = useListLimit(MODEL_RESULTS_PAGE, `${palette.open}:${palette.mode}:${query}`);
+  const modelPage = limitRows(
+    [matchedModels],
+    modelLimit.limit,
+    (row) =>
+      row.kind === "model" &&
+      row.entry.providerId === currentModel.providerId &&
+      row.entry.model === currentModel.model,
+  );
+  const shownModels = modelPage.sections[0];
+  const showMoreModels =
+    modelPage.hidden > 0 ? showMoreLabel(modelPage.hidden, MODEL_RESULTS_PAGE) : null;
+  const showMoreModelsResult = showMoreModels
+    ? paletteResult("show-more-models", showMoreModels.title)
+    : null;
   const shownProviders = React.useMemo(
-    () => rankPaletteResults(providerResults, query),
-    [providerResults, query],
+    () => (palette.mode === "providers" ? rankPaletteResults(providerResults, query) : []),
+    [palette.mode, providerResults, query],
   );
   const shownWorkspaces = React.useMemo(
-    () => rankPaletteResults(workspaceResults, query),
-    [workspaceResults, query],
+    () => (palette.mode === "newChatIn" ? rankPaletteResults(workspaceResults, query) : []),
+    [palette.mode, query, workspaceResults],
   );
   const shownSettings = palette.mode === "settings" ? rankPaletteResults(settingsRows, query) : [];
-  const shownNewChat = visible(newChatResult);
-  const shownNoWorkspace = noWorkspaceHomeId ? visible(noWorkspaceResult) : null;
-  const shownOpenFolder = visible(openFolderResult);
-  const shownClone = visible(cloneResult);
-  const shownRefresh = visible(refreshResult);
+  const shownNewChat = palette.mode === "chats" ? visible(newChatResult) : null;
+  const shownNoWorkspace =
+    palette.mode === "newChatIn" && noWorkspaceHomeId ? visible(noWorkspaceResult) : null;
+  const shownOpenFolder = palette.mode === "newChatIn" ? visible(openFolderResult) : null;
+  const shownClone = palette.mode === "newChatIn" ? visible(cloneResult) : null;
+  const shownRefresh = palette.mode === "providers" ? visible(refreshResult) : null;
   const results = (rows: ReadonlyArray<{ result: PaletteResult } | null>) =>
     rows.flatMap((row) => (row ? [row.result] : []));
   const resultsByMode: Record<CommandPaletteMode, PaletteResult[]> = {
@@ -475,7 +552,7 @@ export function AppCommandPalette({
       ? []
       : providers.isError
         ? [modelRetryResult]
-        : results(shownModels),
+        : [...results(shownModels), ...(showMoreModelsResult ? [showMoreModelsResult] : [])],
     providers: [
       ...results([shownRefresh]),
       ...(providers.isError ? [providerRetryResult] : []),
@@ -490,8 +567,9 @@ export function AppCommandPalette({
       ? ""
       : resultCountMessage(
           currentResults.filter((result) => !result.forceMount).length +
-            // The Show more row stands for the chats it leaves out.
-            (palette.mode === "chats" && showMoreChatsResult ? chatPage.hidden - 1 : 0),
+            // The Show more row stands for the items it leaves out.
+            (palette.mode === "chats" && showMoreChatsResult ? chatPage.hidden - 1 : 0) +
+            (palette.mode === "models" && showMoreModelsResult ? modelPage.hidden - 1 : 0),
           query,
         ),
     500,
@@ -506,12 +584,6 @@ export function AppCommandPalette({
   const appearanceMode = normalizeAppearanceConfig(
     settings.data?.appearance ?? createDefaultAppearanceConfig(),
   ).mode;
-
-  useCommandHandler("chat.search", () => palette.openMode("chats"));
-  useCommandHandler("model.change", () => palette.openMode("models"));
-  useCommandHandler("provider.manage", () => palette.openMode("providers"));
-  useCommandHandler("settings.search", () => palette.openMode("settings"));
-  useCommandHandler("bots.search", () => palette.openMode("bots"), capabilities.bots);
 
   React.useEffect(() => {
     if (palette.open) setQuery("");
@@ -1117,70 +1189,88 @@ export function AppCommandPalette({
                 ) : providers.isError ? (
                   <RetryRow result={modelRetryResult} onSelect={() => void providers.refetch()} />
                 ) : (
-                  shownModels.map((row) => {
-                    if (row.kind === "unavailable") {
-                      const { provider } = row;
+                  <>
+                    {shownModels.map((row) => {
+                      if (row.kind === "unavailable") {
+                        const { provider } = row;
+                        return (
+                          <PaletteResultItem
+                            key={`unavailable-${provider.id}`}
+                            result={row.result}
+                            onSelect={() => {
+                              if (!allowNavigation()) return;
+                              rememberCommand("model.change");
+                              close();
+                              void navigate(settingsLocation("providers", router.state.location));
+                            }}
+                          >
+                            <ProviderIcon
+                              providerId={provider.id}
+                              providerLabel={provider.label}
+                              artwork={provider.artwork}
+                              className="size-4 text-secondary"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              <MatchText text={row.result.title} ranges={row.ranges} />
+                            </span>
+                            <ItemDetail>
+                              {provider.models.length > 0 ? "Setup needed" : "No models available"}
+                            </ItemDetail>
+                            <ChevronRight className="size-4 shrink-0 text-tertiary" />
+                          </PaletteResultItem>
+                        );
+                      }
+                      const { entry } = row;
+                      const selected =
+                        currentModel.providerId === entry.providerId &&
+                        currentModel.model === entry.model;
                       return (
                         <PaletteResultItem
-                          key={`unavailable-${provider.id}`}
+                          key={entry.value}
                           result={row.result}
-                          onSelect={() => {
-                            if (!allowNavigation()) return;
-                            rememberCommand("model.change");
-                            close();
-                            void navigate(settingsLocation("providers", router.state.location));
-                          }}
+                          onSelect={() => void selectModel(entry.providerId, entry.model)}
+                          aria-current={selected ? "true" : undefined}
                         >
                           <ProviderIcon
-                            providerId={provider.id}
-                            providerLabel={provider.label}
-                            artwork={provider.artwork}
+                            providerId={entry.providerId}
+                            providerLabel={entry.providerLabel}
+                            modelId={entry.model}
+                            artwork={entry.providerArtwork}
                             className="size-4 text-secondary"
                           />
                           <span className="min-w-0 flex-1 truncate">
-                            <MatchText text={row.result.title} ranges={row.ranges} />
+                            <MatchText text={entry.label} ranges={row.ranges} />
                           </span>
-                          <ItemDetail>
-                            {provider.models.length > 0 ? "Setup needed" : "No models available"}
-                          </ItemDetail>
-                          <ChevronRight className="size-4 shrink-0 text-tertiary" />
+                          <ItemDetail>{entry.providerLabel}</ItemDetail>
+                          {selected ? (
+                            <>
+                              <span className="sr-only">Current</span>
+                              <Check
+                                aria-hidden="true"
+                                className="size-4 shrink-0 text-accent-text"
+                              />
+                            </>
+                          ) : null}
                         </PaletteResultItem>
                       );
-                    }
-                    const { entry } = row;
-                    const selected =
-                      currentModel.providerId === entry.providerId &&
-                      currentModel.model === entry.model;
-                    return (
+                    })}
+                    {showMoreModels || modelLimit.grown ? (
+                      // Stays mounted, hidden, once every model is shown (see useListLimit).
                       <PaletteResultItem
-                        key={entry.value}
-                        result={row.result}
-                        onSelect={() => void selectModel(entry.providerId, entry.model)}
-                        aria-current={selected ? "true" : undefined}
+                        result={showMoreModelsResult ?? SHOWN_ALL_MODELS}
+                        hidden={!showMoreModels}
+                        aria-label={showMoreModels?.label}
+                        onSelect={() => {
+                          if (modelPage.next) setActiveResult(modelPage.next.result.identity);
+                          modelLimit.showMore();
+                        }}
                       >
-                        <ProviderIcon
-                          providerId={entry.providerId}
-                          providerLabel={entry.providerLabel}
-                          modelId={entry.model}
-                          artwork={entry.providerArtwork}
-                          className="size-4 text-secondary"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          <MatchText text={entry.label} ranges={row.ranges} />
-                        </span>
-                        <ItemDetail>{entry.providerLabel}</ItemDetail>
-                        {selected ? (
-                          <>
-                            <span className="sr-only">Current</span>
-                            <Check
-                              aria-hidden="true"
-                              className="size-4 shrink-0 text-accent-text"
-                            />
-                          </>
-                        ) : null}
+                        <Ellipsis className="size-4 shrink-0 text-secondary" />
+                        <span className="min-w-0 flex-1 truncate">{showMoreModels?.title}</span>
+                        <ItemDetail>{showMoreModels?.detail}</ItemDetail>
                       </PaletteResultItem>
-                    );
-                  })
+                    ) : null}
+                  </>
                 )
               ) : null}
 

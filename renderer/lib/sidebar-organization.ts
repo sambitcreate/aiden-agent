@@ -105,6 +105,8 @@ export interface SidebarOrganizeInput<
   projectOrder: readonly string[];
   /** Clock for the Recent view's day buckets. */
   now: number;
+  /** Skip building workspace groups/order when only Inbox or Recent sections are needed. */
+  includeProjectGroups?: boolean;
 }
 
 export interface SidebarOrganization<
@@ -222,6 +224,11 @@ function applyManualOrder<T extends { key: string }>(
 export function organizeSidebar<P extends SidebarProjectSummary, C extends SidebarChatSummary>(
   input: SidebarOrganizeInput<P, C>,
 ): SidebarOrganization<P, C> {
+  const includeProjectGroups = input.includeProjectGroups ?? true;
+  if (!includeProjectGroups && input.view === "inbox") {
+    return { projectGroups: [], projectOrder: [], chatSections: [] };
+  }
+
   const query = input.search.trim().toLocaleLowerCase();
   const projectByKey = new Map(input.projects.map((project) => [project.key, project]));
   const projectMatches = (project: P) =>
@@ -229,6 +236,21 @@ export function organizeSidebar<P extends SidebarProjectSummary, C extends Sideb
   const titleMatches = (chat: C) => chat.title.toLocaleLowerCase().includes(query);
 
   const admitted = input.chats.filter((chat) => projectByKey.has(chat.projectKey));
+
+  let chatSections: SidebarChatSection<C>[] = [];
+  if (input.view === "recent") {
+    const visible = admitted.filter(
+      (chat) => !query || titleMatches(chat) || projectMatches(projectByKey.get(chat.projectKey)!),
+    );
+    chatSections = bySections([...visible].sort(chatComparator(input.chatSort)), (chat) => {
+      const label = recentBucketLabel(chatTime(chat, input.chatSort), input.now);
+      return { id: label, label };
+    });
+    if (!includeProjectGroups) {
+      return { projectGroups: [], projectOrder: [], chatSections };
+    }
+  }
+
   const chatsByProject = new Map<string, C[]>();
   for (const chat of [...admitted].sort(chatComparator(input.chatSort))) {
     const owned = chatsByProject.get(chat.projectKey) ?? [];
@@ -275,17 +297,6 @@ export function organizeSidebar<P extends SidebarProjectSummary, C extends Sideb
         return chats.length > 0 ? [{ ...group, chats }] : [];
       })
     : ordered;
-
-  let chatSections: SidebarChatSection<C>[] = [];
-  if (input.view === "recent") {
-    const visible = admitted.filter(
-      (chat) => !query || titleMatches(chat) || projectMatches(projectByKey.get(chat.projectKey)!),
-    );
-    chatSections = bySections([...visible].sort(chatComparator(input.chatSort)), (chat) => {
-      const label = recentBucketLabel(chatTime(chat, input.chatSort), input.now);
-      return { id: label, label };
-    });
-  }
 
   return {
     projectGroups,

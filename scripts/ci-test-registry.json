@@ -1451,6 +1451,7 @@
         "renderer/components/chat-top-bar-presence.test.tsx",
         "renderer/lib/subagent-group-visibility.test.ts",
         "renderer/components/environment-panel-focus.test.tsx",
+        "renderer/components/review-panel.test.tsx",
         "renderer/components/quick-view-cards.test.tsx",
         "renderer/lib/gemini-live-media-core.test.ts",
         "renderer/lib/gemini-recorded-retry.test.ts",

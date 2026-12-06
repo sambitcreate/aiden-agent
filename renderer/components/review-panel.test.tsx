@@ -1,0 +1,168 @@
+// Installs happy-dom for Testing Library cases; must stay the first import.
+import { installBotTestIpc } from "../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createBotTestQueryClient } from "../main/bots/test-providers";
+import { queryKeys } from "../lib/queries";
+import type { GitFileDiff, GitReview, Workspace } from "../lib/types";
+import { chunkDiffLines, ReviewPanel } from "./review-panel";
+import { TooltipProvider } from "./ui";
+
+afterEach(cleanup);
+
+const WORKSPACE: Workspace = {
+  id: "ws-review",
+  name: "review-lab",
+  folderPath: "/Users/me/review-lab",
+  permission: "full",
+  createdAt: 0,
+  updatedAt: 0,
+};
+
+function makePatch(lineCount: number): string {
+  const header = "@@ -1,0 +1," + lineCount + " @@";
+  const added = Array.from({ length: lineCount }, (_, index) => `+line ${index + 1}`);
+  return [header, ...added].join("\n");
+}
+
+test("chunkDiffLines splits lines into 50-line chunks and DiffViewer renders chunk wrappers", async () => {
+  const numbers = Array.from({ length: 120 }, (_, index) => index);
+  const chunks = chunkDiffLines(numbers, 50);
+  assert.deepEqual(
+    chunks.map((c) => c.length),
+    [50, 50, 20],
+  );
+
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 1,
+      additions: 119,
+      deletions: 0,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 1,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-1",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [{ path: "big.ts", status: "modified", staged: false, unstaged: true, binary: false }],
+  };
+  const diff: GitFileDiff = {
+    path: "big.ts",
+    binary: false,
+    truncated: false,
+    patch: makePatch(119),
+  };
+
+  installBotTestIpc({
+    "git:diff": () => diff,
+  });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("line 1");
+  const chunkElements = container.querySelectorAll<HTMLElement>("[data-diff-chunk]");
+  assert.equal(chunkElements.length, 3);
+  assert.ok(chunkElements[0]?.classList.contains("diff-viewer-chunk"));
+  assert.equal(chunkElements[0]?.querySelectorAll("[data-diff-line-kind]").length, 50);
+  assert.equal(chunkElements[2]?.querySelectorAll("[data-diff-line-kind]").length, 20);
+});
+
+test("ReviewPanel caches file diffs in React Query across file switches and inactive tab toggles", async () => {
+  let diffCalls = 0;
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 2,
+      additions: 2,
+      deletions: 0,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 2,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-cache",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [
+      { path: "a.ts", status: "modified", staged: false, unstaged: true, binary: false },
+      { path: "b.ts", status: "modified", staged: false, unstaged: true, binary: false },
+    ],
+  };
+
+  installBotTestIpc({
+    "git:diff": (_workspaceId, args) => {
+      diffCalls += 1;
+      const path = (args as { path: string }).path;
+      return {
+        path,
+        binary: false,
+        truncated: false,
+        patch: `@@ -1 +1 @@\n+${path} content`,
+      } satisfies GitFileDiff;
+    },
+  });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  const panelFor = (active: boolean) => (
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active={active}
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(panelFor(true));
+  await screen.findByText("a.ts content");
+  assert.equal(diffCalls, 1);
+
+  fireEvent.click(screen.getByRole("button", { name: /^b\.ts,/u }));
+  await screen.findByText("b.ts content");
+  assert.equal(diffCalls, 2);
+
+  // Switching back to a.ts hits the React Query cache without another IPC call.
+  fireEvent.click(screen.getByRole("button", { name: /^a\.ts,/u }));
+  await screen.findByText("a.ts content");
+  await waitFor(() => assert.equal(diffCalls, 2));
+
+  // Deactivating and re-activating ReviewPanel also reuses cached diffs.
+  view.rerender(panelFor(false));
+  view.rerender(panelFor(true));
+  await screen.findByText("a.ts content");
+  assert.equal(diffCalls, 2);
+});

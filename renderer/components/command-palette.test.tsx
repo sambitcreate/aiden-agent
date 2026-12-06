@@ -1,13 +1,15 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../main/bots/test-dom";
-import { mountWithBotRouter } from "../main/bots/test-providers";
+import { createBotTestQueryClient, mountWithBotRouter } from "../main/bots/test-providers";
 import { useCommandSystem } from "../lib/command-system";
 import { NewChatActionsProvider, type NewChatActions } from "../lib/new-chat-actions";
 import { WorkspaceProvider } from "../lib/workspace-context";
-import type { ChatMeta, Workspace } from "../lib/types";
+import { useProvidersModelInfo } from "../lib/queries";
+import type { ChatMeta, Provider, Workspace } from "../lib/types";
 import { AppCommandPalette } from "./command-palette";
 
 afterEach(cleanup);
@@ -143,4 +145,205 @@ test("a long chat list shows a page of chats and a Show more row that reveals th
     document.querySelector("[cmdk-root] [aria-live='polite']")?.textContent,
     "71 results",
   );
+});
+
+function PaletteBridge({
+  onPalette,
+}: {
+  onPalette: (palette: ReturnType<typeof useCommandSystem>["palette"]) => void;
+}) {
+  const { palette } = useCommandSystem();
+  onPalette(palette);
+  return null;
+}
+
+test("command palette gates chat and model-info fetches until the matching mode opens and keeps handlers registered while closed", async () => {
+  let chatListCalls = 0;
+  let modelInfoCalls = 0;
+  let paletteCtrl!: ReturnType<typeof useCommandSystem>["palette"];
+  const provider: Provider = {
+    id: "openai",
+    kind: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    models: ["gpt-5"],
+    needsKey: true,
+    hasKey: true,
+  };
+  installBotTestIpc({
+    "workspaces:list": () => [workspace],
+    "chats:list": () => {
+      chatListCalls += 1;
+      return [chat("a", "First chat")];
+    },
+    "providers:list": () => [provider],
+    "settings:get": () => ({}),
+    "models:info": () => {
+      modelInfoCalls += 1;
+      return {};
+    },
+  });
+
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <NewChatActionsProvider value={newChatActions}>
+        <PaletteBridge
+          onPalette={(palette) => {
+            paletteCtrl = palette;
+          }}
+        />
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </WorkspaceProvider>,
+  );
+
+  // While closed, palette content is unmounted and fetches nothing.
+  assert.equal(document.querySelector("[data-command-palette-content]"), null);
+  assert.equal(chatListCalls, 0);
+  assert.equal(modelInfoCalls, 0);
+
+  // Opening root commands does not fetch workspace chats or model-info metadata.
+  await act(async () => {
+    paletteCtrl.openMode("root");
+  });
+  await screen.findByLabelText("Search commands");
+  assert.equal(chatListCalls, 0);
+  assert.equal(modelInfoCalls, 0);
+
+  // Switching to models loads models:info but still skips chats:list.
+  await act(async () => {
+    paletteCtrl.openMode("models");
+  });
+  await screen.findByLabelText("Search models");
+  await waitFor(() => assert.equal(modelInfoCalls, 1));
+  assert.equal(chatListCalls, 0);
+
+  // Switching to chats now fetches chats:list.
+  await act(async () => {
+    paletteCtrl.openMode("chats");
+  });
+  await screen.findByText("First chat");
+  assert.ok(chatListCalls >= 1);
+
+  // Closing unmounts palette content cleanly.
+  await act(async () => {
+    paletteCtrl.setOpen(false);
+  });
+  assert.equal(document.querySelector("[data-command-palette-content]"), null);
+});
+
+test("a long model list paginates at 50 rows and reveals the rest via Show more", async () => {
+  let paletteCtrl!: ReturnType<typeof useCommandSystem>["palette"];
+  const manyModels = Array.from(
+    { length: 70 },
+    (_, index) => `model-${String(index).padStart(2, "0")}`,
+  );
+  const provider: Provider = {
+    id: "openai",
+    kind: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    models: manyModels,
+    needsKey: true,
+    hasKey: true,
+  };
+  installBotTestIpc({
+    "workspaces:list": () => [workspace],
+    "chats:list": () => [],
+    "providers:list": () => [provider],
+    "settings:get": () => ({}),
+    "models:info": () => ({}),
+  });
+
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <NewChatActionsProvider value={newChatActions}>
+        <PaletteBridge
+          onPalette={(palette) => {
+            paletteCtrl = palette;
+          }}
+        />
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </WorkspaceProvider>,
+  );
+
+  await act(async () => {
+    paletteCtrl.openMode("models");
+  });
+  const input = await screen.findByLabelText("Search models");
+
+  await waitFor(() => assert.equal(optionNames().length, 51));
+  assert.equal(
+    screen.getAllByRole("option")[50].getAttribute("aria-label"),
+    "Show 20 more, 20 not shown",
+  );
+  assert.equal(
+    optionNames().some((name) => /Model 50/i.test(name)),
+    false,
+  );
+
+  fireEvent.click(screen.getAllByRole("option")[50]);
+  await waitFor(() => assert.equal(optionNames().length, 70));
+  assert.ok(optionNames().some((name) => /Model 50/i.test(name)));
+  assert.ok(input.isConnected);
+});
+
+test("useProvidersModelInfo reuses cached descriptor and data when wrapper arrays recreate around unchanged providers", async () => {
+  let infoCalls = 0;
+  const provider: Provider = {
+    id: "openai",
+    kind: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    models: ["gpt-5", "gpt-5-mini"],
+    modelMetadata: { "gpt-5": { source: "provider", contextLength: 200_000 } },
+    needsKey: true,
+    hasKey: true,
+  };
+  installBotTestIpc({
+    "models:info": () => {
+      infoCalls += 1;
+      return {
+        "gpt-5": {
+          id: "gpt-5",
+          displayName: "GPT-5",
+          contextLength: 200_000,
+          reasoning: true,
+          images: true,
+        },
+      };
+    },
+  });
+
+  const snapshots: Array<Record<string, Record<string, unknown>>> = [];
+  function Probe({ providers }: { providers: Provider[] }) {
+    const result = useProvidersModelInfo(providers);
+    snapshots.push(result.data);
+    return <div data-loading={String(result.isLoading)} />;
+  }
+
+  const qc = createBotTestQueryClient();
+  const view = render(
+    <QueryClientProvider client={qc}>
+      <Probe providers={[provider]} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() =>
+    assert.equal(
+      (snapshots[snapshots.length - 1]?.openai?.["gpt-5"] as { displayName?: string } | undefined)
+        ?.displayName,
+      "GPT-5",
+    ),
+  );
+  assert.equal(infoCalls, 1);
+  const settled = snapshots[snapshots.length - 1]!;
+
+  view.rerender(
+    <QueryClientProvider client={qc}>
+      <Probe providers={[provider]} />
+    </QueryClientProvider>,
+  );
+  assert.equal(infoCalls, 1);
+  assert.equal(snapshots[snapshots.length - 1], settled);
 });

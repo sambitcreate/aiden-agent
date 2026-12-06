@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
   Binary,
@@ -26,15 +27,8 @@ import type { GitComparison, GitFileDiff, GitReviewFile, Workspace } from "../li
 import type { EnvironmentReviewMode } from "./environment-panel";
 import { ChatPullRequestReviewFooter } from "./chat-pull-requests";
 
-interface LoadState<T> {
-  data: T | null;
-  error: string | null;
-  loading: boolean;
-}
-
-interface DiffLoadState extends LoadState<GitFileDiff> {
-  requestKey: string | null;
-}
+const DIFF_CHUNK_SIZE = 50;
+const DIFF_LINE_HEIGHT_PX = 18;
 
 const STATUS_LABEL: Record<GitReviewFile["status"], string> = {
   added: "A",
@@ -56,6 +50,15 @@ function parentPath(value: string): string {
   return parts.join("/");
 }
 
+/** Split unified diff lines into fixed-size chunks for content-visibility skipping. */
+export function chunkDiffLines<T>(lines: readonly T[], chunkSize = DIFF_CHUNK_SIZE): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < lines.length; index += chunkSize) {
+    chunks.push(lines.slice(index, index + chunkSize));
+  }
+  return chunks;
+}
+
 function useFileDiff(
   workspaceId: string | undefined,
   path: string | null,
@@ -64,75 +67,44 @@ function useFileDiff(
   expectedReviewSnapshot?: string,
   comparison?: GitComparison,
 ) {
-  const requestKey = workspaceId && path ? [workspaceId, path, snapshotKey].join("\u0000") : null;
-  const [state, setState] = React.useState<DiffLoadState>({
-    data: null,
-    error: null,
-    loading: false,
-    requestKey: null,
+  const hasSnapshot = Boolean(comparison || expectedReviewSnapshot);
+  const query = useQuery({
+    queryKey: ["git-diff", workspaceId ?? null, path, snapshotKey] as const,
+    queryFn: () =>
+      comparison
+        ? gitApi.comparisonDiff(workspaceId as string, {
+            expectedHead: comparison.expectedHead,
+            expectedTarget: comparison.expectedTarget,
+            mergeBase: comparison.mergeBase,
+            path: path as string,
+            targetRef: comparison.targetRef,
+          })
+        : gitApi.diff(workspaceId as string, {
+            expectedSnapshot: expectedReviewSnapshot as string,
+            path: path as string,
+          }),
+    enabled: Boolean(workspaceId && path && active && hasSnapshot),
+    staleTime: Number.POSITIVE_INFINITY,
   });
-  React.useEffect(() => {
-    let cancelled = false;
-    if (!workspaceId || !path) {
-      setState({ data: null, error: null, loading: false, requestKey: null });
-      return;
-    }
-    if (!active) return;
-    if (!comparison && !expectedReviewSnapshot) {
-      setState({
-        data: null,
-        error:
-          "This review is too large to freeze safely. Refresh changes or open the file directly.",
-        loading: false,
-        requestKey,
-      });
-      return;
-    }
-    setState((current) => ({
-      data: current.requestKey === requestKey ? current.data : null,
-      error: null,
-      loading: true,
-      requestKey,
-    }));
-    const request = comparison
-      ? gitApi.comparisonDiff(workspaceId, {
-          expectedHead: comparison.expectedHead,
-          expectedTarget: comparison.expectedTarget,
-          mergeBase: comparison.mergeBase,
-          path,
-          targetRef: comparison.targetRef,
-        })
-      : gitApi.diff(workspaceId, {
-          expectedSnapshot: expectedReviewSnapshot as string,
-          path,
-        });
-    void request.then(
-      (data) => {
-        if (!cancelled) setState({ data, error: null, loading: false, requestKey });
-      },
-      (error: unknown) => {
-        if (!cancelled) {
-          setState((current) => ({
-            data: current.requestKey === requestKey ? current.data : null,
-            error: errorMessage(error, "Aiden could not load this diff."),
-            loading: false,
-            requestKey,
-          }));
-        }
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [active, comparison, expectedReviewSnapshot, path, requestKey, workspaceId]);
-  if (state.requestKey !== requestKey) {
+
+  if (!workspaceId || !path || !active) {
+    return { data: null, error: null, loading: false, refetch: query.refetch };
+  }
+  if (!hasSnapshot) {
     return {
       data: null,
-      error: null,
-      loading: Boolean(active && requestKey),
+      error:
+        "This review is too large to freeze safely. Refresh changes or open the file directly.",
+      loading: false,
+      refetch: query.refetch,
     };
   }
-  return state;
+  return {
+    data: query.data ?? null,
+    error: query.error ? errorMessage(query.error, "Aiden could not load this diff.") : null,
+    loading: query.isPending || query.isFetching,
+    refetch: query.refetch,
+  };
 }
 
 type DiffLineKind = "addition" | "context" | "deletion" | "hunk" | "meta";
@@ -219,6 +191,7 @@ function ReviewSkeleton() {
 
 function DiffViewer({ diff }: { diff: GitFileDiff }) {
   const lines = React.useMemo(() => parseUnifiedDiff(diff.patch), [diff.patch]);
+  const chunks = React.useMemo(() => chunkDiffLines(lines, DIFF_CHUNK_SIZE), [lines]);
   if (diff.binary) {
     return (
       <EmptyState
@@ -245,35 +218,48 @@ function DiffViewer({ diff }: { diff: GitFileDiff }) {
         </div>
       ) : null}
       <div className="min-w-max py-2">
-        {lines.map((line) => (
+        {chunks.map((chunk, chunkIndex) => (
           <div
-            key={line.key}
-            data-diff-line-kind={line.kind}
-            className={cn(
-              "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
-              line.kind === "addition" && "bg-status-green-surface",
-              line.kind === "deletion" && "bg-status-red-surface",
-              line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
-              line.kind === "meta" && "text-tertiary",
-            )}
+            key={chunk[0]?.key ?? chunkIndex}
+            data-diff-chunk={chunkIndex}
+            className="diff-viewer-chunk"
+            style={
+              {
+                "--diff-chunk-height": `${chunk.length * DIFF_LINE_HEIGHT_PX}px`,
+              } as React.CSSProperties
+            }
           >
-            <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-              {line.oldLine ?? ""}
-            </span>
-            <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-              {line.newLine ?? ""}
-            </span>
-            <pre className="m-0 whitespace-pre px-3 text-primary">
-              {line.kind === "addition" || line.kind === "deletion" ? (
-                <span className="sr-only">
-                  {line.kind === "addition" ? "Added line: " : "Deleted line: "}
+            {chunk.map((line) => (
+              <div
+                key={line.key}
+                data-diff-line-kind={line.kind}
+                className={cn(
+                  "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
+                  line.kind === "addition" && "bg-status-green-surface",
+                  line.kind === "deletion" && "bg-status-red-surface",
+                  line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
+                  line.kind === "meta" && "text-tertiary",
+                )}
+              >
+                <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+                  {line.oldLine ?? ""}
                 </span>
-              ) : null}
-              <span className="diff-line-marker" aria-hidden="true">
-                {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-              </span>
-              {line.content}
-            </pre>
+                <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+                  {line.newLine ?? ""}
+                </span>
+                <pre className="m-0 whitespace-pre px-3 text-primary">
+                  {line.kind === "addition" || line.kind === "deletion" ? (
+                    <span className="sr-only">
+                      {line.kind === "addition" ? "Added line: " : "Deleted line: "}
+                    </span>
+                  ) : null}
+                  <span className="diff-line-marker" aria-hidden="true">
+                    {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+                  </span>
+                  {line.content}
+                </pre>
+              </div>
+            ))}
           </div>
         ))}
       </div>
@@ -299,12 +285,10 @@ function ReviewFileContent({
   onOpenFile: (path: string) => void;
 }) {
   const [selectedPath, setSelectedPath] = React.useState<string | null>(null);
-  const [diffRetryKey, setDiffRetryKey] = React.useState(0);
   const selectedFile = files.find((file) => file.path === selectedPath) ?? null;
 
   React.useEffect(() => {
     setSelectedPath(null);
-    setDiffRetryKey((value) => value + 1);
   }, [comparison?.targetRef, workspaceId]);
 
   React.useEffect(() => {
@@ -321,7 +305,7 @@ function ReviewFileContent({
     workspaceId,
     selectedFile?.path ?? null,
     active,
-    `${snapshotKey}:${diffRetryKey}`,
+    snapshotKey,
     expectedReviewSnapshot,
     comparison,
   );
@@ -416,7 +400,12 @@ function ReviewFileContent({
               <Text variant="small" color="secondary" as="p">
                 {diff.error}
               </Text>
-              <Button size="small" onClick={() => setDiffRetryKey((value) => value + 1)}>
+              <Button
+                size="small"
+                onClick={() => {
+                  if (comparison || expectedReviewSnapshot) void diff.refetch();
+                }}
+              >
                 Retry diff
               </Button>
             </div>

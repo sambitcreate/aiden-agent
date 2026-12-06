@@ -47,6 +47,11 @@ interface Entry extends Layer {
 const stack: Entry[] = [];
 let opened = 0;
 let escapeLayers = 0;
+const overlayListeners = new Set<() => void>();
+
+function notifyOverlayListeners(): void {
+  for (const listener of [...overlayListeners]) listener();
+}
 
 const TIER: Record<LayerKind, number> = { panel: 0, sheet: 1, menu: 2, popover: 2, modal: 2 };
 
@@ -80,6 +85,7 @@ export function openLayer(kind: LayerKind, options: LayerOptions = {}): LayerHan
   stack.push(layer);
   if (layer.onEscape && (escapeLayers += 1) === 1)
     document.addEventListener("keydown", onDocumentKeyDown);
+  if (isOverlayLayer(layer)) notifyOverlayListeners();
   let closed = false;
   return {
     isTop: () => !closed && uncovered(layer),
@@ -89,6 +95,7 @@ export function openLayer(kind: LayerKind, options: LayerOptions = {}): LayerHan
       stack.splice(stack.indexOf(layer), 1);
       if (layer.onEscape && (escapeLayers -= 1) === 0)
         document.removeEventListener("keydown", onDocumentKeyDown);
+      if (isOverlayLayer(layer)) notifyOverlayListeners();
     },
   };
 }
@@ -101,6 +108,19 @@ export function hasOpenLayer(match?: (layer: Layer) => boolean): boolean {
 /** Dialogs, menus and popovers: the Radix overlays that own the keyboard while open. */
 export function isOverlayLayer(layer: Layer): boolean {
   return layer.kind === "modal" || layer.kind === "menu" || layer.kind === "popover";
+}
+
+/** Whether any Radix overlay (modal, menu, popover) is open. */
+export function hasOpenOverlayLayer(): boolean {
+  return hasOpenLayer(isOverlayLayer);
+}
+
+/** Subscribe to open/close transitions of overlay layers (modal, menu, popover). */
+export function subscribeOverlayLayers(listener: () => void): () => void {
+  overlayListeners.add(listener);
+  return () => {
+    overlayListeners.delete(listener);
+  };
 }
 
 /**

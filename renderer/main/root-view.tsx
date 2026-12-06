@@ -186,9 +186,8 @@ function RootContent() {
           });
         },
         refreshChatList: async () => {
-          await queryClient.refetchQueries({
+          await queryClient.invalidateQueries({
             queryKey: queryKeys.chats,
-            type: "all",
           });
         },
       });
@@ -687,7 +686,7 @@ function RootContent() {
               queryFn: () => chatsApi.get(chatId),
               staleTime: 0,
             });
-            await queryClient.refetchQueries({ queryKey: queryKeys.chats, type: "all" });
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
           },
         }).catch(() => {
           // Not proof of settlement; the chat-level idle path still releases it.
@@ -1104,6 +1103,7 @@ function DeferredCommandPalette({
 
   React.useLayoutEffect(() => {
     if (palette.open) setLoaded(true);
+    else setMounted(false);
   }, [palette.open]);
 
   useCommandHandler("chat.search", () => palette.openMode("chats"), !mounted);
@@ -1112,7 +1112,7 @@ function DeferredCommandPalette({
   useCommandHandler("settings.search", () => palette.openMode("settings"), !mounted);
   useCommandHandler("bots.search", () => palette.openMode("bots"), capabilities.bots && !mounted);
 
-  if (!loaded) return null;
+  if (!loaded || !palette.open) return null;
   return (
     <React.Suspense fallback={null}>
       <ReadyBeacon onReady={() => setMounted(true)}>

@@ -19,7 +19,7 @@ import { AlertDialog, Button, Callout, EmptyState, Text, toast } from "./ui";
 import { ListSearchField } from "./list-search-field";
 import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
-import { queryKeys } from "../lib/queries";
+import { queryKeys, useWorkspaceFileIndex } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
@@ -64,44 +64,54 @@ export interface FilesEditorStateChangeOptions {
   touch?: boolean;
 }
 
+const TREE_ROW_HEIGHT = 28;
+const TREE_OVERSCAN = 12;
+const DEFAULT_TREE_VIEWPORT_HEIGHT = 600;
+const MAX_LINE_NUMBER_CACHE_ENTRIES = 64;
+const lineNumbersCache = new Map<number, string>();
+
+/** Count lines without splitting the entire document into an intermediate string array. */
+export function countTextLines(text: string): number {
+  let count = 1;
+  let pos = -1;
+  while ((pos = text.indexOf("\n", pos + 1)) !== -1) {
+    count += 1;
+  }
+  return count;
+}
+
+/** Build or reuse a cached line-number column string for `lineCount` lines. */
+export function formatLineNumbers(lineCount: number): string {
+  const safeCount = Math.max(1, lineCount);
+  const cached = lineNumbersCache.get(safeCount);
+  if (cached !== undefined) return cached;
+  const parts = new Array<string>(safeCount);
+  for (let index = 0; index < safeCount; index += 1) parts[index] = String(index + 1);
+  const formatted = parts.join("\n");
+  if (lineNumbersCache.size >= MAX_LINE_NUMBER_CACHE_ENTRIES) {
+    const oldestKey = lineNumbersCache.keys().next().value;
+    if (oldestKey !== undefined) lineNumbersCache.delete(oldestKey);
+  }
+  lineNumbersCache.set(safeCount, formatted);
+  return formatted;
+}
+
 function useFileIndex(workspaceId: string | undefined, active: boolean) {
-  const [state, setState] = React.useState<LoadState<WorkspaceFileIndex>>({
-    data: null,
-    error: null,
-    loading: false,
-  });
-  const requestRef = React.useRef(0);
+  const query = useWorkspaceFileIndex(workspaceId, active);
+  const { refetch } = query;
   const refresh = React.useCallback(async () => {
     if (!workspaceId) return;
-    const request = ++requestRef.current;
-    setState((current) => ({ ...current, loading: true, error: null }));
-    try {
-      const data = await workspacesApi.files(workspaceId);
-      if (request === requestRef.current) setState({ data, error: null, loading: false });
-    } catch (error) {
-      if (request === requestRef.current) {
-        setState((current) => ({
-          data: current.data,
-          error: errorMessage(error, "Aiden could not index this workspace."),
-          loading: false,
-        }));
-      }
-    }
-  }, [workspaceId]);
-
-  React.useEffect(() => {
-    requestRef.current += 1;
-    setState({ data: null, error: null, loading: false });
-  }, [workspaceId]);
-  React.useEffect(() => {
-    if (active && workspaceId) void refresh();
-  }, [active, refresh, workspaceId]);
-  React.useEffect(() => {
-    if (active) return;
-    requestRef.current += 1;
-    setState((current) => (current.loading ? { ...current, loading: false } : current));
-  }, [active]);
-  return { ...state, refresh };
+    await refetch();
+  }, [refetch, workspaceId]);
+  return {
+    data: workspaceId ? (query.data ?? null) : null,
+    error:
+      workspaceId && query.error
+        ? errorMessage(query.error, "Aiden could not index this workspace.")
+        : null,
+    loading: workspaceId ? query.isFetching : false,
+    refresh,
+  };
 }
 
 function fileIcon(entry: WorkspaceFileEntry, expanded: boolean) {
@@ -160,32 +170,313 @@ function EditorSkeleton() {
   );
 }
 
-export function FilesPanel({
-  presentationChatId,
-  workspace,
-  active,
-  requestedPath,
-  requestedPathKey,
+interface EditorPaneSnapshot {
+  documentState: LoadState<WorkspaceFileDocument>;
+  draft: string;
+  saveError: SaveIssue | null;
+  wrap: boolean;
+}
+
+interface FilesEditorPaneHandle {
+  refreshOpenFile: () => Promise<void>;
+  promptDiscard: (nextPath: string, returnFocusTo: HTMLElement | null) => void;
+  captureSnapshot: () => EditorPaneSnapshot;
+  restoreWorkspace: (
+    nextWorkspaceId: string | undefined,
+    restored: EditorPaneSnapshot | null,
+    nextPath: string | null,
+  ) => void;
+}
+
+interface TreeScrollRequest {
+  path: string;
+  nonce: number;
+}
+
+const FilesTreePane = React.memo(function FilesTreePane({
+  workspaceId,
   compact,
+  showTree,
+  query,
+  onQueryChange,
+  searchRef,
+  expanded,
+  selectedPath,
+  indexData,
+  indexError,
+  indexLoading,
+  onRefresh,
+  onSelectEntry,
+  interactionBlocked,
   interactionBlockedReason,
-  onEditorStateChange,
+  fileButtonRefs,
+  scrollRequest,
 }: {
-  workspace: Workspace | undefined;
+  workspaceId: string | undefined;
+  compact: boolean;
+  showTree: boolean;
+  query: string;
+  onQueryChange: (value: string) => void;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+  expanded: Set<string>;
+  selectedPath: string | null;
+  indexData: WorkspaceFileIndex | null;
+  indexError: string | null;
+  indexLoading: boolean;
+  onRefresh: () => void;
+  onSelectEntry: (entry: WorkspaceFileEntry) => void;
+  interactionBlocked: boolean;
+  interactionBlockedReason?: string | null;
+  fileButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
+  scrollRequest: TreeScrollRequest | null;
+}) {
+  const treeScrollRef = React.useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = React.useState(0);
+  const [viewportHeight, setViewportHeight] = React.useState(0);
+  const handledScrollNonceRef = React.useRef(0);
+
+  React.useEffect(() => {
+    const container = treeScrollRef.current;
+    if (!container || typeof ResizeObserver !== "function") return;
+    const updateHeight = () => setViewportHeight(container.clientHeight);
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [showTree, workspaceId]);
+
+  const allEntries = indexData?.entries ?? [];
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleEntries = React.useMemo(() => {
+    if (normalizedQuery) {
+      return allEntries.filter(
+        (entry) =>
+          entry.kind === "file" && entry.path.toLocaleLowerCase().includes(normalizedQuery),
+      );
+    }
+    return allEntries.filter((entry) => {
+      if (!entry.parentPath) return true;
+      const ancestors = entry.parentPath.split("/");
+      let current = "";
+      for (const ancestor of ancestors) {
+        current = current ? `${current}/${ancestor}` : ancestor;
+        if (!expanded.has(current)) return false;
+      }
+      return true;
+    });
+  }, [allEntries, expanded, normalizedQuery]);
+
+  React.useEffect(() => {
+    if (treeScrollRef.current) treeScrollRef.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [normalizedQuery, workspaceId]);
+
+  React.useLayoutEffect(() => {
+    if (!showTree || !scrollRequest || scrollRequest.nonce === handledScrollNonceRef.current)
+      return;
+    const index = visibleEntries.findIndex((entry) => entry.path === scrollRequest.path);
+    if (index < 0) return;
+    handledScrollNonceRef.current = scrollRequest.nonce;
+    const container = treeScrollRef.current;
+    const effectiveHeight = viewportHeight > 0 ? viewportHeight : DEFAULT_TREE_VIEWPORT_HEIGHT;
+    const itemTop = index * TREE_ROW_HEIGHT;
+    const currentTop = container?.scrollTop ?? scrollTop;
+    if (itemTop < currentTop || itemTop + TREE_ROW_HEIGHT > currentTop + effectiveHeight) {
+      const nextTop = Math.max(0, itemTop - Math.max(0, effectiveHeight - TREE_ROW_HEIGHT) / 2);
+      if (container) container.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const button = fileButtonRefs.current.get(scrollRequest.path);
+      button?.scrollIntoView({ block: "nearest" });
+      button?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [fileButtonRefs, scrollRequest, scrollTop, showTree, viewportHeight, visibleEntries]);
+
+  const effectiveViewportHeight =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_TREE_VIEWPORT_HEIGHT;
+  const totalCount = visibleEntries.length;
+  const startIndex = Math.max(0, Math.floor(scrollTop / TREE_ROW_HEIGHT) - TREE_OVERSCAN);
+  const visibleCount = Math.ceil(effectiveViewportHeight / TREE_ROW_HEIGHT);
+  const endIndex = Math.min(
+    totalCount,
+    Math.max(0, Math.floor(scrollTop / TREE_ROW_HEIGHT)) + visibleCount + TREE_OVERSCAN,
+  );
+  const slicedEntries = visibleEntries.slice(startIndex, endIndex);
+
+  return (
+    <section
+      aria-label="Workspace files"
+      className={cn(
+        "flex min-h-0 w-[190px] shrink-0 flex-col border-r border-separator bg-sidebar",
+        compact && "w-full border-r-0",
+        !showTree && "hidden",
+      )}
+    >
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-separator px-2">
+        <ListSearchField
+          noun="workspace files"
+          value={query}
+          onChange={onQueryChange}
+          placeholder="Search files"
+          fullWidth
+          inputRef={searchRef}
+          className="h-7 min-w-0 flex-1"
+        />
+        <Button
+          variant="transparent"
+          size="small"
+          iconOnly
+          onClick={onRefresh}
+          disabled={indexLoading || interactionBlocked}
+          aria-label="Refresh files"
+          title="Refresh files"
+        >
+          <RefreshCw className={cn(indexLoading && "opacity-60")} />
+        </Button>
+      </div>
+
+      <div
+        ref={treeScrollRef}
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        className="min-h-0 flex-1 overflow-y-auto p-1.5"
+      >
+        {indexLoading && !indexData ? (
+          <FileIndexSkeleton />
+        ) : indexError && !indexData ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+            <AlertCircle className="size-5 text-status-red" />
+            <Text variant="small" color="secondary" as="p">
+              {indexError}
+            </Text>
+            <Button size="small" onClick={onRefresh}>
+              Try again
+            </Button>
+          </div>
+        ) : allEntries.length === 0 ? (
+          <EmptyState
+            className="h-full px-3"
+            title="Empty workspace"
+            description="Files created in this folder will appear here after a refresh."
+          />
+        ) : visibleEntries.length === 0 ? (
+          <EmptyState
+            className="h-full px-3"
+            title="No matching files"
+            description="Try a shorter name or path."
+          />
+        ) : (
+          <div style={{ height: totalCount * TREE_ROW_HEIGHT, position: "relative" }}>
+            <div
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                transform: `translateY(${startIndex * TREE_ROW_HEIGHT}px)`,
+              }}
+            >
+              {slicedEntries.map((entry) => {
+                const isExpanded = expanded.has(entry.path);
+                const selected = selectedPath === entry.path;
+                return (
+                  <button
+                    key={entry.path}
+                    ref={(element) => {
+                      if (element) fileButtonRefs.current.set(entry.path, element);
+                      else fileButtonRefs.current.delete(entry.path);
+                    }}
+                    type="button"
+                    onClick={() => onSelectEntry(entry)}
+                    disabled={entry.kind === "symlink" || interactionBlocked}
+                    aria-expanded={entry.kind === "directory" ? isExpanded : undefined}
+                    aria-current={selected ? "true" : undefined}
+                    title={interactionBlockedReason ?? entry.path}
+                    className={cn(
+                      "flex h-7 w-full items-center gap-1 rounded-control pr-1.5 text-left text-small outline-none transition-colors duration-(--motion-duration) ease-standard focus-visible:bg-list-selection disabled:opacity-45",
+                      selected
+                        ? "bg-list-selection text-primary"
+                        : "text-secondary hover:bg-list-hover hover:text-primary active:bg-list-selection",
+                    )}
+                    style={{ paddingLeft: 4 + (normalizedQuery ? 0 : entry.depth * 12) }}
+                  >
+                    <span className="grid size-4 shrink-0 place-items-center text-tertiary">
+                      {entry.kind === "directory" ? (
+                        isExpanded ? (
+                          <ChevronDown className="size-3" />
+                        ) : (
+                          <ChevronRight className="size-3" />
+                        )
+                      ) : null}
+                    </span>
+                    <span className="shrink-0 text-tertiary">{fileIcon(entry, isExpanded)}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {normalizedQuery ? entry.path : entry.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+      {indexData?.truncated || indexError ? (
+        <div className="shrink-0 border-t border-separator px-2.5 py-2 text-mini text-tertiary">
+          {indexError
+            ? indexData?.truncated
+              ? "Refresh failed. Showing the last index, limited to 4,000 entries."
+              : "Refresh failed. Showing the last file index."
+            : "Large workspace: showing the first 4,000 entries. Search is limited to this index."}
+        </div>
+      ) : null}
+    </section>
+  );
+});
+
+function FilesEditorPane({
+  workspaceId,
+  presentationChatId,
+  active,
+  compact,
+  showEditor,
+  selectedPath,
+  interactionBlocked,
+  interactionBlockedReason,
+  fileButtonRefs,
+  searchRef,
+  backButtonRef,
+  textareaRef,
+  dirtyRef,
+  savingRef,
+  onRefreshIndex,
+  onEditorStateChange,
+  onSelectPathAfterDiscard,
+  onBackToTree,
+  ref,
+}: {
+  workspaceId: string | undefined;
   presentationChatId?: string | null;
   active: boolean;
-  requestedPath: string | null;
-  requestedPathKey: number;
   compact: boolean;
+  showEditor: boolean;
+  selectedPath: string | null;
+  interactionBlocked: boolean;
   interactionBlockedReason?: string | null;
+  fileButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+  backButtonRef: React.RefObject<HTMLButtonElement | null>;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  dirtyRef: React.RefObject<boolean>;
+  savingRef: React.RefObject<boolean>;
+  onRefreshIndex: () => Promise<void>;
   onEditorStateChange?: (state: FilesEditorState, options?: FilesEditorStateChangeOptions) => void;
+  onSelectPathAfterDiscard: (nextPath: string | null, previousSelectedPath: string | null) => void;
+  onBackToTree: (previousSelectedPath: string) => void;
+  ref: React.Ref<FilesEditorPaneHandle>;
 }) {
   const queryClient = useQueryClient();
-  const available = Boolean(workspace?.folderPath) && workspace?.permission !== "none";
-  const interactionBlocked = Boolean(interactionBlockedReason);
-  const index = useFileIndex(workspace?.id, active && available && !interactionBlocked);
-  const [query, setQuery] = React.useState("");
-  const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
-  const [selectedPath, setSelectedPath] = React.useState<string | null>(null);
+  const [reportedWorkspaceId, setReportedWorkspaceId] = React.useState(workspaceId);
   const [pendingPath, setPendingPath] = React.useState<string | null>(null);
   const [reloadConfirmOpen, setReloadConfirmOpen] = React.useState(false);
   const [documentState, setDocumentState] = React.useState<LoadState<WorkspaceFileDocument>>({
@@ -202,42 +493,24 @@ export function FilesPanel({
   const [saved, setSaved] = React.useState(false);
   const [openingBrowser, setOpeningBrowser] = React.useState(false);
   const [wrap, setWrap] = React.useState(false);
-  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const gutterRef = React.useRef<HTMLPreElement>(null);
-  const searchRef = React.useRef<HTMLInputElement>(null);
-  const backButtonRef = React.useRef<HTMLButtonElement>(null);
   const alertReturnFocusRef = React.useRef<HTMLElement | null>(null);
-  const fileButtonRefs = React.useRef(new Map<string, HTMLButtonElement>());
-  const focusDetailRef = React.useRef(false);
-  const focusTreePathRef = React.useRef<string | null>(null);
-  const consumedRequestKeyRef = React.useRef(0);
-  const refreshedRequestKeyRef = React.useRef(0);
   const loadRequestRef = React.useRef(0);
   const saveRequestRef = React.useRef(0);
   const loadedPathRef = React.useRef<string | null>(null);
   const draftRef = React.useRef("");
   const dirty = Boolean(documentState.data && draft !== documentState.data.content);
-  const sessionCacheRef = React.useRef(new Map<string, EditorSession>());
-  const sessionWorkspaceIdRef = React.useRef(workspace?.id);
-  const [reportedWorkspaceId, setReportedWorkspaceId] = React.useState(workspace?.id);
-  const sessionSnapshotRef = React.useRef<EditorSession>({
-    query,
-    expanded,
-    selectedPath,
+  dirtyRef.current = dirty;
+  savingRef.current = saving;
+
+  const snapshotRef = React.useRef<EditorPaneSnapshot>({
     documentState,
     draft,
     saveError,
     wrap,
   });
-  sessionSnapshotRef.current = {
-    query,
-    expanded,
-    selectedPath,
-    documentState,
-    draft,
-    saveError,
-    wrap,
-  };
+  snapshotRef.current = { documentState, draft, saveError, wrap };
+
   React.useEffect(() => {
     onEditorStateChange?.({
       workspaceId: reportedWorkspaceId,
@@ -247,187 +520,14 @@ export function FilesPanel({
     });
   }, [dirty, onEditorStateChange, reportedWorkspaceId, saving, selectedPath]);
 
-  React.useLayoutEffect(() => {
-    const nextWorkspaceId = workspace?.id;
-    const previousWorkspaceId = sessionWorkspaceIdRef.current;
-    if (previousWorkspaceId === nextWorkspaceId) return;
-    if (previousWorkspaceId) {
-      sessionCacheRef.current.set(previousWorkspaceId, {
-        ...sessionSnapshotRef.current,
-        expanded: new Set(sessionSnapshotRef.current.expanded),
-        documentState: {
-          ...sessionSnapshotRef.current.documentState,
-          loading: false,
-        },
-      });
-    }
-    const restored = nextWorkspaceId ? sessionCacheRef.current.get(nextWorkspaceId) : undefined;
-    const restoredDirty = Boolean(
-      restored?.documentState.data && restored.draft !== restored.documentState.data.content,
-    );
-    sessionWorkspaceIdRef.current = nextWorkspaceId;
-    setReportedWorkspaceId(nextWorkspaceId);
-    loadRequestRef.current += 1;
-    saveRequestRef.current += 1;
-    setQuery(restored?.query ?? "");
-    setExpanded(new Set(restored?.expanded ?? []));
-    setSelectedPath(restored?.selectedPath ?? null);
-    setPendingPath(null);
-    setDocumentState(
-      restoredDirty && restored
-        ? restored.documentState
-        : { data: null, error: null, loading: false },
-    );
-    draftRef.current = restoredDirty && restored ? restored.draft : "";
-    setDraft(draftRef.current);
-    setSaveError(restoredDirty && restored ? restored.saveError : null);
-    setSaved(false);
-    setSaving(false);
-    setWrap(restored?.wrap ?? false);
-    loadedPathRef.current = restoredDirty ? (restored?.selectedPath ?? null) : null;
-  }, [workspace?.id]);
-
-  // Re-read the open file after the agent may have changed it. A file with
-  // unsaved edits is left alone; its save reports the change on disk. A file
-  // that could not be opened (a link the agent wrote before the file) is read
-  // again too, so it opens once the agent creates it.
-  const refreshOpenFile = React.useCallback(async () => {
-    const shown = documentState.data;
-    if (!workspace?.id || !selectedPath || !active || interactionBlocked || saving) return;
-    if ((!shown && !documentState.error) || dirty || loadedPathRef.current !== selectedPath) return;
-    const request = ++loadRequestRef.current;
-    try {
-      const data = await workspacesApi.readFile(workspace.id, selectedPath);
-      if (request !== loadRequestRef.current || draftRef.current !== (shown?.content ?? "")) return;
-      setDocumentState({ data, error: null, loading: false });
-      draftRef.current = data.content;
-      setDraft(data.content);
-    } catch {
-      // Keep showing what was loaded; opening the file again reports the error.
-    }
-  }, [
-    active,
-    dirty,
-    documentState.data,
-    documentState.error,
-    interactionBlocked,
-    saving,
-    selectedPath,
-    workspace?.id,
-  ]);
-
-  const chooseFile = React.useCallback(
-    (path: string) => {
-      if (path === selectedPath) {
-        void refreshOpenFile();
-        return;
-      }
-      if (interactionBlockedReason) {
-        toast.info(interactionBlockedReason);
-        return;
-      }
-      if (saving) {
-        toast.info("Wait for the current save to finish before opening another file.");
-        return;
-      }
-      if (dirty) {
-        alertReturnFocusRef.current =
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : textareaRef.current;
-        setPendingPath(path);
-        return;
-      }
-      if (compact) focusDetailRef.current = true;
-      setSelectedPath(path);
-      setExpanded((current) => expandAncestors(path, current));
-    },
-    [compact, dirty, interactionBlockedReason, refreshOpenFile, saving, selectedPath],
-  );
-
-  React.useLayoutEffect(() => {
-    if (!compact || !selectedPath || !focusDetailRef.current) return;
-    focusDetailRef.current = false;
-    backButtonRef.current?.focus();
-  }, [compact, selectedPath]);
-
-  React.useLayoutEffect(() => {
-    if (!compact || selectedPath || focusTreePathRef.current === null) return;
-    const previousPath = focusTreePathRef.current;
-    focusTreePathRef.current = null;
-    const previousButton = fileButtonRefs.current.get(previousPath);
-    if (previousButton) previousButton.focus();
-    else searchRef.current?.focus();
-  }, [compact, selectedPath]);
-
-  const {
-    data: indexData,
-    error: indexError,
-    loading: indexLoading,
-    refresh: refreshIndex,
-  } = index;
-  const revealFolder = React.useCallback(
-    (path: string) => {
-      setQuery("");
-      setExpanded((current) => expandAncestors(path, current).add(path));
-      if (compact && selectedPath && !dirty) setSelectedPath(null);
-      window.requestAnimationFrame(() => {
-        const button = fileButtonRefs.current.get(path);
-        button?.scrollIntoView({ block: "nearest" });
-        button?.focus({ preventScroll: true });
-      });
-    },
-    [compact, dirty, selectedPath],
-  );
-
-  React.useEffect(() => {
-    const workspaceId = workspace?.id;
-    if (!active || !available || interactionBlocked || !workspaceId) return;
-    return onNotification<{ workspaceId?: unknown }>("workspace:files-touched", (payload) => {
-      if (payload?.workspaceId !== workspaceId) return;
-      void refreshIndex();
-      void refreshOpenFile();
-    });
-  }, [active, available, interactionBlocked, refreshIndex, refreshOpenFile, workspace?.id]);
-
-  React.useEffect(() => {
-    if (!requestedPath || consumedRequestKeyRef.current === requestedPathKey) return;
-    // A request can name a folder (a chat link to one), so classify it from the
-    // index. A path the index doesn't list may be newer than the index: refresh
-    // once and decide on the fresh result.
-    const entry = indexData?.entries.find((candidate) => candidate.path === requestedPath);
-    if (!entry && available && !interactionBlocked) {
-      if (indexLoading || (!indexData && !indexError)) return;
-      if (refreshedRequestKeyRef.current !== requestedPathKey) {
-        refreshedRequestKeyRef.current = requestedPathKey;
-        void refreshIndex();
-        return;
-      }
-    }
-    consumedRequestKeyRef.current = requestedPathKey;
-    if (entry?.kind === "directory") revealFolder(requestedPath);
-    else chooseFile(requestedPath);
-  }, [
-    available,
-    chooseFile,
-    indexData,
-    indexError,
-    indexLoading,
-    interactionBlocked,
-    refreshIndex,
-    requestedPath,
-    requestedPathKey,
-    revealFolder,
-  ]);
-
   const loadFile = React.useCallback(async () => {
-    if (!workspace?.id || !selectedPath || !active || interactionBlocked) return;
+    if (!workspaceId || !selectedPath || !active || interactionBlocked) return;
     const request = ++loadRequestRef.current;
     setDocumentState({ data: null, error: null, loading: true });
     setSaveError(null);
     setSaved(false);
     try {
-      const data = await workspacesApi.readFile(workspace.id, selectedPath);
+      const data = await workspacesApi.readFile(workspaceId, selectedPath);
       if (request !== loadRequestRef.current) return;
       loadedPathRef.current = selectedPath;
       setDocumentState({ data, error: null, loading: false });
@@ -444,7 +544,68 @@ export function FilesPanel({
       draftRef.current = "";
       setDraft("");
     }
-  }, [active, interactionBlocked, selectedPath, workspace?.id]);
+  }, [active, interactionBlocked, selectedPath, workspaceId]);
+
+  // Re-read the open file after the agent may have changed it. A file with
+  // unsaved edits is left alone; its save reports the change on disk. A file
+  // that could not be opened (a link the agent wrote before the file) is read
+  // again too, so it opens once the agent creates it.
+  const refreshOpenFile = React.useCallback(async () => {
+    const shown = documentState.data;
+    if (!workspaceId || !selectedPath || !active || interactionBlocked || saving) return;
+    if ((!shown && !documentState.error) || dirty || loadedPathRef.current !== selectedPath) return;
+    const request = ++loadRequestRef.current;
+    try {
+      const data = await workspacesApi.readFile(workspaceId, selectedPath);
+      if (request !== loadRequestRef.current || draftRef.current !== (shown?.content ?? "")) return;
+      setDocumentState({ data, error: null, loading: false });
+      draftRef.current = data.content;
+      setDraft(data.content);
+    } catch {
+      // Keep showing what was loaded; opening the file again reports the error.
+    }
+  }, [
+    active,
+    dirty,
+    documentState.data,
+    documentState.error,
+    interactionBlocked,
+    saving,
+    selectedPath,
+    workspaceId,
+  ]);
+
+  React.useImperativeHandle(
+    ref,
+    () => ({
+      refreshOpenFile,
+      promptDiscard: (nextPath, returnFocusTo) => {
+        alertReturnFocusRef.current = returnFocusTo;
+        setPendingPath(nextPath);
+      },
+      captureSnapshot: () => ({
+        ...snapshotRef.current,
+        documentState: { ...snapshotRef.current.documentState, loading: false },
+      }),
+      restoreWorkspace: (nextWorkspaceId, restored, nextPath) => {
+        setReportedWorkspaceId(nextWorkspaceId);
+        loadRequestRef.current += 1;
+        saveRequestRef.current += 1;
+        setPendingPath(null);
+        setDocumentState(
+          restored ? restored.documentState : { data: null, error: null, loading: false },
+        );
+        draftRef.current = restored ? restored.draft : "";
+        setDraft(draftRef.current);
+        setSaveError(restored ? restored.saveError : null);
+        setSaved(false);
+        setSaving(false);
+        setWrap(restored?.wrap ?? false);
+        loadedPathRef.current = restored ? nextPath : null;
+      },
+    }),
+    [refreshOpenFile],
+  );
 
   React.useEffect(() => {
     if (active) return;
@@ -480,14 +641,14 @@ export function FilesPanel({
       searchRef.current ??
       document.querySelector<HTMLElement>("[data-app-focus-root]");
     return fallback?.isConnected ? fallback : null;
-  }, [selectedPath]);
+  }, [backButtonRef, fileButtonRefs, searchRef, selectedPath]);
 
   const saveFile = React.useCallback(async () => {
     if (interactionBlockedReason) {
       toast.info(interactionBlockedReason);
       return;
     }
-    if (!workspace?.id || !selectedPath || !documentState.data || !dirty || saving) return;
+    if (!workspaceId || !selectedPath || !documentState.data || !dirty || saving) return;
     const request = ++saveRequestRef.current;
     const submittedDraft = draftRef.current;
     let savedBaseline = documentState.data.content;
@@ -502,7 +663,7 @@ export function FilesPanel({
     setSaved(false);
     try {
       const result = await workspacesApi.writeFile(
-        workspace.id,
+        workspaceId,
         selectedPath,
         submittedDraft,
         documentState.data.version,
@@ -525,10 +686,10 @@ export function FilesPanel({
       if (next.warning) toast.warning(next.warning);
       if (!newerDraft) window.setTimeout(() => setSaved(false), 1_600);
       void Promise.all([
-        index.refresh(),
-        queryClient.invalidateQueries({ queryKey: queryKeys.gitReview(workspace.id) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.git(workspace.id) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.gitBranches(workspace.id) }),
+        onRefreshIndex(),
+        queryClient.invalidateQueries({ queryKey: queryKeys.gitReview(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.git(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.gitBranches(workspaceId) }),
       ]);
     } catch (error) {
       if (request !== saveRequestRef.current) return;
@@ -550,14 +711,14 @@ export function FilesPanel({
   }, [
     dirty,
     documentState.data,
-    index,
     interactionBlockedReason,
     onEditorStateChange,
+    onRefreshIndex,
     queryClient,
     reportedWorkspaceId,
     saving,
     selectedPath,
-    workspace?.id,
+    workspaceId,
   ]);
 
   useCommandHandler(
@@ -568,186 +729,11 @@ export function FilesPanel({
   const saveShortcut = useShortcutLabel("file.save");
   const saveShortcutBinding = useShortcutBinding("file.save");
 
-  const lineNumbers = React.useMemo(() => {
-    const count = Math.max(1, draft.split("\n").length);
-    return Array.from({ length: count }, (_, index) => index + 1).join("\n");
-  }, [draft]);
-
-  const allEntries = index.data?.entries ?? [];
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleEntries = React.useMemo(() => {
-    if (normalizedQuery) {
-      return allEntries.filter(
-        (entry) =>
-          entry.kind === "file" && entry.path.toLocaleLowerCase().includes(normalizedQuery),
-      );
-    }
-    return allEntries.filter((entry) => {
-      if (!entry.parentPath) return true;
-      const ancestors = entry.parentPath.split("/");
-      let current = "";
-      for (const ancestor of ancestors) {
-        current = current ? `${current}/${ancestor}` : ancestor;
-        if (!expanded.has(current)) return false;
-      }
-      return true;
-    });
-  }, [allEntries, expanded, normalizedQuery]);
-
-  const selectEntry = React.useCallback(
-    (entry: WorkspaceFileEntry) => {
-      if (interactionBlockedReason) {
-        toast.info(interactionBlockedReason);
-        return;
-      }
-      if (entry.kind === "directory") {
-        setExpanded((current) => {
-          const next = new Set(current);
-          if (next.has(entry.path)) next.delete(entry.path);
-          else next.add(entry.path);
-          return next;
-        });
-        return;
-      }
-      if (entry.kind === "file") chooseFile(entry.path);
-    },
-    [chooseFile, interactionBlockedReason],
-  );
-
-  if (!workspace?.folderPath) {
-    return (
-      <EmptyState
-        className="h-full"
-        title="No workspace folder"
-        description="Choose a local workspace to browse and edit files beside the conversation."
-      />
-    );
-  }
-  if (workspace.permission === "none") {
-    return (
-      <EmptyState
-        className="h-full"
-        title="File access is off"
-        description="Change this workspace from No Access before opening Review or Files."
-      />
-    );
-  }
-
-  const showTree = !compact || !selectedPath;
-  const showEditor = !compact || Boolean(selectedPath);
+  const lineCount = countTextLines(draft);
+  const lineNumbers = React.useMemo(() => formatLineNumbers(lineCount), [lineCount]);
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 overflow-hidden">
-      <section
-        aria-label="Workspace files"
-        className={cn(
-          "flex min-h-0 w-[190px] shrink-0 flex-col border-r border-separator bg-sidebar",
-          compact && "w-full border-r-0",
-          !showTree && "hidden",
-        )}
-      >
-        <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-separator px-2">
-          <ListSearchField
-            noun="workspace files"
-            value={query}
-            onChange={setQuery}
-            placeholder="Search files"
-            fullWidth
-            inputRef={searchRef}
-            className="h-7 min-w-0 flex-1"
-          />
-          <Button
-            variant="transparent"
-            size="small"
-            iconOnly
-            onClick={() => void index.refresh()}
-            disabled={index.loading || interactionBlocked}
-            aria-label="Refresh files"
-            title="Refresh files"
-          >
-            <RefreshCw className={cn(index.loading && "opacity-60")} />
-          </Button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-          {index.loading && !index.data ? (
-            <FileIndexSkeleton />
-          ) : index.error && !index.data ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
-              <AlertCircle className="size-5 text-status-red" />
-              <Text variant="small" color="secondary" as="p">
-                {index.error}
-              </Text>
-              <Button size="small" onClick={() => void index.refresh()}>
-                Try again
-              </Button>
-            </div>
-          ) : allEntries.length === 0 ? (
-            <EmptyState
-              className="h-full px-3"
-              title="Empty workspace"
-              description="Files created in this folder will appear here after a refresh."
-            />
-          ) : visibleEntries.length === 0 ? (
-            <EmptyState
-              className="h-full px-3"
-              title="No matching files"
-              description="Try a shorter name or path."
-            />
-          ) : (
-            visibleEntries.map((entry) => {
-              const isExpanded = expanded.has(entry.path);
-              const selected = selectedPath === entry.path;
-              return (
-                <button
-                  key={entry.path}
-                  ref={(element) => {
-                    if (element) fileButtonRefs.current.set(entry.path, element);
-                    else fileButtonRefs.current.delete(entry.path);
-                  }}
-                  type="button"
-                  onClick={() => selectEntry(entry)}
-                  disabled={entry.kind === "symlink" || interactionBlocked}
-                  aria-expanded={entry.kind === "directory" ? isExpanded : undefined}
-                  aria-current={selected ? "true" : undefined}
-                  title={interactionBlockedReason ?? entry.path}
-                  className={cn(
-                    "flex h-7 w-full items-center gap-1 rounded-control pr-1.5 text-left text-small outline-none transition-colors duration-(--motion-duration) ease-standard focus-visible:bg-list-selection disabled:opacity-45",
-                    selected
-                      ? "bg-list-selection text-primary"
-                      : "text-secondary hover:bg-list-hover hover:text-primary active:bg-list-selection",
-                  )}
-                  style={{ paddingLeft: 4 + (normalizedQuery ? 0 : entry.depth * 12) }}
-                >
-                  <span className="grid size-4 shrink-0 place-items-center text-tertiary">
-                    {entry.kind === "directory" ? (
-                      isExpanded ? (
-                        <ChevronDown className="size-3" />
-                      ) : (
-                        <ChevronRight className="size-3" />
-                      )
-                    ) : null}
-                  </span>
-                  <span className="shrink-0 text-tertiary">{fileIcon(entry, isExpanded)}</span>
-                  <span className="min-w-0 flex-1 truncate">
-                    {normalizedQuery ? entry.path : entry.name}
-                  </span>
-                </button>
-              );
-            })
-          )}
-        </div>
-        {index.data?.truncated || index.error ? (
-          <div className="shrink-0 border-t border-separator px-2.5 py-2 text-mini text-tertiary">
-            {index.error
-              ? index.data?.truncated
-                ? "Refresh failed. Showing the last index, limited to 4,000 entries."
-                : "Refresh failed. Showing the last file index."
-              : "Large workspace: showing the first 4,000 entries. Search is limited to this index."}
-          </div>
-        ) : null}
-      </section>
-
+    <>
       <section
         aria-label="File editor"
         className={cn("min-w-0 flex-1 bg-background", !showEditor && "hidden")}
@@ -773,8 +759,7 @@ export function FilesPanel({
                       alertReturnFocusRef.current = event.currentTarget;
                       setPendingPath("");
                     } else {
-                      focusTreePathRef.current = selectedPath;
-                      setSelectedPath(null);
+                      onBackToTree(selectedPath);
                     }
                   }}
                   aria-label="Back to files"
@@ -809,15 +794,15 @@ export function FilesPanel({
                   variant="transparent"
                   size="small"
                   iconOnly
-                  disabled={openingBrowser || saving || interactionBlocked || !workspace?.id}
+                  disabled={openingBrowser || saving || interactionBlocked || !workspaceId}
                   aria-label="Open in Browser"
                   title={dirty ? "Open the saved file in Browser" : "Open in Browser"}
                   onClick={() => {
-                    if (!workspace?.id) return;
+                    if (!workspaceId) return;
                     setOpeningBrowser(true);
                     void browserApi
                       .command(
-                        workspace.id,
+                        workspaceId,
                         { action: "open_file", path: selectedPath },
                         presentationChatId,
                       )
@@ -1011,14 +996,7 @@ export function FilesPanel({
             },
             { touch: true },
           );
-          if (nextPath) {
-            if (compact) focusDetailRef.current = true;
-            setSelectedPath(nextPath);
-            setExpanded((current) => expandAncestors(nextPath, current));
-          } else {
-            focusTreePathRef.current = selectedPath;
-            setSelectedPath(null);
-          }
+          onSelectPathAfterDiscard(nextPath || null, selectedPath);
         }}
       />
       <AlertDialog
@@ -1033,6 +1011,293 @@ export function FilesPanel({
           setReloadConfirmOpen(false);
           void loadFile();
         }}
+      />
+    </>
+  );
+}
+
+export function FilesPanel({
+  presentationChatId,
+  workspace,
+  active,
+  requestedPath,
+  requestedPathKey,
+  compact,
+  interactionBlockedReason,
+  onEditorStateChange,
+}: {
+  workspace: Workspace | undefined;
+  presentationChatId?: string | null;
+  active: boolean;
+  requestedPath: string | null;
+  requestedPathKey: number;
+  compact: boolean;
+  interactionBlockedReason?: string | null;
+  onEditorStateChange?: (state: FilesEditorState, options?: FilesEditorStateChangeOptions) => void;
+}) {
+  const available = Boolean(workspace?.folderPath) && workspace?.permission !== "none";
+  const interactionBlocked = Boolean(interactionBlockedReason);
+  const index = useFileIndex(workspace?.id, active && available && !interactionBlocked);
+  const [query, setQuery] = React.useState("");
+  const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
+  const [selectedPath, setSelectedPath] = React.useState<string | null>(null);
+  const [scrollRequest, setScrollRequest] = React.useState<TreeScrollRequest | null>(null);
+  const editorHandleRef = React.useRef<FilesEditorPaneHandle>(null);
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  const backButtonRef = React.useRef<HTMLButtonElement>(null);
+  const fileButtonRefs = React.useRef(new Map<string, HTMLButtonElement>());
+  const focusDetailRef = React.useRef(false);
+  const focusTreePathRef = React.useRef<string | null>(null);
+  const scrollNonceRef = React.useRef(0);
+  const consumedRequestKeyRef = React.useRef(0);
+  const refreshedRequestKeyRef = React.useRef(0);
+  const dirtyRef = React.useRef(false);
+  const savingRef = React.useRef(false);
+  const sessionCacheRef = React.useRef(new Map<string, EditorSession>());
+  const sessionWorkspaceIdRef = React.useRef(workspace?.id);
+  const treeSnapshotRef = React.useRef({ query, expanded, selectedPath });
+  treeSnapshotRef.current = { query, expanded, selectedPath };
+
+  React.useLayoutEffect(() => {
+    const nextWorkspaceId = workspace?.id;
+    const previousWorkspaceId = sessionWorkspaceIdRef.current;
+    if (previousWorkspaceId === nextWorkspaceId) return;
+    if (previousWorkspaceId && editorHandleRef.current) {
+      const editorSnapshot = editorHandleRef.current.captureSnapshot();
+      sessionCacheRef.current.set(previousWorkspaceId, {
+        query: treeSnapshotRef.current.query,
+        expanded: new Set(treeSnapshotRef.current.expanded),
+        selectedPath: treeSnapshotRef.current.selectedPath,
+        ...editorSnapshot,
+      });
+    }
+    const restored = nextWorkspaceId ? sessionCacheRef.current.get(nextWorkspaceId) : undefined;
+    const restoredDirty = Boolean(
+      restored?.documentState.data && restored.draft !== restored.documentState.data.content,
+    );
+    sessionWorkspaceIdRef.current = nextWorkspaceId;
+    setQuery(restored?.query ?? "");
+    setExpanded(new Set(restored?.expanded ?? []));
+    const nextPath = restored?.selectedPath ?? null;
+    setSelectedPath(nextPath);
+    setScrollRequest(null);
+    editorHandleRef.current?.restoreWorkspace(
+      nextWorkspaceId,
+      restoredDirty && restored ? restored : null,
+      nextPath,
+    );
+  }, [workspace?.id]);
+
+  const {
+    data: indexData,
+    error: indexError,
+    loading: indexLoading,
+    refresh: refreshIndex,
+  } = index;
+
+  const chooseFile = React.useCallback(
+    (path: string) => {
+      if (path === selectedPath) {
+        void editorHandleRef.current?.refreshOpenFile();
+        return;
+      }
+      if (interactionBlockedReason) {
+        toast.info(interactionBlockedReason);
+        return;
+      }
+      if (savingRef.current) {
+        toast.info("Wait for the current save to finish before opening another file.");
+        return;
+      }
+      if (dirtyRef.current) {
+        const returnFocusTo =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : textareaRef.current;
+        editorHandleRef.current?.promptDiscard(path, returnFocusTo);
+        return;
+      }
+      if (compact) focusDetailRef.current = true;
+      setSelectedPath(path);
+      setExpanded((current) => expandAncestors(path, current));
+    },
+    [compact, interactionBlockedReason, selectedPath],
+  );
+
+  React.useLayoutEffect(() => {
+    if (!compact || !selectedPath || !focusDetailRef.current) return;
+    focusDetailRef.current = false;
+    backButtonRef.current?.focus();
+  }, [compact, selectedPath]);
+
+  React.useLayoutEffect(() => {
+    if (!compact || selectedPath || focusTreePathRef.current === null) return;
+    const previousPath = focusTreePathRef.current;
+    focusTreePathRef.current = null;
+    const previousButton = fileButtonRefs.current.get(previousPath);
+    if (previousButton) previousButton.focus();
+    else if (previousPath) {
+      setScrollRequest({ path: previousPath, nonce: ++scrollNonceRef.current });
+    } else searchRef.current?.focus();
+  }, [compact, selectedPath]);
+
+  const revealFolder = React.useCallback(
+    (path: string) => {
+      setQuery("");
+      setExpanded((current) => expandAncestors(path, current).add(path));
+      if (compact && selectedPath && !dirtyRef.current) setSelectedPath(null);
+      setScrollRequest({ path, nonce: ++scrollNonceRef.current });
+    },
+    [compact, selectedPath],
+  );
+
+  React.useEffect(() => {
+    const workspaceId = workspace?.id;
+    if (!active || !available || interactionBlocked || !workspaceId) return;
+    return onNotification<{ workspaceId?: unknown }>("workspace:files-touched", (payload) => {
+      if (payload?.workspaceId !== workspaceId) return;
+      void refreshIndex();
+      void editorHandleRef.current?.refreshOpenFile();
+    });
+  }, [active, available, interactionBlocked, refreshIndex, workspace?.id]);
+
+  React.useEffect(() => {
+    if (!requestedPath || consumedRequestKeyRef.current === requestedPathKey) return;
+    // A request can name a folder (a chat link to one), so classify it from the
+    // index. A path the index doesn't list may be newer than the index: refresh
+    // once and decide on the fresh result.
+    const entry = indexData?.entries.find((candidate) => candidate.path === requestedPath);
+    if (!entry && available && !interactionBlocked) {
+      if (indexLoading || (!indexData && !indexError)) return;
+      if (refreshedRequestKeyRef.current !== requestedPathKey) {
+        refreshedRequestKeyRef.current = requestedPathKey;
+        void refreshIndex();
+        return;
+      }
+    }
+    consumedRequestKeyRef.current = requestedPathKey;
+    if (entry?.kind === "directory") revealFolder(requestedPath);
+    else chooseFile(requestedPath);
+  }, [
+    available,
+    chooseFile,
+    indexData,
+    indexError,
+    indexLoading,
+    interactionBlocked,
+    refreshIndex,
+    requestedPath,
+    requestedPathKey,
+    revealFolder,
+  ]);
+
+  const selectEntry = React.useCallback(
+    (entry: WorkspaceFileEntry) => {
+      if (interactionBlockedReason) {
+        toast.info(interactionBlockedReason);
+        return;
+      }
+      if (entry.kind === "directory") {
+        setExpanded((current) => {
+          const next = new Set(current);
+          if (next.has(entry.path)) next.delete(entry.path);
+          else next.add(entry.path);
+          return next;
+        });
+        return;
+      }
+      if (entry.kind === "file") chooseFile(entry.path);
+    },
+    [chooseFile, interactionBlockedReason],
+  );
+
+  const handleRefreshIndex = React.useCallback(() => {
+    void refreshIndex();
+  }, [refreshIndex]);
+
+  const handleSelectPathAfterDiscard = React.useCallback(
+    (nextPath: string | null, previousSelectedPath: string | null) => {
+      if (nextPath) {
+        if (compact) focusDetailRef.current = true;
+        setSelectedPath(nextPath);
+        setExpanded((current) => expandAncestors(nextPath, current));
+      } else {
+        focusTreePathRef.current = previousSelectedPath;
+        setSelectedPath(null);
+      }
+    },
+    [compact],
+  );
+
+  const handleBackToTree = React.useCallback((previousSelectedPath: string) => {
+    focusTreePathRef.current = previousSelectedPath;
+    setSelectedPath(null);
+  }, []);
+
+  if (!workspace?.folderPath) {
+    return (
+      <EmptyState
+        className="h-full"
+        title="No workspace folder"
+        description="Choose a local workspace to browse and edit files beside the conversation."
+      />
+    );
+  }
+  if (workspace.permission === "none") {
+    return (
+      <EmptyState
+        className="h-full"
+        title="File access is off"
+        description="Change this workspace from No Access before opening Review or Files."
+      />
+    );
+  }
+
+  const showTree = !compact || !selectedPath;
+  const showEditor = !compact || Boolean(selectedPath);
+
+  return (
+    <div className="flex h-full min-h-0 w-full min-w-0 overflow-hidden">
+      <FilesTreePane
+        workspaceId={workspace?.id}
+        compact={compact}
+        showTree={showTree}
+        query={query}
+        onQueryChange={setQuery}
+        searchRef={searchRef}
+        expanded={expanded}
+        selectedPath={selectedPath}
+        indexData={indexData}
+        indexError={indexError}
+        indexLoading={indexLoading}
+        onRefresh={handleRefreshIndex}
+        onSelectEntry={selectEntry}
+        interactionBlocked={interactionBlocked}
+        interactionBlockedReason={interactionBlockedReason}
+        fileButtonRefs={fileButtonRefs}
+        scrollRequest={scrollRequest}
+      />
+      <FilesEditorPane
+        ref={editorHandleRef}
+        workspaceId={workspace?.id}
+        presentationChatId={presentationChatId}
+        active={active}
+        compact={compact}
+        showEditor={showEditor}
+        selectedPath={selectedPath}
+        interactionBlocked={interactionBlocked}
+        interactionBlockedReason={interactionBlockedReason}
+        fileButtonRefs={fileButtonRefs}
+        searchRef={searchRef}
+        backButtonRef={backButtonRef}
+        textareaRef={textareaRef}
+        dirtyRef={dirtyRef}
+        savingRef={savingRef}
+        onRefreshIndex={refreshIndex}
+        onEditorStateChange={onEditorStateChange}
+        onSelectPathAfterDiscard={handleSelectPathAfterDiscard}
+        onBackToTree={handleBackToTree}
       />
     </div>
   );

@@ -288,7 +288,7 @@ export async function logoutBuiltinProvider(
   return { remainingAuthenticated };
 }
 
-export function useChats(workspaceId?: string) {
+export function useChats(workspaceId?: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.chatsIn(workspaceId),
     queryFn: () => chatsApi.list(workspaceId),
@@ -296,7 +296,7 @@ export function useChats(workspaceId?: string) {
     // reserved assistant workspace whose threads belong to the Aiden dock. The
     // sidebar renders whatever this resolves to, and `workspaceId` is briefly
     // undefined while workspaces load, so wait for a concrete id instead.
-    enabled: Boolean(workspaceId),
+    enabled: enabled && Boolean(workspaceId),
   });
 }
 
@@ -431,6 +431,48 @@ interface ModelInfoQueryResult {
 
 const PROVIDER_ID_SEPARATOR = "\u0000";
 
+const providerModelQueryCache = new WeakMap<
+  Provider,
+  {
+    id: Provider["id"];
+    models: Provider["models"];
+    modelMetadata: Provider["modelMetadata"];
+    options: {
+      queryKey: readonly unknown[];
+      queryFn: () => Promise<Record<string, ModelInfo>>;
+      enabled: boolean;
+      staleTime: number;
+    };
+  }
+>();
+
+function cachedProviderModelQuery(provider: Provider) {
+  const cached = providerModelQueryCache.get(provider);
+  if (
+    cached &&
+    cached.id === provider.id &&
+    cached.models === provider.models &&
+    cached.modelMetadata === provider.modelMetadata
+  ) {
+    return cached.options;
+  }
+  const modelsKey = [...provider.models].sort().join(",");
+  const metaKey = modelMetadataKey(provider);
+  const options = {
+    queryKey: [...queryKeys.modelInfo(provider.id), modelsKey, metaKey] as const,
+    queryFn: () => modelsApi.info(provider.id, provider.models),
+    enabled: provider.models.length > 0,
+    staleTime: 60 * 60 * 1000,
+  };
+  providerModelQueryCache.set(provider, {
+    id: provider.id,
+    models: provider.models,
+    modelMetadata: provider.modelMetadata,
+    options,
+  });
+  return options;
+}
+
 /** Resolve offline display and capability metadata for every picker connection. */
 export function useProvidersModelInfo(providers: Provider[]) {
   // `combine` is keyed on the provider ids only, so it is not re-run on every
@@ -451,16 +493,9 @@ export function useProvidersModelInfo(providers: Provider[]) {
     },
     [providerIdsKey],
   );
+  const queries = useMemo(() => providers.map(cachedProviderModelQuery), [providers]);
   return useQueries({
-    queries: providers.map((provider) => {
-      const key = [...provider.models].sort().join(",");
-      return {
-        queryKey: [...queryKeys.modelInfo(provider.id), key, modelMetadataKey(provider)],
-        queryFn: () => modelsApi.info(provider.id, provider.models),
-        enabled: provider.models.length > 0,
-        staleTime: 60 * 60 * 1000,
-      };
-    }),
+    queries,
     // Combined results are structurally shared, so `data` keeps its identity
     // until some provider's model info changes and callers can memoize on it.
     combine,
