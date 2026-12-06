@@ -138,7 +138,9 @@ async function mount(
     children?: React.ReactNode;
   } = {},
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+  });
   client.setQueryData(["shortcuts"], {
     overrides: undefined,
     effective: effectiveBindings(undefined),
@@ -1056,7 +1058,11 @@ test("each chat of the workspace keeps its own page: A shows Pricing, B opens on
   });
   const region = (chatId: string) => (
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={
+        new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+        })
+      }
     >
       <DesignCanvasRegion
         chatId={chatId}
@@ -3906,7 +3912,9 @@ test("hiding the stacked design canvas suspends live iframes without capturing o
     "designCanvas:capture": () => ({ dataUrl: "data:image/png;base64,iVBORw0KGgo=" }),
     "designCanvas:snapshotAnswer": () => true,
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <DesignCanvasRegion
@@ -3991,7 +3999,9 @@ test("hiding the stacked design canvas while captures are in flight discards fra
       }),
     "designCanvas:snapshotAnswer": () => true,
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <DesignCanvasRegion
@@ -4081,7 +4091,9 @@ test("unmounting a visible design canvas while captures are in flight discards f
       }),
     "designCanvas:snapshotAnswer": () => true,
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <DesignCanvasRegion

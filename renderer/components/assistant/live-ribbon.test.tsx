@@ -1041,7 +1041,13 @@ test("LiveAppControlLayer attaches window input listeners only while a Live sess
   }) as typeof window.removeEventListener;
 
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    defaultOptions: {
+      queries: {
+        retry: false,
+        gcTime: Number.POSITIVE_INFINITY,
+        staleTime: Number.POSITIVE_INFINITY,
+      },
+    },
   });
   client.setQueryData(["settings"], {});
   liveSessionBus.setSession(null, null);
@@ -1080,6 +1086,8 @@ test("LiveAppControlLayer attaches window input listeners only while a Live sess
       "removes all four capture listeners when session ends",
     );
   } finally {
+    cleanup();
+    client.clear();
     liveSessionBus.setSession(null, null);
     window.addEventListener = origAdd;
     window.removeEventListener = origRemove;

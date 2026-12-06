@@ -71,6 +71,14 @@ async function mountRoutedChatPane(
     globals[key] = (win[key] as (...args: unknown[]) => unknown).bind(window);
   }
   const { router, queryClient } = await import("./router");
+  // Prevent TanStack Query's default 5-minute GC timer from keeping the test process alive after cleanup.
+  queryClient.setDefaultOptions({
+    ...queryClient.getDefaultOptions(),
+    queries: {
+      ...queryClient.getDefaultOptions().queries,
+      gcTime: Number.POSITIVE_INFINITY,
+    },
+  });
 
   installBotTestIpc({
     "settings:get": () => null,
