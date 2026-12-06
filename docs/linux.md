@@ -117,6 +117,11 @@ passes the matching `--password-store` (`gnome-libsecret`, `kwallet6`, or
 `kwallet5`). An explicit `--password-store` always wins. On those desktops, run
 `gnome-keyring-daemon` (or another Secret Service provider) in the session, or
 launch Aiden with `--password-store=gnome-libsecret`.
+The stores don't share secrets. On one machine with both KDE Plasma and
+Hyprland, Plasma sessions use `kwallet6`, while a Hyprland session that answers
+on `org.freedesktop.secrets` gets `gnome-libsecret`, so keys saved in one
+session aren't there in the other. If you switch between them, launch Aiden
+with the same `--password-store` in both.
 Keyless local connections such as LM Studio and Ollama do not use secret
 storage and remain available when no keyring session is running.
 

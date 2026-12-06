@@ -725,6 +725,23 @@ test-without-building` printed nothing for about 35 minutes, until the
   `forked-context-pruned`, and an `ENOTCONN` in
   `scripts/bot-inbox-writer.test.mjs:103`, thrown synchronously by
   `child.stdin.end`.
+- Android build and APK on #1078 hit Maven Central `429 Too Many Requests`
+  twice. A fresh run after merging `main` cleared it.
+- Core git on #938: `main/services/board-server-main.test.ts:261` read
+  `'running'` where it expected `'stopped'`. The rerun passed.
+- CLI package on #938: `packages/cli/tests/parity.test.mjs` failed in teardown
+  with `ENOENT` on a rename. The rerun passed.
+- Pullfrog on #938 stopped when its runner received a shutdown signal during
+  `npm install`. It was rerun once.
+- iOS (Xcode 27, non-blocking) on #1081 timed out after 30 seconds on
+  "EventSource: sandboxed page finishes loading", as on `main`.
+
+The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
+were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported
+tab frames wider than the 258 pt track it draws, so a tap at the Workspaces
+frame's centre landed beside the tab. #1082 removed the representation, and
+`AidenStateMatrix.newChatButton` now names the screen state when the button
+never shows.
 
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has

@@ -561,6 +561,12 @@ export async function mcpCommand(agentDir: string, args: string[]) {
     if (action === "preset" && !preset) throw new Error("MCP preset not found.");
     if (preset?.transport === "stdio")
       throw new Error(`Set up ${preset.name} in Settings → Connectors in Aiden Agent.`);
+    // Without its key the server could never connect, and a key typed on the
+    // command line would land in shell history, so these are set up in the app.
+    if (preset?.auth.kind === "apiKey")
+      throw new Error(
+        `${preset.name} needs ${preset.auth.keyLabel}. Add it in Settings → Connectors in Aiden Agent; the CLI doesn't take API keys.`,
+      );
     const parsed = validateMcpServer(
       preset ? serverFromPreset(preset) : JSON.parse(readFileSync(value, "utf8")),
     );
