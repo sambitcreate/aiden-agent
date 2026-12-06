@@ -2,6 +2,7 @@
 
 use aiden_composer_core::draft_store::{DraftDelivery, DraftStorage, DraftStorageFull, DraftStore, MemoryDraftStorage};
 use aiden_composer_core::submission::BusySendMode;
+use aiden_composer_core::todo::{TodoSnapshotView, TodoTaskView, TodoViewStatus};
 use aiden_feature_composer::fake::FakeComposerHost;
 use aiden_feature_composer::{
     APPROVALS_OPTIONS_KEY, APPROVALS_TRIGGER_KEY, APPROVALS_WORKSPACE_SETTINGS_KEY, ApprovalMode, COMPOSER_INPUT_KEY,
@@ -250,6 +251,49 @@ fn holding_the_busy_label_opens_the_mode_menu_and_a_pick_sends_in_that_mode() {
     assert_eq!(h.state().snap.busy_mode, BusySendMode::Steer);
     assert_eq!(h.state().sent.len(), 1);
     assert_eq!((h.state().sent[0].0.text.as_str(), h.state().sent[0].1), ("Then deploy", SendMode::Steer));
+}
+
+/// Rust-only: a press survives a block docking above the composer. The agent's todo panel
+/// docks once the running reply reports its todos, which can land mid-gesture; React keeps
+/// the composer's DOM node in place, so the held label opens its menu and the composer keeps
+/// focus instead of the press ending cancelled and focus falling to the transcript.
+#[test]
+fn a_hold_on_the_busy_label_survives_the_todo_panel_docking_above_the_composer() {
+    let mut host = FakeComposerHost::new();
+    host.snap.has_messages = true;
+    host.snap.is_generating = true;
+    host.snap.steer_available = true;
+    let mut h = mount(host);
+    h.focus(COMPOSER_INPUT_KEY);
+    h.type_text("Then deploy");
+    h.settle();
+    let (x, y) = h.rt.find("composer-busy-send").expect("the busy label");
+    h.rt.pointer_move(x, y);
+    h.rt.pointer_down(x, y);
+    h.advance(100.0);
+    h.update(|s, _| {
+        s.snap.todo = Some(TodoSnapshotView {
+            chat_id: "chat-1".to_owned(),
+            ready: true,
+            unavailable_reason: None,
+            tasks: vec![TodoTaskView {
+                id: 1,
+                subject: "Ship it".to_owned(),
+                status: TodoViewStatus::InProgress,
+                active_form: None,
+                blocked_by: None,
+            }],
+        });
+    });
+    h.advance(400.0);
+    assert!(
+        h.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Ship it"))),
+        "the todo panel docked above the composer"
+    );
+    assert!(h.by_role("menu", "Choose message action").is_some(), "the hold opened the menu");
+    h.rt.pointer_up(x, y);
+    h.settle();
+    assert!(h.state().sent.is_empty(), "a hold that opened the menu is not also a send");
 }
 
 /// Rust-only: with nothing to send the busy label is `aria-disabled` and sends nothing, but a

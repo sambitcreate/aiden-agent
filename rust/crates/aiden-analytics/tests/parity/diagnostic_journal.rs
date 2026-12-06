@@ -482,6 +482,9 @@ fn expired_rotations_are_pruned_on_the_next_append() {
 fn a_retained_rotation_is_pruned_on_the_first_append_after_it_expires_mid_session() {
     let mut current = aiden_analytics::diagnostic_contract::ms_from_iso("2026-08-01T00:00:00.000Z").unwrap();
     let ctx = ctx_for(JournalProfile::Production, current, "session-live-retention", None);
+    // TS writes this fixture before any journal owns the directory; settle the opening append's
+    // retention prune first so it cannot read the rotation half-written and remove it.
+    flush(&ctx);
     let rotation = PathBuf::from(format!("{}.1", ctx.target.display()));
     write_private(
         &rotation,
@@ -850,6 +853,10 @@ fn queue_overflow_is_bounded_and_reported_without_throwing() {
 #[test]
 fn list_and_delete_are_exhaustive_without_touching_neighboring_state() {
     let ctx = context(JournalProfile::Production);
+    // In TS the opening append starts before the test's first `await` and lands before the
+    // fixture is written; its retention prune removes a rotation with no dated first record, so
+    // the fixture must not exist until that append settles.
+    flush(&ctx);
     let authoritative = ctx.dir.join("settings.json");
     std::fs::write(&authoritative, "keep").unwrap();
     write_private(&PathBuf::from(format!("{}.1", ctx.target.display())), "{}\n");
@@ -929,6 +936,8 @@ fn journal_deletion_preserves_later_accepted_writes_even_when_they_would_rotate_
     let _ = journal.flush(Some(Duration::from_millis(100)));
     gate.release();
     deletion.wait().unwrap();
+    // `withHeldDeletion` flushes after the deletion settles, before the file is read.
+    assert!(journal.flush(None));
     let contents = read(&target);
     assert!(contents.contains("\"sequence\":27"));
     assert!(!contents.contains("session-started"));

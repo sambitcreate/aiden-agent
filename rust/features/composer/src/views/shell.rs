@@ -2141,16 +2141,18 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
 }
 
 /// The docked blocks over the composer: with any, the composer's own `pt-3` (12 pt, `lead`
-/// once the shell's `-mt-1` is taken off) separates the last one from the composer.
+/// once the shell's `-mt-1` is taken off) separates the last one from the composer. The
+/// composer sits in the same keyed column with or without them, as in React, where the blocks
+/// are siblings above it: a block docking mid-gesture (the agent's todo panel lands when the
+/// running reply reports it) must not remount the composer, which would cancel a held press
+/// and move focus out of it.
 fn dock(docked: Vec<El>, composer: El, lead: f32) -> El {
-    if docked.is_empty() {
-        return composer;
-    }
+    let composer = if docked.is_empty() { composer } else { composer.mt(lead) };
     let mut out = col().key("composer-docked").w_full();
     for block in docked {
         out = out.child(block);
     }
-    out.child(composer.mt(lead))
+    out.child(composer)
 }
 
 /// `composerContextChips(...).barMode` with the v0.1 chips (workspace only: no branch, pull

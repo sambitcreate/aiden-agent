@@ -315,7 +315,6 @@ dependencies = [
  "aiden-protocol",
  "aiden-shared",
  "aiden-testkit",
- "aiden-web",
  "base64 0.23.1",
  "indexmap",
  "pretty_assertions",

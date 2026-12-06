@@ -1189,7 +1189,8 @@ impl JournalCore {
             state.clock = Arc::clone(&options.clock);
             state.session_id = session_id;
             state.jobs.clear();
-            state.running = false;
+            // `running` belongs to the writer: a job already in flight keeps writing after a
+            // re-init, and `flush` must keep waiting for it.
             state.pending_writes = 0;
             state.dropped_writes = 0;
             state.write_failed = false;
@@ -1544,4 +1545,82 @@ fn project_for_profile(event: Event, profile: JournalProfile) -> Event {
     };
     let projected = contract::exportable_fields(Some(fields));
     Event { fields: projected, ..event }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_core::FakeClock;
+
+    /// Holds the first append to `target` until released.
+    struct HeldAppend {
+        target: PathBuf,
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        released: Mutex<bool>,
+        release: Condvar,
+    }
+
+    impl HeldAppend {
+        fn release(&self) {
+            *lock(&self.released) = true;
+            self.release.notify_all();
+        }
+    }
+
+    /// Releases the hold even when an assertion fails, so dropping the journal can join its writer.
+    struct ReleaseOnDrop(Arc<HeldAppend>);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    impl JournalFaults for HeldAppend {
+        fn before_append(&self, path: &Path) -> std::io::Result<()> {
+            if path == self.target
+                && let Some(started) = lock(&self.started).take()
+            {
+                // The test may already have stopped listening; the hold still applies.
+                started.send(()).ok();
+                let mut released = lock(&self.released);
+                while !*released {
+                    released = self.release.wait(released).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn flush_after_a_reinit_still_waits_for_the_append_already_in_flight() {
+        let root = aiden_testkit::TempRoot::new();
+        let target = root.path().join("logs").join("aiden.log");
+        let (sender, started) = std::sync::mpsc::channel();
+        let faults = Arc::new(HeldAppend {
+            target: target.clone(),
+            started: Mutex::new(Some(sender)),
+            released: Mutex::new(false),
+            release: Condvar::new(),
+        });
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_793_350_800_000));
+        let journal = Journal::open(
+            JournalOptions::new(&target, JournalProfile::Production, Arc::clone(&clock))
+                .session_id("session-first")
+                .faults(faults.clone()),
+        );
+        let hold = ReleaseOnDrop(Arc::clone(&faults));
+        started.recv_timeout(Duration::from_secs(30)).expect("the writer reached the held append");
+
+        // Re-initializing onto an unusable path queues nothing, so only the in-flight append is busy.
+        let blocker = root.path().join("blocker");
+        std::fs::write(&blocker, "file").unwrap();
+        journal.init(JournalOptions::new(blocker.join("aiden.log"), JournalProfile::Production, clock));
+        assert!(!journal.status().enabled);
+        assert!(!journal.flush(Some(Duration::ZERO)), "flush returned while an append was still being written");
+
+        drop(hold);
+        assert!(journal.flush(None));
+        assert!(std::fs::read_to_string(&target).unwrap().contains("session-started"));
+    }
 }

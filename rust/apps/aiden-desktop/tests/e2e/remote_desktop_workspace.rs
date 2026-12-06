@@ -229,6 +229,7 @@ fn message_texts(app: &AppHarness, chat_id: &str) -> Vec<(String, String)> {
 
 #[test]
 fn a_paired_phone_lists_chats_opens_a_stream_and_gets_an_answer() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")
@@ -368,6 +369,7 @@ fn a_paired_phone_lists_chats_opens_a_stream_and_gets_an_answer() {
 /// same chat asks in the window again.
 #[test]
 fn a_phone_answers_its_turns_question_and_the_window_follows_the_run() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, port, credential, _device) = launch_and_pair(true);
     let (status, server) = get(port, "/server", &credential);
     assert_eq!(status, 200, "server: {server:?}");
@@ -448,6 +450,7 @@ fn a_phone_answers_its_turns_question_and_the_window_follows_the_run() {
 /// reply is never saved.
 #[test]
 fn the_window_stop_cancels_a_phones_live_run() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, port, credential, _device) = launch_and_pair(true);
     let chat_id = create_chat(port, &credential);
     let _scenario = script_question(&app, "Stop this turn", "Which format should we use?", "Never sent.");
@@ -507,6 +510,7 @@ fn the_window_stop_cancels_a_phones_live_run() {
 /// once and its running turn (waiting on the phone's question) is stopped, not left running.
 #[test]
 fn revoking_a_phone_stops_its_running_turn_and_its_credential() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, port, credential, device_id) = launch_and_pair(true);
     let chat_id = create_chat(port, &credential);
     let _scenario = script_question(&app, "Ask me about the format", "Which format should we use?", "Never sent.");
@@ -551,6 +555,7 @@ fn revoking_a_phone_stops_its_running_turn_and_its_credential() {
 /// free.
 #[test]
 fn a_phone_turn_that_fails_after_handoff_saves_the_failed_assistant_once() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, port, credential, _device) = launch_and_pair(false);
     let chat_id = create_chat(port, &credential);
     // The chat's Pi journal cannot open (its store root is a file), so `StartTurn` fails after

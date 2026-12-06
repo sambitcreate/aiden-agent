@@ -26,6 +26,23 @@ fn terminal_output_text(app: &AppHarness) -> String {
         .join("\n")
 }
 
+/// The active shell has finished drawing its prompt and is blocked reading input: the cursor
+/// sits right after the prompt's `% `/`$ `/`# `/`> ` and the shell has turned on bracketed paste
+/// (zsh writes `CSI ?2004h` as the last bytes before it reads; readline writes it before the
+/// prompt). Until then more output may land, and every output restarts the cursor blink.
+fn shell_waits_for_input(app: &AppHarness) -> bool {
+    let state = app.h.state();
+    let Some(pane) = state.terminal.panes.iter().find(|pane| Some(pane.id) == state.terminal.active_pane_id) else {
+        return false;
+    };
+    pane.with_screen(|vt| {
+        let Some((col, row)) = vt.visible_cursor() else { return false };
+        let Some(line) = vt.visible_rows().get(usize::from(row)).map(|line| line.text()) else { return false };
+        // `text()` trims the prompt's trailing space: the cursor sits one cell past the sigil.
+        vt.is_bracketed_paste() && line.chars().count() + 1 == usize::from(col) && line.ends_with(['%', '$', '#', '>'])
+    })
+}
+
 /// The drawer element, inert or not (`page.locator(".terminal-drawer")`).
 fn drawer_node(app: &AppHarness) -> Option<rune::ElementInfo> {
     app.h.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(TERMINAL_DRAWER_KEY)))
@@ -176,6 +193,9 @@ fn terminal_cursor_blink_respects_reduced_motion_and_links_open_only_on_explicit
     std::fs::write(workspace_dir.join("notes.txt"), "hello").unwrap();
     app.finish_lm_studio_onboarding();
     app.click_key(TERMINAL_TOGGLE_KEY);
+    // Output restarts the blink (xterm.js restarts it on every cursor move), so the cadence is
+    // only measurable once the real shell has drawn its prompt and blocked reading input.
+    app.wait_until("the shell to wait for input", shell_waits_for_input);
 
     // Enable motion -> cursor blinks at 500 ms cadence.
     app.h.rt.set_system_reduced_motion(false);

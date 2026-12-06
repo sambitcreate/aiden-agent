@@ -201,6 +201,17 @@ fn write_private_json(path: &Path, value: &serde_json::Value) {
     }
 }
 
+/// Serializes the tests whose app runs a Remote Access listener. The listener binds the first
+/// free port of a fixed per-profile range (`aiden_remote_host::lan_ports`), as one app per
+/// machine does, so two apps in this test process share that range: one app's freed port is
+/// the next app's first free candidate. Hold the guard for as long as the app's listener can
+/// run, and past any check that its port is closed; declare it before the app so it drops last.
+#[must_use = "the range is only held while the guard lives"]
+pub fn hold_remote_port_range() -> std::sync::MutexGuard<'static, ()> {
+    static RANGE: Mutex<()> = Mutex::new(());
+    RANGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// `seedPortableConfig`.
 pub fn seed_portable_config(config_dir: &Path, base_url: &str, seed: ConfigSeed) {
     let providers = match seed {

@@ -37,6 +37,8 @@ fn assert_health(port: u32) {
 /// ts: guided phone setup asks once, enables access, and survives closing the main window
 #[test]
 fn guided_phone_setup_asks_once_enables_access_and_survives_closing_the_main_window() {
+    // Held past the closed-port check below: no other app in this process may take the port.
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
     let mut app = AppHarness::launch(
         Options::default().with_env("AIDEN_ANALYTICS", "0").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
     );

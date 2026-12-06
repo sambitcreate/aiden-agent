@@ -134,15 +134,24 @@ fn classifier_approval_lets_users_inspect_late_payload_fields_before_denying() {
     assert_eq!(q_node.name(), Some("Complete classification questions"));
     assert_eq!(q_node.info.text.as_deref(), Some(questions.as_str()));
 
-    // Click without pumping, so the decision is read as it leaves the card (the injected
-    // approval is not registered with the gate, which then answers "no longer waiting").
+    // Read the decision as it leaves the card (TS records what `chat:approve` received). The
+    // injected approval is not registered with the gate, which answers "no longer waiting" at
+    // once, and the click's own frame polls again after its handler, so the gate's answers wait
+    // in a parked channel until the decision is read. As Playwright's `click()`, wait for Deny to
+    // take clicks first: the card is still growing open from the questions inspector.
+    app.wait_until("Deny to take clicks", |a| a.button("Deny").is_some_and(|n| a.hittable(&n)));
+    // Parking the channel is plain state, not a commit: no frame runs between reading the
+    // button's rect and the click.
+    let answers = std::mem::replace(&mut app.h.rt.state.services.events, std::sync::mpsc::channel().1);
     let deny = app.button("Deny").expect("Deny button");
     app.h.click_node(&deny);
-    let ReplyState::Deciding(reply) = app.state().approvals.reply.state().clone() else {
-        panic!("Deny sent a decision: {:?}", app.state().approvals.reply.state());
+    let decided = app.state().approvals.reply.state().clone();
+    app.h.rt.state.services.events = answers;
+    let ReplyState::Deciding(reply) = decided else {
+        panic!("Deny sent a decision: {decided:?}");
     };
     assert_eq!((reply.approval_id.as_str(), reply.decision), ("classifier-inspection", Decision::Deny));
-    app.pump();
+    app.wait_until("the gate's answer", |a| a.state().approvals.reply.error_for("classifier-inspection").is_some());
 
     // Malformed privileged classifier approval (details omitted) cannot be allowed.
     let malformed = PendingApproval::new("missing-classifier-inputs", "classify", "Inputs omitted");
