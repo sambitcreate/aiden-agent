@@ -21,7 +21,6 @@ import {
   over,
   runCard,
   savedCanvas,
-  seedFixture,
 } from "./design-live-helpers";
 import {
   hostResolverRules,
@@ -245,7 +244,17 @@ async function openComponentsChat(
   if (seed) {
     await seed(workspaceDir);
   } else {
-    await seedFixture(workspaceDir, FIXTURE);
+    // Isolate workspaceDir/node_modules as a real directory with per-package symlinks so a
+    // pre-existing REPOSITORY_ROOT/node_modules/.vite (from an earlier Vite step or test sharing
+    // the repo checkout) cannot leak into the B2 zero-cache assertion.
+    await cp(FIXTURE, workspaceDir, { recursive: true });
+    await mkdir(path.join(workspaceDir, "node_modules"), { recursive: true });
+    for (const entry of ["vite", "@vitejs", "react", "react-dom", "scheduler", "csstype", ".bin"]) {
+      const source = path.join(REPOSITORY_ROOT, "node_modules", entry);
+      if (existsSync(source)) {
+        await symlink(source, path.join(workspaceDir, "node_modules", entry), "dir");
+      }
+    }
     await writeFile(
       path.join(workspaceDir, ".env"),
       "SECRET_TOKEN=must-not-leak-to-board\n",
