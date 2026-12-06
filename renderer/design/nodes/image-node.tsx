@@ -7,20 +7,29 @@ import { FrameActions } from "./frame-actions";
 import { FrameTitle } from "./frame-title";
 import { designUrl } from "../../shared/design-canvas/url";
 import type { DesignNode } from "../canvas-adapter-core";
-import { useDesignNodeContext, withVersion } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeGrant,
+  useDesignNodePathVersion,
+  withVersion,
+} from "./design-node-context";
 import { DesignNodeResizer, FrameSkeleton, MissingFrame } from "./frame-parts";
 
-export function ImageNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const ImageNode = React.memo(function ImageNode({
+  id,
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
+  const { remove } = useDesignNodeActions();
+  const grant = useDesignNodeGrant();
   const { frame } = data;
-  const version = canvas.versionOf(frame.path);
+  const version = useDesignNodePathVersion(frame.path);
   const [brokenVersion, setBrokenVersion] = React.useState<number | null>(null);
-  const src =
-    canvas.grant && frame.path ? withVersion(designUrl(canvas.grant, frame.path), version) : null;
+  const src = grant && frame.path ? withVersion(designUrl(grant, frame.path), version) : null;
 
   let body: React.ReactNode;
   if (brokenVersion === version)
-    body = <MissingFrame path={frame.path} onRemove={() => canvas.remove(id)} />;
+    body = <MissingFrame path={frame.path} onRemove={() => remove(id)} />;
   else if (src) {
     body = (
       <img
@@ -47,4 +56,4 @@ export function ImageNode({ id, data, selected }: NodeProps<DesignNode>) {
       </CanvasNodeChrome>
     </>
   );
-}
+});

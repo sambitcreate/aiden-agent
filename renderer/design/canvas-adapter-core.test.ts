@@ -1042,3 +1042,35 @@ test("6a: edge resize on a component card clamps viewport to 120×80 min while k
   assert.equal(after.viewport?.width, 120);
   assert.equal(after.scale, 0.5);
 });
+
+test("nodesFromCanvas preserves object identity for untouched nodes and updates attached connectors", () => {
+  const f1 = frame("f1", { x: 100, y: 100, w: 120, h: 80 });
+  const f2 = frame("f2", { x: 300, y: 100, w: 120, h: 80 });
+  const connAttached = frame("c1", {
+    kind: "connector",
+    x: 220,
+    y: 140,
+    w: 80,
+    h: 1,
+    ends: [
+      { x: 220, y: 140, frameId: "f1" },
+      { x: 300, y: 140, frameId: "f2" },
+    ],
+  });
+  const doc1 = canvas(f1, f2, connAttached);
+  const nodes1 = nodesFromCanvas(doc1, "page-1", new Set());
+
+  // Changing selection preserves exact object identity for untouched nodes.
+  const nodesSelectedF1 = nodesFromCanvas(doc1, "page-1", new Set(["f1"]));
+  assert.notEqual(nodesSelectedF1[0], nodes1[0]);
+  assert.equal(nodesSelectedF1[1], nodes1[1]);
+  assert.equal(nodesSelectedF1[2], nodes1[2]);
+
+  // Moving f1 creates a new node for f1 and attached connector c1, but keeps f2 identical.
+  const f1Moved = { ...f1, x: 150 };
+  const doc2 = canvas(f1Moved, f2, connAttached);
+  const nodesAfterMove = nodesFromCanvas(doc2, "page-1", new Set());
+  assert.notEqual(nodesAfterMove[0], nodes1[0]);
+  assert.equal(nodesAfterMove[1], nodes1[1]);
+  assert.notEqual(nodesAfterMove[2], nodes1[2]);
+});

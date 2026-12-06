@@ -42,6 +42,7 @@ const MIN_SCROLLBAR_THUMB_HEIGHT = 18;
 const CURSOR_BLINK_INTERVAL_MS = 500;
 /** End an unterminated synchronized update instead of freezing the last frame. */
 const SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS = 500;
+const ACCESSIBLE_OUTPUT_DEBOUNCE_MS = 150;
 const TERMINAL_FONT_LOAD_TEXT = "iMW0@# .";
 const TERMINAL_FONT_LOAD_VARIANTS = [
   "normal 400",
@@ -625,8 +626,13 @@ export class GhosttyTerminalSurface {
   private cursorOn = true;
   /** The row array the accessible transcript was last built from. */
   private accessibleRows: GhosttySnapshot["rowData"] | null = null;
+  private accessibleOutputTimer: number | null = null;
+  private accessibleOutputDirty = false;
+  private accessibleOutputFlushImmediate = true;
   private renderedCursorY: number | null = null;
   private forceFullRender = true;
+  private readonly extraDirtyRows = new Set<number>();
+  private renderingFrame = false;
   private scrollbarDirty = true;
   private scrollbarState: GhosttyScrollbar | null = null;
   private scrollbarPointerId: number | null = null;
@@ -635,7 +641,11 @@ export class GhosttyTerminalSurface {
   private resizeNotifyTimer: number | null = null;
   private originY = CONTENT_PADDING;
   private mountHeight = 0;
+  private mountClientHeight = 0;
+  private canvasOffsetLeft = 0;
+  private canvasOffsetTop = 0;
   private selectionEnd: { x: number; y: number } | null = null;
+  private selectionLastRangeRows: { minY: number; maxY: number } | null = null;
   private selectionAnchorScreen: { x: number; y: number } | null = null;
   private selectionMode: "cell" | "word" | "line" = "cell";
   // Word/line selection base in screen coordinates so streaming output cannot
@@ -814,11 +824,13 @@ export class GhosttyTerminalSurface {
     this.forceFullRender = true;
     this.scrollbarDirty = true;
     if (!visible) {
+      this.flushAccessibleOutput();
       this.clearHoveredLink();
       this.cancelRender();
       this.setSelectionAutoscroll(0);
       return;
     }
+    this.accessibleOutputFlushImmediate = true;
     this.fit();
   }
 
@@ -847,6 +859,7 @@ export class GhosttyTerminalSurface {
     this.cursorOn = true;
     this.forceFullRender = true;
     this.scrollbarDirty = true;
+    this.accessibleOutputFlushImmediate = true;
     this.requestRender();
   }
 
@@ -858,6 +871,7 @@ export class GhosttyTerminalSurface {
     this.core.scrollToBottom();
     this.forceFullRender = true;
     this.scrollbarDirty = true;
+    this.accessibleOutputFlushImmediate = true;
     this.requestRender();
   }
 
@@ -945,6 +959,11 @@ export class GhosttyTerminalSurface {
       return false;
     }
     this.hasSize = true;
+    // Cache layout geometry here so renderFrame and updateScrollbar never force
+    // synchronous reflows during steady-state 60 fps painting.
+    this.mountClientHeight = this.mount.clientHeight;
+    this.canvasOffsetLeft = this.canvas.offsetLeft;
+    this.canvasOffsetTop = this.canvas.offsetTop;
     const ratio = window.devicePixelRatio || 1;
     const pixelWidth = Math.max(1, Math.round(width * ratio));
     const pixelHeight = Math.max(1, Math.round(height * ratio));
@@ -999,7 +1018,10 @@ export class GhosttyTerminalSurface {
     if (this.resizeNotifyTimer !== null) window.clearTimeout(this.resizeNotifyTimer);
     this.resizeNotifyTimer = window.setTimeout(() => {
       this.resizeNotifyTimer = null;
-      if (!this.disposed) this.options.onResize(this.cols, this.rows);
+      if (!this.disposed) {
+        this.options.onResize(this.cols, this.rows);
+        this.flushAccessibleOutput();
+      }
     }, 150);
   }
 
@@ -1043,6 +1065,7 @@ export class GhosttyTerminalSurface {
     const range = this.core.selectAll();
     this.selectionAnchorScreen = range?.start ?? null;
     this.selectionEnd = range ? this.core.screenPointToViewport(range.end.x, range.end.y) : null;
+    this.selectionLastRangeRows = null;
     this.selectionMode = "cell";
     this.selectionBase = null;
     this.setSelectionAutoscroll(0);
@@ -1086,6 +1109,7 @@ export class GhosttyTerminalSurface {
     this.clearPrimedCopy();
     this.core.clearSelection();
     this.selectionEnd = null;
+    this.selectionLastRangeRows = null;
     this.selectionAnchorScreen = null;
     this.selectionMode = "cell";
     this.selectionBase = null;
@@ -1124,6 +1148,11 @@ export class GhosttyTerminalSurface {
       this.options.onResize(this.cols, this.rows);
     }
     this.cancelRender();
+    if (this.accessibleOutputTimer !== null) {
+      window.clearTimeout(this.accessibleOutputTimer);
+      this.accessibleOutputTimer = null;
+    }
+    this.accessibleOutputDirty = false;
     if (this.compositionSuppressionTimer !== null) {
       window.clearTimeout(this.compositionSuppressionTimer);
     }
@@ -1313,6 +1342,7 @@ export class GhosttyTerminalSurface {
   private readonly onFocus = () => {
     this.focused = true;
     this.cursorOn = true;
+    this.flushAccessibleOutput();
     this.requestRender();
   };
 
@@ -1320,6 +1350,7 @@ export class GhosttyTerminalSurface {
     this.focused = false;
     this.linkModifierActive = false;
     this.refreshHoveredLink();
+    this.flushAccessibleOutput();
     // Suppressions survive blur deliberately: a shortcut that moves focus (for
     // example terminal-toggle) must still swallow its own keyup if focus comes
     // back before release. Stale entries are harmless — an encoding keydown
@@ -1327,6 +1358,10 @@ export class GhosttyTerminalSurface {
     // The steady unfocused hollow cursor must not inherit an off blink phase.
     this.cursorOn = true;
     this.requestRender();
+  };
+
+  private readonly onAccessibleOutputFocusBlur = () => {
+    this.flushAccessibleOutput();
   };
 
   private readonly onDevicePixelRatioChange = () => {
@@ -1470,12 +1505,17 @@ export class GhosttyTerminalSurface {
     if (range) {
       this.selectionBase = range.screen;
       this.selectionEnd = range.viewport.end;
+      this.selectionLastRangeRows = {
+        minY: Math.min(range.viewport.start.y, range.viewport.end.y),
+        maxY: Math.max(range.viewport.start.y, range.viewport.end.y),
+      };
       this.selectionAnchorScreen = range.screen.start;
       this.options.onSelectionChange();
     } else {
       this.selectionMode = "cell";
       this.selectionBase = null;
       this.selectionEnd = cell;
+      this.selectionLastRangeRows = null;
       const screen = this.core.viewportPointToScreen(cell.x, cell.y);
       this.selectionAnchorScreen = screen;
       if (screen) {
@@ -1550,6 +1590,7 @@ export class GhosttyTerminalSurface {
         end: { x: end.x, y: end.y + rowDelta },
       };
     }
+    const previousEndY = this.selectionEnd?.y ?? null;
     const cell = this.cellAt(clientX, clientY);
     this.selectionMoved = true;
     this.selectionEnd = cell;
@@ -1571,7 +1612,22 @@ export class GhosttyTerminalSurface {
     this.selectionAnchorScreen = anchor;
     this.core.setSelection({ ...anchor, tag: 2 }, { ...end, tag: 2 });
     this.options.onSelectionChange();
-    this.forceFullRender = true;
+    if (previousEndY === null) {
+      this.markDirtyRowRange(0, this.rows - 1);
+    } else {
+      this.markDirtyRowRange(previousEndY, cell.y);
+    }
+    if (this.selectionLastRangeRows !== null) {
+      this.markDirtyRowRange(this.selectionLastRangeRows.minY, this.selectionLastRangeRows.maxY);
+    }
+    if (range !== null) {
+      const minY = Math.min(range.viewport.start.y, range.viewport.end.y);
+      const maxY = Math.max(range.viewport.start.y, range.viewport.end.y);
+      this.markDirtyRowRange(minY, maxY);
+      this.selectionLastRangeRows = { minY, maxY };
+    } else {
+      this.selectionLastRangeRows = null;
+    }
     this.requestRender();
   }
 
@@ -1636,8 +1692,15 @@ export class GhosttyTerminalSurface {
     this.canvas.style.cursor = link ? "pointer" : "";
     if (unchanged) return;
     this.hoveredLink = link;
-    this.forceFullRender = true;
-    this.requestRender();
+    if (previous !== null) {
+      this.markDirtyRowRange(previous.range.start.y, previous.range.end.y);
+    }
+    if (link !== null) {
+      this.markDirtyRowRange(link.range.start.y, link.range.end.y);
+    }
+    if (!this.renderingFrame) {
+      this.requestRender();
+    }
   }
 
   private readonly onPointerUp = (event: PointerEvent) => {
@@ -1828,6 +1891,8 @@ export class GhosttyTerminalSurface {
     toggle(this.scrollbar, "pointerup", this.onScrollbarPointerUp);
     toggle(this.scrollbar, "pointercancel", this.onScrollbarPointerUp);
     toggle(this.scrollbar, "keydown", this.onScrollbarKeyDown);
+    toggle(this.accessibleOutput, "focus", this.onAccessibleOutputFocusBlur);
+    toggle(this.accessibleOutput, "blur", this.onAccessibleOutputFocusBlur);
   }
 
   private scrollViewport(deltaRows: number): void {
@@ -1859,14 +1924,13 @@ export class GhosttyTerminalSurface {
     this.scrollViewport(offset - state.offset);
   }
 
-  private updateScrollbar(): void {
-    const state = this.readScrollbarState();
+  private updateScrollbar(state: GhosttyScrollbar | null = this.readScrollbarState()): void {
     const geometry =
       state === null
         ? null
         : terminalScrollbarGeometry(
             state,
-            Math.max(0, this.mount.clientHeight - CONTENT_PADDING * 2),
+            Math.max(0, this.mountClientHeight - CONTENT_PADDING * 2),
           );
     this.scrollbar.hidden = geometry === null;
     if (state === null || geometry === null) return;
@@ -1940,6 +2004,7 @@ export class GhosttyTerminalSurface {
       this.synchronizedRenderTimer = window.setTimeout(() => {
         this.synchronizedRenderTimer = null;
         this.core.endSynchronizedOutput();
+        this.accessibleOutputFlushImmediate = true;
         this.renderFrame();
       }, SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS);
     }
@@ -1952,6 +2017,51 @@ export class GhosttyTerminalSurface {
     const deadline = this.synchronizedPaintDeadline;
     if (deadline !== null && performance.now() >= deadline) this.renderFrame();
   };
+
+  private markDirtyRowRange(startY: number, endY: number): void {
+    const from = Math.max(0, Math.min(startY, endY));
+    const to = Math.min(this.rows - 1, Math.max(startY, endY));
+    for (let row = from; row <= to; row += 1) {
+      this.extraDirtyRows.add(row);
+    }
+  }
+
+  private flushAccessibleOutput(): void {
+    if (this.accessibleOutputTimer !== null) {
+      window.clearTimeout(this.accessibleOutputTimer);
+      this.accessibleOutputTimer = null;
+    }
+    if (this.disposed || !this.accessibleOutputDirty) return;
+    this.accessibleOutputDirty = false;
+    const rows = this.accessibleRows ?? this.snapshot?.rowData;
+    if (!rows) return;
+    let accessibleText = "";
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const line = row ? row.text : "";
+      accessibleText = i === 0 ? line : `${accessibleText}\n${line}`;
+    }
+    accessibleText = accessibleText.trimEnd();
+    if (this.accessibleOutput.textContent !== accessibleText) {
+      this.accessibleOutput.textContent = accessibleText;
+    }
+  }
+
+  private scheduleAccessibleOutputUpdate(): void {
+    this.accessibleOutputDirty = true;
+    if (this.accessibleOutputFlushImmediate) {
+      this.accessibleOutputFlushImmediate = false;
+      this.flushAccessibleOutput();
+      return;
+    }
+    if (this.accessibleOutputTimer !== null) {
+      window.clearTimeout(this.accessibleOutputTimer);
+    }
+    this.accessibleOutputTimer = window.setTimeout(() => {
+      this.accessibleOutputTimer = null;
+      this.flushAccessibleOutput();
+    }, ACCESSIBLE_OUTPUT_DEBOUNCE_MS);
+  }
 
   private renderFrame(): void {
     if (this.disposed || !this.visible) return;
@@ -1980,13 +2090,7 @@ export class GhosttyTerminalSurface {
     // that only blink the cursor skip rebuilding the accessible transcript.
     if (this.snapshot.dirtyRows.size > 0 || this.snapshot.rowData !== this.accessibleRows) {
       this.accessibleRows = this.snapshot.rowData;
-      const accessibleText = this.snapshot.rowData
-        .map((row) => row.text)
-        .join("\n")
-        .trimEnd();
-      if (this.accessibleOutput.textContent !== accessibleText) {
-        this.accessibleOutput.textContent = accessibleText;
-      }
+      this.scheduleAccessibleOutputUpdate();
     }
     // A cursor that is not blinking right now must be drawn, never caught in an
     // off phase left behind by a blink that has since been turned off.
@@ -2008,24 +2112,31 @@ export class GhosttyTerminalSurface {
       this.originY = nextOriginY;
       this.forceFullRender = true;
     }
-    this.refreshHoveredLink();
-    renderGhosttySnapshot({
-      context: this.context,
-      snapshot: this.snapshot,
-      metrics: this.metrics,
-      fontSize: this.fontSize,
-      fontFamily: this.fontFamily,
-      padding: CONTENT_PADDING,
-      originY: this.originY,
-      forceFull: this.forceFullRender,
-      cursorOn: this.cursorOn,
-      previousCursorY: this.renderedCursorY,
-      focused: this.focused,
-      hoveredLinkRange: this.hoveredLink?.range ?? null,
-      ...(this.theme.selectionBackground !== undefined
-        ? { selectionBackground: this.theme.selectionBackground }
-        : {}),
-    });
+    this.renderingFrame = true;
+    try {
+      this.refreshHoveredLink();
+      renderGhosttySnapshot({
+        context: this.context,
+        snapshot: this.snapshot,
+        metrics: this.metrics,
+        fontSize: this.fontSize,
+        fontFamily: this.fontFamily,
+        padding: CONTENT_PADDING,
+        originY: this.originY,
+        forceFull: this.forceFullRender,
+        cursorOn: this.cursorOn,
+        previousCursorY: this.renderedCursorY,
+        focused: this.focused,
+        hoveredLinkRange: this.hoveredLink?.range ?? null,
+        extraDirtyRows: this.extraDirtyRows,
+        ...(this.theme.selectionBackground !== undefined
+          ? { selectionBackground: this.theme.selectionBackground }
+          : {}),
+      });
+    } finally {
+      this.renderingFrame = false;
+      this.extraDirtyRows.clear();
+    }
     this.positionInput();
     this.renderedCursorY =
       this.cursorOn && this.snapshot.cursorVisible && this.snapshot.cursorY >= 0
@@ -2033,7 +2144,7 @@ export class GhosttyTerminalSurface {
         : null;
     if (this.scrollbarDirty) {
       this.scrollbarDirty = false;
-      this.updateScrollbar();
+      this.updateScrollbar(scrollState);
     }
     this.forceFullRender = false;
     this.scheduleCursorBlink();
@@ -2068,8 +2179,8 @@ export class GhosttyTerminalSurface {
     }
     // The IME candidate window anchors to the textarea, so it must follow the
     // terminal cursor for composition to appear where the user is typing.
-    const left = this.canvas.offsetLeft + CONTENT_PADDING + snapshot.cursorX * this.metrics.width;
-    const top = this.canvas.offsetTop + this.originY + snapshot.cursorY * this.metrics.height;
+    const left = this.canvasOffsetLeft + CONTENT_PADDING + snapshot.cursorX * this.metrics.width;
+    const top = this.canvasOffsetTop + this.originY + snapshot.cursorY * this.metrics.height;
     if (left === this.inputLeft && top === this.inputTop) return;
     this.inputLeft = left;
     this.inputTop = top;

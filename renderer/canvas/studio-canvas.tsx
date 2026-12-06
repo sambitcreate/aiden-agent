@@ -5,7 +5,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
-  useViewport,
+  useStore,
   type Edge,
   type Node,
   type ReactFlowProps,
@@ -108,18 +108,27 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
   ...flowProps
 }: StudioCanvasProps<N, E>) {
   const flow = useReactFlow<N, E>();
-  const { zoom } = useViewport();
   const hand = tool === "hand";
   // When the canvas reaches the window's top right corner, its top row stops
   // short of Aiden's own window buttons (Linux without a desktop title bar).
   const regionRef = React.useRef<HTMLDivElement>(null);
   const trailingClearance = useTrailingWindowControlsClearance(regionRef);
 
-  const zoomIn = () => void flow.zoomIn({ duration: 0 });
-  const zoomOut = () => void flow.zoomOut({ duration: 0 });
-  const resetZoom = () => void flow.zoomTo(1, { duration: 0 });
-  const fitView = () => void flow.fitView({ duration: 0, padding: 0.2 });
-  const toggleMinimap = () => onMinimapChange(!minimap);
+  const zoomIn = React.useCallback(() => {
+    void flow.zoomIn({ duration: 0 });
+  }, [flow]);
+  const zoomOut = React.useCallback(() => {
+    void flow.zoomOut({ duration: 0 });
+  }, [flow]);
+  const resetZoom = React.useCallback(() => {
+    void flow.zoomTo(1, { duration: 0 });
+  }, [flow]);
+  const fitView = React.useCallback(() => {
+    void flow.fitView({ duration: 0, padding: 0.2 });
+  }, [flow]);
+  const toggleMinimap = React.useCallback(() => {
+    onMinimapChange(!minimap);
+  }, [minimap, onMinimapChange]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented) return;
@@ -217,17 +226,14 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       )}
       {presenting ? null : (
-        <div data-design-chrome="" className="absolute bottom-3 right-3">
-          <CanvasZoomControls
-            zoom={zoom}
-            minimapVisible={minimap}
-            onZoomIn={zoomIn}
-            onZoomOut={zoomOut}
-            onResetZoom={resetZoom}
-            onFitView={fitView}
-            onToggleMinimap={toggleMinimap}
-          />
-        </div>
+        <StudioZoomControls
+          minimapVisible={minimap}
+          onZoomIn={zoomIn}
+          onZoomOut={zoomOut}
+          onResetZoom={resetZoom}
+          onFitView={fitView}
+          onToggleMinimap={toggleMinimap}
+        />
       )}
       {overlay ? (
         <div data-design-chrome="" className="contents">
@@ -237,3 +243,35 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
     </div>
   );
 }
+
+const StudioZoomControls = React.memo(function StudioZoomControls({
+  minimapVisible,
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
+  onFitView,
+  onToggleMinimap,
+}: {
+  minimapVisible: boolean;
+  onZoomIn(): void;
+  onZoomOut(): void;
+  onResetZoom(): void;
+  onFitView(): void;
+  onToggleMinimap(): void;
+}) {
+  // Read only zoom (transform[2]) so x/y panning never re-renders StudioCanvasInner or controls.
+  const zoom = useStore((state) => state.transform[2]);
+  return (
+    <div data-design-chrome="" className="absolute bottom-3 right-3">
+      <CanvasZoomControls
+        zoom={zoom}
+        minimapVisible={minimapVisible}
+        onZoomIn={onZoomIn}
+        onZoomOut={onZoomOut}
+        onResetZoom={onResetZoom}
+        onFitView={onFitView}
+        onToggleMinimap={onToggleMinimap}
+      />
+    </div>
+  );
+});

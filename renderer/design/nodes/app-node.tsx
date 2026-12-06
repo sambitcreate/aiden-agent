@@ -90,7 +90,17 @@ import {
 } from "../app-text-edits";
 import { addErrorChip } from "../app-error-chips";
 import { pageGeometry } from "../frame-geometry";
-import { DESIGN_FRAME_HEADER_PX, useDesignNodeContext } from "./design-node-context";
+import {
+  DESIGN_FRAME_HEADER_PX,
+  useDesignNodeActions,
+  useDesignNodeActiveResize,
+  useDesignNodeAppLastSavedAt,
+  useDesignNodeEntered,
+  useDesignNodeLive,
+  useDesignNodeTrashing,
+  useDesignNodeUnresolvedCommentCount,
+  useDesignNodeVisible,
+} from "./design-node-context";
 import { FrameActions } from "./frame-actions";
 import {
   AppFrameResizers,
@@ -1580,12 +1590,18 @@ function useResizeAnnouncement(
   return said;
 }
 
-export function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const AppNode = React.memo(function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
+  const { chatId, resizeStart, enter, leave, openInBrowser, flushCanvas } = useDesignNodeActions();
   const { designLive } = useAppCapabilities();
   const { frame } = data;
-  const resize =
-    designLive && canvas.activeResize?.frameId === id ? canvas.activeResize.side : null;
+  const activeResize = useDesignNodeActiveResize(id);
+  const resize = designLive ? activeResize : null;
+  const live = useDesignNodeLive(id);
+  const canvasVisible = useDesignNodeVisible();
+  const entered = useDesignNodeEntered(id);
+  const trashing = useDesignNodeTrashing(id);
+  const openComments = useDesignNodeUnresolvedCommentCount(id);
+  const appSavedAtMs = useDesignNodeAppLastSavedAt(frame.appRoot);
   const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
   const scale = frame.scale ?? APP_DEFAULT_SCALE;
   const announcement = useResizeAnnouncement(resize !== null, viewport);
@@ -1611,28 +1627,28 @@ export function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
           selected={selected}
           minSize={designMinSize("app")}
           scale={scale}
-          onStart={(mode) => canvas.resizeStart(id, mode)}
+          onStart={(mode) => resizeStart(id, mode)}
         />
       ) : (
         <DesignNodeResizer selected={selected} minSize={designMinSize("app")} keepAspectRatio />
       )}
       <AppFrame
         frame={frame}
-        chatId={canvas.chatId}
+        chatId={chatId}
         selected={selected}
-        live={canvas.live.has(id)}
-        canvasVisible={canvas.visible}
-        entered={canvas.entered === id}
-        onEnter={() => canvas.enter(id)}
-        onLeave={() => canvas.leave(id)}
-        onOpenInBrowser={canvas.openInBrowser}
+        live={live}
+        canvasVisible={canvasVisible}
+        entered={entered}
+        onEnter={() => enter(id)}
+        onLeave={() => leave(id)}
+        onOpenInBrowser={openInBrowser}
         titleSlot={<FrameTitle frame={frame} />}
         actions={<FrameActions frame={frame} compact={frame.w < APP_COMPACT_HEADER_PX} />}
         ruler={designLive ? ruler : undefined}
-        busy={designLive && canvas.trashing.has(id)}
-        beforeMount={canvas.flushCanvas}
-        openComments={canvas.unresolvedCommentCount?.(id) ?? 0}
-        appSavedAtMs={canvas.appLastSavedAt?.(frame.appRoot) ?? null}
+        busy={designLive && trashing}
+        beforeMount={flushCanvas}
+        openComments={openComments}
+        appSavedAtMs={appSavedAtMs}
       />
       {designLive ? (
         <span role="status" aria-live="polite" className="sr-only">
@@ -1641,4 +1657,4 @@ export function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
       ) : null}
     </>
   );
-}
+});

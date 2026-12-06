@@ -798,3 +798,75 @@ test("R1-M1: cache eviction under tight budget does not loop offscreen captures 
   assert.equal(captured.length, 6, "settled again after saveGen recapture with no eviction loop");
   view.unmount();
 });
+
+test("useComponentSnapshots supports getViewport and notifyViewportChange without parent re-renders", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let currentViewport = { x: 0, y: 0, zoom: 1 };
+  let hostRenderCount = 0;
+  const captured: string[] = [];
+  const cache = new FrameSnapshotCache();
+  const api = {
+    captureComponentSnapshot: async (_chatId: string, frameId: string) => {
+      captured.push(frameId);
+      return {
+        dataUrl: "data:image/png;base64,AA==",
+        origin: "http://127.0.0.1:5174",
+        viewport: { width: 260, height: 140 },
+        appScheme: "light" as const,
+        frameDark: false,
+        width: 260,
+        height: 140,
+        bytes: 2,
+      };
+    },
+    cancelComponentSnapshots: async () => true,
+  };
+  const frames = [card("c-offscreen", { x: 5000, y: 0, w: 300, h: 200 })];
+  const snap = boardSnap();
+  let snapshotsHandle: ReturnType<typeof useComponentSnapshots> | null = null;
+
+  function Harness() {
+    hostRenderCount += 1;
+    const saves = useBoardSaveGenerations("ws-1", false);
+    snapshotsHandle = useComponentSnapshots({
+      chatId: "chat-1",
+      workspaceId: "ws-1",
+      frames,
+      getViewport: () => currentViewport,
+      view: { w: 1200, h: 800 },
+      live: new Set(),
+      boardSnapshot: snap,
+      appScheme: "light",
+      saveStateOf: saves.saveStateOf,
+      saveVersion: saves.version,
+      enabled: true,
+      hidden: false,
+      flushCanvas: async () => true,
+      cache,
+      api,
+    });
+    return null;
+  }
+
+  const view = render(<Harness />);
+  assert.equal(hostRenderCount, 1);
+
+  await act(async () => {
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_DEBOUNCE_MS * 2);
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+  assert.deepEqual(captured, []);
+
+  // Pan viewport to bring the offscreen card into view via notifyViewportChange.
+  currentViewport = { x: -4900, y: 0, zoom: 1 };
+  snapshotsHandle!.notifyViewportChange();
+  assert.equal(hostRenderCount, 1, "notifyViewportChange must not re-render parent");
+
+  await act(async () => {
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_DEBOUNCE_MS);
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+  assert.deepEqual(captured, ["c-offscreen"]);
+  assert.equal(hostRenderCount, 1);
+  view.unmount();
+});

@@ -154,6 +154,12 @@ export interface GhosttyMouseInput {
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
+const GRAPHEME_SCRATCH_CODEPOINTS = 16;
+const GRAPHEME_SCRATCH_BYTES = GRAPHEME_SCRATCH_CODEPOINTS * 4;
+const ASCII_CHARS = Array.from({ length: 128 }, (_, index) => String.fromCharCode(index));
+const DEFAULT_FOREGROUND: GhosttyColor = Object.freeze({ r: 229, g: 231, b: 235 });
+const DEFAULT_BACKGROUND: GhosttyColor = Object.freeze({ r: 0, g: 0, b: 0 });
+
 function blend(foreground: GhosttyColor, background: GhosttyColor): GhosttyColor {
   const channel = (front: number, back: number) => Math.floor((front * 155 + back * 100) / 255);
   return {
@@ -164,7 +170,7 @@ function blend(foreground: GhosttyColor, background: GhosttyColor): GhosttyColor
 }
 
 function sameColor(left: GhosttyColor, right: GhosttyColor): boolean {
-  return left.r === right.r && left.g === right.g && left.b === right.b;
+  return left === right || (left.r === right.r && left.g === right.g && left.b === right.b);
 }
 
 /**
@@ -174,14 +180,31 @@ function sameColor(left: GhosttyColor, right: GhosttyColor): boolean {
  * arguments far below that, so convert in bounded chunks instead of spreading
  * every codepoint into String.fromCodePoint at once.
  */
-export function ghosttyCellText(codepointView: DataView, graphemeLength: number): string {
+export function ghosttyCellText(
+  codepointView: DataView,
+  graphemeLength: number,
+  byteOffset = 0,
+): string {
+  if (graphemeLength <= 0) return "";
+  if (graphemeLength === 1) {
+    const cp = codepointView.getUint32(byteOffset, true);
+    return cp <= 0x7f ? ASCII_CHARS[cp]! : String.fromCodePoint(cp);
+  }
+  if (graphemeLength <= GRAPHEME_SCRATCH_CODEPOINTS) {
+    let text = "";
+    for (let index = 0; index < graphemeLength; index += 1) {
+      const cp = codepointView.getUint32(byteOffset + index * 4, true);
+      text += cp <= 0x7f ? ASCII_CHARS[cp]! : String.fromCodePoint(cp);
+    }
+    return text;
+  }
   const CHUNK_SIZE = 4_096;
   let text = "";
   for (let start = 0; start < graphemeLength; start += CHUNK_SIZE) {
     const count = Math.min(CHUNK_SIZE, graphemeLength - start);
     const codes = new Array<number>(count);
     for (let index = 0; index < count; index += 1) {
-      codes[index] = codepointView.getUint32((start + index) * 4, true);
+      codes[index] = codepointView.getUint32(byteOffset + (start + index) * 4, true);
     }
     text += String.fromCodePoint(...codes);
   }
@@ -190,6 +213,126 @@ export function ghosttyCellText(codepointView: DataView, graphemeLength: number)
 
 export class GhosttyTerminalCore {
   private readonly runtime: GhosttyRuntime;
+  private readonly styleSize: number;
+  private readonly styleSizeOffset: number;
+  private readonly styleInverseOffset: number;
+  private readonly styleFaintOffset: number;
+  private readonly styleBoldOffset: number;
+  private readonly styleItalicOffset: number;
+  private readonly styleInvisibleOffset: number;
+  private readonly styleStrikethroughOffset: number;
+  private readonly styleOverlineOffset: number;
+  private readonly styleUnderlineOffset: number;
+  private readonly styleUnderlineIsI32: boolean;
+  private readonly scrollbarSize: number;
+  private readonly scrollbarTotalOffset: number;
+  private readonly scrollbarOffsetOffset: number;
+  private readonly scrollbarLenOffset: number;
+
+  private readonly fnTerminalVtWrite: (terminal: number, pointer: number, length: number) => void;
+  private readonly fnTerminalReset: (terminal: number) => void;
+  private readonly fnTerminalResize: (
+    terminal: number,
+    cols: number,
+    rows: number,
+    cellWidth: number,
+    cellHeight: number,
+  ) => number;
+  private readonly fnTerminalSet: (terminal: number, option: number, value: number) => number;
+  private readonly fnTerminalGet: (terminal: number, option: number, out: number) => number;
+  private readonly fnTerminalModeGet: (terminal: number, mode: number, out: number) => number;
+  private readonly fnTerminalModeSet: (terminal: number, mode: number, value: number) => number;
+  private readonly fnTerminalScrollViewport: (terminal: number, scroll: number) => number;
+  private readonly fnTerminalGridRef: (terminal: number, point: number, ref: number) => number;
+  private readonly fnTerminalPointFromGridRef: (
+    terminal: number,
+    ref: number,
+    tag: number,
+    coordinate: number,
+  ) => number;
+  private readonly fnTerminalSelectAll: (terminal: number, selection: number) => number;
+  private readonly fnTerminalSelectWord: (
+    terminal: number,
+    options: number,
+    selection: number,
+  ) => number;
+  private readonly fnTerminalSelectLine: (
+    terminal: number,
+    options: number,
+    selection: number,
+  ) => number;
+  private readonly fnTerminalSelectionFormatBuf: (
+    terminal: number,
+    options: number,
+    output: number,
+    outputSize: number,
+    written: number,
+  ) => number;
+  private readonly fnTerminalFree: (terminal: number) => void;
+
+  private readonly fnRenderStateUpdate: (renderState: number, terminal: number) => number;
+  private readonly fnRenderStateGet: (renderState: number, data: number, out: number) => number;
+  private readonly fnRenderStateSet: (renderState: number, data: number, value: number) => number;
+  private readonly fnRenderStateRowIteratorNext: (iterator: number) => number;
+  private readonly fnRenderStateRowGet: (iterator: number, data: number, out: number) => number;
+  private readonly fnRenderStateRowSet: (iterator: number, data: number, value: number) => number;
+  private readonly fnRenderStateRowCellsNext: (cellsIterator: number) => number;
+  private readonly fnRenderStateRowCellsGet: (
+    cellsIterator: number,
+    data: number,
+    out: number,
+  ) => number;
+  private readonly fnRenderStateRowCellsFree: (cellsIterator: number) => void;
+  private readonly fnRenderStateRowIteratorFree: (iterator: number) => void;
+  private readonly fnRenderStateFree: (renderState: number) => void;
+  private readonly fnRowGet: (rawRow: bigint, data: number, out: number) => number;
+  private readonly fnCellGet: (rawCell: bigint, data: number, out: number) => number;
+  private readonly fnGridRefHyperlinkUri: (
+    ref: number,
+    output: number,
+    outputSize: number,
+    written: number,
+  ) => number;
+  private readonly fnKeyEncoderSetoptFromTerminal: (encoder: number, terminal: number) => void;
+  private readonly fnKeyEncoderEncode: (
+    encoder: number,
+    event: number,
+    output: number,
+    outputSize: number,
+    written: number,
+  ) => number;
+  private readonly fnKeyEventSetAction: (event: number, action: number) => void;
+  private readonly fnKeyEventSetKey: (event: number, key: number) => void;
+  private readonly fnKeyEventSetMods: (event: number, mods: number) => void;
+  private readonly fnKeyEventSetConsumedMods: (event: number, mods: number) => void;
+  private readonly fnKeyEventSetComposing: (event: number, composing: number) => void;
+  private readonly fnKeyEventSetUtf8: (event: number, pointer: number, length: number) => void;
+  private readonly fnKeyEventSetUnshiftedCodepoint: (event: number, codepoint: number) => void;
+  private readonly fnMouseEncoderSetoptFromTerminal: (encoder: number, terminal: number) => void;
+  private readonly fnMouseEncoderSetopt: (encoder: number, option: number, value: number) => void;
+  private readonly fnMouseEncoderEncode: (
+    encoder: number,
+    event: number,
+    output: number,
+    outputSize: number,
+    written: number,
+  ) => number;
+  private readonly fnMouseEventSetAction: (event: number, action: number) => void;
+  private readonly fnMouseEventSetButton: (event: number, button: number) => void;
+  private readonly fnMouseEventClearButton: (event: number) => void;
+  private readonly fnMouseEventSetMods: (event: number, mods: number) => void;
+  private readonly fnMouseEventSetPosition: (event: number, position: number) => void;
+  private readonly fnPasteEncode: (
+    input: number,
+    inputLength: number,
+    bracketed: number,
+    output: number,
+    outputSize: number,
+    written: number,
+  ) => number;
+  private readonly fnAllocUsize: () => number;
+  private readonly fnFreeUsize: (pointer: number) => void;
+
   private terminalSlot = 0;
   private terminal = 0;
   private renderStateSlot = 0;
@@ -207,14 +350,107 @@ export class GhosttyTerminalCore {
   private ptyWriterId = 0;
   private ptyWriter: ((data: string) => void) | null = null;
   private scratch = 0;
+  private graphemeScratch = 0;
   private style = 0;
   private scrollbar = 0;
+  private cachedForeground: GhosttyColor = DEFAULT_FOREGROUND;
+  private cachedBackground: GhosttyColor = DEFAULT_BACKGROUND;
+  private cachedCursor: GhosttyColor = DEFAULT_FOREGROUND;
+  private cachedEmptyCell: GhosttyCell | null = null;
   private rows: GhosttyRow[] = [];
   private disposed = false;
   private keyboardLayoutMap: GhosttyKeyboardLayoutMap | undefined;
 
   private constructor(runtime: GhosttyRuntime) {
     this.runtime = runtime;
+    const styleLayout = runtime.layout("GhosttyStyle");
+    const styleField = (name: string) => {
+      const field = styleLayout.fields[name];
+      if (!field) throw new Error(`libghostty-vt field is unavailable: GhosttyStyle.${name}`);
+      return field;
+    };
+    this.styleSize = styleLayout.size;
+    this.styleSizeOffset = styleField("size").offset;
+    this.styleInverseOffset = styleField("inverse").offset;
+    this.styleFaintOffset = styleField("faint").offset;
+    this.styleBoldOffset = styleField("bold").offset;
+    this.styleItalicOffset = styleField("italic").offset;
+    this.styleInvisibleOffset = styleField("invisible").offset;
+    this.styleStrikethroughOffset = styleField("strikethrough").offset;
+    this.styleOverlineOffset = styleField("overline").offset;
+    const underlineField = styleField("underline");
+    this.styleUnderlineOffset = underlineField.offset;
+    this.styleUnderlineIsI32 =
+      underlineField.type === "i32" ||
+      underlineField.type === "u32" ||
+      underlineField.type === "enum";
+
+    const scrollbarLayout = runtime.layout("GhosttyTerminalScrollbar");
+    const scrollbarField = (name: string) => {
+      const field = scrollbarLayout.fields[name];
+      if (!field) {
+        throw new Error(`libghostty-vt field is unavailable: GhosttyTerminalScrollbar.${name}`);
+      }
+      return field;
+    };
+    this.scrollbarSize = scrollbarLayout.size;
+    this.scrollbarTotalOffset = scrollbarField("total").offset;
+    this.scrollbarOffsetOffset = scrollbarField("offset").offset;
+    this.scrollbarLenOffset = scrollbarField("len").offset;
+
+    this.fnTerminalVtWrite = runtime.fn("ghostty_terminal_vt_write");
+    this.fnTerminalReset = runtime.fn("ghostty_terminal_reset");
+    this.fnTerminalResize = runtime.fn("ghostty_terminal_resize");
+    this.fnTerminalSet = runtime.fn("ghostty_terminal_set");
+    this.fnTerminalGet = runtime.fn("ghostty_terminal_get");
+    this.fnTerminalModeGet = runtime.fn("ghostty_terminal_mode_get");
+    this.fnTerminalModeSet = runtime.fn("ghostty_terminal_mode_set");
+    this.fnTerminalScrollViewport = runtime.fn("ghostty_terminal_scroll_viewport");
+    this.fnTerminalGridRef = runtime.fn("ghostty_terminal_grid_ref");
+    this.fnTerminalPointFromGridRef = runtime.fn("ghostty_terminal_point_from_grid_ref");
+    this.fnTerminalSelectAll = runtime.fn("ghostty_terminal_select_all");
+    this.fnTerminalSelectWord = runtime.fn("ghostty_terminal_select_word");
+    this.fnTerminalSelectLine = runtime.fn("ghostty_terminal_select_line");
+    this.fnTerminalSelectionFormatBuf = runtime.fn("ghostty_terminal_selection_format_buf");
+    this.fnTerminalFree = runtime.fn("ghostty_terminal_free");
+
+    this.fnRenderStateUpdate = runtime.fn("ghostty_render_state_update");
+    this.fnRenderStateGet = runtime.fn("ghostty_render_state_get");
+    this.fnRenderStateSet = runtime.fn("ghostty_render_state_set");
+    this.fnRenderStateRowIteratorNext = runtime.fn("ghostty_render_state_row_iterator_next");
+    this.fnRenderStateRowGet = runtime.fn("ghostty_render_state_row_get");
+    this.fnRenderStateRowSet = runtime.fn("ghostty_render_state_row_set");
+    this.fnRenderStateRowCellsNext = runtime.fn("ghostty_render_state_row_cells_next");
+    this.fnRenderStateRowCellsGet = runtime.fn("ghostty_render_state_row_cells_get");
+    this.fnRenderStateRowCellsFree = runtime.fn("ghostty_render_state_row_cells_free");
+    this.fnRenderStateRowIteratorFree = runtime.fn("ghostty_render_state_row_iterator_free");
+    this.fnRenderStateFree = runtime.fn("ghostty_render_state_free");
+    this.fnRowGet = runtime.fn("ghostty_row_get");
+    this.fnCellGet = runtime.fn("ghostty_cell_get");
+    this.fnGridRefHyperlinkUri = runtime.fn("ghostty_grid_ref_hyperlink_uri");
+    this.fnKeyEncoderSetoptFromTerminal = runtime.fn("ghostty_key_encoder_setopt_from_terminal");
+    this.fnKeyEncoderEncode = runtime.fn("ghostty_key_encoder_encode");
+    this.fnKeyEventSetAction = runtime.fn("ghostty_key_event_set_action");
+    this.fnKeyEventSetKey = runtime.fn("ghostty_key_event_set_key");
+    this.fnKeyEventSetMods = runtime.fn("ghostty_key_event_set_mods");
+    this.fnKeyEventSetConsumedMods = runtime.fn("ghostty_key_event_set_consumed_mods");
+    this.fnKeyEventSetComposing = runtime.fn("ghostty_key_event_set_composing");
+    this.fnKeyEventSetUtf8 = runtime.fn("ghostty_key_event_set_utf8");
+    this.fnKeyEventSetUnshiftedCodepoint = runtime.fn("ghostty_key_event_set_unshifted_codepoint");
+    this.fnMouseEncoderSetoptFromTerminal = runtime.fn(
+      "ghostty_mouse_encoder_setopt_from_terminal",
+    );
+    this.fnMouseEncoderSetopt = runtime.fn("ghostty_mouse_encoder_setopt");
+    this.fnMouseEncoderEncode = runtime.fn("ghostty_mouse_encoder_encode");
+    this.fnMouseEventSetAction = runtime.fn("ghostty_mouse_event_set_action");
+    this.fnMouseEventSetButton = runtime.fn("ghostty_mouse_event_set_button");
+    this.fnMouseEventClearButton = runtime.fn("ghostty_mouse_event_clear_button");
+    this.fnMouseEventSetMods = runtime.fn("ghostty_mouse_event_set_mods");
+    this.fnMouseEventSetPosition = runtime.fn("ghostty_mouse_event_set_position");
+    this.fnPasteEncode = runtime.fn("ghostty_paste_encode");
+    this.fnAllocUsize = runtime.fn("ghostty_wasm_alloc_usize");
+    this.fnFreeUsize = runtime.fn("ghostty_wasm_free_usize");
+
     void loadGhosttyKeyboardLayoutMap().then((layoutMap) => {
       if (!this.disposed) this.keyboardLayoutMap = layoutMap;
     });
@@ -305,10 +541,10 @@ export class GhosttyTerminalCore {
     this.mouseEvent = this.runtime.readPointer(this.mouseEventSlot);
 
     this.scratch = this.runtime.alloc(16);
-    const styleSize = this.runtime.layout("GhosttyStyle").size;
-    this.style = this.runtime.alloc(styleSize);
-    this.runtime.setField(this.style, "GhosttyStyle", "size", styleSize);
-    this.scrollbar = this.runtime.alloc(this.runtime.layout("GhosttyTerminalScrollbar").size);
+    this.graphemeScratch = this.runtime.alloc(GRAPHEME_SCRATCH_BYTES);
+    this.style = this.runtime.alloc(this.styleSize);
+    this.runtime.memoryView().setUint32(this.style + this.styleSizeOffset, this.styleSize, true);
+    this.scrollbar = this.runtime.alloc(this.scrollbarSize);
     this.setTheme(theme);
     this.resize(cols, rows, cellWidth, cellHeight);
   }
@@ -324,13 +560,13 @@ export class GhosttyTerminalCore {
     const bytes = typeof data === "string" ? encoder.encode(data) : data;
     if (bytes.length === 0) return;
     const pointer = this.runtime.alloc(bytes.length);
-    this.runtime.bytes(pointer, bytes.length).set(bytes);
+    this.runtime.memoryBytes().set(bytes, pointer);
     let synchronized = onSynchronizedOutputEnd !== undefined && this.isSynchronizedOutput();
     try {
       for (let start = 0; start < bytes.length; ) {
         const nextEscape = synchronized ? bytes.indexOf(0x1b, start + 1) : -1;
         const end = nextEscape === -1 ? bytes.length : nextEscape;
-        this.runtime.call("ghostty_terminal_vt_write", this.terminal, pointer + start, end - start);
+        this.fnTerminalVtWrite(this.terminal, pointer + start, end - start);
         start = end;
         if (synchronized && !this.isSynchronizedOutput()) {
           synchronized = false;
@@ -344,7 +580,7 @@ export class GhosttyTerminalCore {
 
   resetAndWrite(data: string): void {
     this.ensureActive();
-    this.runtime.call("ghostty_terminal_reset", this.terminal);
+    this.fnTerminalReset(this.terminal);
     // RIS returns the cursor to Ghostty's built-in steady default, so the
     // embedder default has to be applied again before the replay runs.
     this.applyDefaultCursorBlink();
@@ -368,8 +604,7 @@ export class GhosttyTerminalCore {
     this.ensureActive();
     this.assertSuccess(
       "ghostty_terminal_resize",
-      this.runtime.call(
-        "ghostty_terminal_resize",
+      this.fnTerminalResize(
         this.terminal,
         Math.max(1, Math.min(65_535, cols)),
         Math.max(1, Math.min(65_535, rows)),
@@ -388,8 +623,8 @@ export class GhosttyTerminalCore {
    */
   private applyDefaultCursorBlink(): void {
     const blink = this.runtime.alloc(1);
-    this.runtime.bytes(blink, 1)[0] = 1;
-    this.runtime.call("ghostty_terminal_set", this.terminal, 23, blink);
+    this.runtime.memoryBytes()[blink] = 1;
+    this.fnTerminalSet(this.terminal, 23, blink);
     this.runtime.free(blink, 1);
   }
 
@@ -401,17 +636,23 @@ export class GhosttyTerminalCore {
       [12, theme.background],
       [13, theme.cursor],
     ] as const) {
-      this.runtime.bytes(color, 3).set([value.r, value.g, value.b]);
-      this.runtime.call("ghostty_terminal_set", this.terminal, option, color);
+      const bytes = this.runtime.memoryBytes();
+      bytes[color] = value.r;
+      bytes[color + 1] = value.g;
+      bytes[color + 2] = value.b;
+      this.fnTerminalSet(this.terminal, option, color);
     }
     this.runtime.free(color, 3);
     const palette = this.runtime.alloc(256 * 3);
-    const bytes = this.runtime.bytes(palette, 256 * 3);
+    const bytes = this.runtime.memoryBytes();
     theme.palette.forEach((value, index) => {
       if (index >= 256) return;
-      bytes.set([value.r, value.g, value.b], index * 3);
+      const offset = palette + index * 3;
+      bytes[offset] = value.r;
+      bytes[offset + 1] = value.g;
+      bytes[offset + 2] = value.b;
     });
-    this.runtime.call("ghostty_terminal_set", this.terminal, 14, palette);
+    this.fnTerminalSet(this.terminal, 14, palette);
     this.runtime.free(palette, 256 * 3);
   }
 
@@ -421,8 +662,8 @@ export class GhosttyTerminalCore {
     const scroll = this.runtime.alloc(layout.size);
     this.runtime.setField(scroll, "GhosttyTerminalScrollViewport", "tag", 2);
     const value = layout.fields.value!;
-    this.runtime.view(scroll + value.offset, value.size).setInt32(0, deltaRows, true);
-    this.runtime.call("ghostty_terminal_scroll_viewport", this.terminal, scroll);
+    this.runtime.memoryView().setInt32(scroll + value.offset, deltaRows, true);
+    this.fnTerminalScrollViewport(this.terminal, scroll);
     this.runtime.free(scroll, layout.size);
   }
 
@@ -431,86 +672,76 @@ export class GhosttyTerminalCore {
     const layout = this.runtime.layout("GhosttyTerminalScrollViewport");
     const scroll = this.runtime.alloc(layout.size);
     this.runtime.setField(scroll, "GhosttyTerminalScrollViewport", "tag", 1);
-    this.runtime.call("ghostty_terminal_scroll_viewport", this.terminal, scroll);
+    this.fnTerminalScrollViewport(this.terminal, scroll);
     this.runtime.free(scroll, layout.size);
   }
 
   private readsBooleanFlag(
-    fn: "ghostty_terminal_get" | "ghostty_terminal_mode_get",
+    fn: (terminal: number, index: number, out: number) => number,
     index: number,
   ): boolean {
     this.ensureActive();
-    this.runtime.bytes(this.scratch, 1)[0] = 0;
+    this.runtime.memoryBytes()[this.scratch] = 0;
     return (
-      this.runtime.call(fn, this.terminal, index, this.scratch) === GHOSTTY_SUCCESS &&
-      this.runtime.bytes(this.scratch, 1)[0] !== 0
+      fn(this.terminal, index, this.scratch) === GHOSTTY_SUCCESS &&
+      this.runtime.memoryBytes()[this.scratch] !== 0
     );
   }
 
   isViewportActive(): boolean {
-    return this.readsBooleanFlag("ghostty_terminal_get", 32);
+    return this.readsBooleanFlag(this.fnTerminalGet, 32);
   }
 
   scrollbarState(): GhosttyScrollbar | null {
     this.ensureActive();
-    const layout = this.runtime.layout("GhosttyTerminalScrollbar");
-    this.runtime.bytes(this.scrollbar, layout.size).fill(0);
-    if (
-      this.runtime.call("ghostty_terminal_get", this.terminal, 9, this.scrollbar) !==
-      GHOSTTY_SUCCESS
-    ) {
+    this.runtime.memoryBytes().fill(0, this.scrollbar, this.scrollbar + this.scrollbarSize);
+    if (this.fnTerminalGet(this.terminal, 9, this.scrollbar) !== GHOSTTY_SUCCESS) {
       return null;
     }
+    const view = this.runtime.memoryView();
     return {
-      total: this.runtime.readField(this.scrollbar, "GhosttyTerminalScrollbar", "total"),
-      offset: this.runtime.readField(this.scrollbar, "GhosttyTerminalScrollbar", "offset"),
-      len: this.runtime.readField(this.scrollbar, "GhosttyTerminalScrollbar", "len"),
+      total: Number(view.getBigUint64(this.scrollbar + this.scrollbarTotalOffset, true)),
+      offset: Number(view.getBigUint64(this.scrollbar + this.scrollbarOffsetOffset, true)),
+      len: Number(view.getBigUint64(this.scrollbar + this.scrollbarLenOffset, true)),
     };
   }
 
   isMouseTracking(): boolean {
-    return this.readsBooleanFlag("ghostty_terminal_get", 11);
+    return this.readsBooleanFlag(this.fnTerminalGet, 11);
   }
 
   /** DEC mode 2026: the program is mid-frame and asked not to be drawn yet. */
   isSynchronizedOutput(): boolean {
-    return this.readsBooleanFlag("ghostty_terminal_mode_get", 2026);
+    return this.readsBooleanFlag(this.fnTerminalModeGet, 2026);
   }
 
   endSynchronizedOutput(): void {
     this.ensureActive();
-    this.assertSuccess(
-      "ghostty_terminal_mode_set",
-      this.runtime.call("ghostty_terminal_mode_set", this.terminal, 2026, 0),
-    );
+    this.assertSuccess("ghostty_terminal_mode_set", this.fnTerminalModeSet(this.terminal, 2026, 0));
   }
 
   isMouseAnyEventTracking(): boolean {
-    return this.readsBooleanFlag("ghostty_terminal_mode_get", 1003);
+    return this.readsBooleanFlag(this.fnTerminalModeGet, 1003);
   }
 
   isAlternateScreen(): boolean {
     this.ensureActive();
-    this.runtime.bytes(this.scratch, 4).fill(0);
+    this.runtime.memoryBytes().fill(0, this.scratch, this.scratch + 4);
     return (
-      this.runtime.call("ghostty_terminal_get", this.terminal, 6, this.scratch) ===
-        GHOSTTY_SUCCESS && this.runtime.view(this.scratch, 4).getUint32(0, true) === 1
+      this.fnTerminalGet(this.terminal, 6, this.scratch) === GHOSTTY_SUCCESS &&
+      this.runtime.memoryView().getUint32(this.scratch, true) === 1
     );
   }
 
   isApplicationCursorKeys(): boolean {
-    return this.readsBooleanFlag("ghostty_terminal_mode_get", 1);
+    return this.readsBooleanFlag(this.fnTerminalModeGet, 1);
   }
 
   encodeKey(event: KeyboardEvent, action: "press" | "release" = "press"): string {
     this.ensureActive();
-    this.runtime.call("ghostty_key_encoder_setopt_from_terminal", this.keyEncoder, this.terminal);
-    this.runtime.call(
-      "ghostty_key_event_set_action",
-      this.keyEvent,
-      action === "release" ? 0 : event.repeat ? 2 : 1,
-    );
-    this.runtime.call("ghostty_key_event_set_key", this.keyEvent, ghosttyKeyForCode(event.code));
+    this.fnKeyEncoderSetoptFromTerminal(this.keyEncoder, this.terminal);
+    this.fnKeyEventSetAction(this.keyEvent, action === "release" ? 0 : event.repeat ? 2 : 1);
+    this.fnKeyEventSetKey(this.keyEvent, ghosttyKeyForCode(event.code));
     const mods =
       (event.shiftKey ? 1 : 0) |
       (event.ctrlKey ? 1 << 1 : 0) |
@@ -518,15 +749,10 @@ export class GhosttyTerminalCore {
       (event.metaKey ? 1 << 3 : 0) |
       (event.getModifierState("CapsLock") ? 1 << 4 : 0) |
       (event.getModifierState("NumLock") ? 1 << 5 : 0);
-    this.runtime.call("ghostty_key_event_set_mods", this.keyEvent, mods);
-    this.runtime.call(
-      "ghostty_key_event_set_consumed_mods",
-      this.keyEvent,
-      ghosttyConsumedMods(event),
-    );
-    this.runtime.call("ghostty_key_event_set_composing", this.keyEvent, event.isComposing ? 1 : 0);
-    this.runtime.call(
-      "ghostty_key_event_set_unshifted_codepoint",
+    this.fnKeyEventSetMods(this.keyEvent, mods);
+    this.fnKeyEventSetConsumedMods(this.keyEvent, ghosttyConsumedMods(event));
+    this.fnKeyEventSetComposing(this.keyEvent, event.isComposing ? 1 : 0);
+    this.fnKeyEventSetUnshiftedCodepoint(
       this.keyEvent,
       ghosttyUnshiftedCodepoint(event, this.keyboardLayoutMap),
     );
@@ -534,21 +760,14 @@ export class GhosttyTerminalCore {
     const text = event.key.length === 1 ? event.key : "";
     const textBytes = encoder.encode(text);
     const textPointer = textBytes.length === 0 ? 0 : this.runtime.alloc(textBytes.length);
-    if (textPointer !== 0) this.runtime.bytes(textPointer, textBytes.length).set(textBytes);
-    this.runtime.call("ghostty_key_event_set_utf8", this.keyEvent, textPointer, textBytes.length);
+    if (textPointer !== 0) this.runtime.memoryBytes().set(textBytes, textPointer);
+    this.fnKeyEventSetUtf8(this.keyEvent, textPointer, textBytes.length);
 
-    const written = this.runtime.call("ghostty_wasm_alloc_usize");
+    const written = this.fnAllocUsize();
     const encoded = this.encodeOutput(written, (output, outputSize) =>
-      this.runtime.call(
-        "ghostty_key_encoder_encode",
-        this.keyEncoder,
-        this.keyEvent,
-        output,
-        outputSize,
-        written,
-      ),
+      this.fnKeyEncoderEncode(this.keyEncoder, this.keyEvent, output, outputSize, written),
     );
-    this.runtime.call("ghostty_wasm_free_usize", written);
+    this.fnFreeUsize(written);
     if (textPointer !== 0) this.runtime.free(textPointer, textBytes.length);
     return encoded;
   }
@@ -558,15 +777,14 @@ export class GhosttyTerminalCore {
     const input = encoder.encode(data);
     if (input.length === 0) return "";
     const inputPointer = this.runtime.alloc(input.length);
-    this.runtime.bytes(inputPointer, input.length).set(input);
-    this.runtime.bytes(this.scratch, 1)[0] = 0;
+    this.runtime.memoryBytes().set(input, inputPointer);
+    this.runtime.memoryBytes()[this.scratch] = 0;
     const bracketed =
-      this.runtime.call("ghostty_terminal_mode_get", this.terminal, 2004, this.scratch) ===
-        GHOSTTY_SUCCESS && this.runtime.bytes(this.scratch, 1)[0] !== 0;
-    const written = this.runtime.call("ghostty_wasm_alloc_usize");
+      this.fnTerminalModeGet(this.terminal, 2004, this.scratch) === GHOSTTY_SUCCESS &&
+      this.runtime.memoryBytes()[this.scratch] !== 0;
+    const written = this.fnAllocUsize();
     let encoded = "";
-    const sizeResult = this.runtime.call(
-      "ghostty_paste_encode",
+    const sizeResult = this.fnPasteEncode(
       inputPointer,
       input.length,
       bracketed ? 1 : 0,
@@ -574,11 +792,10 @@ export class GhosttyTerminalCore {
       0,
       written,
     );
-    const outputSize = this.runtime.view(written, 4).getUint32(0, true);
+    const outputSize = this.runtime.memoryView().getUint32(written, true);
     if (sizeResult === GHOSTTY_OUT_OF_SPACE && outputSize > 0) {
       const output = this.runtime.alloc(outputSize);
-      const result = this.runtime.call(
-        "ghostty_paste_encode",
+      const result = this.fnPasteEncode(
         inputPointer,
         input.length,
         bracketed ? 1 : 0,
@@ -586,23 +803,21 @@ export class GhosttyTerminalCore {
         outputSize,
         written,
       );
-      const outputLength = this.runtime.view(written, 4).getUint32(0, true);
+      const outputLength = this.runtime.memoryView().getUint32(written, true);
       encoded =
-        result === GHOSTTY_SUCCESS ? decoder.decode(this.runtime.bytes(output, outputLength)) : "";
+        result === GHOSTTY_SUCCESS
+          ? decoder.decode(this.runtime.memoryBytes().subarray(output, output + outputLength))
+          : "";
       this.runtime.free(output, outputSize);
     }
-    this.runtime.call("ghostty_wasm_free_usize", written);
+    this.fnFreeUsize(written);
     this.runtime.free(inputPointer, input.length);
     return encoded;
   }
 
   encodeMouse(input: GhosttyMouseInput): string {
     this.ensureActive();
-    this.runtime.call(
-      "ghostty_mouse_encoder_setopt_from_terminal",
-      this.mouseEncoder,
-      this.terminal,
-    );
+    this.fnMouseEncoderSetoptFromTerminal(this.mouseEncoder, this.terminal);
 
     const sizeLayout = this.runtime.layout("GhosttyMouseEncoderSize");
     const size = this.runtime.alloc(sizeLayout.size);
@@ -619,45 +834,37 @@ export class GhosttyTerminalCore {
     ] as const) {
       this.runtime.setField(size, "GhosttyMouseEncoderSize", field, Math.max(0, Math.round(value)));
     }
-    this.runtime.call("ghostty_mouse_encoder_setopt", this.mouseEncoder, 2, size);
+    this.fnMouseEncoderSetopt(this.mouseEncoder, 2, size);
     this.runtime.free(size, sizeLayout.size);
 
-    this.runtime.bytes(this.scratch, 1)[0] = input.anyButtonPressed ? 1 : 0;
-    this.runtime.call("ghostty_mouse_encoder_setopt", this.mouseEncoder, 3, this.scratch);
-    this.runtime.bytes(this.scratch, 1)[0] = 1;
-    this.runtime.call("ghostty_mouse_encoder_setopt", this.mouseEncoder, 4, this.scratch);
+    this.runtime.memoryBytes()[this.scratch] = input.anyButtonPressed ? 1 : 0;
+    this.fnMouseEncoderSetopt(this.mouseEncoder, 3, this.scratch);
+    this.runtime.memoryBytes()[this.scratch] = 1;
+    this.fnMouseEncoderSetopt(this.mouseEncoder, 4, this.scratch);
 
-    this.runtime.call(
-      "ghostty_mouse_event_set_action",
+    this.fnMouseEventSetAction(
       this.mouseEvent,
       input.action === "press" ? 0 : input.action === "release" ? 1 : 2,
     );
     if (input.button === null) {
-      this.runtime.call("ghostty_mouse_event_clear_button", this.mouseEvent);
+      this.fnMouseEventClearButton(this.mouseEvent);
     } else {
-      this.runtime.call("ghostty_mouse_event_set_button", this.mouseEvent, input.button);
+      this.fnMouseEventSetButton(this.mouseEvent, input.button);
     }
-    this.runtime.call("ghostty_mouse_event_set_mods", this.mouseEvent, input.mods);
+    this.fnMouseEventSetMods(this.mouseEvent, input.mods);
     const positionLayout = this.runtime.layout("GhosttyMousePosition");
     const position = this.runtime.alloc(positionLayout.size);
-    const positionView = this.runtime.view(position, positionLayout.size);
-    positionView.setFloat32(positionLayout.fields.x!.offset, input.x, true);
-    positionView.setFloat32(positionLayout.fields.y!.offset, input.y, true);
-    this.runtime.call("ghostty_mouse_event_set_position", this.mouseEvent, position);
+    const positionView = this.runtime.memoryView();
+    positionView.setFloat32(position + positionLayout.fields.x!.offset, input.x, true);
+    positionView.setFloat32(position + positionLayout.fields.y!.offset, input.y, true);
+    this.fnMouseEventSetPosition(this.mouseEvent, position);
     this.runtime.free(position, positionLayout.size);
 
-    const written = this.runtime.call("ghostty_wasm_alloc_usize");
+    const written = this.fnAllocUsize();
     const encoded = this.encodeOutput(written, (output, outputSize) =>
-      this.runtime.call(
-        "ghostty_mouse_encoder_encode",
-        this.mouseEncoder,
-        this.mouseEvent,
-        output,
-        outputSize,
-        written,
-      ),
+      this.fnMouseEncoderEncode(this.mouseEncoder, this.mouseEvent, output, outputSize, written),
     );
-    this.runtime.call("ghostty_wasm_free_usize", written);
+    this.fnFreeUsize(written);
     return encoded;
   }
 
@@ -674,13 +881,10 @@ export class GhosttyTerminalCore {
       endRef = this.gridRef(end.x, end.y, end.tag ?? 1);
       const startField = selectionLayout.fields.start!;
       const endField = selectionLayout.fields.end!;
-      this.runtime
-        .bytes(selection + startField.offset, startField.size)
-        .set(this.runtime.bytes(start, startField.size));
-      this.runtime
-        .bytes(selection + endField.offset, endField.size)
-        .set(this.runtime.bytes(endRef, endField.size));
-      this.runtime.call("ghostty_terminal_set", this.terminal, 21, selection);
+      const mem = this.runtime.memoryBytes();
+      mem.copyWithin(selection + startField.offset, start, start + startField.size);
+      mem.copyWithin(selection + endField.offset, endRef, endRef + endField.size);
+      this.fnTerminalSet(this.terminal, 21, selection);
     } finally {
       this.runtime.free(start, gridRefSize);
       this.runtime.free(endRef, gridRefSize);
@@ -694,16 +898,13 @@ export class GhosttyTerminalCore {
     const selection = this.runtime.alloc(layout.size);
     try {
       this.runtime.setField(selection, "GhosttySelection", "size", layout.size);
-      if (
-        this.runtime.call("ghostty_terminal_select_all", this.terminal, selection) !==
-        GHOSTTY_SUCCESS
-      ) {
+      if (this.fnTerminalSelectAll(this.terminal, selection) !== GHOSTTY_SUCCESS) {
         return null;
       }
       const start = this.pointFromGridRef(selection + layout.fields.start!.offset, 2);
       const end = this.pointFromGridRef(selection + layout.fields.end!.offset, 2);
       if (!start || !end) return null;
-      this.runtime.call("ghostty_terminal_set", this.terminal, 21, selection);
+      this.fnTerminalSet(this.terminal, 21, selection);
       return { start, end };
     } finally {
       this.runtime.free(selection, layout.size);
@@ -717,9 +918,7 @@ export class GhosttyTerminalCore {
     const selection = this.runtime.alloc(layout.size);
     try {
       this.runtime.setField(selection, "GhosttySelection", "size", layout.size);
-      if (
-        this.runtime.call("ghostty_terminal_get", this.terminal, 31, selection) !== GHOSTTY_SUCCESS
-      ) {
+      if (this.fnTerminalGet(this.terminal, 31, selection) !== GHOSTTY_SUCCESS) {
         return null;
       }
       const start = this.pointFromGridRef(selection + layout.fields.start!.offset, 2);
@@ -751,56 +950,66 @@ export class GhosttyTerminalCore {
   hyperlinkAt(col: number, row: number): string | null {
     this.ensureActive();
     const ref = this.gridRef(col, row);
-    const written = this.runtime.call("ghostty_wasm_alloc_usize");
-    const sizeResult = this.runtime.call("ghostty_grid_ref_hyperlink_uri", ref, 0, 0, written);
-    const outputSize = this.runtime.view(written, 4).getUint32(0, true);
+    const written = this.fnAllocUsize();
+    const sizeResult = this.fnGridRefHyperlinkUri(ref, 0, 0, written);
+    const outputSize = this.runtime.memoryView().getUint32(written, true);
     let hyperlink: string | null = null;
     if (sizeResult === GHOSTTY_OUT_OF_SPACE && outputSize > 0) {
       const output = this.runtime.alloc(outputSize);
-      const result = this.runtime.call(
-        "ghostty_grid_ref_hyperlink_uri",
-        ref,
-        output,
-        outputSize,
-        written,
-      );
-      const outputLength = this.runtime.view(written, 4).getUint32(0, true);
+      const result = this.fnGridRefHyperlinkUri(ref, output, outputSize, written);
+      const outputLength = this.runtime.memoryView().getUint32(written, true);
       if (result === GHOSTTY_SUCCESS && outputLength > 0) {
-        hyperlink = decoder.decode(this.runtime.bytes(output, outputLength));
+        hyperlink = decoder.decode(
+          this.runtime.memoryBytes().subarray(output, output + outputLength),
+        );
       }
       this.runtime.free(output, outputSize);
     }
-    this.runtime.call("ghostty_wasm_free_usize", written);
+    this.fnFreeUsize(written);
     this.runtime.free(ref, this.runtime.layout("GhosttyGridRef").size);
     return hyperlink;
   }
 
   clearSelection(): void {
     this.ensureActive();
-    this.runtime.call("ghostty_terminal_set", this.terminal, 21, 0);
+    this.fnTerminalSet(this.terminal, 21, 0);
   }
 
   snapshot(): GhosttySnapshot {
     this.ensureActive();
     this.assertSuccess(
       "ghostty_render_state_update",
-      this.runtime.call("ghostty_render_state_update", this.renderState, this.terminal),
+      this.fnRenderStateUpdate(this.renderState, this.terminal),
     );
     const cols = this.getU16(RENDER_DATA.cols);
     const rowCount = this.getU16(RENDER_DATA.rows);
     const dirty = this.getU32(RENDER_DATA.dirty);
-    const foreground = this.getColor(RENDER_DATA.foreground, { r: 229, g: 231, b: 235 });
-    const background = this.getColor(RENDER_DATA.background, { r: 0, g: 0, b: 0 });
+    const foreground = this.getRenderColor(
+      RENDER_DATA.foreground,
+      DEFAULT_FOREGROUND,
+      this.cachedForeground,
+    );
+    this.cachedForeground = foreground;
+    const background = this.getRenderColor(
+      RENDER_DATA.background,
+      DEFAULT_BACKGROUND,
+      this.cachedBackground,
+    );
+    this.cachedBackground = background;
     const cursorHasValue = this.getBool(RENDER_DATA.cursorHasValue);
-    const cursor = cursorHasValue ? this.getColor(RENDER_DATA.cursor, foreground) : foreground;
+    const cursor = cursorHasValue
+      ? this.getRenderColor(RENDER_DATA.cursor, foreground, this.cachedCursor)
+      : foreground;
+    this.cachedCursor = cursor;
     const cursorInViewport = this.getBool(RENDER_DATA.cursorInViewport);
     const cursorVisible = this.getBool(RENDER_DATA.cursorVisible) && cursorInViewport;
     const cursorX = cursorInViewport ? this.getU16(RENDER_DATA.cursorX) : -1;
     const cursorY = cursorInViewport ? this.getU16(RENDER_DATA.cursorY) : -1;
 
     if (this.rows.length !== rowCount || this.rows.some((row) => row.cells.length !== cols)) {
+      const blank = this.emptyCell(foreground, background);
       this.rows = Array.from({ length: rowCount }, () => ({
-        cells: Array.from({ length: cols }, () => this.emptyCell(foreground, background)),
+        cells: Array.from({ length: cols }, () => blank),
         text: "",
         isWrapContinuation: false,
         wrapsToNext: false,
@@ -811,30 +1020,22 @@ export class GhosttyTerminalCore {
     if (dirty !== 0) {
       this.assertSuccess(
         "ghostty_render_state_get(row iterator)",
-        this.runtime.call(
-          "ghostty_render_state_get",
-          this.renderState,
-          RENDER_DATA.rowIterator,
-          this.rowIteratorSlot,
-        ),
+        this.fnRenderStateGet(this.renderState, RENDER_DATA.rowIterator, this.rowIteratorSlot),
       );
       const iterator = this.runtime.readPointer(this.rowIteratorSlot);
       let rowIndex = 0;
-      while (
-        rowIndex < rowCount &&
-        this.runtime.call("ghostty_render_state_row_iterator_next", iterator) !== 0
-      ) {
+      while (rowIndex < rowCount && this.fnRenderStateRowIteratorNext(iterator) !== 0) {
         const rowDirty = dirty === 2 || this.getRowBool(iterator, ROW_DATA.dirty);
         if (rowDirty) {
           this.rows[rowIndex] = this.readRow(iterator, cols, foreground, background);
           dirtyRows.add(rowIndex);
-          this.runtime.bytes(this.scratch, 1)[0] = 0;
-          this.runtime.call("ghostty_render_state_row_set", iterator, 0, this.scratch);
+          this.runtime.memoryBytes()[this.scratch] = 0;
+          this.fnRenderStateRowSet(iterator, 0, this.scratch);
         }
         rowIndex += 1;
       }
-      this.runtime.view(this.scratch, 4).setUint32(0, 0, true);
-      this.runtime.call("ghostty_render_state_set", this.renderState, 0, this.scratch);
+      this.runtime.memoryView().setUint32(this.scratch, 0, true);
+      this.fnRenderStateSet(this.renderState, 0, this.scratch);
     }
 
     return {
@@ -856,40 +1057,32 @@ export class GhosttyTerminalCore {
   selectionText(): string {
     this.ensureActive();
     const options = this.runtime.alloc(SELECTION_FORMAT_OPTIONS_SIZE);
-    const optionsView = this.runtime.view(options, SELECTION_FORMAT_OPTIONS_SIZE);
-    optionsView.setUint32(0, SELECTION_FORMAT_OPTIONS_SIZE, true);
-    optionsView.setUint32(4, 0, true);
-    optionsView.setUint8(8, 1);
-    optionsView.setUint8(9, 1);
-    optionsView.setUint32(12, 0, true);
-    const written = this.runtime.call("ghostty_wasm_alloc_usize");
-    const sizeResult = this.runtime.call(
-      "ghostty_terminal_selection_format_buf",
-      this.terminal,
-      options,
-      0,
-      0,
-      written,
-    );
-    const outputSize = this.runtime.view(written, 4).getUint32(0, true);
+    const optionsView = this.runtime.memoryView();
+    optionsView.setUint32(options, SELECTION_FORMAT_OPTIONS_SIZE, true);
+    optionsView.setUint32(options + 4, 0, true);
+    optionsView.setUint8(options + 8, 1);
+    optionsView.setUint8(options + 9, 1);
+    optionsView.setUint32(options + 12, 0, true);
+    const written = this.fnAllocUsize();
+    const sizeResult = this.fnTerminalSelectionFormatBuf(this.terminal, options, 0, 0, written);
+    const outputSize = this.runtime.memoryView().getUint32(written, true);
     let text = "";
     if (sizeResult === GHOSTTY_OUT_OF_SPACE && outputSize > 0) {
       const output = this.runtime.alloc(outputSize);
-      const result = this.runtime.call(
-        "ghostty_terminal_selection_format_buf",
+      const result = this.fnTerminalSelectionFormatBuf(
         this.terminal,
         options,
         output,
         outputSize,
         written,
       );
-      const outputLength = this.runtime.view(written, 4).getUint32(0, true);
+      const outputLength = this.runtime.memoryView().getUint32(written, true);
       if (result === GHOSTTY_SUCCESS) {
-        text = decoder.decode(this.runtime.bytes(output, outputLength));
+        text = decoder.decode(this.runtime.memoryBytes().subarray(output, output + outputLength));
       }
       this.runtime.free(output, outputSize);
     }
-    this.runtime.call("ghostty_wasm_free_usize", written);
+    this.fnFreeUsize(written);
     this.runtime.free(options, SELECTION_FORMAT_OPTIONS_SIZE);
     return text;
   }
@@ -924,21 +1117,22 @@ export class GhosttyTerminalCore {
     if (this.keyEncoder) this.runtime.call("ghostty_key_encoder_free", this.keyEncoder);
     if (this.rowCellsSlot) {
       const cells = this.runtime.readPointer(this.rowCellsSlot);
-      if (cells) this.runtime.call("ghostty_render_state_row_cells_free", cells);
+      if (cells) this.fnRenderStateRowCellsFree(cells);
     }
     if (this.rowIteratorSlot) {
       const iterator = this.runtime.readPointer(this.rowIteratorSlot);
-      if (iterator) this.runtime.call("ghostty_render_state_row_iterator_free", iterator);
+      if (iterator) this.fnRenderStateRowIteratorFree(iterator);
     }
-    if (this.renderState) this.runtime.call("ghostty_render_state_free", this.renderState);
+    if (this.renderState) this.fnRenderStateFree(this.renderState);
     if (this.terminal) {
       if (this.ptyWriterId) this.runtime.detachPtyWriter(this.terminal, this.ptyWriterId);
-      this.runtime.call("ghostty_terminal_free", this.terminal);
+      this.fnTerminalFree(this.terminal);
     }
-    if (this.style) this.runtime.free(this.style, this.runtime.layout("GhosttyStyle").size);
+    if (this.style) this.runtime.free(this.style, this.styleSize);
     if (this.scrollbar) {
-      this.runtime.free(this.scrollbar, this.runtime.layout("GhosttyTerminalScrollbar").size);
+      this.runtime.free(this.scrollbar, this.scrollbarSize);
     }
+    if (this.graphemeScratch) this.runtime.free(this.graphemeScratch, GRAPHEME_SCRATCH_BYTES);
     if (this.scratch) this.runtime.free(this.scratch, 16);
     for (const slot of [
       this.mouseEventSlot,
@@ -959,15 +1153,17 @@ export class GhosttyTerminalCore {
     encode: (output: number, outputSize: number) => number,
   ): string {
     const sizeResult = encode(0, 0);
-    const outputSize = this.runtime.view(written, 4).getUint32(0, true);
+    const outputSize = this.runtime.memoryView().getUint32(written, true);
     if (sizeResult === GHOSTTY_SUCCESS && outputSize === 0) return "";
     if (sizeResult !== GHOSTTY_OUT_OF_SPACE || outputSize === 0) return "";
 
     const output = this.runtime.alloc(outputSize);
     const result = encode(output, outputSize);
-    const outputLength = this.runtime.view(written, 4).getUint32(0, true);
+    const outputLength = this.runtime.memoryView().getUint32(written, true);
     const encoded =
-      result === GHOSTTY_SUCCESS ? decoder.decode(this.runtime.bytes(output, outputLength)) : "";
+      result === GHOSTTY_SUCCESS
+        ? decoder.decode(this.runtime.memoryBytes().subarray(output, output + outputLength))
+        : "";
     this.runtime.free(output, outputSize);
     return encoded;
   }
@@ -980,72 +1176,94 @@ export class GhosttyTerminalCore {
   ): GhosttyRow {
     this.assertSuccess(
       "ghostty_render_state_row_get(raw)",
-      this.runtime.call("ghostty_render_state_row_get", iterator, ROW_DATA.raw, this.scratch),
+      this.fnRenderStateRowGet(iterator, ROW_DATA.raw, this.scratch),
     );
-    const rawRow = this.runtime.view(this.scratch, 8).getBigUint64(0, true);
-    this.runtime.bytes(this.scratch + 8, 1)[0] = 0;
+    const rawRow = this.runtime.memoryView().getBigUint64(this.scratch, true);
+    this.runtime.memoryBytes()[this.scratch + 8] = 0;
     this.assertSuccess(
       "ghostty_row_get(wrap continuation)",
-      this.runtime.call("ghostty_row_get", rawRow, 2, this.scratch + 8),
+      this.fnRowGet(rawRow, 2, this.scratch + 8),
     );
-    const isWrapContinuation = this.runtime.bytes(this.scratch + 8, 1)[0] !== 0;
-    this.runtime.bytes(this.scratch + 8, 1)[0] = 0;
-    this.assertSuccess(
-      "ghostty_row_get(wrap)",
-      this.runtime.call("ghostty_row_get", rawRow, 1, this.scratch + 8),
-    );
-    const wrapsToNext = this.runtime.bytes(this.scratch + 8, 1)[0] !== 0;
+    const isWrapContinuation = this.runtime.memoryBytes()[this.scratch + 8] !== 0;
+    this.runtime.memoryBytes()[this.scratch + 8] = 0;
+    this.assertSuccess("ghostty_row_get(wrap)", this.fnRowGet(rawRow, 1, this.scratch + 8));
+    const wrapsToNext = this.runtime.memoryBytes()[this.scratch + 8] !== 0;
 
     this.assertSuccess(
       "ghostty_render_state_row_get(cells)",
-      this.runtime.call(
-        "ghostty_render_state_row_get",
-        iterator,
-        ROW_DATA.cells,
-        this.rowCellsSlot,
-      ),
+      this.fnRenderStateRowGet(iterator, ROW_DATA.cells, this.rowCellsSlot),
     );
     const cellsIterator = this.runtime.readPointer(this.rowCellsSlot);
     const cells: GhosttyCell[] = [];
-    while (
-      cells.length < cols &&
-      this.runtime.call("ghostty_render_state_row_cells_next", cellsIterator) !== 0
-    ) {
+    const stylePtr = this.style;
+    const styleEnd = stylePtr + this.styleSize;
+    const styleSizePtr = stylePtr + this.styleSizeOffset;
+    let rowText = "";
+
+    while (cells.length < cols && this.fnRenderStateRowCellsNext(cellsIterator) !== 0) {
       let foreground = this.getCellColor(cellsIterator, CELL_DATA.foreground, defaultForeground);
       let background = this.getCellColor(cellsIterator, CELL_DATA.background, defaultBackground);
-      const styleSize = this.runtime.layout("GhosttyStyle").size;
-      this.runtime.bytes(this.style, styleSize).fill(0);
-      this.runtime.setField(this.style, "GhosttyStyle", "size", styleSize);
-      this.runtime.call(
-        "ghostty_render_state_row_cells_get",
-        cellsIterator,
-        CELL_DATA.style,
-        this.style,
-      );
-      const inverse = this.runtime.readField(this.style, "GhosttyStyle", "inverse") !== 0;
-      if (inverse) [foreground, background] = [background, foreground];
-      if (this.runtime.readField(this.style, "GhosttyStyle", "faint") !== 0) {
+
+      const bytesBeforeStyle = this.runtime.memoryBytes();
+      bytesBeforeStyle.fill(0, stylePtr, styleEnd);
+      this.runtime.memoryView().setUint32(styleSizePtr, this.styleSize, true);
+      this.fnRenderStateRowCellsGet(cellsIterator, CELL_DATA.style, stylePtr);
+
+      const styleBytes = this.runtime.memoryBytes();
+      const styleView = this.runtime.memoryView();
+      if (styleBytes[stylePtr + this.styleInverseOffset] !== 0) {
+        const tmp = foreground;
+        foreground = background;
+        background = tmp;
+      }
+      if (styleBytes[stylePtr + this.styleFaintOffset] !== 0) {
         foreground = blend(foreground, background);
       }
+      const bold = styleBytes[stylePtr + this.styleBoldOffset] !== 0;
+      const italic = styleBytes[stylePtr + this.styleItalicOffset] !== 0;
+      const invisible = styleBytes[stylePtr + this.styleInvisibleOffset] !== 0;
+      const strikethrough = styleBytes[stylePtr + this.styleStrikethroughOffset] !== 0;
+      const overline = styleBytes[stylePtr + this.styleOverlineOffset] !== 0;
+      const underline =
+        (this.styleUnderlineIsI32
+          ? styleView.getInt32(stylePtr + this.styleUnderlineOffset, true)
+          : styleBytes[stylePtr + this.styleUnderlineOffset]) !== 0;
+
       const graphemeLength = this.getCellU32(cellsIterator, CELL_DATA.graphemesLength);
       let text = "";
-      if (graphemeLength > 0) {
-        const bufferSize = graphemeLength * 4;
-        const codepoints = this.runtime.alloc(bufferSize);
+      if (graphemeLength === 1) {
         if (
-          this.runtime.call(
-            "ghostty_render_state_row_cells_get",
+          this.fnRenderStateRowCellsGet(
             cellsIterator,
             CELL_DATA.graphemes,
-            codepoints,
+            this.graphemeScratch,
           ) === GHOSTTY_SUCCESS
         ) {
-          // Read through a DataView: the byte-array allocator guarantees no
-          // 4-byte alignment, which a Uint32Array view would require.
-          const codepointView = this.runtime.view(codepoints, bufferSize);
-          text = ghosttyCellText(codepointView, graphemeLength);
+          const cp = this.runtime.memoryView().getUint32(this.graphemeScratch, true);
+          text = cp <= 0x7f ? ASCII_CHARS[cp]! : String.fromCodePoint(cp);
         }
-        this.runtime.free(codepoints, bufferSize);
+      } else if (graphemeLength > 1) {
+        if (graphemeLength <= GRAPHEME_SCRATCH_CODEPOINTS) {
+          if (
+            this.fnRenderStateRowCellsGet(
+              cellsIterator,
+              CELL_DATA.graphemes,
+              this.graphemeScratch,
+            ) === GHOSTTY_SUCCESS
+          ) {
+            text = ghosttyCellText(this.runtime.memoryView(), graphemeLength, this.graphemeScratch);
+          }
+        } else {
+          const bufferSize = graphemeLength * 4;
+          const codepoints = this.runtime.alloc(bufferSize);
+          if (
+            this.fnRenderStateRowCellsGet(cellsIterator, CELL_DATA.graphemes, codepoints) ===
+            GHOSTTY_SUCCESS
+          ) {
+            text = ghosttyCellText(this.runtime.memoryView(), graphemeLength, codepoints);
+          }
+          this.runtime.free(codepoints, bufferSize);
+        }
       }
       let wide = 0;
       // A wrap spacer in the final column can follow a spacer tail.
@@ -1055,42 +1273,39 @@ export class GhosttyTerminalCore {
       ) {
         this.assertSuccess(
           "ghostty_render_state_row_cells_get(raw)",
-          this.runtime.call(
-            "ghostty_render_state_row_cells_get",
-            cellsIterator,
-            CELL_DATA.raw,
-            this.scratch,
-          ),
+          this.fnRenderStateRowCellsGet(cellsIterator, CELL_DATA.raw, this.scratch),
         );
-        const rawCell = this.runtime.view(this.scratch, 8).getBigUint64(0, true);
-        this.runtime.view(this.scratch + 8, 4).setUint32(0, 0, true);
+        const view = this.runtime.memoryView();
+        const rawCell = view.getBigUint64(this.scratch, true);
+        view.setUint32(this.scratch + 8, 0, true);
         this.assertSuccess(
           "ghostty_cell_get(wide)",
-          this.runtime.call("ghostty_cell_get", rawCell, RAW_CELL_DATA.wide, this.scratch + 8),
+          this.fnCellGet(rawCell, RAW_CELL_DATA.wide, this.scratch + 8),
         );
-        wide = this.runtime.view(this.scratch + 8, 4).getUint32(0, true);
+        wide = this.runtime.memoryView().getUint32(this.scratch + 8, true);
       }
       cells.push({
         text,
         wide,
         foreground,
         background,
-        bold: this.runtime.readField(this.style, "GhosttyStyle", "bold") !== 0,
-        italic: this.runtime.readField(this.style, "GhosttyStyle", "italic") !== 0,
-        invisible: this.runtime.readField(this.style, "GhosttyStyle", "invisible") !== 0,
-        strikethrough: this.runtime.readField(this.style, "GhosttyStyle", "strikethrough") !== 0,
-        overline: this.runtime.readField(this.style, "GhosttyStyle", "overline") !== 0,
-        underline: this.runtime.readField(this.style, "GhosttyStyle", "underline") !== 0,
+        bold,
+        italic,
+        invisible,
+        strikethrough,
+        overline,
+        underline,
         selected: this.getCellBool(cellsIterator, CELL_DATA.selected),
       });
+      rowText += text || " ";
     }
-    while (cells.length < cols) cells.push(this.emptyCell(defaultForeground, defaultBackground));
+    const blank = this.emptyCell(defaultForeground, defaultBackground);
+    while (cells.length < cols) {
+      cells.push(blank);
+    }
     return {
       cells,
-      text: cells
-        .map((cell) => cell.text || " ")
-        .join("")
-        .trimEnd(),
+      text: rowText.trimEnd(),
       isWrapContinuation,
       wrapsToNext,
     };
@@ -1101,14 +1316,13 @@ export class GhosttyTerminalCore {
     const point = this.runtime.alloc(pointLayout.size);
     this.runtime.setField(point, "GhosttyPoint", "tag", tag);
     const pointValue = pointLayout.fields.value!;
-    const valueOffset = pointValue.offset;
-    const view = this.runtime.view(point + valueOffset, pointValue.size);
-    view.setUint16(0, Math.max(0, col), true);
-    view.setUint32(4, Math.max(0, row), true);
+    const view = this.runtime.memoryView();
+    view.setUint16(point + pointValue.offset, Math.max(0, col), true);
+    view.setUint32(point + pointValue.offset + 4, Math.max(0, row), true);
     const gridRefSize = this.runtime.layout("GhosttyGridRef").size;
     const gridRef = this.runtime.alloc(gridRefSize);
     this.runtime.setField(gridRef, "GhosttyGridRef", "size", gridRefSize);
-    const result = this.runtime.call("ghostty_terminal_grid_ref", this.terminal, point, gridRef);
+    const result = this.fnTerminalGridRef(this.terminal, point, gridRef);
     this.runtime.free(point, pointLayout.size);
     if (result !== GHOSTTY_SUCCESS) {
       this.runtime.free(gridRef, gridRefSize);
@@ -1134,12 +1348,14 @@ export class GhosttyTerminalCore {
       this.runtime.setField(options, optionsName, "size", optionsLayout.size);
       ref = this.gridRef(col, row);
       const refField = optionsLayout.fields.ref!;
-      this.runtime
-        .bytes(options + refField.offset, refField.size)
-        .set(this.runtime.bytes(ref, refField.size));
+      this.runtime.memoryBytes().copyWithin(options + refField.offset, ref, ref + refField.size);
       selection = this.runtime.alloc(selectionLayout.size);
       this.runtime.setField(selection, "GhosttySelection", "size", selectionLayout.size);
-      const result = this.runtime.call(operation, this.terminal, options, selection);
+      const fn =
+        operation === "ghostty_terminal_select_word"
+          ? this.fnTerminalSelectWord
+          : this.fnTerminalSelectLine;
+      const result = fn(this.terminal, options, selection);
       if (result === GHOSTTY_SUCCESS) {
         const start = selection + selectionLayout.fields.start!.offset;
         const end = selection + selectionLayout.fields.end!.offset;
@@ -1153,7 +1369,7 @@ export class GhosttyTerminalCore {
             screen: { start: screenStart, end: screenEnd },
           };
         }
-        this.runtime.call("ghostty_terminal_set", this.terminal, 21, selection);
+        this.fnTerminalSet(this.terminal, 21, selection);
       }
     } finally {
       this.runtime.free(selection, selectionLayout.size);
@@ -1166,13 +1382,7 @@ export class GhosttyTerminalCore {
   private pointFromGridRef(ref: number, tag: 1 | 2): { x: number; y: number } | null {
     const coordinateLayout = this.runtime.layout("GhosttyPointCoordinate");
     const coordinate = this.runtime.alloc(coordinateLayout.size);
-    const result = this.runtime.call(
-      "ghostty_terminal_point_from_grid_ref",
-      this.terminal,
-      ref,
-      tag,
-      coordinate,
-    );
+    const result = this.fnTerminalPointFromGridRef(this.terminal, ref, tag, coordinate);
     const point =
       result === GHOSTTY_SUCCESS
         ? {
@@ -1185,88 +1395,93 @@ export class GhosttyTerminalCore {
   }
 
   private getU16(data: number): number {
-    this.runtime.bytes(this.scratch, 2).fill(0);
+    this.runtime.memoryView().setUint16(this.scratch, 0, true);
     this.assertSuccess(
       "ghostty_render_state_get",
-      this.runtime.call("ghostty_render_state_get", this.renderState, data, this.scratch),
+      this.fnRenderStateGet(this.renderState, data, this.scratch),
     );
-    return this.runtime.view(this.scratch, 2).getUint16(0, true);
+    return this.runtime.memoryView().getUint16(this.scratch, true);
   }
 
   private getU32(data: number): number {
-    this.runtime.bytes(this.scratch, 4).fill(0);
+    this.runtime.memoryView().setUint32(this.scratch, 0, true);
     this.assertSuccess(
       "ghostty_render_state_get",
-      this.runtime.call("ghostty_render_state_get", this.renderState, data, this.scratch),
+      this.fnRenderStateGet(this.renderState, data, this.scratch),
     );
-    return this.runtime.view(this.scratch, 4).getUint32(0, true);
+    return this.runtime.memoryView().getUint32(this.scratch, true);
   }
 
   private getBool(data: number): boolean {
-    this.runtime.bytes(this.scratch, 1)[0] = 0;
+    this.runtime.memoryBytes()[this.scratch] = 0;
     this.assertSuccess(
       "ghostty_render_state_get",
-      this.runtime.call("ghostty_render_state_get", this.renderState, data, this.scratch),
+      this.fnRenderStateGet(this.renderState, data, this.scratch),
     );
-    return this.runtime.bytes(this.scratch, 1)[0] !== 0;
+    return this.runtime.memoryBytes()[this.scratch] !== 0;
   }
 
-  private getColor(data: number, fallback: GhosttyColor): GhosttyColor {
-    this.runtime.bytes(this.scratch, 3).fill(0);
-    const result = this.runtime.call(
-      "ghostty_render_state_get",
-      this.renderState,
-      data,
-      this.scratch,
-    );
-    return result === GHOSTTY_SUCCESS ? this.readColor(this.scratch) : fallback;
+  private getRenderColor(data: number, fallback: GhosttyColor, cached: GhosttyColor): GhosttyColor {
+    const bytes = this.runtime.memoryBytes();
+    bytes[this.scratch] = 0;
+    bytes[this.scratch + 1] = 0;
+    bytes[this.scratch + 2] = 0;
+    if (this.fnRenderStateGet(this.renderState, data, this.scratch) !== GHOSTTY_SUCCESS) {
+      return fallback;
+    }
+    const mem = this.runtime.memoryBytes();
+    const r = mem[this.scratch] ?? 0;
+    const g = mem[this.scratch + 1] ?? 0;
+    const b = mem[this.scratch + 2] ?? 0;
+    if (r === cached.r && g === cached.g && b === cached.b) return cached;
+    if (r === fallback.r && g === fallback.g && b === fallback.b) return fallback;
+    return Object.freeze({ r, g, b });
   }
 
   private getRowBool(iterator: number, data: number): boolean {
-    this.runtime.bytes(this.scratch, 1)[0] = 0;
+    this.runtime.memoryBytes()[this.scratch] = 0;
     return (
-      this.runtime.call("ghostty_render_state_row_get", iterator, data, this.scratch) ===
-        GHOSTTY_SUCCESS && this.runtime.bytes(this.scratch, 1)[0] !== 0
+      this.fnRenderStateRowGet(iterator, data, this.scratch) === GHOSTTY_SUCCESS &&
+      this.runtime.memoryBytes()[this.scratch] !== 0
     );
   }
 
   private getCellU32(iterator: number, data: number): number {
-    this.runtime.bytes(this.scratch, 4).fill(0);
-    const result = this.runtime.call(
-      "ghostty_render_state_row_cells_get",
-      iterator,
-      data,
-      this.scratch,
-    );
-    return result === GHOSTTY_SUCCESS ? this.runtime.view(this.scratch, 4).getUint32(0, true) : 0;
+    this.runtime.memoryView().setUint32(this.scratch, 0, true);
+    const result = this.fnRenderStateRowCellsGet(iterator, data, this.scratch);
+    return result === GHOSTTY_SUCCESS ? this.runtime.memoryView().getUint32(this.scratch, true) : 0;
   }
 
   private getCellBool(iterator: number, data: number): boolean {
-    this.runtime.bytes(this.scratch, 1)[0] = 0;
+    this.runtime.memoryBytes()[this.scratch] = 0;
     return (
-      this.runtime.call("ghostty_render_state_row_cells_get", iterator, data, this.scratch) ===
-        GHOSTTY_SUCCESS && this.runtime.bytes(this.scratch, 1)[0] !== 0
+      this.fnRenderStateRowCellsGet(iterator, data, this.scratch) === GHOSTTY_SUCCESS &&
+      this.runtime.memoryBytes()[this.scratch] !== 0
     );
   }
 
   private getCellColor(iterator: number, data: number, fallback: GhosttyColor): GhosttyColor {
-    this.runtime.bytes(this.scratch, 3).fill(0);
-    const result = this.runtime.call(
-      "ghostty_render_state_row_cells_get",
-      iterator,
-      data,
-      this.scratch,
-    );
-    return result === GHOSTTY_SUCCESS ? this.readColor(this.scratch) : fallback;
-  }
-
-  private readColor(pointer: number): GhosttyColor {
-    const bytes = this.runtime.bytes(pointer, 3);
-    return { r: bytes[0] ?? 0, g: bytes[1] ?? 0, b: bytes[2] ?? 0 };
+    const bytes = this.runtime.memoryBytes();
+    bytes[this.scratch] = 0;
+    bytes[this.scratch + 1] = 0;
+    bytes[this.scratch + 2] = 0;
+    if (this.fnRenderStateRowCellsGet(iterator, data, this.scratch) !== GHOSTTY_SUCCESS) {
+      return fallback;
+    }
+    const mem = this.runtime.memoryBytes();
+    const r = mem[this.scratch] ?? 0;
+    const g = mem[this.scratch + 1] ?? 0;
+    const b = mem[this.scratch + 2] ?? 0;
+    if (r === fallback.r && g === fallback.g && b === fallback.b) return fallback;
+    return { r, g, b };
   }
 
   private emptyCell(foreground: GhosttyColor, background: GhosttyColor): GhosttyCell {
-    return {
+    const cached = this.cachedEmptyCell;
+    if (cached && cached.foreground === foreground && cached.background === background) {
+      return cached;
+    }
+    const cell = Object.freeze({
       text: "",
       wide: 0,
       foreground,
@@ -1278,7 +1493,9 @@ export class GhosttyTerminalCore {
       overline: false,
       underline: false,
       selected: false,
-    };
+    });
+    this.cachedEmptyCell = cell;
+    return cell;
   }
 
   private assertSuccess(operation: string, result: number): void {

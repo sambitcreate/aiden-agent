@@ -235,3 +235,41 @@ test("the terminal's own replies to startup queries read as reports, and no key 
     core.dispose();
   }
 });
+
+test("default foreground and background colors reuse frozen cached instances across cells", async () => {
+  const core = await GhosttyTerminalCore.create(12, 2, 8, 16, testTheme, () => undefined);
+  try {
+    core.write("plain \x1b[31mred\x1b[0m end");
+    const snap = core.snapshot();
+    const row0 = snap.rowData[0];
+    assert.ok(row0);
+    const plainA = row0.cells[0];
+    const plainB = row0.cells[1];
+    const styledRed = row0.cells[6];
+    const resetPlain = row0.cells[10];
+    assert.ok(plainA && plainB && styledRed && resetPlain);
+    assert.equal(Object.isFrozen(plainA.foreground), true);
+    assert.equal(Object.isFrozen(plainA.background), true);
+    assert.equal(plainA.foreground, plainB.foreground);
+    assert.equal(plainA.foreground, resetPlain.foreground);
+    assert.equal(plainA.foreground, snap.foreground);
+    assert.equal(plainA.background, plainB.background);
+    assert.equal(plainA.background, snap.background);
+    assert.notEqual(styledRed.foreground, plainA.foreground);
+
+    // Mixed ASCII, multi-codepoint cluster (<= 16 via scratch buffer), and >16 fallback.
+    const smallCluster = `e\u0301\u0302\u0303`;
+    const longCombining = `x${"\u0301".repeat(20)}`;
+    core.write(`\r\na${smallCluster}${longCombining}z`);
+    const nextSnap = core.snapshot();
+    const row1 = nextSnap.rowData[1];
+    assert.ok(row1);
+    assert.equal(row1.cells[0]?.text, "a");
+    assert.equal(row1.cells[1]?.text, smallCluster);
+    assert.equal(row1.cells[2]?.text, longCombining);
+    assert.equal(row1.cells[3]?.text, "z");
+    assert.equal(row1.text, `a${smallCluster}${longCombining}z`);
+  } finally {
+    core.dispose();
+  }
+});

@@ -92,7 +92,18 @@ import {
   useComponentFrameSnapshot,
 } from "../frame-snapshots";
 import { AppFrameCard, BlockedLabel, useAppFrameEvents } from "./app-node";
-import { useDesignNodeContext } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeAppLastSavedAt,
+  useDesignNodeAppScheme,
+  useDesignNodeBoardSaveGen,
+  useDesignNodeBoardSnapshot,
+  useDesignNodeComponentSnapshotSkipped,
+  useDesignNodeEntered,
+  useDesignNodeLive,
+  useDesignNodeUnresolvedCommentCount,
+  useDesignNodeVisible,
+} from "./design-node-context";
 import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
@@ -206,15 +217,16 @@ export function ComponentNodeView({
   selected: boolean;
   deps?: ComponentNodeDeps;
 }) {
-  const ctx = useDesignNodeContext();
+  const ctx = useDesignNodeActions();
   const capabilities = useAppCapabilities();
   const designLive = deps?.designLive ?? capabilities.designLive;
-  // UI m6: read the single canvas-level board snapshot from context instead of subscribing per card.
-  const boardSnapshot = deps?.snapshot !== undefined ? deps.snapshot : (ctx.boardSnapshot ?? null);
+  // UI m6: read the single canvas-level board snapshot from store instead of subscribing to unrelated state.
+  const storeBoardSnapshot = useDesignNodeBoardSnapshot();
+  const boardSnapshot = deps?.snapshot !== undefined ? deps.snapshot : (storeBoardSnapshot ?? null);
   const appRoot = frame.appRoot ?? ".";
   const board = boardStatusFor(boardSnapshot, appRoot);
-  const live = ctx.live.has(frame.id);
-  const entered = ctx.entered === frame.id;
+  const live = useDesignNodeLive(frame.id);
+  const entered = useDesignNodeEntered(frame.id);
   const locked = frame.locked === true;
   const viewport = frame.viewport ?? COMPONENT_DEFAULT_VIEWPORT;
   const scale = frame.scale ?? APP_DEFAULT_SCALE;
@@ -313,16 +325,15 @@ export function ComponentNodeView({
   const feedback = useFrameFeedback(frame.id);
   const dark = frame.colorScheme === "dark";
   const boardRunKey = boardRunKeyFor(board);
-  const saveGen = ctx.boardSaveGen?.(appRoot) ?? 0;
-  const appScheme = ctx.appScheme ?? "light";
+  const saveGen = useDesignNodeBoardSaveGen(appRoot);
+  const appScheme = useDesignNodeAppScheme();
   const snapshotKey = boardRunKey
     ? componentSnapshotKey({ boardRunKey, saveGen, viewport, appScheme, dark })
     : null;
   const stableVisualKey = boardRunKey
     ? componentSnapshotStableKey({ boardRunKey, viewport, appScheme, dark })
     : null;
-  const snapshotSkipped =
-    snapshotKey !== null && (ctx.componentSnapshotSkipped?.(frame.id, snapshotKey) ?? false);
+  const snapshotSkipped = useDesignNodeComponentSnapshotSkipped(frame.id, snapshotKey);
   // UI m2: read straight from FrameSnapshotCache (including same-stableVisualKey
   // fallback across saveGen bumps) so zero full data URLs sit in per-card React state.
   const displayedSnapshot = useComponentFrameSnapshot(
@@ -491,11 +502,12 @@ export function ComponentNodeView({
     return registerFrameProbe(probe);
   }, [frame.id, mountedOrigin, iframeSrc]);
 
+  const canvasVisible = useDesignNodeVisible();
   const retiring = useRetiringFrame({
     frameId: frame.id,
     version: snapshotKey ?? "",
     live,
-    canvasVisible: ctx.visible,
+    canvasVisible,
     showing:
       loadedSrc !== null &&
       loadedSrc === iframeSrc &&
@@ -510,7 +522,7 @@ export function ComponentNodeView({
   const snapshotKeyRef = React.useRef(snapshotKey);
   snapshotKeyRef.current = snapshotKey;
   React.useEffect(() => {
-    if (!ctx.visible || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
+    if (!canvasVisible || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
     const timer = setTimeout(() => {
       const key = snapshotKeyRef.current;
       const box = contentRef.current?.getBoundingClientRect();
@@ -524,7 +536,7 @@ export function ComponentNodeView({
       }
     }, 450);
     return () => clearTimeout(timer);
-  }, [ctx.visible, loadedSrc, readySrc, iframeSrc, frame.id]);
+  }, [canvasVisible, loadedSrc, readySrc, iframeSrc, frame.id]);
 
   const overlay = componentNodeOverlay({
     designLive,
@@ -639,11 +651,9 @@ export function ComponentNodeView({
   const compact = frame.w < 460;
   const toggleDark = () =>
     ctx.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
-  const openComments = ctx.unresolvedCommentCount?.(frame.id) ?? 0;
-  const effectiveSavedAtMs = latestSaveEpochMs(
-    feedback.lastChangedEpochMs,
-    ctx.appLastSavedAt?.(frame.appRoot),
-  );
+  const openComments = useDesignNodeUnresolvedCommentCount(frame.id);
+  const appSavedAtMs = useDesignNodeAppLastSavedAt(frame.appRoot);
+  const effectiveSavedAtMs = latestSaveEpochMs(feedback.lastChangedEpochMs, appSavedAtMs);
   const readyStatus = readyForDevStatus(frame, { lastSavedAtMs: effectiveSavedAtMs, openComments });
   const toComposer = React.useRef(false);
 

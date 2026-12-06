@@ -14,7 +14,12 @@ import { chatsApi } from "../../lib/ipc";
 import { cn } from "../../lib/ui-utils";
 import type { DesignNode } from "../canvas-adapter-core";
 import { useFrameSnapshot } from "../frame-snapshots";
-import { useDesignNodeContext } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeEntered,
+  useDesignNodeLive,
+  useDesignNodeVisible,
+} from "./design-node-context";
 import { DesignNodeResizer, FrameSkeleton, MissingFrame, useRetiringFrame } from "./frame-parts";
 
 /** A snapshot belongs to one visual: a frame's new media is a new snapshot version. */
@@ -24,11 +29,16 @@ function mediaVersion(mediaId: string | undefined): number {
   return hash;
 }
 
-export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const ArtifactNode = React.memo(function ArtifactNode({
+  id,
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
+  const { chatId, enter, remove } = useDesignNodeActions();
   const { frame } = data;
-  const live = canvas.live.has(id);
-  const entered = canvas.entered === id;
+  const live = useDesignNodeLive(id);
+  const entered = useDesignNodeEntered(id);
+  const canvasVisible = useDesignNodeVisible();
   // Keyed by media, so a swapped visual loads afresh instead of keeping the old one.
   const [loaded, setLoaded] = React.useState<{ mediaId: string; src: string } | null>(null);
   const src = loaded && loaded.mediaId === frame.mediaId ? loaded.src : null;
@@ -40,7 +50,7 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
     frameId: id,
     version,
     live,
-    canvasVisible: canvas.visible,
+    canvasVisible,
     showing: src !== null,
     content: contentRef,
   });
@@ -55,7 +65,7 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
   const readTheme = React.useCallback(() => readDesignArtifactTheme(dark), [dark]);
 
   // A visual belongs to the chat that made it, which may be another chat of this workspace.
-  const ownerChatId = frame.chatId ?? canvas.chatId;
+  const ownerChatId = frame.chatId ?? chatId;
   const goneKey = `${ownerChatId}/${frame.mediaId ?? ""}`;
   const missing = gone === goneKey;
   React.useEffect(() => {
@@ -86,7 +96,7 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
       <MissingFrame
         label="Visual no longer available"
         path={undefined}
-        onRemove={() => canvas.remove(id)}
+        onRemove={() => remove(id)}
       />
     );
   } else if (wanted && src) {
@@ -112,7 +122,7 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
   return (
     <>
       <DesignNodeResizer selected={selected} />
-      <div className="h-full w-full" onDoubleClick={() => canvas.enter(id)}>
+      <div className="h-full w-full" onDoubleClick={() => enter(id)}>
         <CanvasNodeChrome
           title={frame.title}
           titleSlot={<FrameTitle frame={frame} />}
@@ -128,4 +138,4 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
       </div>
     </>
   );
-}
+});

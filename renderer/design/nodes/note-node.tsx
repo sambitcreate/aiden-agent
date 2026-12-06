@@ -8,7 +8,7 @@ import { CanvasNodeChrome } from "../../canvas";
 import { FrameTitle } from "./frame-title";
 import { DESIGN_CANVAS_LIMITS } from "../../shared/design-canvas/schema";
 import type { DesignNode } from "../canvas-adapter-core";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions, useDesignNodeAutoFocus } from "./design-node-context";
 import { designColorVar, designFillVar, DESIGN_TEXT_PX } from "./draw-style";
 import { focusInFormatBar, FormatBar, richEditorKeyDown } from "./format-bar";
 import { DesignNodeResizer } from "./frame-parts";
@@ -19,21 +19,25 @@ import {
   type RichTextState,
 } from "./rich-text-editor";
 
-export function NoteNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const NoteNode = React.memo(function NoteNode({
+  id,
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
+  const { autoFocusDone, update } = useDesignNodeActions();
+  const autoFocus = useDesignNodeAutoFocus(id);
   const { frame } = data;
   const editor = React.useRef<RichTextEditorHandle | null>(null);
   const startsUndoStep = React.useRef(true);
   const [focused, setFocused] = React.useState(false);
   const [state, setState] = React.useState<RichTextState>(NO_RICH_TEXT_STATE);
   const [linkOpen, setLinkOpen] = React.useState(false);
-  const { autoFocusId, autoFocusDone, update } = canvas;
 
   React.useEffect(() => {
-    if (autoFocusId !== id) return;
+    if (!autoFocus) return;
     editor.current?.focus();
     autoFocusDone(id);
-  }, [autoFocusId, autoFocusDone, id]);
+  }, [autoFocus, autoFocusDone, id]);
 
   const onChange = React.useCallback(
     (text: string) => {
@@ -98,4 +102,4 @@ export function NoteNode({ id, data, selected }: NodeProps<DesignNode>) {
       </CanvasNodeChrome>
     </>
   );
-}
+});
