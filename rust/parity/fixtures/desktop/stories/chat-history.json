@@ -1,0 +1,123 @@
+{
+  "about": "desktop/chat-history: seeded LM Studio + scene-chat history.",
+  "localStorage": {
+    "aiden-agent.providerId": "custom:lmstudio",
+    "aiden-agent.model": "aiden-e2e-vision",
+    "aiden-agent.workspaceId": "aiden-e2e-workspace"
+  },
+  "channels": {
+    "providers:list": [
+      {
+        "id": "custom:lmstudio",
+        "kind": "openai",
+        "label": "LM Studio (local)",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "deployment": "local",
+        "models": [
+          "aiden-e2e-vision"
+        ],
+        "defaultModel": "aiden-e2e-vision",
+        "needsKey": false,
+        "hasKey": false
+      }
+    ],
+    "providers:refreshIfStale": {
+      "providers": [
+        {
+          "id": "custom:lmstudio",
+          "kind": "openai",
+          "label": "LM Studio (local)",
+          "baseUrl": "http://127.0.0.1:1234/v1",
+          "deployment": "local",
+          "models": [
+            "aiden-e2e-vision"
+          ],
+          "defaultModel": "aiden-e2e-vision",
+          "needsKey": false,
+          "hasKey": false
+        }
+      ],
+      "errors": []
+    },
+    "workspaces:list": [
+      {
+        "id": "aiden-e2e-workspace",
+        "name": "Aiden E2E workspace",
+        "folderPath": "/Users/me/Aiden",
+        "permission": "ask",
+        "createdAt": 1,
+        "updatedAt": 1
+      }
+    ],
+    "workspaces:gitInfo": {
+      "isRepo": true,
+      "branch": "main",
+      "detached": false
+    },
+    "profile:get": {
+      "name": "E2E Local User"
+    },
+    "settings:get": {
+      "sidebar": {
+        "view": "projects",
+        "expandedWorkspaceIds": [
+          "aiden-e2e-workspace"
+        ]
+      }
+    },
+    "chats:list": [
+      {
+        "id": "scene-chat",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Plan the launch checklist",
+        "createdAt": 1764000000000,
+        "updatedAt": 1764000001000,
+        "lastActivityAt": 1764000001000
+      },
+      {
+        "id": "scene-older",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Summarize the notes",
+        "createdAt": 1763913600000,
+        "updatedAt": 1763913600000,
+        "lastActivityAt": 1763913600000
+      }
+    ],
+    "chats:get": {
+      "$byArg": {
+        "scene-chat": {
+          "chat": {
+            "id": "scene-chat",
+            "workspaceId": "aiden-e2e-workspace",
+            "title": "Plan the launch checklist",
+            "createdAt": 1764000000000,
+            "updatedAt": 1764000001000,
+            "messages": [
+              {
+                "id": "m1",
+                "role": "user",
+                "content": "Help me plan the launch checklist.",
+                "createdAt": 1764000000000
+              },
+              {
+                "id": "m2",
+                "role": "assistant",
+                "content": "Here is a short checklist:\n\n1. Freeze the release branch.\n2. Run the full test suite.\n3. Write the release notes.",
+                "createdAt": 1764000001000
+              }
+            ]
+          },
+          "imageArtifactRecoveryPending": false,
+          "imageArtifactRecoveryUnavailable": false,
+          "reconciliation": null
+        }
+      },
+      "$default": {
+        "chat": null,
+        "imageArtifactRecoveryPending": false,
+        "imageArtifactRecoveryUnavailable": false,
+        "reconciliation": null
+      }
+    }
+  }
+}

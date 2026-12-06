@@ -79,7 +79,7 @@ fn the_trigger_opens_a_menu_with_the_five_most_recent_workspaces_and_the_actions
     let mut workspaces = many();
     workspaces.push(worktree());
     let mut h = picker(workspaces, "api");
-    assert!(h.by_role("button", "Choose a workspace").is_some());
+    assert!(h.by_role("button", "api. Choose a workspace.").is_some());
     assert!(h.click(PICKER_TRIGGER_KEY));
     h.settle();
     let names = option_names(&h);
@@ -193,10 +193,12 @@ fn the_headline_names_the_workspace_as_a_menu_button_and_a_scratch_chat_asks_wha
     let project = WorkspaceEntry::new("api", "api", 1);
     let mut h = mount(FakeComposerHost::new().with_workspaces(vec![project.clone()], Some("api")));
     let name = h.by_role("button", "api").expect("the name is a button");
-    assert_eq!(
-        h.by_key("new-chat-headline").and_then(|n| n.info.label),
-        Some("What should we build in api?".to_owned())
-    );
+    // React's headline is an inline run: the sentence is plain StaticText, not a labelled group.
+    let headline = h.by_key("new-chat-headline").expect("headline");
+    assert_eq!(headline.info.label, None);
+    let texts = subtree_texts(&h, "new-chat-headline");
+    assert!(texts.iter().any(|t| t == "What should we build in "), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "?"), "{texts:?}");
     h.click_node(&name);
     h.settle();
     assert!(h.state().state.picker.open, "the name opens the picker");
@@ -240,7 +242,7 @@ fn a_blocked_picker_stays_closed_and_describes_why_on_its_trigger() {
     h.update(aiden_feature_composer::open_picker);
     h.settle();
     assert!(h.by_role("combobox", "Search workspaces").is_none());
-    let trigger = h.by_role("button", "Choose a workspace").expect("the trigger");
+    let trigger = h.by_role("button", &format!("api. Workspace unavailable: {reason}")).expect("the trigger");
     assert_eq!(trigger.info.description.as_deref(), Some(reason));
     let status = h.by_key("workspace-picker-blocked").expect("the described-by element");
     assert_eq!(status.info.role, "status");

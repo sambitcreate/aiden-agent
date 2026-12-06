@@ -1,0 +1,39 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `composer-approvals-menu` to rust/features/composer/tests/golden/main.rs (720x640; behaviour is covered by rust/features/composer/tests/parity/composer.rs arrow_keys_move_between_approval_choices_without_changing_them_enter_chooses).",
+  "story": "composer-approvals-menu",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-approvals-menu",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": ".composer-permission-trigger"
+    },
+    {
+      "waitFor": ".composer-permission-control [role='radiogroup']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "chip": {
+      "selector": ".composer-permission-trigger",
+      "rune": "composer-permission-trigger",
+      "text": true
+    },
+    "menu": {
+      "selector": ".composer-permission-control [role='radiogroup']",
+      "rune": "composer-approvals-options"
+    }
+  }
+}

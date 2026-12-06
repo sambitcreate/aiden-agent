@@ -207,9 +207,11 @@ impl ElectronSafeStorage {
     /// `platform` and `linux_backend` come from the host ([`Platform::current`],
     /// [`LinuxBackend::select`]); `names` from the resolved profile's app name.
     ///
-    /// Creating a missing item stays off in v0.1: Chromium's creation format (16 random bytes,
-    /// base64, under the names above) is not verified against Electron in this package, so a
-    /// machine that never ran Aiden cannot save keys (master plan 8.3, D3).
+    /// Creating a missing item is off unless [`Self::with_item_creation`] opts in. The desktop app
+    /// opts in, as Electron does: Chromium's `KeychainPassword` / libsecret backends add exactly one
+    /// item (16 random bytes, base64, under the names above) when none exists, so a machine that
+    /// never ran Aiden can still save keys (D3; the format is pinned by
+    /// `opted_in_creation_stores_one_chromium_format_password`). A denied lookup never creates one.
     pub fn new(
         platform: Platform,
         linux_backend: LinuxBackend,
@@ -219,7 +221,8 @@ impl ElectronSafeStorage {
         Self { platform, linux_backend, names, keyring, create_missing_item: false, key: Mutex::new(None) }
     }
 
-    /// Allow creating exactly one item in Chromium's format when none exists.
+    /// Allow creating exactly one item in Chromium's format when the lookup answers "not found"
+    /// (never after "access denied" or "unavailable").
     pub fn with_item_creation(mut self, create: bool) -> Self {
         self.create_missing_item = create;
         self

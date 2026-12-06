@@ -1,0 +1,82 @@
+{
+  "role": "dialog",
+  "name": "Choose agent",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Reset to Balanced",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "slider",
+              "name": "Agent Slider",
+              "states": [
+                "focused"
+              ],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "separator",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Other models… ⌘L",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Other models…",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "⌘L",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Customize slider…",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Customize slider…",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

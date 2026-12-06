@@ -16,6 +16,7 @@ pub mod draft_store;
 pub mod effects;
 pub mod history;
 pub mod keys;
+pub mod mentions;
 pub mod placeholder;
 pub mod queue;
 pub mod submission;

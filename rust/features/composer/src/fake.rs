@@ -4,17 +4,24 @@
 use std::path::PathBuf;
 
 use aiden_composer_core::ask_user_question::AskUserQuestionResponse;
+use aiden_composer_core::history::HistoryEntry;
+use aiden_composer_core::mentions::MentionCandidate;
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_core::Platform;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
 use aiden_ui::{Pal, Type};
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Tx, row, text};
 
-use crate::{ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode, SubmittedDraft, WorkspaceEntry};
+use crate::{
+    ApprovalMode, ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode,
+    SubmittedDraft, WorkspaceApprovals, WorkspaceEntry,
+};
+
+/// Builds the approval dock element another feature supplies (tests mount the real card).
+pub type ApprovalSlotBuilder = Box<dyn Fn(&Pal, &Type) -> El>;
 
 /// The fake host.
-#[derive(Debug, Default)]
 pub struct FakeComposerHost {
     /// The view state.
     pub state: ComposerState,
@@ -28,6 +35,12 @@ pub struct FakeComposerHost {
     pub sent: Vec<(SubmittedDraft, SendMode)>,
     /// The next send fails with this reason.
     pub fail_next_send: Option<String>,
+    /// When true, `send_deferred` records the draft and returns `None` until the test settles it.
+    pub defer_next_send: bool,
+    /// Attachments returned when `pick_files` is invoked (staged via `accept_attachments` respecting limits).
+    pub next_picked_attachments: Vec<aiden_protocol::Attachment>,
+    /// Pasted image payloads received by `paste_image`.
+    pub pasted_images: usize,
     /// Stop presses.
     pub stops: usize,
     /// File dialogs asked for.
@@ -58,8 +71,109 @@ pub struct FakeComposerHost {
     pub dropped: Vec<PathBuf>,
     /// Toasts shown (title).
     pub toasts: Vec<String>,
-    /// Fill the slots with stand-ins (a model trigger, a thinking control, an approval card).
+    /// Fill the slots with stand-ins (a model trigger, a thinking control).
     pub fill_slots: bool,
+    /// An extra approval dock drawn in the approval slot: another feature's card (the desktop
+    /// shell fills this from `aiden-feature-approvals`; the composer never depends on it).
+    pub approval_slot: Option<ApprovalSlotBuilder>,
+    /// Decoded attachment thumbnails by id (absent: still decoding).
+    pub thumbnails: std::collections::BTreeMap<String, rune::Image>,
+    /// Active workspace's approval fields (`None` hides the chip).
+    pub workspace_approvals: Option<WorkspaceApprovals>,
+    /// Effective global approval mode.
+    pub global_approval_mode: ApprovalMode,
+    /// Whether a usable model exists for Auto approvals.
+    pub approvals_usable_model: bool,
+    /// Whether `change_workspace_approvals` mutates `workspace_approvals` immediately.
+    pub apply_approval_patches: bool,
+    /// Whether an approval save is in flight.
+    pub approvals_saving: bool,
+    /// Recorded approval patches from the footer chip.
+    pub approval_patches: Vec<ComposerApprovalsPatch>,
+    /// Recorded "Workspace settings…" clicks.
+    pub opened_workspace_settings: Vec<String>,
+    /// Prompt history entries offered on `ArrowUp`.
+    pub history_entries: Vec<HistoryEntry>,
+    /// Recorded calls to `persist_draft`.
+    pub persisted_drafts: Vec<String>,
+    /// Whether an external overlay layer is open (`overlay_open`).
+    pub overlay_open: bool,
+    /// Whether prompt history / slash / mention palettes are blocked (`composer_history_blocked`).
+    pub composer_history_blocked: bool,
+    /// Workspace file/folder candidates for `@` mentions.
+    pub workspace_files: Vec<MentionCandidate>,
+    /// Whether the message queue is paused.
+    pub queue_paused: bool,
+    /// Recorded `(id, new_text)` edits from the queued-message editor.
+    pub edited_queued: Vec<(String, String)>,
+    /// Recorded `(id, delta)` reorder requests from the queue strip/editor.
+    pub reordered_queued: Vec<(String, isize)>,
+    /// Recorded queued-message ids sent immediately as Steer guidance.
+    pub steered_queued: Vec<String>,
+    /// The queued message the editor holds back (`queue.edit` .. `queue.closeEditor`).
+    pub editing_queued: Option<String>,
+}
+
+impl std::fmt::Debug for FakeComposerHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeComposerHost")
+            .field("state", &self.state)
+            .field("snap", &self.snap)
+            .field("now", &self.now)
+            .field("fill_slots", &self.fill_slots)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for FakeComposerHost {
+    fn default() -> Self {
+        Self {
+            state: ComposerState::default(),
+            snap: ComposerSnapshot::default(),
+            now: 0,
+            reduced: false,
+            sent: Vec::new(),
+            fail_next_send: None,
+            defer_next_send: false,
+            next_picked_attachments: Vec::new(),
+            pasted_images: 0,
+            stops: 0,
+            file_picks: 0,
+            selected: Vec::new(),
+            scratch_created: 0,
+            no_workspace_chosen: 0,
+            opened_folders: Vec::new(),
+            answers: Vec::new(),
+            late_answers: Vec::new(),
+            allow_more: 0,
+            spending_settings: 0,
+            slash_runs: Vec::new(),
+            removed_queued: Vec::new(),
+            compaction_cancels: 0,
+            dropped: Vec::new(),
+            toasts: Vec::new(),
+            fill_slots: false,
+            approval_slot: None,
+            thumbnails: std::collections::BTreeMap::new(),
+            workspace_approvals: None,
+            global_approval_mode: ApprovalMode::Ask,
+            approvals_usable_model: false,
+            apply_approval_patches: false,
+            approvals_saving: false,
+            approval_patches: Vec::new(),
+            opened_workspace_settings: Vec::new(),
+            history_entries: Vec::new(),
+            persisted_drafts: Vec::new(),
+            overlay_open: false,
+            composer_history_blocked: false,
+            workspace_files: Vec::new(),
+            queue_paused: false,
+            edited_queued: Vec::new(),
+            reordered_queued: Vec::new(),
+            steered_queued: Vec::new(),
+            editing_queued: None,
+        }
+    }
 }
 
 impl FakeComposerHost {
@@ -68,6 +182,9 @@ impl FakeComposerHost {
         Self {
             now: 1_700_000_000_000,
             snap: ComposerSnapshot { chat_id: "chat-1".to_owned(), ready: true, ..ComposerSnapshot::default() },
+            global_approval_mode: ApprovalMode::Ask,
+            approvals_usable_model: true,
+            apply_approval_patches: true,
             ..Self::default()
         }
     }
@@ -125,12 +242,33 @@ impl ComposerHost for FakeComposerHost {
         self.sent.push((draft, mode));
         Ok(())
     }
+    fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
+        if self.defer_next_send {
+            self.defer_next_send = false;
+            self.sent.push((draft, mode));
+            return None;
+        }
+        Some(self.send(draft, mode))
+    }
+    fn paste_image(&mut self, _png_bytes: &[u8]) {
+        self.pasted_images += 1;
+    }
     fn stop(&mut self) {
         self.stops += 1;
         self.snap.stopping = true;
+        if !self.snap.queued.is_empty() {
+            self.queue_paused = true;
+        }
     }
     fn pick_files(&mut self, _tx: &mut Tx) {
         self.file_picks += 1;
+        if !self.next_picked_attachments.is_empty()
+            && let Some(token) = self.state.attach_op.begin()
+        {
+            let picked = std::mem::take(&mut self.next_picked_attachments);
+            let _ = crate::accept_attachments(self, &picked, true);
+            self.state.attach_op.finish(token);
+        }
     }
     fn select_workspace(&mut self, id: &str) {
         self.selected.push(id.to_owned());
@@ -196,14 +334,97 @@ impl ComposerHost for FakeComposerHost {
                 .role("button")
                 .label("Thinking")
                 .child(text("Medium").font(t.small).color(p.text2)),
-            ComposerSlot::ApprovalCard => col()
-                .key("slot-approval")
-                .role("region")
-                .label("Approval needed")
-                .padding(12.0)
-                .fill(p.popover)
-                .child(text("Approval card").font(t.small).color(p.text)),
+            ComposerSlot::ApprovalCard => return self.approval_slot.as_ref().map(|build| build(p, t)),
         })
+    }
+    fn attachment_thumbnail(&self, attachment: &aiden_protocol::Attachment) -> Option<rune::Image> {
+        self.thumbnails.get(&attachment.id).cloned()
+    }
+    fn workspace_approvals(&self) -> Option<WorkspaceApprovals> {
+        self.workspace_approvals.clone()
+    }
+    fn global_approval_mode(&self) -> ApprovalMode {
+        self.global_approval_mode
+    }
+    fn approvals_usable_model(&self) -> bool {
+        self.approvals_usable_model
+    }
+    fn approvals_saving(&self) -> bool {
+        self.approvals_saving
+    }
+    fn change_workspace_approvals(&mut self, patch: ComposerApprovalsPatch) -> Result<(), String> {
+        self.approval_patches.push(patch.clone());
+        if self.apply_approval_patches {
+            let entry = self.workspace_approvals.get_or_insert_with(WorkspaceApprovals::default);
+            if entry.permission.as_deref() == Some("full") && patch.approval_mode.is_some() {
+                entry.permission = Some("ask".to_owned());
+            }
+            if let Some(mode) = patch.approval_mode {
+                entry.approval_mode = mode;
+            }
+            if let Some(perm) = patch.permission {
+                entry.permission = Some(perm);
+            }
+        }
+        Ok(())
+    }
+    fn open_workspace_settings(&mut self, workspace_id: &str) {
+        self.opened_workspace_settings.push(workspace_id.to_owned());
+    }
+    fn history_entries(&self) -> Vec<HistoryEntry> {
+        self.history_entries.clone()
+    }
+    fn persist_draft(&mut self, text: &str) {
+        self.persisted_drafts.push(text.to_owned());
+    }
+    fn overlay_open(&self) -> bool {
+        self.overlay_open
+    }
+    fn composer_history_blocked(&self) -> bool {
+        self.composer_history_blocked
+    }
+    fn workspace_files(&self) -> Vec<MentionCandidate> {
+        self.workspace_files.clone()
+    }
+    fn queue_paused(&self) -> bool {
+        self.queue_paused
+    }
+    fn set_queue_paused(&mut self, paused: bool) {
+        self.queue_paused = paused;
+        if !paused && !self.snap.is_generating && !self.snap.queued.is_empty() {
+            let next = self.snap.queued.remove(0);
+            self.sent.push((SubmittedDraft { text: next.text, attachments: next.attachments }, SendMode::Send));
+        }
+    }
+    fn begin_queued_edit(&mut self, id: &str) -> bool {
+        self.editing_queued = Some(id.to_owned());
+        true
+    }
+    fn end_queued_edit(&mut self) {
+        self.editing_queued = None;
+    }
+    fn edit_queued(&mut self, id: &str, text: &str) {
+        self.edited_queued.push((id.to_owned(), text.to_owned()));
+        if let Some(item) = self.snap.queued.iter_mut().find(|m| m.id == id) {
+            item.text = text.to_owned();
+        }
+    }
+    fn reorder_queued(&mut self, id: &str, delta: isize) {
+        self.reordered_queued.push((id.to_owned(), delta));
+        if let Some(pos) = self.snap.queued.iter().position(|m| m.id == id) {
+            let next = (pos as isize + delta).clamp(0, self.snap.queued.len().saturating_sub(1) as isize) as usize;
+            if next != pos {
+                let item = self.snap.queued.remove(pos);
+                self.snap.queued.insert(next, item);
+            }
+        }
+    }
+    fn steer_queued(&mut self, id: &str) {
+        self.steered_queued.push(id.to_owned());
+        if let Some(pos) = self.snap.queued.iter().position(|m| m.id == id) {
+            let item = self.snap.queued.remove(pos);
+            self.sent.push((SubmittedDraft { text: item.text, attachments: item.attachments }, SendMode::Steer));
+        }
     }
 }
 

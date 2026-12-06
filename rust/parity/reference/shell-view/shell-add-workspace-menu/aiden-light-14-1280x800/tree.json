@@ -1,0 +1,35 @@
+{
+  "role": "menu",
+  "name": "Add workspace",
+  "states": [
+    "focused"
+  ],
+  "children": [
+    {
+      "role": "menuitem",
+      "name": "Open folder as workspace…",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Open folder as workspace…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "menuitem",
+      "name": "New empty workspace",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "New empty workspace",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

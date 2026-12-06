@@ -152,8 +152,13 @@ pub fn thinking_control<S: 'static>(props: ThinkingProps<'_, S>, ui: &ThinkingUi
             .radius(RADII.pill)
             .focus_inset(p)
             .child(text(label).font(t.regular).color(if selected { p.text } else { p.text3 }).nowrap());
-        radio =
-            if shown { radio.min_h(28.0).max_h(28.0) } else { radio.h(0.0).max_h(0.0).opacity(0.0).clip_rounded(0.0) };
+        // `min-h-7` with `max-h-7` when shown, `max-h-0` when hidden: CSS lets `min-height` win
+        // over `max-height`, so a hidden level keeps its 28 px row and only turns transparent.
+        // The list therefore stands 28 px per level above the 72×32 box at rest, as in the app.
+        radio = radio.min_h(28.0).max_h(28.0);
+        if !shown {
+            radio = radio.opacity(0.0);
+        }
         if selected && expanded {
             radio = radio.fill(p.popover);
             for shadow in Pal::shadows(p.elevation.control) {
@@ -163,7 +168,8 @@ pub fn thinking_control<S: 'static>(props: ThinkingProps<'_, S>, ui: &ThinkingUi
             radio = radio.hover_fill(p.list_hover).press_fill(p.list_selection).focus_fill(p.list_selection);
         }
         if !disabled {
-            if !selected {
+            // A hidden level is `pointer-events-none` until the group is hovered or focused.
+            if !selected && shown {
                 radio = radio.on_press(move |s: &mut S| on_change(s, value));
             }
             let (levels, base) = (levels_owned.clone(), key.to_owned());

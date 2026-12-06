@@ -486,3 +486,29 @@ fn a_malformed_body_answers_500_without_being_captured() {
     assert_eq!(status, 500);
     assert!(provider.requests().is_empty());
 }
+
+#[test]
+fn fail_tool_free_completions_honours_hold_and_skips_tool_requests() {
+    let provider = FakeProvider::start().unwrap();
+    provider.fail_tool_free_completions("summarize me", 1, 400).unwrap();
+
+    // Requests with tools are untouched.
+    let with_tools = json!({
+        "messages": [{ "role": "user", "content": "summarize me" }],
+        "tools": [{ "type": "function", "function": { "name": "read_file" } }],
+    });
+    assert_eq!(request(&provider, "POST", "/v1/chat/completions", Some(&with_tools)).status, 200);
+
+    // While completions are held, the matching tool-free failure waits until release.
+    provider.hold_completions();
+    let tool_free = json!({ "messages": [{ "role": "user", "content": "please summarize me" }] });
+    let mut reader = send(&provider, "POST", "/v1/chat/completions", Some(&tool_free));
+    assert!(stays_quiet(&mut reader), "held tool-free failure must wait for release");
+
+    provider.release_completions();
+    let (status, _) = read_head(&mut reader);
+    assert_eq!(status, 400);
+
+    // Count is exhausted: a second tool-free request succeeds.
+    assert_eq!(request(&provider, "POST", "/v1/chat/completions", Some(&tool_free)).status, 200);
+}

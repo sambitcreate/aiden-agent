@@ -1,0 +1,27 @@
+{
+  "comment": "Consumed by rust/features/models/tests/golden/main.rs (thinking_control_expanded).",
+  "story": "thinking-expanded",
+  "viewport": "240x220",
+  "rune": {
+    "story": "thinking-expanded",
+    "test": "rust/features/models/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": "[role='radio'][aria-checked='true']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "control": {
+      "selector": "[role='radiogroup']",
+      "rune": "thinking-group"
+    }
+  }
+}

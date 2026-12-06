@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
+mod provider_actions;
 mod providers_settings;
 mod rust_only;
 
@@ -49,8 +50,8 @@ pub fn dialog_open(h: &Harness<FakeProvidersHost>) -> bool {
     !h.all_by_role("dialog").is_empty() || !h.all_by_role("alertdialog").is_empty()
 }
 
-/// A string field (`placeholder`, `description`, …) of the AccessKit node keyed `key`.
-pub fn a11y_field<S>(h: &Harness<S>, key: &str, name: &str) -> Option<String> {
+/// The AccessKit node keyed `key`.
+fn a11y_node<S>(h: &Harness<S>, key: &str) -> Option<serde_json::Value> {
     fn walk(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
         if v.get("key").and_then(serde_json::Value::as_str).is_some_and(|k| k == key || k.ends_with(&format!("/{key}")))
         {
@@ -58,5 +59,20 @@ pub fn a11y_field<S>(h: &Harness<S>, key: &str, name: &str) -> Option<String> {
         }
         v.get("children").and_then(serde_json::Value::as_array)?.iter().find_map(|c| walk(c, key))
     }
-    walk(&h.a11y(), key).and_then(|n| n.get(name).and_then(serde_json::Value::as_str).map(str::to_owned))
+    walk(&h.a11y(), key)
+}
+
+/// A string field (`placeholder`, `description`, …) of the AccessKit node keyed `key`.
+pub fn a11y_field<S>(h: &Harness<S>, key: &str, name: &str) -> Option<String> {
+    a11y_node(h, key).and_then(|n| n.get(name).and_then(serde_json::Value::as_str).map(str::to_owned))
+}
+
+/// The states (`busy`, `disabled`, …) of the AccessKit node keyed `key`.
+pub fn states<S>(h: &Harness<S>, key: &str) -> Vec<String> {
+    a11y_node(h, key)
+        .and_then(|n| n.get("states").and_then(serde_json::Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
 }

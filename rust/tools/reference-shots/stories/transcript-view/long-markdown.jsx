@@ -11,5 +11,5 @@ const messages = [
 ];
 
 export default function Story() {
-  return <Transcript messages={messages} onFork={() => undefined} />;
+  return <Transcript messages={messages} />;
 }

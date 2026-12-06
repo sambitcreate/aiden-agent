@@ -292,6 +292,10 @@ pub struct Options {
     pub host_kind: &'static str,
     /// Replaces the fixture's stream service (`streamsOverride`).
     pub streams: Option<StreamService>,
+    /// Approval expiry lifetime override (TS fake uses 60 s).
+    pub approval_lifetime_ms: Option<i64>,
+    /// Approval `canAllow` override (TS fake defaults to `false`).
+    pub approval_can_allow: Option<bool>,
 }
 
 impl Default for Options {
@@ -308,6 +312,8 @@ impl Default for Options {
             host_platform: "darwin",
             host_kind: "desktop",
             streams: None,
+            approval_lifetime_ms: None,
+            approval_can_allow: None,
         }
     }
 }
@@ -419,14 +425,18 @@ impl App {
         let turns = Arc::new(FakeTurns { calls: calls.clone(), ..FakeTurns::default() });
         let (cancel_turns, approve_turns) = (turns.clone(), turns.clone());
         let streams = options.streams.clone().unwrap_or_else(|| {
-            StreamService::new(StreamOptions::new(
+            let mut stream_options = StreamOptions::new(
                 now_fn.clone(),
                 Arc::new(move |stream, owner| cancel_turns.cancel(stream, owner)),
                 Arc::new(move |approval, decision, owner, scope| {
                     approve_turns.approve(approval, decision, owner, scope)
                 }),
-            ))
-            .unwrap()
+            );
+            stream_options.approval_lifetime_ms = options.approval_lifetime_ms;
+            if let Some(can_allow) = options.approval_can_allow {
+                stream_options.approval_can_allow = Some(Arc::new(move |_, _| can_allow));
+            }
+            StreamService::new(stream_options).unwrap()
         });
         let uuid_counter = Arc::new(AtomicU64::new(0));
         let chats = options.chats.then(|| {

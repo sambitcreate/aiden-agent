@@ -18,6 +18,7 @@ use aiden_shared::tool_approval_preview::{FileOperation, PreviewLineType, ToolAp
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant, control_shadows, look};
+use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::{Tone, to_shadow};
 use aiden_ui::{FocusExt, Motion, Pal, ShapeExt, Type};
@@ -152,7 +153,6 @@ pub fn status_line(status: ApprovalStatus, p: &Pal, t: &Type) -> El {
     let mut line = row()
         .key("approval-status")
         .role("status")
-        .label(approval_status_label(status))
         .live_region(LiveRegion::Polite)
         .items_center()
         .justify_center()
@@ -245,19 +245,22 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             _ => &lucide::SHIELD_QUESTION_MARK,
         }
     };
+    // `@media (max-height: 560px)`: the icon tile is the first thing to go.
+    let compact = host.window_height().is_some_and(|h| h <= 560.0);
     let mut title = row()
         .key("approval-title")
         .items_center()
         .justify_center()
         .gap(6.0)
-        .mt(10.0)
+        // `.approval-icon-tile + * { margin-top: 0 }` once the tile is gone.
+        .mt(if compact { 0.0 } else { 10.0 })
         .child(text(headline.clone()).font(t.strong).color(p.text).align(Align::Center).wrap());
     if state.pending_count > 1 {
         title = title.child(text(format!("1 of {}", state.pending_count)).font(t.regular).color(p.text3).nowrap());
     }
-    let head = col()
-        .items_center()
-        .child(
+    let mut head = col().items_center();
+    if !compact {
+        head = head.child(
             row()
                 .w(44.0)
                 .h(44.0)
@@ -266,8 +269,9 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
                 .squircle(ICON_TILE_RADIUS)
                 .fill(p.fill_accent.rest)
                 .child(icon(tile_icon, 20.0).color(p.fill_accent.foreground)),
-        )
-        .child(title);
+        );
+    }
+    let head = head.child(title);
 
     let body = if !reviewable {
         text(UNREVIEWABLE)
@@ -289,7 +293,8 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .key("approval-summary")
             .focusable(true)
             .focus_default(p)
-            .font(t.code)
+            // `variant="small" font-mono`.
+            .font(t.small.family(t.code.family))
             .color(p.text)
             .wrap()
             .mt(12.0)
@@ -309,13 +314,19 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .focus_default(p)
         .w_full()
         .padding(16.0)
+        // `overflow-y-auto` under the stylesheet's `scrollbar-gutter: stable` keeps the classic
+        // scrollbar's width free at the end.
+        .pr(16.0 + SCROLLBAR_GUTTER)
         .squircle(RADII.composer)
         .fill(fill)
         .child(
-            sr_only(text(approval_status_text(pending, state.pending_count, &state.requester)))
-                .key("approval-live-status")
-                .role("status")
-                .live_region(LiveRegion::Polite),
+            sr_only(
+                row()
+                    .role("status")
+                    .live_region(LiveRegion::Polite)
+                    .child(text(approval_status_text(pending, state.pending_count, &state.requester)).font(t.small)),
+            )
+            .key("approval-live-status"),
         )
         .child(head)
         .child(body)
@@ -384,41 +395,45 @@ fn command_well<H: ApprovalsHost + 'static>(
     let tags = pending.reading.as_ref().map(|r| r.tags.clone()).unwrap_or_default();
     let show_words = explanation.is_some() && !show_command;
     let flip_label = if show_words { "Show the command" } else { "Show what it will do" };
+    // `approval-well max-h-40 overflow-y-auto py-3 pl-4` plus `pr-12` (words) or `pr-20` /
+    // `pr-10` (command): the face spans the well, keeps the scrollbar gutter free, and the
+    // flip and copy buttons float over its top-right corner.
+    let gutter = SCROLLBAR_GUTTER;
+    let face = col().key("approval-summary").focusable(true).focus_default(p).w_full().max_h(160.0).py(12.0).pl(16.0);
     let face = if let (true, Some(words)) = (show_words, explanation.clone()) {
-        col()
-            .key("approval-summary")
-            .focusable(true)
-            .focus_default(p)
-            .grow(1.0)
-            .min_w(0.0)
+        face.pr(48.0 + gutter)
             .child(text("What it will do").font(t.small).color(p.text3))
             .child(text(words).font(t.regular).color(p.text).wrap())
     } else {
-        let mut face = col().key("approval-summary").focusable(true).focus_default(p).grow(1.0).min_w(0.0);
+        let mono = t.regular.family(t.code.family);
+        let mut face = face.pr(if explanation.is_some() { 80.0 } else { 40.0 } + gutter);
         if explanation.is_some() {
             face = face.child(text("Command").font(t.small).color(p.text3));
         }
         face.child(
             row()
                 .items_start()
-                .child(text("$ ").a11y_hidden().font(t.code).color(p.text3).nowrap())
-                .child(text(command.to_owned()).key("approval-command-text").font(t.code).color(p.text).wrap()),
+                .child(text("$ ").a11y_hidden().font(mono).color(p.text3).nowrap())
+                .child(text(command.to_owned()).key("approval-command-text").font(mono).color(p.text).wrap()),
         )
     };
     let mut tools = row().items_center().gap(2.0);
     if explanation.is_some() {
         tools = tools.child(
+            // `iconOnly size="small" className="text-tertiary"` around a `size-3.5` glyph.
             Button::<H>::new("approval-flip", flip_label)
                 .variant(Variant::Transparent)
                 .size(Size::Small)
-                .icon(&lucide::ARROW_LEFT_RIGHT)
-                .icon_only()
+                .content(icon(&lucide::ARROW_LEFT_RIGHT, 14.0).color(p.text3))
                 .on_press(|h: &mut H, _| {
                     let ui = &mut h.approvals_mut().ui;
                     ui.show_command = !ui.show_command;
                     ui.flipped = true;
                 })
-                .build(p, t),
+                .build(p, t)
+                .size(28.0, 28.0)
+                .px(0.0)
+                .py(0.0),
         );
     }
     if !show_words {
@@ -434,19 +449,14 @@ fn command_well<H: ApprovalsHost + 'static>(
         );
     }
     let mut well = col().w_full().child(
-        row()
+        col()
             .mt(12.0)
             .w_full()
-            .items_start()
-            .gap(8.0)
-            .max_h(160.0)
-            .pl(16.0)
-            .pr(8.0)
-            .py(12.0)
             .squircle(WELL_RADIUS)
             .fill(p.well)
             .child(face)
-            .child(tools),
+            // `absolute top-2 right-2 flex items-center gap-0.5`.
+            .child(tools.pin(None, Some(8.0), Some(8.0), None)),
     );
     if !tags.is_empty() {
         let mut list = row()
@@ -460,8 +470,7 @@ fn command_well<H: ApprovalsHost + 'static>(
             .gap(6.0);
         for tag in tags {
             let color = if tag.tone == "risk" { BadgeColor::Red } else { BadgeColor::Gray };
-            list =
-                list.child(el().role("listitem").label(tag.label.clone()).child(badge(tag.label, color, false, p, t)));
+            list = list.child(el().role("listitem").child(badge(tag.label, color, false, p, t)));
         }
         well = well.child(list);
     }
@@ -497,7 +506,7 @@ fn file_change(
     for (i, line) in lines.iter().enumerate() {
         let shown = if line.text.as_str().is_empty() { " ".to_owned() } else { line.text.as_str().to_owned() };
         if operation == FileOperation::Write {
-            group = group.child(text(shown).font(t.code).color(p.text).nowrap().px(16.0));
+            group = group.child(text(shown).font(t.small.family(t.code.family)).color(p.text).nowrap().px(16.0));
             continue;
         }
         let (mark, sr, fill, ink) = match line.line_type {
@@ -505,14 +514,13 @@ fn file_change(
             PreviewLineType::Added => ("+ ", "Added: ", p.status(Tone::Green).surface, p.status(Tone::Green).ink),
             PreviewLineType::Context => ("  ", "", aiden_ui::pal::CLEAR, p.text3),
         };
+        let mut band = row().key(format!("approval-line-{i}-{}", line.line_type.as_str())).w_full().px(16.0).fill(fill);
+        if !sr.is_empty() {
+            band = band.child(sr_only(text(sr).font(t.small)));
+        }
         group = group.child(
-            row()
-                .key(format!("approval-line-{i}-{}", line.line_type.as_str()))
-                .label(format!("{sr}{shown}"))
-                .w_full()
-                .px(16.0)
-                .fill(fill)
-                .child(text(format!("{mark}{shown}")).a11y_hidden().font(t.code).color(ink).nowrap()),
+            band.child(text(mark).a11y_hidden().font(t.small.family(t.code.family)).color(ink).nowrap())
+                .child(text(shown).font(t.small.family(t.code.family)).color(ink).nowrap()),
         );
     }
     if omitted > 0 {

@@ -69,7 +69,7 @@ pub fn chat_row_context(
         labels.push(label.clone());
         r = r.child(
             el().key(format!("{key}-worktree"))
-                .role("img")
+                .role("image")
                 .label(label.clone())
                 .help(label)
                 .size(20.0, 20.0)
@@ -87,7 +87,7 @@ pub fn chat_row_context(
         labels.push(label.clone());
         r = r.child(
             el().key(format!("{key}-pull-request"))
-                .role("img")
+                .role("image")
                 .label(label)
                 .help(tip)
                 .size(20.0, 20.0)
@@ -138,6 +138,8 @@ pub struct ChatRow<S> {
     pub on_focus_within: Option<RowFocus<S>>,
     /// The activity mark's clock.
     pub mark_time: f64,
+    /// A generated-title reveal playing in this row (TS `GeneratedTitleReveal`).
+    pub reveal: Option<crate::top_bar_presence::TitleReveal>,
 }
 
 impl<S: 'static> ChatRow<S> {
@@ -167,6 +169,7 @@ impl<S: 'static> ChatRow<S> {
             on_hover: None,
             on_focus_within: None,
             mark_time: 0.0,
+            reveal: None,
         }
     }
 
@@ -226,7 +229,10 @@ impl<S: 'static> ChatRow<S> {
         .flatten()
         .collect();
         let title_ink = p.text;
-        let title_el = if self.draft {
+        let title_el = if let Some(reveal) = &self.reveal {
+            // TS plays `GeneratedTitleReveal` in the renamed chat's sidebar row, not the header.
+            crate::top_bar_presence::title_reveal_text(reveal, look.t.regular, title_ink, look.reduced)
+        } else if self.draft {
             text("New chat").font(rune::TextStyle { italic: true, ..look.t.regular }).color(title_ink).truncate()
         } else {
             text(self.title.clone()).font(look.t.regular).color(title_ink).truncate()
@@ -314,6 +320,7 @@ impl<S: 'static> ChatRow<S> {
                 .expanded(self.menu_open)
                 .on_press(move |s: &mut S, tx| menu(s, tx.focus_visible(), None, tx))
                 .build(p, &look.t)
+                .press_on_return()
                 .has_popup(rune::HasPopup::Menu)
                 .help(label)
                 .tab_index(if self.tab_stop { 0 } else { -1 })

@@ -112,7 +112,9 @@ fn expanded(h: &H, key: &str) -> bool {
 /// Activity feed headers (unlabelled `…-header` elements).
 fn feed_header(h: &H) -> Option<ElementInfo> {
     h.elements().into_iter().find(|e| {
-        !e.inert && e.label.is_none() && e.role == "button" && e.key.as_deref().is_some_and(|k| k.ends_with("-header"))
+        !e.inert
+            && e.role == "button"
+            && e.key.as_deref().is_some_and(|k| k.ends_with("-header") && !k.ends_with("-reasoning-header"))
     })
 }
 

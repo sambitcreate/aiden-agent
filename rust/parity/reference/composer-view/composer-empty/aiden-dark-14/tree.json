@@ -1,0 +1,137 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "What should we build in",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "api",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "api",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "?",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "group",
+          "name": "Composer workspace bar",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "api. Choose a workspace.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "api",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "status",
+                  "name": "",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "textbox",
+              "name": "Let’s build…",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Attach files or images",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Send message",
+              "states": [
+                "disabled"
+              ],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

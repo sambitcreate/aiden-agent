@@ -1,24 +1,9 @@
 // Reference story: Settings → Appearance (rust/features/settings/tests/golden `appearance-page`),
 // the page alone at the default appearance (mode System) on a computer whose own look matches
-// the variant. Captured by rust/tools/ts-fixtures/settings/capture-appearance.mjs.
+// the variant.
 import * as React from "react";
 import { AppearanceSettings } from "../../../../../renderer/components/settings/appearance-settings";
 import { SettingsPage } from "../../../../../renderer/components/settings/settings-page";
-import { createDefaultAppearanceConfig } from "../../../../../renderer/shared/appearance";
-
-// The shared stub answers channels from the fixture; the page's hydration also reads the native
-// theme and the stored appearance, which only exist as code here.
-const api = window.aidenAPI;
-const dark = api.nativeTheme.shouldUseDarkColors;
-api.nativeTheme.getInfo = () => Promise.resolve({ themeSource: "system", shouldUseDarkColors: dark });
-api.nativeTheme.onChanged = () => () => undefined;
-// The renderer subscribes through `ipc.onNotification`; the shared stub only has the top-level one.
-api.ipc.onNotification ??= () => () => undefined;
-const invoke = api.ipc.invoke;
-api.ipc.invoke = (channel, ...args) =>
-  channel === "settings:getAppearanceState"
-    ? Promise.resolve({ appearance: createDefaultAppearanceConfig(), pending: false })
-    : invoke(channel, ...args);
 
 // The page sits where `settings-view.tsx` puts it: in `.settings-responsive px-5 py-6`, inside
 // `SettingsPage` (`.settings-page`, whose card fill and elevation the groups take), with no

@@ -1,8 +1,11 @@
 //! `AssistantMessageEvent` and `AssistantMessageEventStream`.
 //!
 //! Events carry what pi's carry except `partial`: a consumer that needs the in-progress message
-//! folds the events (the stream's final `done`/`error` event has the whole message). The stream
-//! is a channel fed by a worker thread; [`AbortHandle`] is pi's `AbortSignal`.
+//! folds the events (the stream's final `done`/`error` event has the whole message). Tool-call
+//! start and delta events carry their block of pi's `partial` (`partial.content[contentIndex]`),
+//! since a provider may name or identify a call only after it started streaming (an OpenAI
+//! completions `id` that arrives on a later chunk). The stream is a channel fed by a worker
+//! thread; [`AbortHandle`] is pi's `AbortSignal`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,21 +16,71 @@ use aiden_json::{Object, Value};
 
 use crate::types::{AssistantMessage, StopReason, ToolCall};
 
-/// One `AssistantMessageEvent` (without `partial`).
+/// One `AssistantMessageEvent` (without `partial`, except a tool call's own block).
 #[derive(Debug, Clone, PartialEq)]
 pub enum AssistantMessageEvent {
     Start,
-    TextStart { content_index: usize },
-    TextDelta { content_index: usize, delta: String },
-    TextEnd { content_index: usize, content: String },
-    ThinkingStart { content_index: usize },
-    ThinkingDelta { content_index: usize, delta: String },
-    ThinkingEnd { content_index: usize, content: String },
-    ToolcallStart { content_index: usize },
-    ToolcallDelta { content_index: usize, delta: String },
-    ToolcallEnd { content_index: usize, tool_call: ToolCall },
-    Done { reason: StopReason, message: AssistantMessage },
-    Error { reason: StopReason, error: AssistantMessage },
+    TextStart {
+        content_index: usize,
+    },
+    TextDelta {
+        content_index: usize,
+        delta: String,
+    },
+    TextEnd {
+        content_index: usize,
+        content: String,
+    },
+    ThinkingStart {
+        content_index: usize,
+    },
+    ThinkingDelta {
+        content_index: usize,
+        delta: String,
+    },
+    ThinkingEnd {
+        content_index: usize,
+        content: String,
+    },
+    /// `partial` is `partial.content[contentIndex]`: the call's id and name as known so far.
+    ToolcallStart {
+        content_index: usize,
+        partial: ToolCall,
+    },
+    /// `partial` is `partial.content[contentIndex]` after this delta.
+    ToolcallDelta {
+        content_index: usize,
+        delta: String,
+        partial: ToolCall,
+    },
+    ToolcallEnd {
+        content_index: usize,
+        tool_call: ToolCall,
+    },
+    Done {
+        reason: StopReason,
+        message: AssistantMessage,
+    },
+    Error {
+        reason: StopReason,
+        error: AssistantMessage,
+    },
+}
+
+/// `partial.content[index]` when it is a tool call: the block a tool-call start or delta event
+/// carries.
+pub(crate) fn tool_call_block(content: &[crate::types::Content], index: usize) -> ToolCall {
+    match content.get(index) {
+        Some(crate::types::Content::ToolCall(call)) => call.clone(),
+        _ => ToolCall {
+            id: String::new(),
+            name: String::new(),
+            arguments: Object::new(),
+            thought_signature: None,
+            namespace: None,
+            arguments_error: None,
+        },
+    }
 }
 
 impl AssistantMessageEvent {
@@ -62,12 +115,12 @@ impl AssistantMessageEvent {
             Self::Start => {}
             Self::TextStart { content_index }
             | Self::ThinkingStart { content_index }
-            | Self::ToolcallStart { content_index } => {
+            | Self::ToolcallStart { content_index, .. } => {
                 o.insert("contentIndex", Value::from(*content_index));
             }
             Self::TextDelta { content_index, delta }
             | Self::ThinkingDelta { content_index, delta }
-            | Self::ToolcallDelta { content_index, delta } => {
+            | Self::ToolcallDelta { content_index, delta, .. } => {
                 o.insert("contentIndex", Value::from(*content_index));
                 o.insert("delta", Value::from(delta.as_str()));
             }

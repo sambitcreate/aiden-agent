@@ -51,7 +51,7 @@ fn reasoning_headers(h: &H) -> Vec<(String, f32)> {
             !e.inert
                 && e.role == "button"
                 && e.label.is_some()
-                && e.key.as_deref().is_some_and(|k| k.ends_with("-header"))
+                && e.key.as_deref().is_some_and(|k| k.contains("-reasoning") && k.ends_with("-header"))
         })
         .map(|e| (e.label.unwrap_or_default(), e.rect[1]))
         .collect()
@@ -62,22 +62,21 @@ fn shimmering(h: &H) -> bool {
     h.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-label-shimmer")))
 }
 
-/// Activity feed disclosures (a header button named by its summary, not a label).
+/// Activity feed disclosures (`…-header`, excluding `…-reasoning-header`).
 fn feed_headers(h: &H) -> Vec<rune::ElementInfo> {
     h.elements()
         .into_iter()
         .filter(|e| {
             !e.inert
                 && e.role == "button"
-                && e.label.is_none()
-                && e.key.as_deref().is_some_and(|k| k.ends_with("-header"))
+                && e.key.as_deref().is_some_and(|k| k.ends_with("-header") && !k.contains("-reasoning"))
         })
         .collect()
 }
 
 /// Images shown inline (not leaving).
 fn images<S>(h: &Harness<S>) -> usize {
-    h.elements().iter().filter(|e| e.role == "img" && !e.inert && !e.exiting).count()
+    h.elements().iter().filter(|e| e.role == "image" && !e.inert && !e.exiting).count()
 }
 
 /// ts: user messages render only safe skill provenance
@@ -225,12 +224,7 @@ fn saved_reasoning_disclosures_stay_in_order_around_tools_and_prose() {
         "reasoning": "First\n\nSecond", "timeline": t, "createdAt": 1 }])));
     let thoughts = reasoning_headers(&h);
     assert_eq!(thoughts.len(), 2, "{thoughts:?}");
-    let feeds: Vec<f32> = h
-        .elements()
-        .into_iter()
-        .filter(|e| !e.inert && e.label.is_none() && e.key.as_deref().is_some_and(|k| k.ends_with("-header")))
-        .map(|e| e.rect[1])
-        .collect();
+    let feeds: Vec<f32> = feed_headers(&h).into_iter().map(|e| e.rect[1]).collect();
     assert_eq!(feeds.len(), 1, "one activity feed");
     let feed = feeds[0];
     assert!(thoughts[0].1 < feed);

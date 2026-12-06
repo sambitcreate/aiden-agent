@@ -13,12 +13,62 @@
 //! fails closed and never creates an item.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use zeroize::Zeroizing;
 
 use crate::SecretsError;
+
+/// The keyring the platform would use, unless a test installed one.
+///
+/// The app calls this with its launch platform: the macOS login Keychain, the freedesktop Secret
+/// Service on Linux, and an empty in-memory keyring elsewhere (where secure storage is unavailable
+/// anyway). Tests install [`install_test_keyring`] first so no test ever touches the real OS
+/// keyring (COMMON.md rule 7).
+pub fn system_keyring(platform: aiden_core::Platform) -> Arc<dyn SafeStorageKeyring> {
+    if let Some(keyring) = TEST_KEYRING.get() {
+        return Arc::clone(keyring);
+    }
+    match platform {
+        aiden_core::Platform::MacOs => {
+            #[cfg(target_os = "macos")]
+            {
+                Arc::new(Keychain)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Arc::new(MemoryKeyring::new())
+            }
+        }
+        aiden_core::Platform::Linux => {
+            #[cfg(target_os = "linux")]
+            {
+                Arc::new(SecretService)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Arc::new(MemoryKeyring::new())
+            }
+        }
+        aiden_core::Platform::Other => Arc::new(MemoryKeyring::new()),
+    }
+}
+
+static TEST_KEYRING: OnceLock<Arc<dyn SafeStorageKeyring>> = OnceLock::new();
+
+/// Test-only: every [`system_keyring`] call from now on returns `keyring`. The app never calls
+/// this; it exists so an in-process e2e harness can use [`MemoryKeyring`] instead of the real
+/// Keychain (COMMON.md rule 7). The first installation wins.
+pub fn install_test_keyring(keyring: Arc<dyn SafeStorageKeyring>) {
+    // The first installation wins; a repeated call keeps the first keyring.
+    drop(TEST_KEYRING.set(keyring));
+}
+
+/// Whether a test keyring replaced the platform's (diagnostics and tests).
+pub fn test_keyring_installed() -> bool {
+    TEST_KEYRING.get().is_some()
+}
 
 /// The names Electron derives from the resolved profile's app name (`Aiden Agent` or
 /// `Aiden Agent Dev`, injected by `aiden-profile`; never hard-coded here).

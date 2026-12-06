@@ -1,0 +1,27 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `composer-approvals-chip` to rust/features/composer/tests/golden/main.rs (720x640; behaviour is covered by rust/features/composer/tests/parity/composer.rs a_chat_only_workspace_keeps_its_chip_and_points_to_workspace_settings).",
+  "story": "composer-approvals-chip",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-approvals-chip",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "chip": {
+      "selector": ".composer-permission-trigger",
+      "rune": "composer-permission-trigger",
+      "text": true
+    }
+  }
+}

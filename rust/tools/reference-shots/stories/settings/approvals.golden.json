@@ -1,0 +1,31 @@
+{
+  "comment": "Consumed by rust/features/settings/tests/golden/main.rs (approvals).",
+  "story": "approvals",
+  "viewport": "1280x900",
+  "path": "/settings?section=approvals",
+  "rune": {
+    "story": "approvals",
+    "test": "rust/features/settings/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "sidebar": {
+      "selector": "[data-sidebar]",
+      "rune": "settings-sidebar"
+    },
+    "nav": {
+      "selector": "nav[aria-label='Settings']",
+      "rune": "settings-nav"
+    },
+    "page": {
+      "selector": ".settings-page",
+      "rune": "settings-page"
+    }
+  }
+}

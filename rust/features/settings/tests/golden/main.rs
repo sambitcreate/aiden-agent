@@ -1,67 +1,90 @@
 //! Tree, rect and pixel goldens (nextest `binary(golden)`, `cargo xtask test --profile golden`).
 //!
-//! Each story renders the Settings shell light and dark at 1280×900. The accessibility tree is
-//! checked against the React `tree.json` under `rust/parity/reference/settings/<story>/<variant>/`
-//! once captured, and against the Rust-owned `rune-tree.json` beside it until then
-//! (`AIDEN_BLESS_GOLDENS=1` writes a missing one). Pixels would compare to a React
-//! `reference.png` on macOS, but none is captured for this shard yet (see
-//! [`every_story_has_a_react_pixel_reference`]; Appearance has only `react.png`, a tree-capture
-//! by-product), so visual parity is unverified; `AIDEN_SNAP_DIR` writes each render there as
+//! Every story renders its host light and dark at the manifest viewport under the golden render
+//! contract (2x, reduced motion, contract base) and compares the accessibility tree, the rects
+//! and the pixels with the React reference captured by `rust/tools/reference-shots`
+//! (`.orch/GOLDENS.md`). `AIDEN_SNAP_DIR` writes each render there as
 //! `w2-settings-<story>-<variant>.png`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
 use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_feature_settings::host::{AppInfo, AppInfoState, UsageDataStatus};
 use aiden_rune_test::Harness;
-use aiden_rune_test::golden::{assert_pixels, assert_tree, reference_dir};
+use aiden_rune_test::golden::{StoryManifest, assert_story};
 use aiden_settings_core::SettingsSection;
+use aiden_theme::{AppearanceConfig, AppearanceMode};
 use rune::{Cx, El};
 
 const SHARD: &str = "settings";
-const VIEWPORT: (f32, f32) = (1280.0, 900.0);
 
-fn variant(dark: bool) -> &'static str {
-    if dark { "aiden-dark-14" } else { "aiden-light-14" }
+/// Writes the render beside the references when `AIDEN_SNAP_DIR` is set (copy the pattern from
+/// `.orch/GOLDENS.md`).
+fn snap(h: &mut Harness<FakeSettingsHost>, story: &str, variant: &str) {
+    let env = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
+    if let Some(out) = env.get("AIDEN_SNAP_DIR") {
+        let dir = std::path::Path::new(out);
+        std::fs::create_dir_all(dir).expect("AIDEN_SNAP_DIR is creatable");
+        h.snap_to(dir.join(format!("w2-settings-{story}-{variant}.png")));
+    }
 }
 
-/// Checks one render against its references and writes the PNG when asked.
-fn check<S>(h: &mut Harness<S>, story: &str, dark: bool) {
-    let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
-    let dir = reference_dir(SHARD, story, variant(dark));
-    let tree = h.tree();
-    let stored = dir.join("rune-tree.json");
-    let expected = match std::fs::read_to_string(&stored).ok().and_then(|s| serde_json::from_str(&s).ok()) {
-        Some(v) => v,
-        None if env.get("AIDEN_BLESS_GOLDENS").is_some() => {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&stored, format!("{}\n", serde_json::to_string_pretty(&tree).unwrap())).unwrap();
-            tree.clone()
+/// The shell at the manifest's window, light and dark, with the applied appearance the React
+/// story was captured with (`appearanceSeed` stores the variant's mode).
+fn each(story: &str, section: SettingsSection, prepare: impl Fn(&mut FakeSettingsHost) + Copy) {
+    for window in StoryManifest::load(SHARD, story).windows() {
+        for dark in [false, true] {
+            let mut host = FakeSettingsHost::new(section);
+            host.dark = dark;
+            host.system_dark = dark;
+            host.appearance = Some(AppearanceConfig {
+                mode: if dark { AppearanceMode::Dark } else { AppearanceMode::Light },
+                ..AppearanceConfig::default()
+            });
+            reference_app(&mut host);
+            prepare(&mut host);
+            let mut h = Harness::mount_golden(host, shell, window.viewport, dark);
+            h.settle();
+            snap(&mut h, story, &window.variant(dark));
+            assert_story(&mut h, SHARD, story, &window.variant(dark), false);
         }
-        None => panic!("{} is missing; run with AIDEN_BLESS_GOLDENS=1 to write it", stored.display()),
-    };
-    assert_tree(&tree, &dir, &expected);
-    if let Some(snap) = h.snap() {
-        if let Some(out) = env.get("AIDEN_SNAP_DIR") {
-            snap.write_png(&std::path::Path::new(out).join(format!("w2-settings-{story}-{}.png", variant(dark))))
-                .unwrap();
-        }
-        assert_pixels(&snap, &dir, None);
     }
+}
+
+/// `resources/app-icon.png`, which the React stories draw (`<img src={APP_ICON_URL}>`), decoded
+/// the way the app hands it to `app_icon()`.
+fn app_icon() -> rune::Pixels {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources/app-icon.png");
+    let image = image::open(&path).expect("resources/app-icon.png").to_rgba8();
+    let pixels = rune::Pixels::new();
+    pixels.set(image.width(), image.height(), image.into_raw());
+    pixels
 }
 
 fn shell(s: &FakeSettingsHost, cx: &mut Cx<FakeSettingsHost>) -> El {
     aiden_feature_settings::view(s, cx)
 }
 
-fn each(story: &str, section: SettingsSection, prepare: impl Fn(&mut FakeSettingsHost)) {
-    for dark in [false, true] {
-        let mut host = FakeSettingsHost::new(section);
-        host.dark = dark;
-        prepare(&mut host);
-        let mut h = Harness::mount(host, shell, VIEWPORT, dark);
-        h.settle();
-        check(&mut h, story, dark);
-    }
+/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`).
+fn reference_app(host: &mut FakeSettingsHost) {
+    host.app_icon = Some(app_icon());
+    host.info = AppInfoState::Ready(AppInfo {
+        name: "Aiden Agent".to_owned(),
+        version: "0.0.0-reference".to_owned(),
+        environment: "reference".to_owned(),
+    });
+}
+
+/// No connected model: React hides Auto (`approval-mode-settings.tsx`'s `modes`), and the
+/// fixtures answer no `providers:list`.
+fn no_model(host: &mut FakeSettingsHost) {
+    host.usable = Some(false);
+}
+
+/// `analytics:status` for the reference stub (`ipc-defaults.mjs`): off, turned off by the
+/// environment, so the switch is disabled.
+fn usage_env_disabled(host: &mut FakeSettingsHost) {
+    host.usage = Some(UsageDataStatus { enabled: false, env_disabled: true, has_key: false, notice_pending: false });
 }
 
 #[test]
@@ -70,13 +93,45 @@ fn appearance() {
 }
 
 #[test]
+fn appearance_page() {
+    fn page(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
+        let look = aiden_feature_settings::Look::fallback(s.dark);
+        rune::col().w_full().h_full().fill(look.p.window_base).child(
+            rune::col()
+                .w(760.0)
+                .h_full()
+                .px(20.0)
+                .py(24.0)
+                .fill(look.p.background)
+                .child(aiden_feature_settings::appearance::page(s, &look)),
+        )
+    }
+    for window in StoryManifest::load(SHARD, "appearance-page").windows() {
+        for dark in [false, true] {
+            let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+            host.dark = dark;
+            host.system_dark = dark;
+            host.appearance = Some(AppearanceConfig {
+                mode: if dark { AppearanceMode::Dark } else { AppearanceMode::Light },
+                ..AppearanceConfig::default()
+            });
+            let mut h = Harness::mount_golden(host, page, window.viewport, dark);
+            h.settle();
+            snap(&mut h, "appearance-page", &window.variant(dark));
+            assert_story(&mut h, SHARD, "appearance-page", &window.variant(dark), false);
+        }
+    }
+}
+
+#[test]
 fn approvals() {
-    each("approvals", SettingsSection::Approvals, |_| {});
+    each("approvals", SettingsSection::Approvals, no_model);
 }
 
 #[test]
 fn approvals_what_changed() {
     each("approvals-what-changed", SettingsSection::Approvals, |host| {
+        no_model(host);
         let settings =
             aiden_json::Value::from(serde_json::json!({ "approvalMode": "ask", "approvalModeOrigin": "upgrade" }));
         host.set_stored(settings.as_object().cloned().unwrap_or_default());
@@ -90,108 +145,31 @@ fn shortcuts() {
 
 #[test]
 fn about() {
-    each("about", SettingsSection::About, |_| {});
+    each("about", SettingsSection::About, usage_env_disabled);
+}
+
+#[test]
+fn settings_search_result() {
+    each("settings-search-result", SettingsSection::About, |host| {
+        usage_env_disabled(host);
+        host.ui.search = rune::TextEdit::new("theme");
+    });
 }
 
 #[test]
 fn search_no_match() {
-    for dark in [false, true] {
-        let mut host = FakeSettingsHost::new(SettingsSection::About);
-        host.dark = dark;
-        host.ui.search = rune::TextEdit::new("zzzz");
-        let mut h = Harness::mount(host, shell, VIEWPORT, dark);
-        h.settle();
-        check(&mut h, "search-no-match", dark);
-    }
-}
-
-/// React rows the Rust Appearance page leaves out on purpose (settings.md, v0.1 Appearance), each
-/// with its milestone. Nothing else may differ.
-const APPEARANCE_DEFERRED: [(&str, &str); 7] = [
-    ("Open chat links in", "M2: links anchor content (LinksSettings)"),
-    ("Inline visuals", "v0.3: inline visuals"),
-    ("Quick Chat", "v0.2: Quick Chat"),
-    ("Default chat mode", "v0.2: Quick Chat"),
-    ("Default Quick Chat mode", "v0.2: Quick Chat"),
-    ("Keep mini-modal open when clicking outside", "v0.2: Quick Chat"),
-    ("Inbox (Beta)", "v0.2: Inbox view"),
-];
-
-/// The Appearance page alone, against the React `AppearanceSettings` tree captured by
-/// `rust/tools/ts-fixtures/settings/capture-appearance.mjs`: role, name and compared states of
-/// every named node, in order, after dropping the [`APPEARANCE_DEFERRED`] rows from the React
-/// side only.
-#[test]
-fn appearance_page() {
-    use aiden_rune_test::golden::{aria_map, flatten_reference, flatten_rune};
-    type Row = (String, String, Vec<String>);
-    fn page(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
-        let look = aiden_feature_settings::Look::fallback(s.dark);
-        rune::col()
-            .w(760.0)
-            .px(20.0)
-            .py(24.0)
-            .fill(look.p.background)
-            .child(aiden_feature_settings::appearance::page(s, &look))
-    }
-    let env = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
-    for dark in [false, true] {
-        let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
-        host.dark = dark;
-        host.system_dark = dark;
-        let mut h = Harness::mount(host, page, (760.0, 2600.0), dark);
-        h.settle();
-        let dir = reference_dir(SHARD, "appearance-page", variant(dark));
-        let reference: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("tree.json")).unwrap()).unwrap();
-        let react: Vec<Row> = flatten_reference(&reference)
-            .into_iter()
-            .filter(|n| !n.name.is_empty() && !APPEARANCE_DEFERRED.iter().any(|(name, _)| *name == n.name))
-            .map(|n| {
-                let states =
-                    n.states.into_iter().filter(|s| aria_map::COMPARED_RUNE_STATES.contains(&s.as_str())).collect();
-                (n.role, n.name, states)
-            })
-            .collect();
-        let rune: Vec<Row> = flatten_rune(&h.tree())
-            .into_iter()
-            .filter(|n| !n.name.is_empty() && aria_map::compared_rune_role(&n.role))
-            .map(|n| (n.role, n.name, n.states))
-            .collect();
-        pretty_assertions::assert_eq!(rune, react, "Appearance tree differs from {}", dir.display());
-        if let (Some(snap), Some(out)) = (h.snap(), env.get("AIDEN_SNAP_DIR")) {
-            snap.write_png(
-                &std::path::Path::new(out).join(format!("w2-settings-appearance-page-{}.png", variant(dark))),
-            )
-            .unwrap();
+    for window in StoryManifest::load(SHARD, "search-no-match").windows() {
+        for dark in [false, true] {
+            let mut host = FakeSettingsHost::new(SettingsSection::About);
+            host.dark = dark;
+            host.system_dark = dark;
+            reference_app(&mut host);
+            usage_env_disabled(&mut host);
+            host.ui.search = rune::TextEdit::new("zzzz");
+            let mut h = Harness::mount_golden(host, shell, window.viewport, dark);
+            h.settle();
+            snap(&mut h, "search-no-match", &window.variant(dark));
+            assert_story(&mut h, SHARD, "search-no-match", &window.variant(dark), false);
         }
     }
-}
-
-/// The pixel gap, stated rather than skipped: no React `reference.png` has been captured for this
-/// shard yet (`rust/tools/reference-shots/run.mjs` drives only the design shard's component
-/// sink, not the per-package `/__reference-story.html` stories), so the goldens above compare
-/// the tree with the Rust-owned `rune-tree.json` only and visual parity with React is unverified.
-/// `cargo test --test golden -- --ignored` lists every story still missing its reference; drop
-/// the `ignore` once the shard's references are captured and its pixels pass.
-#[test]
-#[ignore = "React pixel references for this shard are not captured yet; visual parity is unverified"]
-fn every_story_has_a_react_pixel_reference() {
-    let root = reference_dir(SHARD, "", "");
-    let mut missing = Vec::new();
-    let mut stories: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.path().is_dir()).collect();
-    stories.sort_by_key(std::fs::DirEntry::path);
-    for story in stories {
-        for variant in std::fs::read_dir(story.path()).unwrap().flatten().filter(|e| e.path().is_dir()) {
-            if !variant.path().join("reference.png").exists() {
-                missing.push(variant.path().strip_prefix(&root).unwrap().display().to_string());
-            }
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "{} story variants have no React reference.png:\n{}",
-        missing.len(),
-        missing.join("\n")
-    );
 }

@@ -1,0 +1,30 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `live-tool-steps` to rust/features/transcript/tests/golden/main.rs (900x900, same messages; behaviour is covered by rust/features/transcript/tests/view_capabilities.rs live_timeline_renders_tool_steps_edge_progress_and_follows_bottom).",
+  "story": "live-tool-steps",
+  "viewport": "900x900",
+  "rune": {
+    "story": "live-tool-steps",
+    "test": "rust/features/transcript/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "transcript"
+    },
+    "stack": {
+      "selector": "[data-live-content='chat']",
+      "rune": "transcript-stack"
+    },
+    "reply": {
+      "selector": "[data-transcript-reply]",
+      "rune": "reply:user-1"
+    },
+    "activity": {
+      "selector": "[data-transcript-reply] .activity-feed",
+      "rune": "reply:user-1-activity-29-tool-1"
+    }
+  }
+}

@@ -10,9 +10,9 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::radio_dot;
 use aiden_ui::components::overlay::info_hint_trigger;
-use aiden_ui::components::settings::{Chrome, FieldSetHead, field_set_with};
+use aiden_ui::components::settings::FieldSetHead;
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, icon, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
@@ -30,6 +30,7 @@ pub mod copy {
     pub const HINT: &str = "Every Bot and workspace follows this, unless a workspace has its own in Workspace settings. Passwords and codes always come to you. Purchases and money do too, except in Never ask.";
     pub const MODE_GROUP: &str = "Approval mode";
     pub const AUTO_NEEDS_MODEL: &str = "Auto appears once a model is connected in Providers.";
+    pub const SECURITY_NOTE: &str = "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.";
 
     /// The What changed list.
     pub fn changes(computer: &str, mode_label: &str) -> [String; 4] {
@@ -141,7 +142,22 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let head =
         FieldSetHead { hint: Some(info_hint_trigger("approvals-hint", copy::HINT_TOPIC, false, p)), action: None };
-    page.child(field_set_with("approvals-when", copy::WHEN_AIDEN_ASKS, head, None, rows, Chrome::Settings, p, t))
+    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look)).child(
+        // `ApprovalRulesSettings`' lock note: privacy and authority copy stays on the page
+        // (settings.md; the rules list itself is v0.2).
+        row()
+            .key("approvals-security-note")
+            .role("note")
+            .items_start()
+            .gap(12.0)
+            .radius(RADII.card)
+            .fill(p.well)
+            .px(16.0)
+            .py(16.0)
+            .mb(28.0)
+            .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.text2).mt(2.0))
+            .child(text(copy::SECURITY_NOTE).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0)),
+    )
 }
 
 /// The vertical Approval mode radio group (`RadioChoiceCard`s named by their label, the help
@@ -191,13 +207,15 @@ fn choice_card(key: String, title: &str, description: &str, checked: bool, p: &P
         .focus_selected(checked)
         .focusable(true)
         .w_full()
+        .items_start()
         .gap(12.0)
-        .padding(12.0)
+        .px(14.0)
+        .py(12.0)
         .radius(RADII.card)
-        .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
+        .fill(if checked { p.list_selection } else { p.well })
         .hover_fill(if checked { p.list_selection } else { p.list_hover })
         .focus_default(p)
-        .child(radio_dot(checked, p))
+        .child(radio_dot(checked, p).mt(2.0))
         .child(
             col()
                 .gap(2.0)

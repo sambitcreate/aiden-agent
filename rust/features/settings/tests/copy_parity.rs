@@ -98,8 +98,12 @@ fn shortcuts_copy_matches_the_react_page() {
             DISABLED,
             DEFAULT,
             CUSTOM,
+            BUILT_IN_KEYS,
+            BUILT_IN_INTRO,
+            &built_in_sheet_note("${prettyAccelerator(sheetBinding)}"),
         ],
     );
+    assert_all_in("renderer/components/keyboard-shortcuts-dialog.tsx", &[BUILT_IN_OR]);
 }
 
 #[test]

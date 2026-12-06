@@ -1,0 +1,124 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Approval needed for Edit file",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Change files on your Mac?",
+      "states": [],
+      "children": [
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Change files on your Mac?",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Change to src/app.ts",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Removed:",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "const port = 3000;",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Added:",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "const port = 8080;",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "src/app.ts · 1 added, 1 removed",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Deny",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Deny",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Allow once",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Allow once",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

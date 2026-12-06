@@ -1,0 +1,8 @@
+{
+  "about": "settings/about: Settings view (about).",
+  "channels": {
+    "settings:get": {},
+    "bots:list": [],
+    "browser:link-preference": "ask"
+  }
+}

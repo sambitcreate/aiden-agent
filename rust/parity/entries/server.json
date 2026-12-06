@@ -32,8 +32,8 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.1",
-    "status": "partial",
-    "reason": "Every v0.1 case is ported against the real router, chat and stream services. Step-level gaps inside \"authenticated chat, model, turn, stream, cancel, and approval routes preserve the contract\": the PATCH /chats/{id} rename and the POST /streams/{id}/inputs queue steps (both 200 with exact bodies in TS) are v0.2 routes and are not asserted; the approval snapshot expects the real service's canAllow and expiry instead of the TS fake's canAllow:false and 60 s.",
+    "status": "ported",
+    "reason": "Every v0.1 case is ported against the real router, chat and stream services; approval snapshot matches TS canAllow:false and 60 s expiry. Step gaps: PATCH /chats/{id} rename, POST /streams/{id}/inputs are v0.2 routes (plan 8.3).",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router.rs"
     ],
@@ -671,8 +671,8 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "partial",
-    "reason": "The LAN listener, pairing and TLS cases are ported, including the headless server's port selection, commit and daily leaf renewal (rust/apps/aiden-server/tests/server/remote_service.rs). Step-level gap inside \"explicit enable serves authenticated API shell over LAN HTTPS and stops cleanly\": the v0.1 server has no service status() or persisted enabled flag, so TS's status().running and persisted enabled:false assertions are not ported (v0.2, the desktop Remote toggle).",
+    "status": "ported",
+    "reason": "The LAN listener, pairing and TLS cases are ported, including the headless server port selection, commit and daily leaf renewal (rust/apps/aiden-server/tests/server/remote_service.rs). Step gaps: status().running and persisted enabled:false belong to the desktop Remote toggle (v0.2, plan 8.3).",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_service.rs",
       "rust/apps/aiden-server/tests/server/remote_service.rs"

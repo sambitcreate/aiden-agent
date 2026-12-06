@@ -57,6 +57,7 @@ pub fn shell_menu<H: ShellUiAccess>(
     s: &H,
     key: &str,
     trigger: &str,
+    label: &str,
     entries: Vec<MenuEntry>,
     placement: Option<OverflowPlacement>,
     select: MenuSelect<H>,
@@ -66,7 +67,7 @@ pub fn shell_menu<H: ShellUiAccess>(
     let nav_labels: Rc<Vec<(String, bool)>> =
         Rc::new(entries.iter().map(|e| (e.label().to_owned(), !e.navigable())).collect());
     let highlighted = s.ui().menu_state.highlighted;
-    let trigger_owned = trigger.to_owned();
+    let return_target = s.ui().menu_return.clone().unwrap_or_else(|| trigger.to_owned());
     let pick = select.clone();
     let handlers = MenuHandlers {
         select: Rc::new(move |s: &mut H, id: &str, tx: &mut Tx| {
@@ -75,14 +76,14 @@ pub fn shell_menu<H: ShellUiAccess>(
         }),
         highlight: Rc::new(|s: &mut H, row: Option<usize>| s.ui_mut().menu_state.hover(row)),
         dismiss: {
-            let trigger = trigger_owned.clone();
+            let return_target = return_target.clone();
             Box::new(move |s: &mut H, tx: &mut Tx| {
                 s.ui_mut().close_menu();
-                tx.return_focus(trigger.clone(), tx.focus_visible());
+                tx.return_focus(return_target.clone(), tx.focus_visible());
             })
         },
     };
-    let mut m = menu(key, trigger, &entries, highlighted, handlers, &look.m, &look.p, &look.t);
+    let mut m = menu(key, trigger, &entries, highlighted, handlers, &look.m, &look.p, &look.t).label(label);
     if let Some(placement) = placement {
         m = place_overflow_menu(m, trigger, placement);
     }
@@ -99,7 +100,7 @@ pub fn shell_menu<H: ShellUiAccess>(
                 true
             }
             MenuKey::Activate(i) => {
-                s.ui_mut().menu = None;
+                s.ui_mut().close_menu();
                 if let Some(Some(id)) = ids.get(i) {
                     let id = id.clone();
                     select(s, &id, tx);
@@ -107,8 +108,8 @@ pub fn shell_menu<H: ShellUiAccess>(
                 true
             }
             MenuKey::Closed => {
-                s.ui_mut().menu = None;
-                tx.return_focus(trigger_owned.clone(), true);
+                s.ui_mut().close_menu();
+                tx.return_focus(return_target.clone(), true);
                 true
             }
             MenuKey::Kept => true,

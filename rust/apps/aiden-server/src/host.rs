@@ -27,7 +27,10 @@ use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::catalog::{Models, Workspaces};
-use crate::runtime::{AskPolicy, Limits, PiRuntime, Prompt, ProviderBook, Sessions, WorkspaceTools};
+use crate::runtime::{
+    AskPolicy, Limits, PiRuntime, Prompt, ProviderBook, ServerMemoryFacts, ServerUsageRecorder, Sessions,
+    WorkspaceTools,
+};
 use crate::turns::{TurnBook, Turns};
 
 /// `<userData>/aiden-remote-identity`.
@@ -133,6 +136,12 @@ pub struct Host {
     pub pairing: Arc<PairingService>,
     /// Chats.
     pub chats: Arc<ChatService>,
+    /// The turn runner the chat service starts phone turns through.
+    pub turns: Arc<Turns>,
+    /// Run streams.
+    pub streams: StreamService,
+    /// Durable Pi runtime effect store (`rust-runs/pi-runtime-effects.json`).
+    pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
     /// The TLS identity the profile opened with (the server pin and CA never change on renewal).
     pub tls: TlsIdentity,
     /// The identity being served, refreshed by a running listener.
@@ -223,22 +232,33 @@ impl Host {
         ));
 
         // Turns over the chat orchestration.
+        let effects = Arc::new(aiden_agent_runtime::effects::EffectStore::open(&options.user_data, clock.clone()));
+        effects.initialize().map_err(failed)?;
         let providers = ProviderBook::new(stores.clone());
         let workspaces = Arc::new(Workspaces { stores: stores.clone() });
         let folders = Arc::new(Mutex::default());
-        let sessions = Arc::new(Sessions::new(clock.clone(), ids.clone()));
+        let sessions = Arc::new(Sessions::new(options.user_data.clone(), clock.clone(), ids.clone()));
         let book = TurnBook::new(store.clone(), clock.clone(), ids.clone());
         let turns = Arc::new(Turns::new(book.clone(), sessions.clone(), Arc::clone(&folders), workspaces.clone()));
         let limits = Limits::open(&options.user_data, stores.clone(), clock.clone(), ids.clone());
+        let runtime = PiRuntime::new(clock.clone(), providers.clone());
+        let tools = Arc::new(WorkspaceTools {
+            folders: Arc::clone(&folders),
+            env: options.child_env.clone(),
+            clock: clock.clone(),
+        });
+        let prompt = Prompt {
+            folders: Arc::clone(&folders),
+            tools: Arc::clone(&tools),
+            workspaces: workspaces.clone(),
+            memory: Some(Arc::new(ServerMemoryFacts::new(&options.config_dir, clock.clone()))),
+            stable_heads: runtime.stable_heads(),
+        };
         let service = GenerationService::new(ServiceDeps {
-            runtime: Arc::new(PiRuntime::new(clock.clone(), providers.clone())),
+            runtime: Arc::new(runtime),
             models: Arc::new(providers.clone()),
-            tools: Arc::new(WorkspaceTools {
-                folders: Arc::clone(&folders),
-                env: options.child_env.clone(),
-                clock: clock.clone(),
-            }),
-            prompts: Arc::new(Prompt),
+            tools,
+            prompts: Arc::new(prompt),
             approvals: Arc::new(AskPolicy { folders: Arc::clone(&folders) }),
             rules: Some(Arc::new(open_rule_book(options.user_data.clone(), clock.clone(), ids.clone()))),
             limits: Arc::new(limits.clone()),
@@ -250,7 +270,12 @@ impl Host {
             show_local_model_reasoning: None,
             clock: clock.clone(),
             ids: ids.clone(),
-        });
+        })
+        .with_usage_recorder(Arc::new(ServerUsageRecorder {
+            usage: limits.usage.clone(),
+            providers: providers.clone(),
+        }))
+        .with_effect_store(effects.clone());
         let commands = service.start();
         turns.attach(service, commands);
 
@@ -291,7 +316,7 @@ impl Host {
             devices: registry.clone(),
             pairing: Some(pairing.clone()),
             chats: Some(chats.clone()),
-            streams: Some(streams),
+            streams: Some(streams.clone()),
             workspaces: Some(workspaces),
             models: Some(Arc::new(Models { providers })),
             usage: Some(Arc::new(limits)),
@@ -302,7 +327,20 @@ impl Host {
             shutdown: shutdown.clone(),
         }));
         let current_tls = Arc::new(Mutex::new(tls.clone()));
-        Ok(Self { router, registry, pairing, chats, tls, current_tls, options, shutdown, _lease: lease })
+        Ok(Self {
+            router,
+            registry,
+            pairing,
+            chats,
+            turns,
+            streams,
+            effects,
+            tls,
+            current_tls,
+            options,
+            shutdown,
+            _lease: lease,
+        })
     }
 
     /// The saved LAN port and whether it is committed.
@@ -428,9 +466,30 @@ impl Host {
         Ok((pairing.session_id, payload, pairing.manual_code))
     }
 
+    /// Revokes `device_id` through the runtime revocation transaction: persists `revokedAt`
+    /// first, drains active authorizations, cancels and removes its streams, and denies its
+    /// pending approvals.
+    pub async fn revoke_device(&self, device_id: &str) -> Result<bool, HostOpenError> {
+        struct NoopResource;
+        impl aiden_remote_host::revocation::DeviceResource for NoopResource {
+            fn revoke_device(&self, _device_id: &str) {}
+        }
+        let noop = NoopResource;
+        let resources = aiden_remote_host::revocation::RevocationResources {
+            state: &self.registry,
+            streams: Some(&self.streams),
+            chats: Some(&noop),
+            workspace_owners: &noop,
+        };
+        aiden_remote_host::revocation::revoke_runtime_device(&resources, device_id)
+            .await
+            .map_err(|e| failed(e.to_string()))
+    }
+
     /// Stops admitting and drains.
     pub async fn stop(&self, running: RunningServer, drain: Duration) {
         self.shutdown.cancel();
+        self.turns.admission().release_all();
         running.stop(drain).await;
     }
 }

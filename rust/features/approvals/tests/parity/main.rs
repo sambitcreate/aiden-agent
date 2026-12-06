@@ -37,6 +37,15 @@ pub fn subtree_texts<S>(h: &Harness<S>, key: &str) -> Vec<String> {
     (0..all.len()).filter(|&i| !all[i].inert && inside(&all, i, key)).filter_map(|i| all[i].text.clone()).collect()
 }
 
+/// The accessible names of `key`'s descendants (labels first, then text), as the tree shows them.
+pub fn subtree_names<S>(h: &Harness<S>, key: &str) -> Vec<String> {
+    let all = h.elements();
+    (0..all.len())
+        .filter(|&i| !all[i].inert && inside(&all, i, key))
+        .filter_map(|i| all[i].label.clone().or_else(|| all[i].text.clone()))
+        .collect()
+}
+
 /// Whether the card region is named `name`.
 pub fn card_named<S>(h: &Harness<S>, name: &str) -> bool {
     h.by_role("region", name).is_some_and(|n| n.key().ends_with(aiden_feature_approvals::CARD_KEY))

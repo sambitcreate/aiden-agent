@@ -2,9 +2,10 @@
 //! (`renderer/lib/svg-fence-preview.ts`): the fence header (label, Preview, Copy) around
 //! rune-kit's highlighted code card.
 
-use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Size, Variant};
-use rune::{El, TextStyle, col, el, row, text};
+use aiden_theme::generated::{MOTION, RADII};
+use aiden_ui::FocusExt;
+use aiden_ui::pal::CLEAR;
+use rune::{El, Icon, TextStyle, col, el, icon, row, text};
 
 use crate::theme::MarkdownTheme;
 
@@ -177,6 +178,52 @@ pub enum CodeAction {
 }
 
 /// The framed block: header row over the code card, or over the drawing while previewing.
+/// An inline pill icon action (`inlineActionButtonClassName` in `copy-button.tsx`): `px-1.5 py-1`
+/// with a `14px` icon (`26 × 22` px).
+#[allow(clippy::too_many_arguments, reason = "shared pill action button over its slot props")]
+pub fn inline_action_button<S: 'static>(
+    key: String,
+    aria_label: &str,
+    glyph: &'static Icon,
+    pressed: Option<bool>,
+    help: Option<&str>,
+    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+    theme: &MarkdownTheme,
+) -> El {
+    let p = &theme.pal;
+    let on = pressed.unwrap_or(false);
+    let ink = if on { p.text } else { p.text3 };
+    let mut b = el()
+        .key(key)
+        .role("button")
+        .label(aria_label.to_owned())
+        .focusable(true)
+        .items_center()
+        .justify_center()
+        .px(6.0)
+        .py(4.0)
+        .radius(RADII.pill)
+        .fill(if on { p.list_selection } else { CLEAR })
+        .hover_fill(p.list_hover)
+        .press_fill(p.list_selection)
+        .focus_fill(p.list_selection)
+        .color(ink)
+        .focus_default(p)
+        .child(icon(glyph, 14.0).color(ink))
+        .on_press_tx(move |s: &mut S, tx| on_press(s, tx));
+    if !theme.reduced_motion {
+        b = b.press_offset(0.0, MOTION.press_distance);
+    }
+    if let Some(state) = pressed {
+        b = b.checked(state);
+    }
+    if let Some(tip) = help {
+        b = b.help(tip.to_owned());
+    }
+    b
+}
+
+/// The complete fenced block frame: a header bar over either the code card or the SVG preview.
 #[allow(clippy::too_many_arguments, reason = "a view function over its parts")]
 pub fn frame<S: 'static>(
     key: &str,
@@ -197,33 +244,33 @@ pub fn frame<S: 'static>(
     let show_preview = previewing && model.offers_preview();
     if model.offers_preview() {
         let act = on_action.clone();
-        let icon = if show_preview { &aiden_icons::lucide::CODE } else { &aiden_icons::lucide::EYE };
+        let glyph = if show_preview { &aiden_icons::lucide::CODE } else { &aiden_icons::lucide::EYE };
         actions = actions.child(
-            Button::<S>::new(format!("{key}-preview"), PREVIEW)
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .icon(icon)
-                .icon_only()
-                .pressed(show_preview)
-                .reduced(theme.reduced_motion)
-                .on_press(move |s, tx| act(s, CodeAction::TogglePreview, tx))
-                .build(p, t)
-                .help(if show_preview { SHOW_CODE } else { PREVIEW })
-                .group_opacity(if show_preview { 1.0 } else { 0.0 }, 1.0),
+            inline_action_button(
+                format!("{key}-preview"),
+                PREVIEW,
+                glyph,
+                Some(show_preview),
+                Some(if show_preview { SHOW_CODE } else { PREVIEW }),
+                move |s, tx| act(s, CodeAction::TogglePreview, tx),
+                theme,
+            )
+            .group_opacity(if show_preview { 1.0 } else { 0.0 }, 1.0),
         );
     }
     let copy_text = code.to_owned();
     let act = on_action;
     actions = actions.child(
-        Button::<S>::new(format!("{key}-copy"), if copied { COPIED } else { COPY_CODE })
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(if copied { &aiden_icons::lucide::CHECK } else { &aiden_icons::lucide::COPY })
-            .icon_only()
-            .reduced(theme.reduced_motion)
-            .on_press(move |s, tx| act(s, CodeAction::Copy(copy_text.clone()), tx))
-            .build(p, t)
-            .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0),
+        inline_action_button(
+            format!("{key}-copy"),
+            if copied { COPIED } else { COPY_CODE },
+            if copied { &aiden_icons::lucide::CHECK } else { &aiden_icons::lucide::COPY },
+            None,
+            None,
+            move |s, tx| act(s, CodeAction::Copy(copy_text.clone()), tx),
+            theme,
+        )
+        .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0),
     );
     let header = row()
         .key(format!("{key}-header"))
@@ -231,7 +278,8 @@ pub fn frame<S: 'static>(
         .justify_between()
         .px(12.0)
         .py(4.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.separator.alpha(0.6))
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.separator.alpha(p.separator.a * 0.6))
+        .border_layout()
         .child(text(model.label()).font(label_font).color(p.text3).nowrap())
         .child(actions);
     let body = if show_preview {

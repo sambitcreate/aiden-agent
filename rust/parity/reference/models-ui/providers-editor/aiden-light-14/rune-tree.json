@@ -57,7 +57,7 @@
   },
   {
     "role": "text",
-    "name": "The server accepts requests without a key."
+    "name": "No API key is requested or stored. Aiden sends no Authorization or API-key header."
   },
   {
     "role": "button",

@@ -1,7 +1,10 @@
 {
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (page_with_connections).",
   "story": "providers-connections",
+  "viewport": "900x720",
   "rune": {
-    "story": "providers-connections"
+    "story": "providers-connections",
+    "test": "rust/features/providers/tests/golden/main.rs"
   },
   "case": {
     "selector": "[data-reference-story]"
@@ -10,6 +13,10 @@
     "case": {
       "selector": ":scope",
       "rune": "case"
+    },
+    "page": {
+      "selector": ".providers-settings",
+      "rune": "providers-settings"
     }
   }
 }

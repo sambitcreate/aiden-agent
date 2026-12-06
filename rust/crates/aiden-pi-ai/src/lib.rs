@@ -14,6 +14,8 @@
 pub mod api;
 pub mod auth;
 pub mod catalog;
+pub mod catalog_generated;
+pub mod env_api_keys;
 pub mod error;
 pub mod event;
 pub mod faux;

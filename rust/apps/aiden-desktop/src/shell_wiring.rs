@@ -1,0 +1,732 @@
+//! Wiring of the Tier-3 pure cores (`aiden_shell_core::{lifecycle, window_controls,
+//! app_navigation, readiness, history, drafts}`, `aiden_composer_core::type_focus`,
+//! `core::native_ipc`, and `core::transcript_images`) into [`App`].
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use aiden_composer_core::type_focus::{
+    TypeFocusDecision, TypeFocusEvent, TypeFocusFacts, decide_composer_type_focus, insert_text_at_selection,
+};
+use aiden_core::Platform;
+use aiden_json::{Value, json};
+use aiden_shell_core::app_navigation::{
+    AidenAppNavigation, NavigationError, NavigationOwner, NavigationResult, OpenOutcome,
+};
+use aiden_shell_core::drafts::{ChatDraftGitMode, ChatDraftHost, ChatDrafts, CreateDraftOptions, DraftError};
+use aiden_shell_core::history::{Blocker, BlockerId, GuardedHistory, HistoryAction, TraversalId, TraversalOutcome};
+use aiden_shell_core::lifecycle::{
+    CloseEffect, CloseEvent, CloseFlow, CloseKind, LifecycleCheck, should_quit_after_all_windows_close,
+};
+use aiden_shell_core::readiness::RendererReadinessGate;
+use aiden_shell_core::route::Route;
+use aiden_shell_core::storage::{KeyValueStorage, MemoryStorage};
+use aiden_shell_core::window_controls::{
+    ControlledWindow, WINDOW_STATE_NOTIFICATION_CHANNEL, WindowControlsTracker, handle_window_control,
+};
+
+use crate::app::{App, AppEvent, LaunchEnv, UiEvent, WakeSlot};
+use crate::core::native_ipc::{BroadcastReceiver, BroadcastReceivers};
+use crate::core::transcript_images::{AbortSignal, DocumentOwner, TranscriptImageHandler, Unsubscribe};
+
+/// Channels broadcast over `native_ipc` in the v0.1 desktop app.
+pub const SETTINGS_CHANGED_CHANNEL: &str = "settings:changed";
+pub const APPEARANCE_CHANGED_CHANNEL: &str = "settings:appearance-changed";
+
+/// Current window state observed/applied by `window_controls`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowStateSnapshot {
+    pub maximized: bool,
+    pub full_screen: bool,
+    pub minimized: bool,
+    pub destroyed: bool,
+}
+
+#[derive(Debug, Default)]
+struct BroadcastState {
+    destroyed: bool,
+    received: Vec<(String, Value)>,
+}
+
+/// In-process broadcast receiver for `core::native_ipc::BroadcastReceivers`.
+#[derive(Clone, Default)]
+pub struct AppBroadcastReceiver(Arc<Mutex<BroadcastState>>);
+
+impl AppBroadcastReceiver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn mark_destroyed(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).destroyed = true;
+    }
+
+    pub fn received(&self) -> Vec<(String, Value)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).received.clone()
+    }
+}
+
+impl BroadcastReceiver for AppBroadcastReceiver {
+    fn is_destroyed(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).destroyed
+    }
+
+    fn send(&self, channel: &str, payload: &Value) -> Result<(), String> {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.destroyed {
+            return Err("Render frame was disposed".to_owned());
+        }
+        guard.received.push((channel.to_owned(), payload.clone()));
+        Ok(())
+    }
+}
+
+type DestroyListenerList = Vec<(u64, Box<dyn Fn() + Send + Sync>)>;
+
+/// Shared listener registry so `Unsubscribe` is `'static` with zero unsafe code.
+struct ListenerRegistry {
+    destroyed: AtomicBool,
+    next_listener: AtomicU64,
+    listeners: Mutex<DestroyListenerList>,
+}
+
+impl ListenerRegistry {
+    fn new() -> Self {
+        Self { destroyed: AtomicBool::new(false), next_listener: AtomicU64::new(1), listeners: Mutex::new(Vec::new()) }
+    }
+}
+
+/// Safe, `'static` `DocumentOwner` backed by an `Arc<ListenerRegistry>`.
+pub struct SafeDocumentOwner {
+    id: u64,
+    document_id: String,
+    registry: Arc<ListenerRegistry>,
+}
+
+impl SafeDocumentOwner {
+    pub fn new(id: u64, document_id: String) -> Self {
+        Self { id, document_id, registry: Arc::new(ListenerRegistry::new()) }
+    }
+
+    pub fn invalidate(&self) {
+        self.registry.destroyed.store(true, Ordering::SeqCst);
+        let listeners = std::mem::take(&mut *self.registry.listeners.lock().unwrap_or_else(PoisonError::into_inner));
+        for (_, listener) in listeners {
+            listener();
+        }
+    }
+}
+
+impl DocumentOwner for SafeDocumentOwner {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn document_id(&self) -> String {
+        self.document_id.clone()
+    }
+
+    fn is_destroyed(&self) -> bool {
+        self.registry.destroyed.load(Ordering::SeqCst)
+    }
+
+    fn on_invalidated(&self, listener: Box<dyn Fn() + Send + Sync>) -> Unsubscribe {
+        if self.is_destroyed() {
+            listener();
+            return Box::new(|| {});
+        }
+        let id = self.registry.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.registry.listeners.lock().unwrap_or_else(PoisonError::into_inner).push((id, listener));
+        let registry = Arc::clone(&self.registry);
+        Box::new(move || {
+            registry.listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(existing, _)| *existing != id);
+        })
+    }
+}
+
+/// Draft host adapter connecting `aiden_shell_core::drafts::ChatDrafts` to the desktop composer drafts.
+struct AppDraftHost {
+    texts: Rc<RefCell<HashMap<String, String>>>,
+}
+
+impl ChatDraftHost for AppDraftHost {
+    fn discard_composer_draft(&self, id: &str) {
+        self.texts.borrow_mut().remove(id);
+    }
+
+    fn composer_draft_text(&self, id: &str) -> String {
+        self.texts.borrow().get(id).cloned().unwrap_or_default()
+    }
+
+    fn clear_design_element_chips(&self, _id: &str) {}
+}
+
+/// Every wired shell/composer/transcript core owned by [`App`].
+pub struct ShellCores {
+    pub lifecycle_check: LifecycleCheck,
+    pub lifecycle_errors: Rc<RefCell<Vec<String>>>,
+    pub close_flow: CloseFlow,
+    pub window: WindowStateSnapshot,
+    pub window_controls: WindowControlsTracker,
+    pub app_navigation: AidenAppNavigation,
+    pub readiness: RendererReadinessGate,
+    pub guarded_history: GuardedHistory,
+    pending_traversals: HashMap<TraversalId, isize>,
+    pub drafts: ChatDrafts,
+    draft_texts: Rc<RefCell<HashMap<String, String>>>,
+    pub draft_storage: Rc<MemoryStorage>,
+    pub broadcasts: BroadcastReceivers<String, AppBroadcastReceiver>,
+    pub main_receiver: AppBroadcastReceiver,
+    pub transcript_images: Arc<TranscriptImageHandler>,
+    pub document_owner: Arc<SafeDocumentOwner>,
+    pub document_id_num: u64,
+    pub document_id: String,
+    pub image_cache: Arc<rune::ImageCache>,
+}
+
+impl Drop for ShellCores {
+    fn drop(&mut self) {
+        self.document_owner.invalidate();
+        self.main_receiver.mark_destroyed();
+    }
+}
+
+impl ShellCores {
+    /// Initializes all wired pure cores for a window launch.
+    pub fn new(env: &LaunchEnv, wake: WakeSlot) -> Self {
+        let lifecycle_errors = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&lifecycle_errors);
+        let lifecycle_check = LifecycleCheck::new(move |err| recorded.borrow_mut().push(err));
+        let draft_texts = Rc::new(RefCell::new(HashMap::new()));
+        let draft_storage = Rc::new(MemoryStorage::new());
+        let storage: Rc<dyn KeyValueStorage> = Rc::clone(&draft_storage) as Rc<dyn KeyValueStorage>;
+        let drafts = ChatDrafts::new(
+            Box::new(AppDraftHost { texts: Rc::clone(&draft_texts) }),
+            Some(storage),
+            Arc::clone(&env.clock),
+            Arc::clone(&env.ids),
+            |id| !id.is_empty(),
+        );
+        let mut broadcasts = BroadcastReceivers::new();
+        let main_receiver = AppBroadcastReceiver::new();
+        broadcasts.register("main".to_owned(), main_receiver.clone(), None);
+        let document_id = env.ids.uuid();
+        let document_owner = Arc::new(SafeDocumentOwner::new(1, document_id.clone()));
+        let image_cache = Arc::new(rune::ImageCache::new(Arc::new(move || wake.wake())));
+        Self {
+            lifecycle_check,
+            lifecycle_errors,
+            close_flow: CloseFlow::new(),
+            window: WindowStateSnapshot::default(),
+            window_controls: WindowControlsTracker::new(),
+            app_navigation: AidenAppNavigation::new(),
+            readiness: RendererReadinessGate::new(),
+            guarded_history: GuardedHistory::new("/"),
+            pending_traversals: HashMap::new(),
+            drafts,
+            draft_texts,
+            draft_storage,
+            broadcasts,
+            main_receiver,
+            transcript_images: Arc::new(TranscriptImageHandler::new()),
+            document_owner,
+            document_id_num: 1,
+            document_id,
+            image_cache,
+        }
+    }
+}
+
+#[derive(Default)]
+struct WindowActions {
+    minimize: bool,
+    toggle_maximized: bool,
+    close: bool,
+}
+
+struct AppWindowAdapter {
+    document_id: u64,
+    state: WindowStateSnapshot,
+    actions: WindowActions,
+}
+
+impl ControlledWindow for AppWindowAdapter {
+    fn document_id(&self) -> u64 {
+        self.document_id
+    }
+
+    fn is_destroyed(&self) -> bool {
+        self.state.destroyed
+    }
+
+    fn is_maximized(&self) -> bool {
+        self.state.maximized
+    }
+
+    fn is_full_screen(&self) -> bool {
+        self.state.full_screen
+    }
+
+    fn minimize(&mut self) {
+        self.state.minimized = true;
+        self.actions.minimize = true;
+    }
+
+    fn maximize(&mut self) {
+        self.state.maximized = true;
+        self.actions.toggle_maximized = true;
+    }
+
+    fn unmaximize(&mut self) {
+        self.state.maximized = false;
+        self.actions.toggle_maximized = true;
+    }
+
+    fn close(&mut self) {
+        self.actions.close = true;
+    }
+}
+
+struct ReadOnlyWindow {
+    document_id: u64,
+    state: WindowStateSnapshot,
+}
+
+impl ControlledWindow for ReadOnlyWindow {
+    fn document_id(&self) -> u64 {
+        self.document_id
+    }
+
+    fn is_destroyed(&self) -> bool {
+        self.state.destroyed
+    }
+
+    fn is_maximized(&self) -> bool {
+        self.state.maximized
+    }
+
+    fn is_full_screen(&self) -> bool {
+        self.state.full_screen
+    }
+
+    fn minimize(&mut self) {}
+    fn maximize(&mut self) {}
+    fn unmaximize(&mut self) {}
+    fn close(&mut self) {}
+}
+
+impl App {
+    /// Whether closing the last window keeps the app running (macOS) rather than quitting (Linux).
+    pub fn keeps_running_on_close(&self) -> bool {
+        !should_quit_after_all_windows_close(self.env.platform, false)
+    }
+
+    /// Routes window close requests through `aiden_shell_core::lifecycle` (`CloseFlow`,
+    /// `LifecycleCheck`, `should_quit_after_all_windows_close`).
+    pub fn handle_close_request(&mut self, tx: &mut rune::Tx) -> rune::CloseResponse {
+        if self.shell_cores.window.destroyed || !self.shell_cores.lifecycle_check.try_begin() {
+            return rune::CloseResponse::Defer;
+        }
+        let kind = if self.keeps_running_on_close() { CloseKind::Window } else { CloseKind::Quit };
+        let clock = Arc::clone(&self.env.clock);
+        let effects = self.shell_cores.close_flow.step(CloseEvent::Request(kind), &[], &*clock);
+        let mut response = rune::CloseResponse::Defer;
+        for effect in effects {
+            match effect {
+                CloseEffect::SaveState => {
+                    self.invalidate_document_owners();
+                    self.shell_cores.readiness.dispose();
+                    self.ready = self.shell_cores.readiness.is_ready();
+                    for done in self.shell_cores.close_flow.step(CloseEvent::StateSaved, &[], &*clock) {
+                        match done {
+                            CloseEffect::DestroyWindow => {
+                                self.shell_cores.window.destroyed = true;
+                                response = rune::CloseResponse::Close;
+                            }
+                            CloseEffect::Quit => {
+                                self.shell_cores.window.destroyed = true;
+                                tx.quit();
+                                response = rune::CloseResponse::Close;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                CloseEffect::DestroyWindow => {
+                    self.shell_cores.window.destroyed = true;
+                    response = rune::CloseResponse::Close;
+                }
+                CloseEffect::Quit => {
+                    self.shell_cores.window.destroyed = true;
+                    tx.quit();
+                    response = rune::CloseResponse::Close;
+                }
+                CloseEffect::Ask { .. } | CloseEffect::Cancelled | CloseEffect::Ignored => {}
+            }
+        }
+        self.shell_cores.lifecycle_check.release();
+        response
+    }
+
+    /// Invalidates in-flight document-owned requests (`app_navigation`, `transcript_images`).
+    pub fn invalidate_document_owners(&mut self) {
+        self.shell_cores.app_navigation.invalidate(self.shell_cores.document_id_num, &self.shell_cores.document_id);
+        self.shell_cores.document_owner.invalidate();
+    }
+
+    /// Handles an `app:window:*` control command via `aiden_shell_core::window_controls`.
+    pub fn window_control(
+        &mut self,
+        channel: &str,
+        sender_id: u64,
+        argument: Option<&Value>,
+        tx: &mut rune::Tx,
+    ) -> Option<Value> {
+        let mut adapter = AppWindowAdapter {
+            document_id: self.shell_cores.document_id_num,
+            state: self.shell_cores.window,
+            actions: WindowActions::default(),
+        };
+        let mut popup_at = None;
+        let reply = handle_window_control(channel, sender_id, Some(&mut adapter), argument, |_window, point| {
+            popup_at = Some((point.x as f32, point.y as f32));
+            true
+        })?;
+        self.shell_cores.window = adapter.state;
+        if adapter.actions.minimize {
+            tx.minimize();
+        }
+        if adapter.actions.toggle_maximized {
+            tx.toggle_maximized();
+            let event = if self.shell_cores.window.maximized { "maximize" } else { "unmaximize" };
+            self.emit_window_controls_state(event);
+        }
+        if adapter.actions.close && self.handle_close_request(tx) == rune::CloseResponse::Close {
+            tx.close_window();
+        }
+        if let Some(point) = popup_at {
+            crate::menu::open_popup(self, point, tx);
+        }
+        Some(reply)
+    }
+
+    /// Tracks native window maximize/resize events and broadcasts `app:window-state` on changes.
+    pub fn sync_window_controls(&mut self, event: &str, tx: &rune::Tx) {
+        self.shell_cores.window.maximized = tx.window_maximized();
+        self.emit_window_controls_state(event);
+    }
+
+    fn emit_window_controls_state(&mut self, event: &str) {
+        let window = ReadOnlyWindow { document_id: self.shell_cores.document_id_num, state: self.shell_cores.window };
+        if let Some(next) = self.shell_cores.window_controls.on_event(event, &window) {
+            let payload = json!({ "maximized": next.maximized, "fullScreen": next.full_screen });
+            self.broadcast_notification(WINDOW_STATE_NOTIFICATION_CHANNEL, &payload);
+        }
+    }
+
+    /// Current document owner for `AidenAppNavigation`.
+    pub fn navigation_owner(&self) -> NavigationOwner {
+        NavigationOwner {
+            id: self.shell_cores.document_id_num,
+            document_id: self.shell_cores.document_id.clone(),
+            remote: false,
+            destroyed: self.shell_cores.window.destroyed,
+        }
+    }
+
+    /// Opens an in-app destination through `aiden_shell_core::app_navigation::AidenAppNavigation`.
+    pub fn request_app_navigation(&mut self, destination: &str) -> Result<NavigationResult, NavigationError> {
+        let owner = self.navigation_owner();
+        let outcome =
+            self.shell_cores.app_navigation.open(destination, Some(&owner), false, &*self.env.clock, &*self.env.ids)?;
+        match outcome {
+            OpenOutcome::Done(result) => Ok(result),
+            OpenOutcome::Pending(request) => {
+                let status = if self.modal_open() {
+                    "blocked"
+                } else {
+                    self.navigate(Route::parse(&request.path));
+                    "opened"
+                };
+                Ok(self.shell_cores.app_navigation.acknowledge(Some(&request.request_id), status, &owner).unwrap_or(
+                    NavigationResult {
+                        status: aiden_shell_core::app_navigation::NavigationStatus::Unavailable,
+                        destination: aiden_shell_core::app_navigation::AidenDestination::Appearance,
+                    },
+                ))
+            }
+        }
+    }
+
+    /// Reloads profile/app state across a readiness reset (the Rune analogue of renderer reload).
+    pub fn reload_state(&mut self) {
+        self.shell_cores.readiness.reset();
+        self.ready = self.shell_cores.readiness.is_ready();
+        self.invalidate_document_owners();
+        self.shell_cores.document_id = self.env.ids.uuid();
+        self.shell_cores.document_owner =
+            Arc::new(SafeDocumentOwner::new(self.shell_cores.document_id_num, self.shell_cores.document_id.clone()));
+        self.transcript_ui.images.clear();
+        self.reload_settings();
+        self.reload_providers();
+        self.reload_workspaces();
+        self.reload_chats();
+        if self.open_chat_id().is_some() {
+            self.reload_transcript();
+        }
+        self.sync();
+        self.shell_cores.readiness.mark_ready();
+        self.ready = self.shell_cores.readiness.is_ready();
+    }
+
+    /// Ensures `GuardedHistory` mirrors `self.history`/`self.history_index` if a scene mutated them directly.
+    pub(crate) fn sync_guarded_history_to_vec(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let target_path = self.route().path();
+        if self.shell_cores.guarded_history.location().pathname == target_path
+            && self.shell_cores.guarded_history.can_go_back() == (self.history_index > 0)
+            && self.shell_cores.guarded_history.can_go_forward() == (self.history_index + 1 < self.history.len())
+        {
+            return;
+        }
+        let mut gh = GuardedHistory::new(&self.history[0].path());
+        for r in self.history.iter().skip(1) {
+            gh.push(&r.path());
+        }
+        let back_steps = self.history.len().saturating_sub(1).saturating_sub(self.history_index);
+        for _ in 0..back_steps {
+            let _ = gh.traverse(-1, HistoryAction::Back, true);
+        }
+        self.shell_cores.guarded_history = gh;
+        self.shell_cores.pending_traversals.clear();
+    }
+
+    /// Pushes a route onto both `self.history` and `GuardedHistory`.
+    pub(crate) fn push_route_to_history(&mut self, route: Route) {
+        self.sync_guarded_history_to_vec();
+        self.shell_cores.guarded_history.push(&route.path());
+        self.history.truncate(self.history_index + 1);
+        self.history.push(route);
+        self.history_index = self.history.len() - 1;
+    }
+
+    /// Replaces the current route in both `self.history` and `GuardedHistory`.
+    pub(crate) fn replace_route_in_history(&mut self, route: Route) {
+        self.shell_cores.guarded_history.replace(&route.path());
+        self.history[self.history_index] = route;
+    }
+
+    /// Traverses back/forward through `GuardedHistory`.
+    pub(crate) fn traverse_guarded_history(&mut self, direction: i32) {
+        self.sync_guarded_history_to_vec();
+        let next = self.history_index as i64 + i64::from(direction);
+        if next < 0 || next as usize >= self.history.len() {
+            return;
+        }
+        let outcome = match direction {
+            -1 => self.shell_cores.guarded_history.back(),
+            1 => self.shell_cores.guarded_history.forward(),
+            d => self.shell_cores.guarded_history.traverse(
+                d as isize,
+                if d < 0 { HistoryAction::Back } else { HistoryAction::Forward },
+                false,
+            ),
+        };
+        match outcome {
+            TraversalOutcome::Traversed => {
+                self.history_index = next as usize;
+                self.after_navigation();
+            }
+            TraversalOutcome::Pending(id) => {
+                self.shell_cores.pending_traversals.insert(id, direction as isize);
+            }
+            TraversalOutcome::Blocked | TraversalOutcome::Superseded => {}
+        }
+    }
+
+    /// Registers a navigation leave blocker on `GuardedHistory`.
+    pub fn add_navigation_blocker(&mut self, blocker: Blocker) -> BlockerId {
+        self.sync_guarded_history_to_vec();
+        self.shell_cores.guarded_history.block(blocker)
+    }
+
+    /// Releases a navigation leave blocker.
+    pub fn remove_navigation_blocker(&mut self, id: BlockerId) {
+        self.shell_cores.guarded_history.release(id);
+    }
+
+    /// Answers a pending `GuardedHistory` traversal blocker.
+    pub fn decide_navigation(&mut self, id: TraversalId, block: bool) -> TraversalOutcome {
+        let delta = self.shell_cores.pending_traversals.remove(&id).unwrap_or(0);
+        let outcome = self.shell_cores.guarded_history.decide(id, block);
+        if outcome == TraversalOutcome::Traversed {
+            let next = self.history_index as isize + delta;
+            if next >= 0 && (next as usize) < self.history.len() {
+                self.history_index = next as usize;
+                self.after_navigation();
+            }
+        }
+        outcome
+    }
+
+    /// Ensures the current draft exists in `aiden_shell_core::drafts::ChatDrafts` for its workspace.
+    pub fn sync_current_draft(&mut self, workspace_id: Option<&str>) {
+        let id = self.draft_id.clone();
+        let ws = workspace_id
+            .map(str::to_owned)
+            .or_else(|| self.composer_snap.active_workspace_id.clone())
+            .unwrap_or_default();
+        self.shell_cores.draft_texts.borrow_mut().insert(id.clone(), self.composer.edit.text.clone());
+        // A draft the store refuses (an empty id, a sent draft) keeps its previous record: the
+        // composer still works, only the remembered git mode is not updated.
+        let _refused = if self.shell_cores.drafts.get(&id).is_some() {
+            self.shell_cores.drafts.update(&id, Some(&ws), None).err()
+        } else {
+            self.shell_cores.drafts.create(&ws, CreateDraftOptions { id: Some(id), ..Default::default() }).err()
+        };
+    }
+
+    /// Sets the git mode (`checkout` or `worktree`) of the active draft, remembering it per workspace.
+    pub fn set_draft_git_mode(&mut self, mode: ChatDraftGitMode) -> Result<(), DraftError> {
+        self.sync_current_draft(None);
+        let id = self.draft_id.clone();
+        self.shell_cores.drafts.set_git_mode(&id, mode)
+    }
+
+    /// The remembered git mode for draft `id`.
+    pub fn draft_git_mode(&self, id: &str) -> ChatDraftGitMode {
+        self.shell_cores.drafts.get(id).map_or(ChatDraftGitMode::Checkout, |d| d.git_mode)
+    }
+
+    /// Marks draft `id` committed/sent in `ChatDrafts` when its first message starts a chat.
+    pub(crate) fn commit_draft_send(&mut self, id: &str) {
+        if self.shell_cores.drafts.begin_send(id).is_ok() {
+            self.shell_cores.drafts.finish_send(id, true);
+        }
+    }
+
+    /// Registers an additional `BroadcastReceiver` (e.g. an auxiliary window or test observer).
+    pub fn register_broadcast_receiver(
+        &mut self,
+        key: String,
+        receiver: AppBroadcastReceiver,
+        channels: Option<BTreeSet<String>>,
+    ) {
+        self.shell_cores.broadcasts.register(key, receiver, channels);
+    }
+
+    /// Delivers a notification through `core::native_ipc::BroadcastReceivers`.
+    pub fn broadcast_notification(&mut self, channel: &str, payload: &Value) {
+        self.shell_cores.broadcasts.deliver(channel, payload, |_| {});
+    }
+
+    /// All notifications delivered to the main window receiver.
+    pub fn received_broadcasts(&self) -> Vec<(String, Value)> {
+        self.shell_cores.main_receiver.received()
+    }
+
+    /// Loads an external transcript Markdown image after the reader clicked "Load image",
+    /// enforcing per-document/total limits and abort-on-invalidation via `core::transcript_images`.
+    pub fn load_transcript_image(&mut self, src: &str) {
+        let src = src.to_owned();
+        let handler = Arc::clone(&self.shell_cores.transcript_images);
+        let owner = Arc::clone(&self.shell_cores.document_owner);
+        let ui = self.services.ui.clone();
+        let cache = Arc::clone(&self.shell_cores.image_cache);
+        let allow_address = self.env.transcript_image_allow_address.clone();
+        let spawn = move || {
+            let result = load_image_blocking(&handler, &*owner, &src, &cache, allow_address);
+            ui.send(UiEvent::App(AppEvent::TranscriptImageLoaded { src, result }));
+        };
+        if let Some(bg) = &self.services.background {
+            bg.runtime.spawn_blocking(spawn);
+        } else {
+            std::thread::spawn(spawn);
+        }
+    }
+}
+
+fn load_image_blocking(
+    handler: &TranscriptImageHandler,
+    owner: &dyn DocumentOwner,
+    src: &str,
+    cache: &rune::ImageCache,
+    allow_address: Option<aiden_web::transport::AllowAddress>,
+) -> Result<rune::Image, Option<String>> {
+    let bytes = handler
+        .load(owner, |signal: AbortSignal| {
+            let cancel_signal = signal.clone();
+            let options = aiden_web::transport::WebFetchOptions {
+                cancel: Some(Arc::new(move || {
+                    cancel_signal.aborted().then(|| "The image's window is no longer active.".to_owned())
+                })),
+                allow_address,
+                ..Default::default()
+            };
+            let (_, bytes) =
+                aiden_web::image::fetch_transcript_image_bytes(src, &options).map_err(|e| e.to_string())?;
+            Ok(bytes)
+        })
+        .map_err(Some)?;
+    let image = cache.load(bytes);
+    image.wait().map_err(|e| Some(e.0.clone()))?;
+    Ok(image)
+}
+
+/// Routes unhandled printable typing into the composer via `aiden_composer_core::type_focus`.
+pub fn handle_type_focus(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
+    let event = TypeFocusEvent {
+        key: dom.event.key,
+        meta_key: dom.event.meta_key,
+        ctrl_key: dom.event.ctrl_key,
+        alt_key: dom.event.alt_key,
+        alt_graph: false,
+        default_prevented: false,
+        is_composing: s.composer.edit.is_composing(),
+        repeat: dom.repeat,
+        key_code: None,
+    };
+    let composer_focused = s.composer.edit.focused || tx.focused() == Some(aiden_feature_composer::COMPOSER_INPUT_KEY);
+    let composer_available = matches!(s.route(), Route::Home | Route::Chat { .. }) && !s.chat_load_failed;
+    let composer_writable = composer_available && !s.modal_open();
+    let facts = TypeFocusFacts {
+        composer_focused,
+        composer_available,
+        composer_writable,
+        editable: crate::commands::is_text_field(tx.focused()),
+        overlay_open: s.modal_open() || aiden_feature_composer::ComposerHost::overlay_open(s),
+        // Rune asks `on_key` only after the focused element declined the key, so a focused
+        // button, tab or link has already taken Space. v0.1 has no reserved typing surface: no
+        // terminal, file editor or canvas, and Settings → Keyboard shortcuts is read-only.
+        reserved_surface: false,
+        composing: s.composer.edit.is_composing(),
+        activation_control: false,
+        mac_os: s.env.platform == Platform::MacOs,
+    };
+    match decide_composer_type_focus(&event, &facts) {
+        TypeFocusDecision::Ignore => false,
+        TypeFocusDecision::Focus => {
+            s.composer.edit.focused = true;
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+            true
+        }
+        TypeFocusDecision::FocusAndInsert(text) => {
+            let start = s.composer.edit.anchor.min(s.composer.edit.focus);
+            let end = s.composer.edit.anchor.max(s.composer.edit.focus);
+            let (next, caret) = insert_text_at_selection(&s.composer.edit.text, start..end, &text);
+            s.composer.edit.text = next;
+            s.composer.edit.set_caret(caret);
+            s.composer.edit.focused = true;
+            s.composer.send_error = None;
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+            s.sync();
+            true
+        }
+    }
+}

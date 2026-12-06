@@ -1,0 +1,1543 @@
+//! The turn half of the desktop: every chat's live reply, its queue and busy mode, and the turn
+//! methods that save messages, start and settle replies, and route generation events.
+//!
+//! [`TurnsState`] holds the turn data; the methods stay on [`App`] because starting, stopping and
+//! finishing a turn read and rebuild the rest of the app (the route, the transcript, the
+//! provider selection and the services). `app::UiEvent::Turns` carries their background events.
+
+pub mod generation;
+pub mod limits;
+pub mod queue;
+pub mod tools;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use aiden_chat_orchestration::generation::initialization_terminal::{
+    GenerationInitializationTerminalState, InitializationTerminalChatStore, InitializationTerminalStatus,
+    PersistInitializationTerminalOptions, chat_store_initialization_terminal_append,
+    persist_generation_initialization_terminal,
+};
+use aiden_chat_orchestration::generation::start::{
+    ChatGenerationStartDependencies, ChatGenerationStartParams, ChatTitleStartInput, desktop_chat_execution_options,
+    start_generation_and_maybe_title,
+};
+use aiden_chat_orchestration::history::history_seed;
+use aiden_chat_orchestration::{
+    ChatRunInputAdmissionRequest, ChatRunInputAdmissionResult, ChatRunInputMode, ChatTurnAdmission, ChatTurnLease,
+    OwedTurnContext, OwedTurnHost, OwedTurnPlan, RunInputAdmissionError, RunInputRejectionReason, SessionFactory as _,
+    owed_turn_start_request,
+};
+use aiden_chats::{AppendMeta, NewChat};
+use aiden_compaction::{CompactionEvent, Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
+use aiden_composer_core::queue::CompactionHoldOutcome;
+use aiden_composer_core::submission::BusySendMode;
+use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
+use aiden_feature_composer::WorkspaceEntry;
+use aiden_generation_core::contracts::{
+    AgentCommand, AgentCommandError, ApprovalDecision, CancelOrigin, GenerationEvent, GenerationEventBody, LimitNotice,
+    RunInputMode, StartReceipt, StartTurnParams, StatusPhase,
+};
+use aiden_generation_core::timeline::GenerationTimelineProjector;
+use aiden_json::{JsString, Object, Value};
+use aiden_protocol::{Attachment, ChatMessage, GenerationCancellationOrigin, GenerationTimeline};
+use aiden_shell_core::route::Route;
+use aiden_transcript_core::activity::{ToolActivity, ToolActivityState};
+use aiden_transcript_core::live_reply::{
+    LiveReplyStream, StreamChannel, StreamEvent, StreamHandlers, StreamPayloadParser, StreamScope,
+};
+
+use crate::app::{App, CHOOSE_MODEL, ToastKind, owner};
+
+/// The reply that is streaming now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LiveTurn {
+    pub chat_id: String,
+    pub stream_id: Option<String>,
+    pub text: String,
+    pub reasoning: String,
+    pub provider_id: String,
+    pub model: String,
+    /// The run sent something back (before that it is starting).
+    pub received: bool,
+    /// A local model is loading (`chat:status` `model_loading`).
+    pub model_loading: bool,
+    /// The failed request about to be sent again (`chat:status` `retrying`).
+    pub retry: Option<aiden_transcript_core::model_call_retry::ModelCallRetryView>,
+    /// Live tool-step / reasoning / compaction timeline from `LiveReplyStream`.
+    pub live_timeline: Option<GenerationTimeline>,
+    /// Current live tool activity phase for `resolveAgentActivity`.
+    pub tool_activity: Option<ToolActivity>,
+    /// Stop was pressed and is settling.
+    pub stopping: bool,
+    /// When the last non-empty text delta arrived (`markTextStreaming`).
+    pub last_text_delta_at: Option<f64>,
+}
+
+/// `TEXT_STREAMING_IDLE_MS` (chat-pane.tsx): prose counts as still streaming this long after its
+/// last delta, so earlier prose does not pin the live edge to "Responding…" while the model
+/// reasons or writes tool arguments.
+pub const TEXT_STREAMING_IDLE_MS: f64 = 2_000.0;
+
+impl LiveTurn {
+    /// Takes the run's live timeline; its latest pending, waiting or running tool step is the
+    /// live tool activity (chat-pane.tsx: `latestActiveAgentStep(displayedGenerationTimeline)`),
+    /// so a call still "Preparing" its arguments already owns the activity line.
+    pub fn set_live_timeline(&mut self, timeline: GenerationTimeline) {
+        self.tool_activity =
+            aiden_transcript_core::timeline::latest_active_agent_step(Some(&timeline)).map(|step| ToolActivity {
+                state: ToolActivityState::Running,
+                label: step.label.to_string(),
+                tool_name: step.tool_name.clone(),
+            });
+        self.live_timeline = Some(timeline);
+    }
+
+    /// `textStreaming`: a text delta arrived within [`TEXT_STREAMING_IDLE_MS`] of `now`.
+    pub fn text_streaming(&self, now: f64) -> bool {
+        self.last_text_delta_at.is_some_and(|at| now - at < TEXT_STREAMING_IDLE_MS)
+    }
+}
+
+/// Re-syncs when a live reply's text-streaming window closed since the last frame, and wakes the
+/// window when one is still open. Returns whether the view changed.
+pub fn tick_text_streaming(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let now = s.now() as f64;
+    let mut changed = false;
+    for live in s.turns.live.values_mut() {
+        let Some(at) = live.last_text_delta_at else { continue };
+        let remaining = at + TEXT_STREAMING_IDLE_MS - now;
+        if remaining <= 0.0 {
+            live.last_text_delta_at = None;
+            changed = true;
+        } else {
+            tx.wake_after(std::time::Duration::from_millis(remaining.ceil() as u64));
+        }
+    }
+    if changed {
+        s.sync();
+    }
+    changed
+}
+
+/// What background turn work hands the UI thread.
+#[derive(Debug)]
+pub enum Event {
+    /// A generation event.
+    Generation(Box<GenerationEvent>),
+    /// A `StartTurn` reply.
+    Started { chat_id: String, stream_id: String, result: Result<StartReceipt, AgentCommandError> },
+    /// An `Approve` reply.
+    Approved { approval_id: String, settled: bool },
+    /// An owed next turn ready to start on the UI thread after run settlement.
+    StartOwed(Box<OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>>),
+    /// Live `compact_context` step snapshot emitted during manual compaction.
+    CompactionTimeline { chat_id: String, timeline: GenerationTimeline },
+    /// Settled manual compaction outcome (releases the queue hold on success or pauses on fail).
+    Compacted { chat_id: String, timeline: Option<Value>, model: String, result: Result<bool, String> },
+}
+
+/// Bridges `GenerationService`'s [`OwedTurnHost`] onto the UI thread (`Event::StartOwed`).
+pub struct DesktopOwedTurnHost {
+    pub ui: crate::app::UiSender,
+    pub deleting_chats: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+}
+
+impl OwedTurnHost<OwedTurnContext, GenerationCancellationOrigin> for DesktopOwedTurnHost {
+    fn refuses(&self, chat_id: &str) -> bool {
+        lock(&self.deleting_chats).contains(chat_id)
+    }
+
+    fn start(&self, plan: OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>) -> Result<(), String> {
+        if self.ui.try_send(crate::app::UiEvent::Turns(Event::StartOwed(Box::new(plan)))) {
+            Ok(())
+        } else {
+            Err("The UI event loop is no longer running.".to_owned())
+        }
+    }
+}
+
+/// The live replies, queues, busy mode and turn errors of every chat.
+#[derive(Default)]
+pub struct TurnsState {
+    /// The replies streaming now, by chat: each chat generates on its own, as in Electron.
+    pub live: BTreeMap<String, LiveTurn>,
+    /// Renderer-side `LiveReplyStream` folds keyed by `stream_id`.
+    pub live_streams: HashMap<String, LiveReplyStream>,
+    /// In-flight manual compactions by chat, holding their live `compact_context` timeline.
+    pub manual_compacting: BTreeMap<String, Option<GenerationTimeline>>,
+    /// "Send behavior while busy" chosen in the busy send button's menu (this session).
+    pub busy_mode: BusySendMode,
+    /// Each chat's last turn error, shown under its transcript until it sends again.
+    pub turn_errors: HashMap<String, String>,
+}
+
+struct DesktopStreamParser;
+
+impl StreamPayloadParser for DesktopStreamParser {
+    fn agents_instruction_notices(&self, value: Option<&Value>) -> Option<Value> {
+        value.cloned()
+    }
+    fn context_pressure(&self, _value: &Value) -> Option<(String, Value)> {
+        None
+    }
+    fn approval(&self, value: &Value) -> Option<Value> {
+        Some(value.clone())
+    }
+    fn questionnaire(&self, _value: &Value) -> Option<Value> {
+        None
+    }
+    fn todo(&self, _value: Option<&Value>) -> Option<(String, Value)> {
+        None
+    }
+}
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Runs an already-ready future without an executor: [`start_generation_and_maybe_title`] only
+/// registers the generation (the `StartTurn` command) and hands off the lease, both synchronous,
+/// so its first poll is its last.
+fn block_on_ready<F: std::future::Future>(future: F) -> F::Output {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut future = std::pin::pin!(future);
+    match future.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the desktop generation start must register synchronously"),
+    }
+}
+
+/// `finally { if (!committed) turn.release(); }` for the desktop send: a lease that was not
+/// handed to the generation is released and settled on every early return.
+struct LeaseGuard(Option<ChatTurnLease>);
+
+impl LeaseGuard {
+    fn new(lease: ChatTurnLease) -> Self {
+        Self(Some(lease))
+    }
+
+    /// The held lease; a revoked one reports the same copy TS throws.
+    fn held(&self) -> Result<&ChatTurnLease, String> {
+        self.0.as_ref().ok_or_else(|| "This message turn is no longer available.".to_owned())
+    }
+
+    fn reserve_append_payload(&self, bytes: f64) -> Result<(), String> {
+        self.held()?.reserve_append_payload(bytes).map_err(|e| e.to_string())
+    }
+
+    fn is_active(&self) -> bool {
+        self.0.as_ref().is_some_and(ChatTurnLease::is_active)
+    }
+
+    fn settle(&self) -> Result<(), String> {
+        let Some(lease) = &self.0 else { return Ok(()) };
+        lease.settle_async_work(false).map_err(|e| e.to_string())
+    }
+
+    fn take(&mut self) -> Option<ChatTurnLease> {
+        self.0.take()
+    }
+}
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        if let Some(lease) = self.0.take() {
+            drop(lease.release());
+            drop(lease.settle_async_work(false));
+        }
+    }
+}
+
+/// TS `llmClient.start(streamId, params, owner, desktopChatExecutionOptions(...))`: the append
+/// lease is handed to the generation registration, the `StartTurn` command, and released there.
+struct DesktopGenerationStart {
+    admission: ChatTurnAdmission,
+    /// The lease while registration has not happened yet (a failed registration keeps it).
+    lease: std::sync::Mutex<Option<ChatTurnLease>>,
+    commands: aiden_chat_orchestration::CommandSender,
+    ui: crate::app::UiSender,
+    /// The renderer document that owns the generation (`chatGenerationOwner`), or the owed
+    /// turn's `owed:<stream>` identity.
+    owner_id: String,
+    chat_id: String,
+    turn_id: String,
+    params: StartTurnParams,
+    on_turn_accepted: Arc<dyn Fn() + Send + Sync>,
+    /// Why the handoff did not register the generation, for the caller's error.
+    refusal: std::sync::Mutex<Option<String>>,
+}
+
+impl DesktopGenerationStart {
+    fn take_lease(&self) -> Option<ChatTurnLease> {
+        lock(&self.lease).take()
+    }
+
+    fn take_refusal(&self) -> Option<String> {
+        lock(&self.refusal).take()
+    }
+}
+
+impl Drop for DesktopGenerationStart {
+    fn drop(&mut self) {
+        if let Some(lease) = self.take_lease() {
+            drop(lease.release());
+            drop(lease.settle_async_work(false));
+        }
+    }
+}
+
+impl ChatGenerationStartDependencies for DesktopGenerationStart {
+    fn start<'a>(
+        &'a self,
+        stream_id: &'a str,
+        _params: &'a ChatGenerationStartParams,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        // `chatTurnAdmission.handoff(chatId, turnId, ownerId, registerGeneration)`: register the
+        // generation and release the append lease as one synchronous operation.
+        let registered = self.admission.handoff(&self.chat_id, &self.turn_id, &self.owner_id, |_skill, _release| {
+            let chat_id = self.chat_id.clone();
+            let reply_stream_id = stream_id.to_owned();
+            let ui = self.ui.clone();
+            let params = self.params.clone();
+            let accepted = Arc::clone(&self.on_turn_accepted);
+            let sent = self.commands.send(AgentCommand::StartTurn {
+                stream_id: stream_id.to_owned(),
+                owner: owner(),
+                params: Box::new(params),
+                reply: Box::new(move |result| {
+                    ui.send(crate::app::UiEvent::Turns(Event::Started { chat_id, stream_id: reply_stream_id, result }))
+                }),
+            });
+            if !sent {
+                return Err("Aiden could not start this response.".to_owned());
+            }
+            accepted();
+            Ok(())
+        });
+        let started = match registered {
+            Ok(true) => {
+                // The handoff finalized the lease; drop our handle so `Drop` leaves it alone.
+                drop(self.take_lease());
+                true
+            }
+            Ok(false) => false,
+            Err(failure) => {
+                *lock(&self.refusal) = Some(failure.to_string());
+                false
+            }
+        };
+        Box::pin(std::future::ready(started))
+    }
+
+    fn start_title(&self, _input: ChatTitleStartInput) {
+        // Model-generated chat titles are not ported yet: `AppendMeta::auto_title` seeds the
+        // title from the first user text, the state `chatTitleService.startForFirstTurn` starts
+        // from. The hook stays so the app runs the TS start order.
+    }
+}
+
+impl App {
+    fn workspace_of(&self, id: Option<&str>) -> Option<&WorkspaceEntry> {
+        id.and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+    }
+
+    /// The approvals of `chat_id`, wherever they are kept.
+    fn approvals_of(&mut self, chat_id: &str) -> &mut ApprovalsState {
+        if chat_id == self.approvals_owner {
+            &mut self.approvals
+        } else {
+            self.approvals_by_chat.entry(chat_id.to_owned()).or_default()
+        }
+    }
+
+    /// Sends `text` in the composer's chat: creates the draft chat on its first message,
+    /// saves the message, and starts a turn.
+    pub fn send_message(&mut self, text: &str) -> Result<(), String> {
+        self.send_message_with(text, Vec::new())
+    }
+
+    /// [`App::send_message`] with the draft's attachments, saved on the user message and handed
+    /// to the turn (`onSend(text, attachments)` in `chat-pane.tsx`).
+    pub fn send_message_with(&mut self, text: &str, attachments: Vec<Attachment>) -> Result<(), String> {
+        let chat_id = self.composer_chat_id();
+        let was_draft = self.open_chat_id().is_none();
+        self.start_turn_with(&chat_id, text, attachments)?;
+        if was_draft {
+            self.commit_draft_send(&chat_id);
+        }
+        if self.open_chat_id() != Some(chat_id.as_str()) {
+            self.push_route_to_history(Route::Chat { chat_id });
+            self.draft_id = self.env.ids.uuid();
+            self.sync_current_draft(None);
+        }
+        self.transcript.chat_id = self.composer_chat_id();
+        self.reload_transcript();
+        self.sync();
+        Ok(())
+    }
+
+    /// Removes a queued message of the composer's chat.
+    pub fn remove_queued(&mut self, id: &str) {
+        crate::turns::queue::remove(self, id);
+    }
+
+    /// [`App::send_message`] carrying the message's attachments: they are saved on the user message
+    /// and passed in `StartTurnParams.attachments` (queued follow-ups keep theirs, as TS
+    /// `deliverQueuedMessage` does). [`crate::turns::queue::tick`] delivers queued rows through
+    /// this same function.
+    ///
+    /// This is the TS desktop send order: `beginChatTurn` admits the turn, the user message is
+    /// appended under its lease, `turn.settleAsyncWork()` marks the append settled, and
+    /// `startGenerationAndMaybeTitle` hands the lease to the generation registration
+    /// (`chatTurnAdmission.handoff`), releasing it there.
+    pub(crate) fn start_turn_with(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> Result<(), String> {
+        let Some(background) = &self.services.background else {
+            return Err("Aiden is still starting. Try again in a moment.".to_owned());
+        };
+        // An existing chat sends on its own model/effort (`chatModelSelectionFor`); a new one
+        // takes the desktop's selected model.
+        let selection = self.chat_model_selection_for(chat_id);
+        if selection.model.is_empty() {
+            return Err(CHOOSE_MODEL.to_owned());
+        }
+        if self.turns.live.contains_key(chat_id) {
+            return Err("A reply is already running in this chat.".to_owned());
+        }
+        if lock(&self.services.deleting_chats).contains(chat_id) {
+            return Err("This chat is being deleted.".to_owned());
+        }
+        let commands = background.commands.clone();
+        // TS `beginChatTurn(chatId, turnId, ownerId)` passes `chatHasGenerationOwnership(chatId)`:
+        // a chat the service already generates for admits no append lease.
+        let generation_busy = background.service.is_busy(chat_id);
+        let chat_id = chat_id.to_owned();
+        let workspace_id = match self.services.chats.get_meta(&chat_id) {
+            Ok(Some(meta)) => meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
+            _ => self.composer_snap.active_workspace_id.clone(),
+        };
+        let provider_id = selection.provider_id.clone();
+        let model = selection.model.clone();
+        let history = self.read_chat_messages(&chat_id)?;
+        let message_id = self.env.ids.uuid();
+        let Some(lease) =
+            self.services.admission.try_begin(&chat_id, &message_id, crate::app::DOCUMENT_ID, generation_busy)
+        else {
+            return Err("Wait for the previous response to finish saving before sending again.".to_owned());
+        };
+        let mut lease = LeaseGuard::new(lease);
+        lease.reserve_append_payload(
+            (text.len() + attachments.iter().map(|a| a.name.len()).sum::<usize>() + 1_024) as f64,
+        )?;
+        self.turns.turn_errors.remove(&chat_id);
+        if self.services.chats.get_meta(&chat_id).ok().flatten().is_none() {
+            if !lease.is_active() {
+                return Err("The workspace or message turn changed before the chat could be saved.".to_owned());
+            }
+            // The first chat of a profile creates `chats/` (0700), as the TS store's first write does.
+            crate::write_guard::check(&self.paths.user_data.join("chats").join("index.json"), &self.paths);
+            let chats_dir = self.paths.user_data.join("chats");
+            aiden_fs::ensure_private_directory(
+                &chats_dir,
+                aiden_fs::Existing::Harden,
+                &self.paths.home,
+                &self.paths.user_data,
+            )
+            .map_err(|e| e.to_string())?;
+            self.services
+                .chats
+                .create(NewChat {
+                    id: Some(chat_id.clone()),
+                    workspace_id: workspace_id.clone(),
+                    provider_id: Some(provider_id.clone()),
+                    model: Some(model.clone()),
+                    ..NewChat::default()
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        let mut message = aiden_json::json!({
+            "id": message_id,
+            "role": "user",
+            "content": text,
+            "createdAt": self.now() as f64,
+        });
+        if !attachments.is_empty()
+            && let (Some(object), Ok(saved)) = (message.as_object_mut(), aiden_json::to_value(&attachments))
+        {
+            object.insert("attachments", saved);
+        }
+        // `isCurrent: () => turn.isActive()`: the append lands only while the turn holds the chat.
+        let is_current = || lease.is_active();
+        self.services
+            .chats
+            .append_message(
+                &chat_id,
+                &message,
+                AppendMeta {
+                    provider_id: Some(provider_id.clone()),
+                    model: Some(model.clone()),
+                    auto_title: true,
+                    is_current: Some(&is_current),
+                    ..AppendMeta::default()
+                },
+            )
+            .map_err(|e| {
+                if matches!(e, aiden_chats::store::ChatStoreError::ReconciliationRequired { .. }) {
+                    self.services.admission.mark_append_reconciliation_required(crate::app::DOCUMENT_ID);
+                }
+                e.to_string()
+            })?;
+        // `turn.settleAsyncWork()`: the append is settled, so the lease can hand off.
+        lease.settle()?;
+        // The journal starts from the saved history (D11).
+        // Hook-blocked prompts never reach the model; the projection is shared with `aiden serve`.
+        let seed = history_seed(&history);
+        lock(&self.services.sessions.seeds).insert(chat_id.clone(), seed);
+        // TS `llm-client.ts`: `const folderPath = workspace?.folderPath;` binds hidden
+        // `noWorkspace` chat folders too; `turns/tools.rs` gates coding tools on `permission != "none"`.
+        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
+            && let Some(folder) = workspace.folder_path.as_deref().filter(|s| !s.is_empty())
+        {
+            lock(&self.services.tool_folders).insert(chat_id.clone(), PathBuf::from(folder));
+            lock(&self.services.chat_workspaces).insert(chat_id.clone(), (workspace.id.clone(), PathBuf::from(folder)));
+        } else {
+            lock(&self.services.tool_folders).remove(&chat_id);
+            lock(&self.services.chat_workspaces).remove(&chat_id);
+        }
+        let stream_id = self.env.ids.uuid();
+        self.turns.live.insert(
+            chat_id.clone(),
+            LiveTurn {
+                chat_id: chat_id.clone(),
+                stream_id: Some(stream_id.clone()),
+                provider_id: provider_id.clone(),
+                model: model.clone(),
+                ..LiveTurn::default()
+            },
+        );
+        // `desktopChatExecutionOptions(messageTurnId, onTurnAccepted, onTurnSettings)`: the turn id
+        // the generation registers under is the user message's own turn id.
+        let options = desktop_chat_execution_options(message_id.clone(), Arc::new(|| {}), None);
+        let params = StartTurnParams {
+            chat_id: chat_id.clone(),
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            thinking_level: selection.thinking_level.clone(),
+            content: JsString::from(text),
+            attachments,
+            turn_id: Some(options.turn_id.clone()),
+            extra: Object::new(),
+        };
+        let deps = DesktopGenerationStart {
+            admission: self.services.admission.clone(),
+            lease: std::sync::Mutex::new(lease.take()),
+            commands,
+            ui: self.services.ui.clone(),
+            owner_id: crate::app::DOCUMENT_ID.to_owned(),
+            chat_id: chat_id.clone(),
+            turn_id: options.turn_id.clone(),
+            params,
+            on_turn_accepted: Arc::clone(&options.on_turn_accepted),
+            refusal: std::sync::Mutex::default(),
+        };
+        let start_params = ChatGenerationStartParams {
+            chat_id: chat_id.clone(),
+            workspace_id: workspace_id.unwrap_or_default(),
+            provider_id,
+            model,
+        };
+        // `startGenerationAndMaybeTitle`: a start that never registered the generation settles
+        // with no title, and the chat keeps its append but shows the error.
+        let started = block_on_ready(start_generation_and_maybe_title(&deps, &stream_id, &start_params));
+        if !started {
+            if let Some(lease) = deps.take_lease() {
+                drop(lease.release());
+                drop(lease.settle_async_work(false));
+            }
+            self.turns.live.remove(&chat_id);
+            return Err(deps
+                .take_refusal()
+                .unwrap_or_else(|| "This message turn expired before generation could start.".to_owned()));
+        }
+        self.reload_chats();
+        Ok(())
+    }
+
+    /// Stop (`chat.stop`): stops the open chat's reply, never another chat's.
+    pub fn stop(&mut self) {
+        let chat_id = self.composer_chat_id();
+        // A stop leaves no turn holding the chat: a lease still between its append and its
+        // handoff is revoked even before a live stream registers, as TS `releaseChat` does.
+        let released_lease = self.services.admission.release_chat(&chat_id);
+        let Some(background) = &self.services.background else {
+            if released_lease {
+                crate::turns::queue::pause_for_stop(self, &chat_id);
+            }
+            return;
+        };
+        let Some(live) = self.turns.live.get_mut(&chat_id) else {
+            if released_lease {
+                crate::turns::queue::pause_for_stop(self, &chat_id);
+            }
+            return;
+        };
+        if let Some(stream_id) = &live.stream_id {
+            background.commands.send(AgentCommand::Cancel {
+                stream_id: stream_id.clone(),
+                owner: owner(),
+                origin: aiden_generation_core::contracts::CancelOrigin::UserStop,
+            });
+        }
+        live.stopping = true;
+        crate::turns::queue::pause_for_stop(self, &chat_id);
+        self.composer_snap.stopping = true;
+    }
+
+    /// The open chat is replying.
+    pub fn open_chat_busy(&self) -> bool {
+        let chat_id = self.composer_chat_id();
+        // TS `isChatBusy`: the admission lease is busy as well as the registered generation.
+        self.turns.live.contains_key(&chat_id)
+            || self.services.admission.is_admitted(&chat_id)
+            || self.services.background.as_ref().is_some_and(|bg| bg.service.is_busy(&chat_id))
+    }
+
+    /// Admits mid-flight user input (`steer` or `queue`/`follow_up`) for `chat_id` through
+    /// [`aiden_chat_orchestration::ChatRunInputAdmission`]: persists to `ChatStore` first and
+    /// enqueues on the live harness with `visible_chat_message_id`, or registers an owed turn if
+    /// the run settles before reading it.
+    pub fn run_input(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        mode: RunInputMode,
+    ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
+        let Some(background) = &self.services.background else {
+            return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
+        };
+        let stream_id = self
+            .turns
+            .live
+            .get(chat_id)
+            .and_then(|l| l.stream_id.clone())
+            .or_else(|| background.service.stream_id_for_chat(chat_id));
+        let Some(stream_id) = stream_id else {
+            return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
+        };
+        let admission_mode = match mode {
+            RunInputMode::Steer => ChatRunInputMode::Steer,
+            RunInputMode::FollowUp => ChatRunInputMode::Queue,
+        };
+        let request = ChatRunInputAdmissionRequest {
+            chat_id: Some(chat_id.to_owned()),
+            owner_document_id: Some(owner().id),
+            ..ChatRunInputAdmissionRequest::new(stream_id, admission_mode, text)
+        };
+        let result = background.runtime.block_on(background.service.admit_run_input(request))?;
+        if result.committed {
+            self.reload_chats();
+            if self.transcript.chat_id == chat_id {
+                self.reload_transcript();
+            }
+            self.sync();
+        }
+        Ok(result)
+    }
+
+    /// Removes `chat_id`'s `rust-runs/` journal and tool-effect records when deleting a chat.
+    pub fn delete_chat_runtime_state(&mut self, chat_id: &str) -> Result<(), String> {
+        // TS `beginChatDeletion` takes the deletion gate and releases the chat's turn lease.
+        self.services.admission.release_chat(chat_id);
+        lock(&self.services.deleting_chats).insert(chat_id.to_owned());
+        let res = (|| -> Result<(), String> {
+            self.services.effects.delete_chat(chat_id).map_err(|e| e.to_string())?;
+            self.services.sessions.delete_chat(chat_id)?;
+            Ok(())
+        })();
+        lock(&self.services.deleting_chats).remove(chat_id);
+        res
+    }
+
+    /// Prunes orphan `rust-runs/` journals and tool-effect operations for chats missing from `ChatStore`.
+    pub fn reconcile_runtime_chats(&self) {
+        let Ok(list) = self.services.chats.list(None) else { return };
+        let valid: BTreeSet<String> =
+            list.iter().filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
+        self.services.effects.reconcile_chats(&valid).ok();
+        self.services.sessions.reconcile_chats(&valid).ok();
+    }
+
+    fn start_owed_turn(&mut self, plan: OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>) {
+        let Some(background) = &self.services.background else { return };
+        let chat_id = plan.chat_id.clone();
+        if self.turns.live.contains_key(&chat_id) || lock(&self.services.deleting_chats).contains(&chat_id) {
+            return;
+        }
+        let commands = background.commands.clone();
+        let generation_busy = background.service.is_busy(&chat_id);
+        let stream_id = self.env.ids.uuid();
+        let request = owed_turn_start_request(&plan, &stream_id);
+        let Ok(history) = self.read_chat_messages(&chat_id) else { return };
+        let prompt_id = &request.options.screened_prompt.message_id;
+        let Some(prompt_msg) = history.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(prompt_id.as_str()))
+        else {
+            return;
+        };
+        let prompt_text = prompt_msg.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let prior: Vec<Value> = history
+            .iter()
+            .take_while(|m| m.get("id").and_then(Value::as_str) != Some(prompt_id.as_str()))
+            .cloned()
+            .collect();
+        let workspace_id = match self.services.chats.get_meta(&chat_id) {
+            Ok(Some(meta)) => meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
+            _ => plan.context.workspace_id.clone(),
+        };
+        // TS `startOwedTurn`: admit the owed turn under its own `owed:<stream>` identity before
+        // mutating shared chat runtime state; another turn holding the chat leaves the saved input
+        // as history.
+        let owner_id = format!("owed:{stream_id}");
+        let Some(lease) = self.services.admission.try_begin(&chat_id, &stream_id, &owner_id, generation_busy) else {
+            return;
+        };
+        let mut lease = LeaseGuard::new(lease);
+        // The input was saved by run-input admission already (`lease.settleAsyncWork()`).
+        if lease.settle().is_err() {
+            return;
+        }
+        let seed = history_seed(&prior);
+        lock(&self.services.sessions.seeds).insert(chat_id.clone(), seed);
+        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
+            && let Some(folder) = workspace.folder_path.as_deref().filter(|s| !s.is_empty())
+        {
+            lock(&self.services.tool_folders).insert(chat_id.clone(), PathBuf::from(folder));
+            lock(&self.services.chat_workspaces).insert(chat_id.clone(), (workspace.id.clone(), PathBuf::from(folder)));
+        } else {
+            lock(&self.services.tool_folders).remove(&chat_id);
+            lock(&self.services.chat_workspaces).remove(&chat_id);
+        }
+        self.turns.turn_errors.remove(&chat_id);
+        self.turns.live.insert(
+            chat_id.clone(),
+            LiveTurn {
+                chat_id: chat_id.clone(),
+                stream_id: Some(stream_id.clone()),
+                provider_id: request.params.provider_id.clone(),
+                model: request.params.model.clone(),
+                ..LiveTurn::default()
+            },
+        );
+        let options = desktop_chat_execution_options(stream_id.clone(), Arc::new(|| {}), None);
+        let params = StartTurnParams {
+            chat_id: chat_id.clone(),
+            provider_id: request.params.provider_id.clone(),
+            model: request.params.model.clone(),
+            thinking_level: request.params.thinking_level.map(|t| t.as_str().to_owned()),
+            content: JsString::from(prompt_text.as_str()),
+            attachments: Vec::new(),
+            // TS `owedTurnStartRequest` registers the turn under its stream id.
+            turn_id: Some(options.turn_id.clone()),
+            extra: Object::new(),
+        };
+        let deps = DesktopGenerationStart {
+            admission: self.services.admission.clone(),
+            lease: std::sync::Mutex::new(lease.take()),
+            commands: commands.clone(),
+            ui: self.services.ui.clone(),
+            owner_id,
+            chat_id: chat_id.clone(),
+            turn_id: options.turn_id.clone(),
+            params,
+            on_turn_accepted: Arc::clone(&options.on_turn_accepted),
+            refusal: std::sync::Mutex::default(),
+        };
+        let start_params = ChatGenerationStartParams {
+            chat_id: chat_id.clone(),
+            workspace_id: workspace_id.or_else(|| request.params.workspace_id.clone()).unwrap_or_default(),
+            provider_id: request.params.provider_id.clone(),
+            model: request.params.model.clone(),
+        };
+        let started = block_on_ready(start_generation_and_maybe_title(&deps, &stream_id, &start_params));
+        if !started {
+            if let Some(lease) = deps.take_lease() {
+                drop(lease.release());
+                drop(lease.settle_async_work(false));
+            }
+            self.turns.live.remove(&chat_id);
+            return;
+        }
+        if let Some(stop_origin) = plan.stop_origin {
+            let cancel_origin = match stop_origin {
+                GenerationCancellationOrigin::UserStop => CancelOrigin::UserStop,
+                other => CancelOrigin::Lifecycle(other),
+            };
+            // The start registered the turn before its first await, so this Stop finds it.
+            commands.send(AgentCommand::Cancel { stream_id, owner: owner(), origin: cancel_origin });
+        }
+        self.reload_chats();
+        self.sync();
+    }
+
+    /// Sends the approval card's decision to the gate.
+    pub fn decide(&mut self, reply: &ApprovalReply) {
+        let Some(background) = &self.services.background else { return };
+        let decision = match reply.decision {
+            Decision::Allow => ApprovalDecision::Allow {
+                scope: reply.scope.unwrap_or(aiden_shared::tool_approval_scope::ToolApprovalScope::Once),
+            },
+            Decision::Deny => ApprovalDecision::Deny,
+        };
+        let ui = self.services.ui.clone();
+        let approval_id = reply.approval_id.clone();
+        background.commands.send(AgentCommand::Approve {
+            approval_id: reply.approval_id.clone(),
+            owner: owner(),
+            decision,
+            reply: Box::new(move |settled| {
+                ui.send(crate::app::UiEvent::Turns(Event::Approved { approval_id, settled }))
+            }),
+        });
+    }
+
+    /// Runs manual LLM compaction for `chat_id` while holding its queued follow-ups.
+    pub fn compact_chat(&mut self, chat_id: &str) -> Result<(), String> {
+        if self.turns.live.contains_key(chat_id) || self.turns.manual_compacting.contains_key(chat_id) {
+            return Err("A reply or compaction is already running in this chat.".to_owned());
+        }
+        let runtime = {
+            let Some(background) = &self.services.background else {
+                return Err("Aiden is still starting. Try again in a moment.".to_owned());
+            };
+            background.service.runtime_port()
+        };
+        let meta = self.services.chats.get_meta(chat_id).ok().flatten();
+        let provider_id = meta
+            .as_ref()
+            .and_then(|m| m.get("providerId").and_then(Value::as_str).map(str::to_owned))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.providers.selection.provider_id.clone());
+        let model_id = meta
+            .as_ref()
+            .and_then(|m| m.get("model").and_then(Value::as_str).map(str::to_owned))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.providers.selection.model.clone());
+        let Some((model, _deployment)) =
+            aiden_chat_orchestration::ModelCatalog::resolve(&self.services.providers, &provider_id, &model_id)
+        else {
+            return Err(CHOOSE_MODEL.to_owned());
+        };
+        let history = self.read_chat_messages(chat_id)?;
+        let seed = history_seed(&history);
+        if !seed.is_empty() {
+            lock(&self.services.sessions.seeds).insert(chat_id.to_owned(), seed);
+        }
+        let session = {
+            let Some(background) = &self.services.background else {
+                return Err("Aiden is still starting. Try again in a moment.".to_owned());
+            };
+            let _entered = background.runtime.enter();
+            self.services.sessions.open(chat_id)?
+        };
+        crate::turns::queue::hold_for_compaction(self, chat_id);
+        self.turns.manual_compacting.insert(chat_id.to_owned(), None);
+        let clock = self.env.clock.clone();
+        let ids = self.env.ids.clone();
+        let ui = self.services.ui.clone();
+        let chat_owned = chat_id.to_owned();
+        let stream_id = format!("compact-{}", ids.uuid());
+        let projector = Arc::new(std::sync::Mutex::new(GenerationTimelineProjector::new(
+            stream_id,
+            Box::new({
+                let ui = ui.clone();
+                let chat = chat_owned.clone();
+                move |snapshot| {
+                    if let Ok(timeline) = aiden_json::from_value_ref::<GenerationTimeline>(snapshot) {
+                        ui.send(crate::app::UiEvent::Turns(Event::CompactionTimeline {
+                            chat_id: chat.clone(),
+                            timeline,
+                        }));
+                    }
+                }
+            }),
+            Box::new({
+                let clock = clock.clone();
+                move || clock.now_ms() as f64
+            }),
+        )));
+        let active_step: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+        let listener = {
+            let projector = projector.clone();
+            let active_step = active_step.clone();
+            Arc::new(move |event: &CompactionEvent| match event {
+                CompactionEvent::Start { .. } => {
+                    let id = lock(&projector).compaction_started();
+                    *lock(&active_step) = Some(id);
+                }
+                CompactionEvent::End { compacted, aborted, .. } => {
+                    let Some(id) = lock(&active_step).take() else { return };
+                    let status = if *aborted {
+                        "cancelled"
+                    } else if *compacted {
+                        "completed"
+                    } else {
+                        "failed"
+                    };
+                    lock(&projector).compaction_finished(&id, status, None, false);
+                }
+            })
+        };
+        let thinking = self.providers.selection.thinking_level.clone();
+        let coordinator = match Coordinator::new(CoordinatorOptions {
+            session,
+            runtime,
+            model: model.clone(),
+            thinking_level: thinking,
+            settings: DEFAULT_COMPACTION_SETTINGS,
+            provider_retry: ProviderRetry::default(),
+            clock,
+            ids,
+            on_event: Some(listener),
+        }) {
+            Ok(coordinator) => coordinator,
+            Err(e) => {
+                self.turns.manual_compacting.remove(chat_id);
+                crate::turns::queue::release_compaction_hold(
+                    self,
+                    chat_id,
+                    Some(&CompactionHoldOutcome::NotCompacted { reason: "compaction_failed".to_owned() }),
+                );
+                return Err(e);
+            }
+        };
+        let model_name = model.id;
+        if let Some(background) = &self.services.background {
+            background.runtime.spawn(async move {
+                let outcome = coordinator.compact_now(None).await;
+                let (result, status) = match outcome {
+                    Ok(check) if check.compacted => (Ok(true), "completed"),
+                    // A summary request can fail with a check (for example an HTTP 400) instead of
+                    // an error; that is a failed compaction and must pause the queue.
+                    Ok(check) if check.failure_code.is_some() => {
+                        (Err(check.error_message.unwrap_or_else(|| "Compaction failed.".to_owned())), "failed")
+                    }
+                    Ok(_) => (Ok(false), "completed"),
+                    Err(err) => (Err(err.0), "failed"),
+                };
+                let snapshot = lock(&projector).finish(status, None);
+                let timeline = matches!(result, Ok(true)).then_some(snapshot);
+                ui.send(crate::app::UiEvent::Turns(Event::Compacted {
+                    chat_id: chat_owned,
+                    timeline,
+                    model: model_name,
+                    result,
+                }));
+            });
+        }
+        self.sync();
+        Ok(())
+    }
+
+    fn apply_generation(&mut self, event: GenerationEvent) {
+        let Some(live) =
+            self.turns.live.values_mut().find(|l| l.stream_id.as_deref() == Some(event.stream_id.as_str()))
+        else {
+            return;
+        };
+        live.received = true;
+        let chat_id = live.chat_id.clone();
+        if let Some(channel) = event.channel().and_then(StreamChannel::parse)
+            && let Some(payload) = event.notification_payload()
+        {
+            let stream = self.turns.live_streams.entry(event.stream_id.clone()).or_insert_with(|| {
+                let (stream, _) = LiveReplyStream::subscribe(
+                    event.stream_id.clone(),
+                    StreamScope { chat_id: chat_id.clone(), workspace_id: None },
+                    StreamHandlers::default(),
+                    None,
+                    &[],
+                    &DesktopStreamParser,
+                    self.env.clock.as_ref(),
+                );
+                stream
+            });
+            for stream_event in stream.handle(channel, &payload, &DesktopStreamParser, self.env.clock.as_ref()) {
+                if let StreamEvent::Timeline(tl) = stream_event {
+                    live.set_live_timeline(tl);
+                }
+            }
+        }
+        match event.body {
+            GenerationEventBody::Delta { delta, reset } => {
+                if reset {
+                    live.text.clear();
+                    live.last_text_delta_at = None;
+                } else if !delta.as_ref().is_empty() {
+                    live.last_text_delta_at = Some(self.env.clock.now_ms() as f64);
+                }
+                live.text.push_str(delta.as_ref());
+                live.retry = None;
+            }
+            GenerationEventBody::Status { phase, fields } => match phase {
+                StatusPhase::Retrying => {
+                    live.retry =
+                        aiden_transcript_core::model_call_retry::parse_model_call_retry_view(fields.get("retry"));
+                }
+                StatusPhase::ModelLoading => live.model_loading = true,
+                StatusPhase::ModelReady => live.model_loading = false,
+                _ => {}
+            },
+            GenerationEventBody::ReasoningDelta { delta } => live.reasoning.push_str(delta.as_ref()),
+            GenerationEventBody::Timeline { ref timeline } => {
+                if let Ok(parsed) = aiden_json::from_value_ref::<GenerationTimeline>(timeline) {
+                    live.set_live_timeline(parsed);
+                }
+            }
+            GenerationEventBody::Approval(prompt) => {
+                let mut pending = PendingApproval::new(&prompt.approval_id, &prompt.tool_name, prompt.summary.as_ref());
+                pending.scopes = prompt.scopes.clone().unwrap_or_default();
+                pending.preview = prompt
+                    .preview
+                    .as_ref()
+                    .or(prompt.details.as_ref())
+                    .and_then(aiden_shared::tool_approval_preview::parse_tool_approval_preview);
+                self.approvals_of(&chat_id).present(pending, 1);
+            }
+            GenerationEventBody::ApprovalWithdrawn { approval_id, .. } => {
+                self.approvals_of(&chat_id).withdraw(&approval_id);
+            }
+            GenerationEventBody::Done(mut end) => {
+                if end.content.is_none() {
+                    end.content = Some(JsString::from(live.text.as_str()));
+                }
+                self.finish_turn(&chat_id, &end, None);
+                crate::turns::queue::turn_finished(self, &chat_id, false, end.cancelled);
+            }
+            GenerationEventBody::Error { message, end } => {
+                self.finish_turn(&chat_id, &end, Some(message));
+                crate::turns::queue::turn_finished(self, &chat_id, true, end.cancelled);
+            }
+            _ => {}
+        }
+    }
+
+    /// Saves the settled reply (`persistAssistant`: model, timeline, `providerFailure`,
+    /// `turnStats`; nothing when the run left nothing to show) and shows its error, if any.
+    fn finish_turn(
+        &mut self,
+        chat_id: &str,
+        end: &aiden_generation_core::contracts::GenerationEnd,
+        error: Option<String>,
+    ) {
+        let Some(live) = self.turns.live.remove(chat_id) else { return };
+        // The turn settled: the chat holds no append-to-generation lease any more.
+        self.services.admission.release_chat(chat_id);
+        if let Some(stream_id) = &live.stream_id {
+            self.turns.live_streams.remove(stream_id);
+        }
+        let failure = aiden_shared::provider_failure::parse_provider_failure_v1(end.provider_failure.as_ref());
+        if aiden_chat_orchestration::reply::should_save_reply(end) {
+            let message = aiden_chat_orchestration::reply::assistant_reply(
+                &self.env.ids.uuid(),
+                end,
+                Some(live.model.as_str()),
+                self.now() as f64,
+            );
+            if let Err(e) = self.services.chats.append_message(&live.chat_id, &message, AppendMeta::default()) {
+                self.toast_error_now("The reply could not be saved.", Some(&e.to_string()));
+            }
+        }
+        // A persisted provider failure replaces the transient stream error.
+        match error.filter(|_| failure.is_none()) {
+            Some(error) => {
+                self.turns.turn_errors.insert(chat_id.to_owned(), error);
+            }
+            None => {
+                self.turns.turn_errors.remove(chat_id);
+            }
+        }
+        let approvals = self.approvals_of(chat_id);
+        if approvals.pending.is_some() {
+            *approvals = ApprovalsState::default();
+        }
+        self.reload_chats();
+        if self.transcript.chat_id == chat_id {
+            self.reload_transcript();
+        }
+    }
+
+    /// TS `persistGenerationInitializationTerminal` (llm-client.ts's `escape.settle`) for a start
+    /// that failed after the user message was saved and before the managed loop ran: the empty
+    /// failed assistant message and its timeline go into `chats/<id>.json` once. Busy, limit and
+    /// ownership refusals never began an initialization, so they write nothing.
+    fn persist_initialization_failure(&self, chat_id: &str, error: &AgentCommandError) -> bool {
+        if !matches!(error, AgentCommandError::Failed(_)) {
+            return false;
+        }
+        let Some(live) = self.turns.live.get(chat_id) else { return false };
+        let Some(stream_id) = live.stream_id.clone() else { return false };
+        let provider_id = live.provider_id.clone();
+        let model = live.model.clone();
+        let Some(background) = &self.services.background else { return false };
+        let Some(meta) = self.services.chats.get_meta(chat_id).ok().flatten() else { return false };
+        let workspace_id = meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned);
+        let store: Arc<dyn InitializationTerminalChatStore> = self.services.chats.clone();
+        let clock = self.env.clock.clone();
+        let chat = chat_id.to_owned();
+        let mut state = GenerationInitializationTerminalState::default();
+        let (status, cancellation_origin) = if live.stopping {
+            (InitializationTerminalStatus::Cancelled, Some(GenerationCancellationOrigin::UserStop))
+        } else {
+            (InitializationTerminalStatus::Failed, None)
+        };
+        let outcome = background.runtime.block_on(persist_generation_initialization_terminal(
+            PersistInitializationTerminalOptions {
+                state: &mut state,
+                has_authoritative_chat: true,
+                workspace_id,
+                stream_id,
+                provider_id,
+                model,
+                status,
+                cancellation_origin,
+                // The caller still holds the stream's live turn: this start owns the chat until
+                // the terminal write lands, as TS's `isCurrent` registration check does.
+                is_current: Arc::new(|| true),
+                append: chat_store_initialization_terminal_append(store, chat_id, None),
+                on_unknown_outcome: Box::new(move |error| {
+                    eprintln!("aiden: could not persist the initialization outcome for {chat}: {error}")
+                }),
+                now_ms: Arc::new(move || clock.now_ms() as f64),
+            },
+        ));
+        outcome
+            == aiden_chat_orchestration::generation::initialization_terminal::InitializationTerminalOutcome::Persisted
+    }
+}
+
+/// `spending.refusal` (llm-client.ts): what a chat over its spending limit says instead of a reply.
+fn spending_refusal(view: &aiden_generation_core::contracts::SpendingStatusView) -> String {
+    use aiden_limits::spending_core::{SpendingBlock, SpendingBlockKind, spending_block_message};
+    let kind = match view.owner {
+        aiden_generation_core::contracts::UsageOwner::Chat(_) => SpendingBlockKind::Chat,
+        aiden_generation_core::contracts::UsageOwner::Bot(_) => SpendingBlockKind::BotMonth,
+    };
+    let block = SpendingBlock { kind, allowed_usd: view.limit_usd + view.extra_usd, spent_usd: view.spent_usd };
+    spending_block_message(&block, None)
+}
+
+/// A turn refused at admission while its model is held at a usage limit. TS waits inside the
+/// stream instead (`usage-limit-stream.ts`); this build refuses up front (D18) and says what TS
+/// says when it gives up: `${providerLabel} is at its usage limit.`, with the reset time when known.
+fn usage_limit_refusal(wait: &aiden_generation_core::contracts::UsageLimitWaitView, now: i64) -> String {
+    let at = wait
+        .reset_at
+        .filter(|reset| *reset > now as f64)
+        .map(|reset| {
+            let time = aiden_limits::usage_limits::format_usage_limit_time(reset as i64, now, &aiden_limits::zone::UTC);
+            format!(" It resets {time}.")
+        })
+        .unwrap_or_default();
+    format!("{} is at its usage limit.{at}", wait.provider_label)
+}
+
+/// Applies one background turn event.
+pub fn apply_event(s: &mut App, event: Event) {
+    match event {
+        Event::Started { chat_id, stream_id, result } => {
+            if let Err(error) = result {
+                if s.turns.live.get(&chat_id).and_then(|live| live.stream_id.as_deref()) != Some(stream_id.as_str()) {
+                    return;
+                }
+                // A failed initialization writes its terminal assistant message before the turn
+                // leaves the live map (TS `escape.settle` -> `persistInitializationTerminal`).
+                let persisted = s.persist_initialization_failure(&chat_id, &error);
+                s.turns.live.remove(&chat_id);
+                s.turns.live_streams.remove(&stream_id);
+                let message = match error {
+                    AgentCommandError::Busy => "A reply is already running in this chat.".to_owned(),
+                    AgentCommandError::Limited(LimitNotice::Spending(view)) => spending_refusal(&view),
+                    AgentCommandError::Limited(LimitNotice::UsageLimit(wait)) => usage_limit_refusal(&wait, s.now()),
+                    AgentCommandError::NotOwner => "This reply belongs to another window.".to_owned(),
+                    AgentCommandError::Failed(m) => m,
+                };
+                s.turns.turn_errors.insert(chat_id.clone(), message);
+                if persisted {
+                    s.reload_chats();
+                    if s.transcript.chat_id == chat_id {
+                        s.reload_transcript();
+                    }
+                }
+                s.sync();
+            }
+        }
+        Event::Approved { approval_id, settled } => {
+            let result = if settled { Ok(()) } else { Err("This approval is no longer waiting.".to_owned()) };
+            let holds = |state: &ApprovalsState| state.pending.as_ref().is_some_and(|p| p.approval_id == approval_id);
+            if holds(&s.approvals) || s.approvals_by_chat.values().all(|state| !holds(state)) {
+                s.approvals.settle(&approval_id, result);
+            } else if let Some(state) = s.approvals_by_chat.values_mut().find(|state| holds(state)) {
+                state.settle(&approval_id, result);
+            }
+        }
+        Event::Generation(event) => s.apply_generation(*event),
+        Event::StartOwed(plan) => s.start_owed_turn(*plan),
+        Event::CompactionTimeline { chat_id, timeline } => {
+            s.turns.manual_compacting.insert(chat_id, Some(timeline));
+        }
+        Event::Compacted { chat_id, timeline, model, result } => {
+            s.turns.manual_compacting.remove(&chat_id);
+            if let Some(actions) = s.transcript.failure_actions.as_mut() {
+                actions.busy = false;
+            }
+            match result {
+                Ok(true) => {
+                    if let Some(tl) = timeline {
+                        let msg = aiden_json::json!({
+                            "id": s.env.ids.uuid(),
+                            "role": "assistant",
+                            "content": "",
+                            "model": model,
+                            "timeline": tl,
+                            "createdAt": s.now() as f64,
+                        });
+                        s.services.chats.append_message(&chat_id, &msg, AppendMeta::default()).ok();
+                    }
+                    crate::turns::queue::release_compaction_hold(s, &chat_id, Some(&CompactionHoldOutcome::Compacted));
+                    s.reload_chats();
+                    if s.transcript.chat_id == chat_id {
+                        s.reload_transcript();
+                    }
+                }
+                Ok(false) => {
+                    crate::turns::queue::release_compaction_hold(
+                        s,
+                        &chat_id,
+                        Some(&CompactionHoldOutcome::NotCompacted { reason: "already_compact".to_owned() }),
+                    );
+                    s.toast_now(ToastKind::Normal, "This conversation is already compact.", None);
+                }
+                Err(error) => {
+                    crate::turns::queue::release_compaction_hold(
+                        s,
+                        &chat_id,
+                        Some(&CompactionHoldOutcome::NotCompacted { reason: "compaction_failed".to_owned() }),
+                    );
+                    s.toast_error_now("Could not compact conversation.", Some(&error));
+                }
+            }
+        }
+    }
+}
+
+/// One stored message for the transcript, normalized on read as the TS store's `readChat` does
+/// (`parseStoredMessageFields`, `parseStoredAssistantProtocol`): an invalid attachment list or
+/// timeline is dropped on its own and the message stays. As a backstop, a message the typed model
+/// still rejects keeps its id, role, text and time rather than disappearing.
+pub fn stored_message(raw: &Value) -> Option<ChatMessage> {
+    if let Ok(message) = aiden_json::from_value::<ChatMessage>(raw.clone()) {
+        return Some(message);
+    }
+    let mut object = raw.as_object()?.clone();
+    match aiden_chats::message_fields::safe_stored_attachments(object.get("attachments")) {
+        Some(list) => {
+            object.insert("attachments", Value::Array(list));
+        }
+        None => {
+            object.remove("attachments");
+        }
+    }
+    let content_len = object.get("content").and_then(Value::as_str).map(|c| c.encode_utf16().count() as f64);
+    let reasoning_len = object.get("reasoning").and_then(Value::as_str).map(|c| c.encode_utf16().count() as f64);
+    let timeline = object.get("timeline").and_then(|t| {
+        aiden_generation_core::timeline::parse_generation_timeline_value(
+            t,
+            content_len,
+            reasoning_len,
+            &aiden_generation_core::recaps::NoRecaps,
+        )
+    });
+    match timeline {
+        Some(t) => {
+            object.insert("timeline", t);
+        }
+        None => {
+            object.remove("timeline");
+        }
+    }
+    if let Ok(message) = aiden_json::from_value::<ChatMessage>(Value::Object(object.clone())) {
+        return Some(message);
+    }
+    let mut minimal = aiden_json::Object::new();
+    for key in ["id", "role", "content", "createdAt", "reasoning"] {
+        if let Some(v) = object.get(key) {
+            minimal.insert(key, v.clone());
+        }
+    }
+    aiden_json::from_value::<ChatMessage>(Value::Object(minimal)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{AppPaths, LaunchEnv};
+    use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
+    use aiden_core::{FakeClock, Platform, SequentialIds};
+    use aiden_fake_provider::FakeProvider;
+
+    fn test_app_with_provider(provider: &FakeProvider) -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            user_data: dir.path().join("userData"),
+            config_dir: dir.path().join("aiden"),
+            home: dir.path().join("home"),
+        };
+        std::fs::create_dir_all(&paths.user_data).unwrap();
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::create_dir_all(&paths.home).unwrap();
+        crate::launch::bootstrap(&paths).unwrap();
+        let clock = Arc::new(FakeClock::new(1_767_225_600_000));
+        let ids = Arc::new(SequentialIds::new(1, 1));
+        let stores = PortableConfigStores::new(
+            ConfigRoots {
+                portable: paths.config_dir.clone(),
+                user_data: paths.user_data.clone(),
+                home: paths.home.clone(),
+            },
+            StoreHooks::default(),
+        );
+        assert_eq!(stores.ensure_migrated(), aiden_config::Migration::Complete);
+        let mut settings_patch = Object::new();
+        settings_patch.insert("onboardingCompleted", Value::Bool(true));
+        stores.patch_settings(settings_patch).unwrap();
+        stores
+            .portable
+            .mutate(|doc| {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert(
+                        "providers",
+                        aiden_json::json!([{
+                            "id": "fake-lm",
+                            "kind": "openai",
+                            "label": "Fake LM",
+                            "baseUrl": provider.base_url(),
+                            "needsKey": false,
+                            "models": ["fake-model"],
+                            "deployment": "local"
+                        }]),
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        stores
+            .local
+            .mutate(|doc| {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("selectedProviderId", Value::from("fake-lm"));
+                    obj.insert("selectedModel", Value::from("fake-model"));
+                }
+                Ok(())
+            })
+            .unwrap();
+        let env = LaunchEnv {
+            platform: Platform::current(),
+            env_snapshot: aiden_core::EnvSnapshot::default(),
+            clock,
+            ids,
+            child_env: Vec::new(),
+            dark: false,
+            viewport: (1280.0, 800.0),
+            version: "0.1.0".to_owned(),
+            opener: Arc::new(aiden_core::RecordingOpener::default()),
+            redirect: None,
+            transcript_image_allow_address: None,
+        };
+        // Never the real Keychain / Secret Service in tests.
+        crate::providers::services::install_memory_keyring_for_test();
+        let mut app = App::new(paths, env);
+        app.start(Arc::new(|| {}));
+        (app, dir)
+    }
+
+    #[test]
+    fn manual_compaction_holds_queue_and_pauses_on_failure() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (mut app, _dir) = test_app_with_provider(&provider);
+        let chat_id = "chat-compact-q".to_owned();
+        app.services
+            .chats
+            .create(NewChat {
+                id: Some(chat_id.clone()),
+                provider_id: Some("fake-lm".to_owned()),
+                model: Some("fake-model".to_owned()),
+                ..NewChat::default()
+            })
+            .unwrap();
+        let now = app.now() as f64;
+        for (i, text) in [(1, "u1 ".to_owned() + &"a".repeat(3_500)), (2, "a1".to_owned())].into_iter() {
+            let role = if i == 1 { "user" } else { "assistant" };
+            app.services
+                .chats
+                .append_message(
+                    &chat_id,
+                    &aiden_json::json!({ "id": format!("m-{i}"), "role": role, "content": text, "createdAt": now + f64::from(i) }),
+                    AppendMeta::default(),
+                )
+                .unwrap();
+        }
+        // Enqueue follow-up behind manual compaction.
+        crate::turns::queue::queue_row(
+            &mut app,
+            &chat_id,
+            aiden_composer_core::queue::QueuedChatMessage::text("q-1", "queued behind compact"),
+        )
+        .unwrap();
+        // Force failure on summary model by pointing chat at an unconfigured model id first.
+        app.turns.manual_compacting.insert(chat_id.clone(), None);
+        crate::turns::queue::hold_for_compaction(&mut app, &chat_id);
+        apply_event(
+            &mut app,
+            Event::Compacted {
+                chat_id: chat_id.clone(),
+                timeline: None,
+                model: "fake-model".to_owned(),
+                result: Err("summary unavailable".to_owned()),
+            },
+        );
+        // Failed compaction pauses the queue and preserves the queued item instead of dropping it.
+        assert_eq!(app.queue.rows(&chat_id).len(), 1);
+        assert!(crate::turns::queue::paused(&mut app, &chat_id));
+        assert!(!app.turns.manual_compacting.contains_key(&chat_id));
+
+        // Now test successful compaction releasing hold cleanly.
+        crate::turns::queue::resume(&mut app, &chat_id);
+        crate::turns::queue::hold_for_compaction(&mut app, &chat_id);
+        let mut projector = GenerationTimelineProjector::new("compact-1", Box::new(|_| {}), Box::new(|| 1.0));
+        let step_id = projector.compaction_started();
+        projector.compaction_finished(&step_id, "completed", None, false);
+        let tl = projector.finish("completed", None);
+        apply_event(
+            &mut app,
+            Event::Compacted {
+                chat_id: chat_id.clone(),
+                timeline: Some(tl),
+                model: "fake-model".to_owned(),
+                result: Ok(true),
+            },
+        );
+        assert!(!crate::turns::queue::paused(&mut app, &chat_id));
+        let messages = app.read_chat_messages(&chat_id).unwrap();
+        assert!(
+            messages.iter().any(|m| aiden_json::to_string(m).contains("compact_context")),
+            "manual compaction saved compact_context timeline row"
+        );
+        // Delete runtime state removes rust-runs and effects files cleanly.
+        app.delete_chat_runtime_state(&chat_id).unwrap();
+    }
+
+    #[test]
+    fn no_workspace_chat_binds_its_hidden_chat_folder_on_send() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (mut app, _dir) = test_app_with_provider(&provider);
+        let hidden = crate::workspaces::create_no_workspace(&app).expect("hidden no-workspace");
+        let workspace_id = hidden.get("id").and_then(Value::as_str).unwrap().to_owned();
+        let expected_folder = PathBuf::from(hidden.get("folderPath").and_then(Value::as_str).unwrap());
+        app.reload_workspaces();
+
+        let chat_id = "chat-no-ws-tools".to_owned();
+        app.services
+            .chats
+            .create(NewChat {
+                id: Some(chat_id.clone()),
+                workspace_id: Some(workspace_id.clone()),
+                provider_id: Some("fake-lm".to_owned()),
+                model: Some("fake-model".to_owned()),
+                ..NewChat::default()
+            })
+            .unwrap();
+        let reply = provider.enqueue_streamed_reply("List files").unwrap();
+        app.start_turn_with(&chat_id, "List files", Vec::new()).expect("no-workspace send starts");
+        assert_eq!(lock(&app.services.tool_folders).get(&chat_id), Some(&expected_folder));
+        assert_eq!(lock(&app.services.chat_workspaces).get(&chat_id), Some(&(workspace_id, expected_folder)));
+        reply.push("Done");
+        reply.finish(false);
+    }
+
+    #[test]
+    fn stop_releases_a_pre_handoff_lease_and_failed_start_persists_terminal_assistant() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (mut app, _dir) = test_app_with_provider(&provider);
+        let chat_id = app.composer_chat_id();
+
+        let lease = app
+            .services
+            .admission
+            .try_begin(&chat_id, "turn-pre-handoff", crate::app::DOCUMENT_ID, false)
+            .expect("lease");
+        lease.settle_async_work(false).unwrap();
+        assert!(app.open_chat_busy(), "held lease makes the open chat busy");
+
+        // Stop while only the admission lease holds the chat (no LiveTurn yet) revokes it.
+        app.stop();
+        assert!(!app.services.admission.is_admitted(&chat_id));
+        assert!(!app.open_chat_busy());
+
+        // Initialization failure persists the terminal failed assistant message once and ignores stale streams.
+        let fail_chat = "chat-init-fail".to_owned();
+        app.services
+            .chats
+            .create(NewChat {
+                id: Some(fail_chat.clone()),
+                workspace_id: Some("default".to_owned()),
+                provider_id: Some("fake-lm".to_owned()),
+                model: Some("fake-model".to_owned()),
+                ..NewChat::default()
+            })
+            .unwrap();
+        app.turns.live.insert(
+            fail_chat.clone(),
+            LiveTurn {
+                chat_id: fail_chat.clone(),
+                stream_id: Some("stream-current".to_owned()),
+                provider_id: "fake-lm".to_owned(),
+                model: "fake-model".to_owned(),
+                ..LiveTurn::default()
+            },
+        );
+        // Stale stream error is ignored.
+        apply_event(
+            &mut app,
+            Event::Started {
+                chat_id: fail_chat.clone(),
+                stream_id: "stream-stale".to_owned(),
+                result: Err(AgentCommandError::Failed("stale failure".to_owned())),
+            },
+        );
+        assert!(app.turns.live.contains_key(&fail_chat));
+        assert!(app.read_chat_messages(&fail_chat).unwrap().is_empty());
+
+        // Current stream failure writes the empty failed assistant message.
+        apply_event(
+            &mut app,
+            Event::Started {
+                chat_id: fail_chat.clone(),
+                stream_id: "stream-current".to_owned(),
+                result: Err(AgentCommandError::Failed("model unavailable".to_owned())),
+            },
+        );
+        assert!(!app.turns.live.contains_key(&fail_chat));
+        assert_eq!(app.turns.turn_errors.get(&fail_chat).map(String::as_str), Some("model unavailable"));
+        let messages = app.read_chat_messages(&fail_chat).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].get("role").and_then(Value::as_str), Some("assistant"));
+        assert_eq!(messages[0].get("content").and_then(Value::as_str), Some(""));
+        assert_eq!(messages[0].get("timeline").and_then(|t| t.get("status")).and_then(Value::as_str), Some("failed"));
+    }
+}

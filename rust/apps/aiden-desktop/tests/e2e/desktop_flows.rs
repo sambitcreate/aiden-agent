@@ -30,6 +30,15 @@ fn launched() -> AppHarness {
     app
 }
 
+/// The seeded workspace is `permission: "full"` (Never ask), as in TS; approval flows switch it
+/// to `"ask"` first, as TS specs do with `workspaces:update`.
+fn launched_asking() -> AppHarness {
+    let mut app =
+        AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission("ask"));
+    app.finish_lm_studio_onboarding();
+    app
+}
+
 fn patch(entries: &[(&str, aiden_json::Value)]) -> aiden_json::Object {
     let mut patch = aiden_json::Object::new();
     for (key, value) in entries {
@@ -53,7 +62,7 @@ fn scenario(prompt: &str, call: ScriptedCall, final_text: &str) -> ToolScenario 
 /// TS loader keeps, and the next matching write in the workspace runs without asking.
 #[test]
 fn e2e_tool_call_with_approval_round_trip() {
-    let mut app = launched();
+    let mut app = launched_asking();
     let first = app
         .provider
         .enqueue_tool_scenario(scenario("Write the notes file", write_call("notes.txt", "first"), "Wrote the notes."))
@@ -93,7 +102,7 @@ fn e2e_tool_call_with_approval_round_trip() {
 /// rust-only: Deny keeps the workspace untouched and the model hears the refusal.
 #[test]
 fn e2e_deny_tool_call() {
-    let mut app = launched();
+    let mut app = launched_asking();
     let handle = app
         .provider
         .enqueue_tool_scenario(scenario(
@@ -182,7 +191,7 @@ fn e2e_draft_without_a_ready_provider_offers_connect_a_provider() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.h.update(|s, _| {
         s.onboarding_ui.open = false;
-        for provider in &mut s.providers {
+        for provider in &mut s.providers.list {
             provider.models.clear();
         }
     });
@@ -237,7 +246,9 @@ fn e2e_spending_recorded_and_limit_enforced() {
     let completions = move || provider.requests().iter().filter(|r| r.url.ends_with("/chat/completions")).count();
     let before = completions();
     app.send("This one is over the limit");
-    app.wait_until("the spending refusal", |a| a.has_text("This chat reached its spending limit."));
+    app.wait_until("the spending refusal", |a| {
+        a.has_text("This chat reached its $0.01 spending limit. Allow more to keep going.")
+    });
     assert_eq!(completions(), before, "a refused turn still reached the provider");
 }
 
@@ -291,7 +302,7 @@ fn assert_profile_within_allowlist(paths: &aiden_desktop::AppPaths, known: &[&st
 /// unchanged.
 #[test]
 fn e2e_writes_stay_inside_the_desktop_allowlist() {
-    let mut app = launched();
+    let mut app = launched_asking();
     app.provider
         .enqueue_tool_scenario(scenario("Write the notes file", write_call("notes.txt", "kept"), "Wrote the notes."))
         .expect("scenario");
@@ -347,7 +358,7 @@ fn e2e_first_run_writes_stay_inside_the_desktop_allowlist() {
 /// shows the card again, still answerable, and the turn finishes.
 #[test]
 fn e2e_pending_approval_comes_back_with_its_chat() {
-    let mut app = launched();
+    let mut app = launched_asking();
     let handle = app
         .provider
         .enqueue_tool_scenario(scenario("Write the plan file", write_call("plan.txt", "plan"), "Wrote the plan."))
@@ -385,11 +396,11 @@ fn e2e_two_chats_reply_independently() {
     );
     app.send("Answer in the second chat");
     app.wait_until("the second chat's reply", |a| {
-        a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().live.len() == 1
+        a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.len() == 1
     });
     let second_chat = app.state().open_chat_id().map(str::to_owned).expect("the second chat opened");
     assert_ne!(first_chat, second_chat);
-    assert!(app.state().live.contains_key(&first_chat), "the first chat stopped replying");
+    assert!(app.state().turns.live.contains_key(&first_chat), "the first chat stopped replying");
 
     // `chat.stop` in the second chat has nothing to stop there.
     let mut stopped = false;
@@ -398,11 +409,11 @@ fn e2e_two_chats_reply_independently() {
         stopped = kernel.commands.dispatch(aiden_keymap::CommandId::ChatStop, s, tx);
     });
     assert!(!stopped, "Stop ran in a chat that is not replying");
-    assert!(app.state().live.contains_key(&first_chat));
+    assert!(app.state().turns.live.contains_key(&first_chat));
 
     first.push(" the tides.");
     first.finish(false);
-    app.wait_until("the first chat's reply to finish", |a| a.state().live.is_empty());
+    app.wait_until("the first chat's reply to finish", |a| a.state().turns.live.is_empty());
     let saved = aiden_e2e::read_json(&app.paths().user_data.join("chats").join(format!("{first_chat}.json")));
     assert!(aiden_json::to_string(&saved).contains("Still thinking about the tides."));
 }
@@ -529,6 +540,30 @@ fn e2e_idle_app_stops_redrawing_after_a_reply() {
     assert_eq!(frames, vec![false; 10], "an idle app must not keep asking for frames");
 }
 
+/// rust-only: a transcript deadline whose effect the view reads from the clock (the jump
+/// button shows `JUMP_BUTTON_SHOW_DELAY_MS` after the reader leaves the end) asks for exactly
+/// one redraw when it comes due, though no state changes, and the window is idle again after.
+#[test]
+fn e2e_a_due_transcript_deadline_redraws_once() {
+    let mut app = launched();
+    app.send("Hello from the Rust harness");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    app.wait_for_toasts_to_clear();
+    app.advance_clock(5_000);
+    assert!(!app.poll_idle(), "idle before the reader scrolls");
+
+    // What the scrollport's `on_far_from_bottom` records when the reader scrolls up.
+    app.h.update(|s, _| {
+        let now = s.now() as f64;
+        s.transcript_ui.set_far(true, now);
+    });
+    let frames: Vec<bool> = (0..20).map(|_| app.poll_idle()).collect();
+    assert_eq!(frames.iter().filter(|redraw| **redraw).count(), 1, "one redraw at the show delay: {frames:?}");
+    let now = app.state().now() as f64;
+    assert!(app.state().transcript_ui.jump_visible(now));
+    assert!(!app.poll_idle(), "idle again once the button is drawn");
+}
+
 /// rust-only: a freshly launched app with nothing streaming does not redraw while idle.
 #[test]
 fn e2e_idle_app_stops_redrawing_after_launch() {
@@ -537,4 +572,289 @@ fn e2e_idle_app_stops_redrawing_after_launch() {
     app.advance_clock(5_000);
     let frames: Vec<bool> = (0..10).map(|_| app.poll_idle()).collect();
     assert_eq!(frames, vec![false; 10], "an idle app must not keep asking for frames");
+}
+
+/// rust-only: `aiden_shell_core::lifecycle`: macOS keeps running when the last window closes,
+/// while Linux quits, and window close routes through `CloseFlow`.
+#[test]
+fn e2e_lifecycle_mac_keeps_running_and_linux_quits_on_last_window_close() {
+    use aiden_shell_core::lifecycle::{CloseKind, CloseState};
+
+    let mut mac = AppHarness::launch(
+        Options::default().with_workspace("Aiden E2E workspace").with_platform(aiden_core::Platform::MacOs),
+    );
+    mac.finish_lm_studio_onboarding();
+    assert!(mac.state().keeps_running_on_close());
+    let mut mac_resp = rune::CloseResponse::Defer;
+    mac.h.update(|s, tx| mac_resp = s.handle_close_request(tx));
+    assert_eq!(mac_resp, rune::CloseResponse::Close);
+    assert_eq!(mac.state().shell_cores.close_flow.state(), &CloseState::Finished(CloseKind::Window));
+
+    let mut linux = AppHarness::launch(
+        Options::default().with_workspace("Aiden E2E workspace").with_platform(aiden_core::Platform::Linux),
+    );
+    linux.finish_lm_studio_onboarding();
+    assert!(!linux.state().keeps_running_on_close());
+    let mut linux_resp = rune::CloseResponse::Defer;
+    linux.h.update(|s, tx| linux_resp = s.handle_close_request(tx));
+    assert_eq!(linux_resp, rune::CloseResponse::Close);
+    assert_eq!(linux.state().shell_cores.close_flow.state(), &CloseState::Finished(CloseKind::Quit));
+}
+
+/// rust-only: `aiden_shell_core::window_controls`: window control commands enforce owner
+/// identity and broadcast state updates via `native_ipc`.
+#[test]
+fn e2e_window_controls_track_and_broadcast_state() {
+    use aiden_shell_core::window_controls::{
+        WINDOW_GET_STATE_CHANNEL, WINDOW_SHOW_MENU_CHANNEL, WINDOW_STATE_NOTIFICATION_CHANNEL,
+        WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
+    };
+
+    let mut app = launched();
+    let doc_id = app.state().shell_cores.document_id_num;
+    let mut state = None;
+    app.h.update(|s, tx| state = s.window_control(WINDOW_GET_STATE_CHANNEL, doc_id, None, tx));
+    assert_eq!(state, Some(aiden_json::json!({ "maximized": false, "fullScreen": false })));
+
+    let mut foreign = None;
+    app.h.update(|s, tx| foreign = s.window_control(WINDOW_TOGGLE_MAXIMIZE_CHANNEL, doc_id + 1, None, tx));
+    assert_eq!(foreign, Some(aiden_json::Value::Null));
+
+    let mut toggled = None;
+    app.h.update(|s, tx| toggled = s.window_control(WINDOW_TOGGLE_MAXIMIZE_CHANNEL, doc_id, None, tx));
+    assert_eq!(toggled, Some(aiden_json::json!({ "maximized": true, "fullScreen": false })));
+    assert!(app.state().received_broadcasts().iter().any(|(ch, payload)| {
+        ch == WINDOW_STATE_NOTIFICATION_CHANNEL
+            && payload == &aiden_json::json!({ "maximized": true, "fullScreen": false })
+    }));
+
+    let mut shown = None;
+    let menu_arg = aiden_json::json!({ "x": 24, "y": 32 });
+    app.h.update(|s, tx| shown = s.window_control(WINDOW_SHOW_MENU_CHANNEL, doc_id, Some(&menu_arg), tx));
+    assert_eq!(shown, Some(aiden_json::Value::Bool(true)));
+}
+
+/// rust-only: `aiden_shell_core::app_navigation`: `AidenAppNavigation` navigates to requested
+/// destinations and acknowledges `blocked` when a modal blocks it.
+#[test]
+fn e2e_app_navigation_routes_through_aiden_app_navigation() {
+    use aiden_shell_core::app_navigation::{AidenDestination, NavigationStatus};
+    use aiden_shell_core::route::Route;
+
+    let mut app = launched();
+    let mut res = None;
+    app.h.update(|s, _| res = Some(s.request_app_navigation("appearance").expect("navigation")));
+    let opened = res.unwrap();
+    assert_eq!(opened.status, NavigationStatus::Opened);
+    assert_eq!(opened.destination, AidenDestination::Appearance);
+    assert_eq!(app.state().route(), &Route::Settings { section: Some("appearance".to_owned()) });
+
+    let mut blocked_res = None;
+    app.h.update(|s, _| s.onboarding_ui.open = true);
+    app.h.update(|s, _| blocked_res = Some(s.request_app_navigation("providers").expect("blocked navigation")));
+    let blocked = blocked_res.unwrap();
+    assert_eq!(blocked.status, NavigationStatus::Blocked);
+    assert_eq!(app.state().route(), &Route::Settings { section: Some("appearance".to_owned()) });
+}
+
+/// rust-only: `aiden_shell_core::history`: `GuardedHistory` blocks back/forward traversal while
+/// a leave blocker is active and resumes once released.
+#[test]
+fn e2e_guarded_history_blocks_and_allows_back_forward() {
+    use aiden_shell_core::history::BlockerDecision;
+    use aiden_shell_core::route::Route;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut app = launched();
+    app.click_button("Settings");
+    app.wait_until("Settings", |a| matches!(a.state().route(), Route::Settings { .. }));
+
+    let block_flag = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&block_flag);
+    let mut blocker_id = None;
+    app.h.update(|s, _| {
+        blocker_id = Some(s.add_navigation_blocker(Box::new(move |_| {
+            if flag.load(Ordering::SeqCst) { BlockerDecision::Block } else { BlockerDecision::Allow }
+        })));
+    });
+
+    app.h.update(|s, _| s.traverse_history(-1));
+    app.pump();
+    assert!(matches!(app.state().route(), Route::Settings { .. }), "blocker stopped Back");
+
+    block_flag.store(false, Ordering::SeqCst);
+    app.h.update(|s, _| s.remove_navigation_blocker(blocker_id.unwrap()));
+    app.h.update(|s, _| s.traverse_history(-1));
+    app.pump();
+    assert_eq!(app.state().route(), &Route::Home, "Back moved once blocker released");
+
+    app.h.update(|s, _| s.traverse_history(1));
+    app.pump();
+    assert!(matches!(app.state().route(), Route::Settings { .. }), "Forward moved back to Settings");
+}
+
+/// rust-only: `aiden_shell_core::readiness`: reloading app state cycles `RendererReadinessGate`
+/// generation and restores `ready`.
+#[test]
+fn e2e_readiness_resets_and_recovers_on_state_reload() {
+    let mut app = launched();
+    let initial_gen = app.state().shell_cores.readiness.generation();
+    assert!(app.state().shell_cores.readiness.is_ready());
+    assert!(app.state().ready);
+
+    app.h.update(|s, _| s.reload_state());
+    app.pump();
+    assert_eq!(app.state().shell_cores.readiness.generation(), initial_gen + 1);
+    assert!(app.state().shell_cores.readiness.is_ready());
+    assert!(app.state().ready);
+}
+
+/// rust-only: `aiden_shell_core::drafts`: new drafts inherit and remember `ChatDraftGitMode` per
+/// workspace.
+#[test]
+fn e2e_chat_draft_git_mode_persists_per_workspace() {
+    use aiden_shell_core::drafts::ChatDraftGitMode;
+
+    let mut app = launched();
+    let ws1_draft = app.state().draft_id.clone();
+    assert_eq!(app.state().draft_git_mode(&ws1_draft), ChatDraftGitMode::Checkout);
+
+    app.h.update(|s, _| s.set_draft_git_mode(ChatDraftGitMode::Worktree).expect("set worktree"));
+    assert_eq!(app.state().draft_git_mode(&ws1_draft), ChatDraftGitMode::Worktree);
+
+    let ws1_id = app.state().composer_snap.active_workspace_id.clone().expect("ws1");
+    app.h.update(|s, _| aiden_feature_composer::ComposerHost::create_scratch_workspace(s));
+    app.pump();
+    let ws2_id = app.state().composer_snap.active_workspace_id.clone().expect("ws2");
+    assert_ne!(ws1_id, ws2_id);
+    let ws2_draft = app.state().draft_id.clone();
+    assert_eq!(app.state().draft_git_mode(&ws2_draft), ChatDraftGitMode::Checkout);
+
+    app.h.update(move |s, _| {
+        s.new_chat(Some(&ws1_id));
+    });
+    app.pump();
+    let restored_draft = app.state().draft_id.clone();
+    assert_eq!(app.state().draft_git_mode(&restored_draft), ChatDraftGitMode::Worktree);
+}
+
+/// rust-only: `aiden_composer_core::type_focus`: typing printable characters while focus is
+/// outside any field focuses the composer and inserts the text.
+#[test]
+fn e2e_composer_type_focus_routes_unfocused_typing_into_composer() {
+    let mut app = launched();
+    app.h.update(|s, tx| {
+        s.composer.edit.focused = false;
+        tx.blur();
+    });
+    app.pump();
+    assert!(app.h.focused().is_none(), "expected no focused element after blur");
+
+    app.type_text("h");
+    app.type_text("i");
+    assert_eq!(app.state().composer.edit.text, "hi");
+    assert_eq!(app.h.focused().as_deref(), Some(aiden_desktop::view::COMPOSER_INPUT_KEY));
+}
+
+/// rust-only: `core::native_ipc`: `BroadcastReceivers` delivers `settings:changed` and
+/// `settings:appearance-changed` notifications to subscribed receivers only.
+#[test]
+fn e2e_native_ipc_broadcast_receivers_route_settings_and_appearance() {
+    use aiden_desktop::shell_wiring::{APPEARANCE_CHANGED_CHANNEL, AppBroadcastReceiver, SETTINGS_CHANGED_CHANNEL};
+    use aiden_feature_settings::SettingsHost;
+    use std::collections::BTreeSet;
+
+    let mut app = launched();
+    let appearance_only = AppBroadcastReceiver::new();
+    let observer = appearance_only.clone();
+    app.h.update(move |s, _| {
+        s.register_broadcast_receiver(
+            "appearance-observer".to_owned(),
+            observer,
+            Some(BTreeSet::from([APPEARANCE_CHANGED_CHANNEL.to_owned()])),
+        );
+    });
+
+    app.h.update(|s, _| {
+        let mut cfg = s.appearance.clone();
+        cfg.mode = aiden_theme::AppearanceMode::Dark;
+        SettingsHost::save_appearance(s, &cfg).expect("save appearance");
+        SettingsHost::save_settings(s, &aiden_json::json!({ "uiFontSize": 15 })).expect("save settings");
+    });
+
+    let main_channels: Vec<String> = app.state().received_broadcasts().into_iter().map(|(c, _)| c).collect();
+    assert!(main_channels.iter().any(|c| c == APPEARANCE_CHANGED_CHANNEL));
+    assert!(main_channels.iter().any(|c| c == SETTINGS_CHANGED_CHANNEL));
+
+    let filtered_channels: Vec<String> = appearance_only.received().into_iter().map(|(c, _)| c).collect();
+    assert_eq!(filtered_channels, vec![APPEARANCE_CHANGED_CHANNEL.to_owned()]);
+}
+
+/// rust-only: `aiden_generation_core::coalescer`: the app's generation sink holds streamed
+/// deltas for the TS window (`DEFAULT_DELTA_COALESCE_WINDOW_MS`, 16 ms on the app's clock), then
+/// delivers them together, and `chat:done` still lands after every earlier delta.
+#[test]
+fn e2e_generation_delta_coalescer_batches_streamed_deltas() {
+    let mut app = launched();
+    let stream = app.provider.enqueue_streamed_reply("Coalesce test").expect("stream");
+    app.send("Coalesce test");
+    app.wait_until("the turn is live", |a| !a.state().turns.live.is_empty());
+    let live_text = |a: &AppHarness| a.state().turns.live.values().next().map(|l| l.text.clone()).unwrap_or_default();
+    assert_eq!(live_text(&app), "");
+
+    // The app's clock stands still: frames run and background events drain, but the window
+    // never passes, so every delta stays in the coalescer.
+    for chunk in ["Alpha", " ", "Beta", " ", "Gamma", " ", "Delta"] {
+        stream.push(chunk);
+    }
+    for _ in 0..60 {
+        app.h.advance(16.0);
+        #[allow(clippy::disallowed_methods, reason = "yields to SSE worker while the fake app clock stands still")]
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(live_text(&app), "", "deltas are held until the coalesce window passes");
+
+    // One window later the whole batch arrives at once, before the run ends.
+    app.clock.advance(16);
+    app.wait_until("the coalesced batch", |a| !live_text(a).is_empty());
+    assert_eq!(live_text(&app), "Alpha Beta Gamma Delta");
+
+    stream.finish(false);
+    app.wait_for_reply("Alpha Beta Gamma Delta");
+}
+
+/// rust-only: `aiden-e2e` golden mode renders at `RENDER_SCALE` (2.0) with the `RENDER_CONTRACT`
+/// base colour, while default `launch` stays 1x.
+#[test]
+fn e2e_golden_mode_renders_at_contract_scale_and_base() {
+    let mut default_app = launched();
+    assert_eq!(default_app.h.rt.env.scale, 1.0, "behaviour tests keep the 1x default");
+    if let Some(snap) = default_app.h.snap() {
+        assert_eq!((snap.width, snap.height), (1280, 800), "default launch renders at 1x");
+    }
+
+    for dark in [false, true] {
+        let mut golden = AppHarness::launch_golden(Options { dark, ..Options::default() });
+        golden.finish_lm_studio_onboarding();
+        assert_eq!(golden.h.rt.env.scale, aiden_rune_test::RENDER_SCALE);
+        assert_eq!(aiden_rune_test::RENDER_SCALE, 2.0);
+        // The contract's reduced motion is the system's, so a settings reload (onboarding, a
+        // save) keeps it: the default "System" Reduce Motion follows the OS.
+        let contract = aiden_rune_test::golden::contract::contract();
+        golden.h.update(|s, _| s.reload_settings());
+        golden.pump();
+        assert_eq!(golden.state().applied.reduce_motion, contract.reduced_motion);
+        if let Some(snap) = golden.h.snap() {
+            assert_eq!((snap.width, snap.height), (2560, 1600), "golden mode renders at RENDER_SCALE (2.0)");
+        }
+        let expected_base = aiden_rune_test::golden::base(dark);
+        let encode = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        let want = [encode(expected_base.r), encode(expected_base.g), encode(expected_base.b), 1.0];
+        let got = golden.h.rt.clear_color();
+        assert!(
+            got.iter().zip(want.iter()).all(|(g, w)| (g - w).abs() <= 0.5 / 255.0),
+            "clear colour {got:?} != expected contract base {want:?}"
+        );
+    }
 }

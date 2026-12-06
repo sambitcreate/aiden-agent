@@ -84,6 +84,12 @@ pub const INLINE_CODE_SCALE: f32 = 0.9;
 pub const INLINE_CODE_PAD: f32 = 6.0;
 /// `pre p-3`.
 pub const CODE_PAD: f32 = 12.0;
+/// rune-kit lays every fenced code card out inside a `.border(0.5, ..).border_layout()` frame
+/// (`markdown/render/code.rs`), and its padding sits inside that border; React's `<pre>` has
+/// `p-3` and no border. The chat card paints that border clear and pads by
+/// `CODE_PAD - CODE_FRAME_BORDER`, so the code sits `CODE_PAD` from the card's edge as in React
+/// (exact at the 2x contract, where the 0.5 pt border is one device pixel).
+pub const CODE_FRAME_BORDER: f32 = 0.5;
 /// Heading sizes in em: h1 1.22, h2 1.12, h3+ 1.
 pub const HEADING_EM: [f32; 3] = [1.22, 1.12, 1.0];
 /// Heading margins `mt-6/mt-5/mt-4`, `mb-2/mb-2/mb-1.5`.
@@ -142,13 +148,24 @@ impl MarkdownTheme {
             .code_block_radius(RADII.card)
             .code_block_font(self.code_font())
             .code_margin(CODE_BLOCK_MARGIN, CODE_BLOCK_MARGIN)
+            .paragraph_margin(0.0, 0.0)
             .list(LIST_INDENT, LIST_ITEM_GAP)
+            .list_margin(BLOCK_MARGIN, BLOCK_MARGIN)
+            .list_markers_outside(true)
             .quote(p.separator, QUOTE_RULE, QUOTE_PAD, p.text2)
+            .quote_margin(BLOCK_MARGIN, BLOCK_MARGIN)
             .rule(p.separator)
+            .rule_margin(BLOCK_MARGIN, BLOCK_MARGIN)
+            .table_margin(CODE_BLOCK_MARGIN, CODE_BLOCK_MARGIN)
+            .table_outline(None)
+            .table_header_fill(CLEAR)
+            .table_header_rule(p.separator)
+            .table_header_weight(600.0)
+            .table_rules(p.separator.alpha(p.separator.a * 0.5))
+            .table_cell_padding(8.0, 4.0)
             .body_font(body)
             .heading_color(p.text)
             .strong_weight(600.0)
-            .paragraph_margin(BLOCK_MARGIN, BLOCK_MARGIN)
             .prose_width(body.size * PROSE_MEASURE_EM)
             .syntax(Syntax::Comment, self.syntax.comment)
             .syntax(Syntax::Keyword, self.syntax.keyword)

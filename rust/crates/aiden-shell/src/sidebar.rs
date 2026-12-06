@@ -13,25 +13,30 @@ use std::rc::Rc;
 
 use aiden_icons::lucide;
 use aiden_shell_core::sidebar::{
-    COLLAPSED_WORKSPACE_CHAT_LIMIT, ChatMenuItem, GroupMenuInput, GroupMenuItem, NO_WORKSPACE_GROUP_LABEL,
-    SidebarChatSummary, SidebarDisplayOptions, SidebarOrganizeInput, SidebarProjectSort, SidebarView, SidebarWorkspace,
-    can_move_project_key, group_menu_items, group_new_chat_label, latest_project_chat, local_sidebar_project_key,
-    local_sidebar_projects, move_project_key, organize_sidebar, show_more_label, sidebar_group_workspace_id,
-    visible_project_chats,
+    COLLAPSED_WORKSPACE_CHAT_LIMIT, ChatMenuItem, DropPlacement, GroupMenuInput, GroupMenuItem,
+    NO_WORKSPACE_GROUP_LABEL, SidebarChatSummary, SidebarDisplayOptions, SidebarOrganizeInput, SidebarProjectSort,
+    SidebarView, SidebarWorkspace, can_move_project_key, group_menu_items, group_new_chat_label, latest_project_chat,
+    local_sidebar_project_key, local_sidebar_projects, move_project_key, move_project_key_to, organize_sidebar,
+    show_more_label, sidebar_group_workspace_id, visible_project_chats,
 };
+use aiden_theme::WorkspacePathFormat;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem, MenuTone};
 use aiden_ui::pal::CLEAR;
-use rune::{Cx, El, FileDialogOptions, GrowthSpec, Key, ScrollSpec, Tx, col, el, icon, row, text_input};
+use rune::{
+    Cx, Drag, El, FileDialogOptions, GrowthSpec, Key, Mods, Phase, ScrollSpec, Tx, col, el, icon, row, text, text_input,
+};
 
 use crate::chat_row::{ChatRow, RowAction, RowFocus, RowMenu, chat_row_context, list_item};
 use crate::focus_recovery::Recovery;
-use crate::host::{LoadState, OpenMenu, ShellDialog, ShellUi, SidebarChat, SidebarHost, started_by_chat_label};
+use crate::host::{
+    LoadState, OpenMenu, ShellDialog, ShellUi, ShellUiAccess, SidebarChat, SidebarHost, started_by_chat_label,
+};
 use crate::look::{HEADER_BAND, Look, sidebar_surface};
 use crate::menus::{MenuSelect, open_menu, shell_menu, sidebar_placement};
 use crate::organize_menu::{OrganizeChoice, organize_entries};
-use crate::parts::{inline_state, row_group, section_header, selection_bar};
+use crate::parts::{GroupDrag, inline_state, section_header, selection_bar};
 use crate::primary_nav::PrimaryNav;
 use crate::roving::{Arrival, RovingAction, RovingItem};
 
@@ -317,14 +322,56 @@ fn toggle_group<H: SidebarHost>(s: &mut H, workspace_id: &str) {
     s.persist("aiden-agent.sidebar.v1:expandedWorkspaceIds", ids.join(","));
 }
 
-/// Opens the delete confirmation for `ids` (one chat, or the selection).
-pub fn confirm_delete<H: SidebarHost>(s: &mut H, ids: &[String], opener: Option<&str>) {
+/// Delay before holding Command (Ctrl on Linux) reveals `⌘1-9` chat hints (`COMMAND_CHAT_SHORTCUT_REVEAL_MS`).
+pub const SHORTCUT_REVEAL_DELAY_MS: f64 = 500.0;
+
+/// Updates the held-Command shortcut reveal timer when held modifier flags change (TS
+/// `useHeldModifierReveal` over the `chat.jump.N` bindings, `Command+N`). Only the primary
+/// modifier (⌘, Ctrl off macOS) is tracked: holding it arms a 500 ms reveal, and releasing it
+/// hides the hints and disarms the timer. Other modifiers held with it neither arm nor cancel
+/// the reveal, and neither does a key pressed while it is held; a quick chord stays hidden
+/// because ⌘ is released before the delay ends.
+pub fn modifiers_changed<H: ShellUiAccess>(s: &mut H, mods: Mods, tx: &mut Tx) {
+    let now_ms = tx.clock() * 1000.0;
+    let ui = s.ui_mut();
+    if mods.cmd {
+        if !ui.shortcuts_revealed && ui.shortcut_reveal_due_ms.is_none() {
+            ui.shortcut_reveal_due_ms = Some(now_ms + SHORTCUT_REVEAL_DELAY_MS);
+            tx.wake_at(tx.clock() + SHORTCUT_REVEAL_DELAY_MS / 1000.0);
+        }
+    } else {
+        ui.shortcut_reveal_due_ms = None;
+        ui.shortcuts_revealed = false;
+    }
+}
+
+/// Disarms the shortcut-hint reveal and hides the hints (the window blurred or went off screen).
+pub fn cancel_shortcut_reveal<H: ShellUiAccess>(s: &mut H) {
+    let ui = s.ui_mut();
+    ui.shortcut_reveal_due_ms = None;
+    ui.shortcuts_revealed = false;
+}
+
+/// Advances the held-Command shortcut reveal timer on poll. Returns `true` when hints appear.
+pub fn tick_shortcut_reveal<H: ShellUiAccess>(s: &mut H, now_ms: f64) -> bool {
+    let ui = s.ui_mut();
+    if ui.shortcut_reveal_due_ms.is_some_and(|due| now_ms >= due) {
+        ui.shortcut_reveal_due_ms = None;
+        ui.shortcuts_revealed = true;
+        return true;
+    }
+    false
+}
+
+type DeletePayload = (Vec<(String, String)>, Option<String>);
+
+fn delete_payload<H: SidebarHost>(s: &H, ids: &[String]) -> Option<DeletePayload> {
     let chats: Vec<(String, String)> = ids
         .iter()
         .filter_map(|id| s.sidebar().chats.iter().find(|c| &c.id == id).map(|c| (c.id.clone(), c.title.clone())))
         .collect();
     if chats.is_empty() {
-        return;
+        return None;
     }
     let model = SidebarModel::of(s);
     let keys = model.row_keys();
@@ -332,7 +379,19 @@ pub fn confirm_delete<H: SidebarHost>(s: &mut H, ids: &[String], opener: Option<
     let removed_keys: Vec<String> = removed.iter().map(|id| chat_key(id)).collect();
     let removed_set: BTreeSet<&str> = removed_keys.iter().map(String::as_str).collect();
     let return_to = crate::focus_recovery::focus_after_removal(&keys, &removed_set, |_| true).map(str::to_owned);
+    Some((chats, return_to))
+}
+
+/// Opens the delete confirmation for `ids` (one chat, or the selection).
+pub fn confirm_delete<H: SidebarHost>(s: &mut H, ids: &[String], opener: Option<&str>) {
+    let Some((chats, return_to)) = delete_payload(s, ids) else { return };
     s.ui_mut().open_dialog(ShellDialog::Delete { chats, return_to }, opener);
+}
+
+/// Opens the delete confirmation for `ids` and focuses Cancel for keyboard-only flows.
+pub fn open_delete<H: SidebarHost>(s: &mut H, ids: &[String], opener: Option<&str>, tx: &mut Tx) {
+    let Some((chats, return_to)) = delete_payload(s, ids) else { return };
+    crate::dialogs::open_delete(s, chats, return_to, opener, tx);
 }
 
 fn chat_menu_entries(title: &str) -> Vec<MenuEntry> {
@@ -385,23 +444,24 @@ pub fn group_menu_entries(g: &GroupModel, workspaces: usize, manual: bool) -> Ve
         chats_group: g.chats_group,
         has_chats: g.total > 0,
         has_folder: g.workspace.folder_path.is_some(),
-        manual,
+        manual: false,
         can_move: g.can_move,
     });
     let mut out = Vec::new();
-    let mut moved = false;
     for item in items {
-        match item {
-            GroupMenuItem::Remove => {}
-            GroupMenuItem::MoveUp | GroupMenuItem::MoveDown => {
-                if !moved {
-                    out.push(MenuEntry::Separator);
-                    moved = true;
-                }
-                out.push(MenuEntry::Item(MenuItem::new(group_item_id(item), item.label())));
-            }
-            _ => out.push(MenuEntry::Item(MenuItem::new(group_item_id(item), item.label()))),
+        if item != GroupMenuItem::Remove {
+            out.push(MenuEntry::Item(MenuItem::new(group_item_id(item), item.label())));
         }
+    }
+    if manual {
+        out.push(MenuEntry::Separator);
+        out.push(MenuEntry::Item(
+            MenuItem::new(group_item_id(GroupMenuItem::MoveUp), GroupMenuItem::MoveUp.label()).disabled(!g.can_move.0),
+        ));
+        out.push(MenuEntry::Item(
+            MenuItem::new(group_item_id(GroupMenuItem::MoveDown), GroupMenuItem::MoveDown.label())
+                .disabled(!g.can_move.1),
+        ));
     }
     // The Chats group is a view over hidden folders: nothing to remove; nor is the last workspace.
     if !g.chats_group && workspaces > 1 {
@@ -530,6 +590,7 @@ fn chat_row_el<H: SidebarHost>(
     r.in_selection = ui.selection.contains(&chat.id);
     r.tab_stop = tab_stop == Some(key.as_str());
     r.mark_time = ui.mark_time;
+    r.reveal = h.sidebar_title_reveal().filter(|reveal| reveal.chat_id == chat.id).cloned();
     r.on_focus = Some(row_focus::<H>(&key, shared.keys.clone()));
     r.hot = ui.row_hot(&key);
     r.on_hover = Some(row_hot::<H>(&key, |ui| &mut ui.hovered_row));
@@ -559,10 +620,35 @@ fn row_hot<H: SidebarHost>(key: &str, slot: fn(&mut ShellUi) -> &mut Option<Stri
 struct Shared {
     selectable: Rc<Vec<String>>,
     keys: Rc<Vec<String>>,
+    group_rects: Rc<Vec<(String, [f32; 4])>>,
+    project_order: Rc<Vec<String>>,
+}
+
+fn resolve_drop_target(
+    rects: &[(String, [f32; 4])],
+    dragged_key: &str,
+    pointer_y: f32,
+) -> Option<(String, DropPlacement)> {
+    if rects.is_empty() {
+        return None;
+    }
+    let hit = rects.iter().find(|(_, r)| pointer_y >= r[1] && pointer_y <= r[1] + r[3]).or_else(|| {
+        rects.iter().min_by(|(_, a), (_, b)| {
+            let da = (pointer_y - (a[1] + a[3] / 2.0)).abs();
+            let db = (pointer_y - (b[1] + b[3] / 2.0)).abs();
+            da.total_cmp(&db)
+        })
+    })?;
+    if hit.0 == dragged_key {
+        return None;
+    }
+    let placement = if pointer_y < hit.1[1] + hit.1[3] / 2.0 { DropPlacement::Before } else { DropPlacement::After };
+    Some((hit.0.clone(), placement))
 }
 
 fn group_el<H: SidebarHost>(
     h: &H,
+    cx: &Cx<H>,
     model: &SidebarModel,
     g: &GroupModel,
     tab_stop: Option<&str>,
@@ -572,6 +658,8 @@ fn group_el<H: SidebarHost>(
     let data = h.sidebar();
     let ui = h.ui();
     let key = group_key(&g.workspace.id);
+    let head_key = format!("{key}-head");
+    let head_hot = ui.focused_row.as_deref() == Some(head_key.as_str());
     let blocked = data.settings_blocked.is_some();
     let ws = g.workspace.id.clone();
     let new_label = group_new_chat_label(&g.name, g.chats_group);
@@ -579,7 +667,7 @@ fn group_el<H: SidebarHost>(
     let own_tab = if tab_stop == Some(key.as_str()) { 0 } else { -1 };
     let new_chat = {
         let ws = ws.clone();
-        Button::<H>::new(format!("{key}-new"), new_label.clone())
+        let el = Button::<H>::new(format!("{key}-new"), new_label.clone())
             .variant(Variant::Transparent)
             .size(Size::Small)
             .icon(&lucide::PLUS)
@@ -587,8 +675,9 @@ fn group_el<H: SidebarHost>(
             .disabled(blocked)
             .on_press(move |s: &mut H, tx| s.new_chat(Some(&ws), tx))
             .build(&look.p, &look.t)
-            .tab_index(own_tab)
-            .group_opacity(0.0, 1.0)
+            .press_on_return()
+            .tab_index(own_tab);
+        if head_hot { el.opacity(1.0) } else { el.group_opacity(0.0, 1.0) }
     };
     let menu_open = ui.menu_open(&OpenMenu::Group(ws.clone()));
     let more_label = format!("Actions for {}", g.name);
@@ -605,10 +694,11 @@ fn group_el<H: SidebarHost>(
                 open_menu(s, OpenMenu::Group(ws.clone()), GROUP_MENU, Some("new-chat"), keyboard, tx);
             })
             .build(&look.p, &look.t)
+            .press_on_return()
             .has_popup(rune::HasPopup::Menu)
             .tab_index(own_tab)
     };
-    let more = if menu_open { more } else { more.group_opacity(0.0, 1.0) };
+    let more = if menu_open || head_hot { more.opacity(1.0) } else { more.group_opacity(0.0, 1.0) };
     let actions = row().items_center().gap(2.0).child(new_chat).child(more);
     let mut rows = Vec::new();
     for d in &g.drafts {
@@ -658,19 +748,77 @@ fn group_el<H: SidebarHost>(
         let ws = ws.clone();
         Rc::new(move |s: &mut H, _tx: &mut Tx| toggle_group(s, &ws))
     };
-    row_group(
+    let manual_drag = ui.project_sort == SidebarProjectSort::Manual && !model.searching;
+    let drop_indicator =
+        ui.project_drop_target.as_ref().filter(|(k, _)| *k == g.project_key).map(|(_, placement)| *placement);
+    let self_y = cx.window_layout(&head_key).map_or(0.0, |r| r[1]);
+    let on_drag: Option<GroupDrag<H>> = manual_drag.then(|| {
+        let project_key = g.project_key.clone();
+        let rects = shared.group_rects.clone();
+        let order = shared.project_order.clone();
+        Rc::new(move |s: &mut H, drag: &mut Drag, _tx: &mut Tx| match drag.phase {
+            Phase::Down => {
+                drag.data = self_y + drag.start_y;
+                let ui = s.ui_mut();
+                ui.dragging_project = Some(project_key.clone());
+                ui.project_drop_target = None;
+            }
+            Phase::Move => {
+                let pointer_y = drag.data + drag.dy;
+                s.ui_mut().project_drop_target = resolve_drop_target(&rects, &project_key, pointer_y);
+            }
+            Phase::Up => {
+                let cancelled = drag.cancelled();
+                let target = s.ui().project_drop_target.clone();
+                if !cancelled
+                    && let Some((target_key, placement)) = target
+                    && target_key != project_key
+                {
+                    let next = move_project_key_to(&order, &project_key, &target_key, placement);
+                    s.persist("aiden-agent.sidebar.v1:projectOrder", next.join(","));
+                    s.ui_mut().project_order = next;
+                }
+                let ui = s.ui_mut();
+                ui.dragging_project = None;
+                ui.project_drop_target = None;
+            }
+        }) as GroupDrag<H>
+    });
+    let glyph = if g.chats_group { &lucide::MESSAGE_CIRCLE } else { &lucide::FOLDER };
+    let path_format = (!g.chats_group).then(|| h.workspace_path_format()).flatten();
+    let folder_path = g.workspace.folder_path.as_deref().filter(|p| !p.is_empty());
+    let (secondary, accessible_name) = match (path_format, folder_path) {
+        (Some(format), Some(folder)) => {
+            let path_key = format!("{key}-path");
+            let char_width = (look.t.small.size * 0.45).max(1.0);
+            let budget = cx
+                .window_layout(&path_key)
+                .map_or(24, |r| ((r[2].max(0.0) / char_width).floor() as usize).clamp(24, 512));
+            let visual_path = format_workspace_path(folder, format, budget);
+            let secondary_a11y = workspace_secondary_label(&g.workspace, true, format);
+            let accessible_name =
+                if secondary_a11y.is_empty() { g.name.clone() } else { format!("{}, {secondary_a11y}", g.name) };
+            (Some((path_key, visual_path, folder)), accessible_name)
+        }
+        _ => (None, g.name.clone()),
+    };
+    let group_el = row_group_with_focus(
         &key,
         g.expanded,
-        if g.chats_group { &lucide::MESSAGE_CIRCLE } else { &lucide::FOLDER },
+        glyph,
         &g.name,
-        &g.name,
+        secondary.as_ref().map(|(k, v, full)| (k.as_str(), v.as_str(), *full)),
+        &accessible_name,
         tab_stop == Some(key.as_str()),
         toggle,
         Some(actions),
         rows,
+        drop_indicator,
+        on_drag,
+        row_hot::<H>(&head_key, |ui| &mut ui.focused_row),
         look,
-    )
-    .on_focus_within_change({
+    );
+    group_el.on_focus_within_change({
         let key = key.clone();
         let keys = shared.keys.clone();
         move |s: &mut H, on: bool, tx: &mut Tx| {
@@ -705,6 +853,7 @@ fn menu_trigger_button<H: SidebarHost>(
             let keyboard = tx.focus_visible();
             open_menu(s, menu.clone(), menu_key, Some(first), keyboard, tx);
         })
+        .tint(look.p.text3)
         .build(&look.p, &look.t)
         .has_popup(rune::HasPopup::Menu)
 }
@@ -738,7 +887,7 @@ fn search_field<H: SidebarHost>(h: &H, look: &Look) -> El {
         .no_focus_ring()
         .on_edit(|s: &mut H| &mut s.ui_mut().search)
         .on_focus_change(|s: &mut H, on: bool, _tx: &mut Tx| s.ui_mut().search_focused = on)
-        .on_key(|s: &mut H, ev, tx| {
+        .on_key_preview(|s: &mut H, ev, tx| {
             if ev.key == Key::Escape && !s.ui().search.text.is_empty() {
                 s.ui_mut().search.clear();
                 tx.blur();
@@ -753,7 +902,8 @@ fn search_field<H: SidebarHost>(h: &H, look: &Look) -> El {
             .h(32.0)
             .items_center()
             .gap(8.0)
-            .px(10.0)
+            // `px-2.5` plus the web's 1 pt `border border-transparent`.
+            .px(11.0)
             .radius(RADII.pill)
             .fill(fill)
             .hover_fill(if ui.search_focused { p.control } else { p.control.alpha(p.control.a * 0.7) })
@@ -772,6 +922,16 @@ fn list_keys<H: SidebarHost>(
         let Some(current) = tx.focused().map(str::to_owned) else { return false };
         if !rows.iter().any(|r| r.key == current) {
             return false;
+        }
+        let open_row_menu = ev.key == Key::ContextMenu
+            || (ev.key == Key::Function(10) && ev.mods.shift && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl);
+        if open_row_menu
+            && let Some(id) = chat_of(&current)
+            && !s.sidebar().chats.iter().any(|c| c.id == id && c.draft)
+        {
+            open_menu(s, OpenMenu::Row { chat: id.to_owned(), at: None }, ROW_MENU, Some("rename"), true, tx);
+            s.ui_mut().menu_return = Some(current);
+            return true;
         }
         if ev.key == Key::Escape && !s.ui().selection.is_empty() {
             s.ui_mut().selection.clear();
@@ -813,7 +973,19 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let p = &look.p;
     let model = SidebarModel::of(h);
     let tab_stop = ui.roving.stop(&model.rows).map(str::to_owned);
-    let shared = Shared { selectable: Rc::new(model.selectable.clone()), keys: Rc::new(model.row_keys()) };
+    let group_rects: Vec<(String, [f32; 4])> = model
+        .groups
+        .iter()
+        .filter_map(|g| {
+            cx.window_layout(&format!("{}-head", group_key(&g.workspace.id))).map(|r| (g.project_key.clone(), r))
+        })
+        .collect();
+    let shared = Shared {
+        selectable: Rc::new(model.selectable.clone()),
+        keys: Rc::new(model.row_keys()),
+        group_rects: Rc::new(group_rects),
+        project_order: Rc::new(model.project_order.clone()),
+    };
     let nav = PrimaryNav::<H> {
         pathname: data.pathname.clone(),
         caps: data.caps,
@@ -893,14 +1065,26 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
             look,
         ));
         match model.state {
-            Some(state) => blocks
-                .push(("workspaces".to_owned(), col().w_full().mt(20.0).child(head).child(state_block(state, true)))),
+            Some(state) => blocks.push((
+                "workspaces".to_owned(),
+                // `SidebarList > SidebarListGroup` is the list's first child: `first:mt-0`.
+                col().w_full().px(10.0).child(head).child(state_block(state, true)),
+            )),
             None => {
-                blocks.push(("workspaces".to_owned(), col().w_full().mt(20.0).child(head)));
-                for g in &model.groups {
+                blocks.push(("workspaces".to_owned(), col().w_full().px(10.0).child(head)));
+                for (i, g) in model.groups.iter().enumerate() {
+                    // The web's `flex flex-col gap-0.5` between a workspace's RowGroups.
                     blocks.push((
                         group_key(&g.workspace.id) + "-block",
-                        group_el(h, &model, g, tab_stop.as_deref(), &shared, look),
+                        col().w_full().px(10.0).pt(if i == 0 { 0.0 } else { 2.0 }).child(group_el(
+                            h,
+                            cx,
+                            &model,
+                            g,
+                            tab_stop.as_deref(),
+                            &shared,
+                            look,
+                        )),
                     ));
                 }
             }
@@ -918,7 +1102,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                     look,
                 ));
                 blocks
-                    .push(("recent".to_owned(), col().w_full().mt(20.0).child(head).child(state_block(state, false))));
+                    .push(("recent".to_owned(), col().w_full().px(10.0).child(head).child(state_block(state, false))));
             }
             None => {
                 for (i, s) in model.sections.iter().enumerate() {
@@ -931,7 +1115,15 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         actions,
                         look,
                     ));
-                    let mut c = col().key(format!("section-{}-block", s.id)).w_full().mt(20.0).child(head);
+                    // `SidebarListGroup mt-5 first:mt-0`: sections after the first sit 20 pt lower.
+                    // Padding, not margin: a virtual row is placed by its own box, so a root
+                    // margin never moves it.
+                    let mut c = col()
+                        .key(format!("section-{}-block", s.id))
+                        .w_full()
+                        .pt(if i == 0 { 0.0 } else { 20.0 })
+                        .px(10.0)
+                        .child(head);
                     let mut rows_col = col().w_full().gap(2.0);
                     for chat in &s.chats {
                         rows_col =
@@ -950,8 +1142,6 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let rows = Rc::new(model.rows.clone());
     let mut list = col()
         .key(LIST_KEY)
-        .role("group")
-        .label("Chats")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -980,7 +1170,10 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                     col()
                         .key(format!("{LIST_KEY}-rows"))
                         .w_full()
-                        .px(10.0)
+                        // `scrollbar-gutter: stable` on the web's list viewport: the thin
+                        // scrollbar's 11 pt stay reserved on the inline end, so the rows keep
+                        // their width and the centred states keep their centre.
+                        .pr(11.0)
                         .pb(12.0)
                         .growth(GrowthSpec::default())
                         .virtual_rows(
@@ -995,7 +1188,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         let ids: Vec<String> = ui.selection.ids.clone();
         list = list.child(selection_bar::<H>(
             ui.selection.len(),
-            Rc::new(move |s: &mut H, _tx: &mut Tx| confirm_delete(s, &ids, Some("selection-bar-delete"))),
+            Rc::new(move |s: &mut H, tx: &mut Tx| open_delete(s, &ids, Some("selection-bar-delete"), tx)),
             Rc::new(|s: &mut H, _tx: &mut Tx| s.ui_mut().selection.clear()),
             look,
         ));
@@ -1029,7 +1222,6 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     if let Some(reason) = &data.settings_blocked {
         footer = footer.help(reason.clone());
     }
-    let _ = cx;
     let _ = CLEAR;
     sidebar_surface(col().key(SIDEBAR_KEY).w_full().h_full().min_h(0.0).clip_rounded(0.0), look)
         .child(el().key("sidebar-band").w_full().h(HEADER_BAND).window_drag())
@@ -1058,6 +1250,9 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                         s.persist("aiden-agent.sidebar.v1:chatSort", c.as_str().to_owned());
                     }
                     Some(OrganizeChoice::ProjectSort(c)) => {
+                        if c == SidebarProjectSort::Manual && s.ui().project_order.is_empty() {
+                            s.ui_mut().project_order = SidebarModel::of(s).project_order;
+                        }
                         s.ui_mut().project_sort = c;
                         s.persist("aiden-agent.sidebar.v1:projectSort", c.as_str().to_owned());
                     }
@@ -1065,15 +1260,20 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 }
                 tx.return_focus(ORGANIZE_KEY, tx.focus_visible());
             });
-            Some(shell_menu(
-                h,
-                ORGANIZE_MENU,
-                ORGANIZE_KEY,
-                entries,
-                sidebar_placement(cx.window_layout(ORGANIZE_KEY), sidebar_right, vh),
-                select,
-                look,
-            ))
+            Some(
+                shell_menu(
+                    h,
+                    ORGANIZE_MENU,
+                    ORGANIZE_KEY,
+                    "Organize sidebar",
+                    entries,
+                    sidebar_placement(cx.window_layout(ORGANIZE_KEY), sidebar_right, vh),
+                    select,
+                    look,
+                )
+                // `contentClassName="w-56"`.
+                .w(224.0),
+            )
         }
         OpenMenu::AddWorkspace => {
             let select: MenuSelect<H> = Rc::new(|s: &mut H, id: &str, tx: &mut Tx| match id {
@@ -1081,15 +1281,20 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 "new-empty" => s.new_empty_workspace(tx),
                 _ => {}
             });
-            Some(shell_menu(
-                h,
-                ADD_WORKSPACE_MENU_KEY,
-                ADD_WORKSPACE_KEY,
-                add_workspace_entries(),
-                sidebar_placement(cx.window_layout(ADD_WORKSPACE_KEY), sidebar_right, vh),
-                select,
-                look,
-            ))
+            Some(
+                shell_menu(
+                    h,
+                    ADD_WORKSPACE_MENU_KEY,
+                    ADD_WORKSPACE_KEY,
+                    "Add workspace",
+                    add_workspace_entries(),
+                    sidebar_placement(cx.window_layout(ADD_WORKSPACE_KEY), sidebar_right, vh),
+                    select,
+                    look,
+                )
+                // `contentClassName="w-64"`.
+                .w(256.0),
+            )
         }
         OpenMenu::Group(ws) => {
             let model = SidebarModel::of(h);
@@ -1114,15 +1319,20 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 Some(item) => s.workspace_action(&g.workspace.id, item, tx),
                 None => {}
             });
-            Some(shell_menu(
-                h,
-                GROUP_MENU,
-                &trigger,
-                entries,
-                sidebar_placement(cx.window_layout(&trigger), sidebar_right, vh),
-                select,
-                look,
-            ))
+            Some(
+                shell_menu(
+                    h,
+                    GROUP_MENU,
+                    &trigger,
+                    &format!("Actions for {}", g.name),
+                    entries,
+                    sidebar_placement(cx.window_layout(&trigger), sidebar_right, vh),
+                    select,
+                    look,
+                )
+                // `contentClassName="w-64"`.
+                .w(256.0),
+            )
         }
         OpenMenu::Row { chat, at } => {
             let model = SidebarModel::of(h);
@@ -1142,7 +1352,7 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                     } else {
                         vec![id.clone()]
                     };
-                    confirm_delete(s, &ids, Some(&chat_key(&id)));
+                    open_delete(s, &ids, Some(&chat_key(&id)), tx);
                 }
                 None => {}
             });
@@ -1151,16 +1361,370 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 h,
                 ROW_MENU,
                 &anchor,
+                &c.title,
                 entries,
                 sidebar_placement(cx.window_layout(&anchor), sidebar_right, vh),
                 select,
                 look,
             );
-            if let Some((x, y)) = at {
-                m = m.absolute(x, y);
+            match at {
+                // The context menu keeps `ContextMenuContent`'s own `min-w-48` width.
+                Some((x, y)) => m = m.absolute(x, y),
+                // The row's overflow menu: `contentClassName="w-56"` (sidebar/chat-row.tsx).
+                None => m = m.w(224.0),
             }
             Some(m)
         }
         OpenMenu::Title => None,
+    }
+}
+
+/// Default character budget for workspace path sublabels (`DEFAULT_PATH_TRUNCATE_LENGTH`).
+pub const DEFAULT_PATH_TRUNCATE_LENGTH: usize = 44;
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn is_grapheme_extender(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn grapheme_slices(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut iter = s.char_indices().peekable();
+    while let Some((start, _)) = iter.next() {
+        let mut end = s.len();
+        while let Some(&(idx, ch)) = iter.peek() {
+            if ch == '\u{200D}' {
+                iter.next();
+                if iter.next().is_some() {
+                    continue;
+                }
+                end = s.len();
+                break;
+            }
+            if is_grapheme_extender(ch) {
+                iter.next();
+                continue;
+            }
+            end = idx;
+            break;
+        }
+        out.push(&s[start..end]);
+    }
+    out
+}
+
+/// Keep whole graphemes within a UTF-16 code-unit budget (`pathTextEdge`).
+pub fn path_text_edge(value: &str, budget: usize, from_end: bool) -> String {
+    let mut segments = grapheme_slices(value);
+    if from_end {
+        segments.reverse();
+    }
+    let mut used = 0;
+    let mut kept = Vec::new();
+    for segment in segments {
+        let len = utf16_len(segment);
+        if used + len > budget {
+            break;
+        }
+        used += len;
+        kept.push(segment);
+    }
+    if from_end {
+        kept.reverse();
+    }
+    kept.concat()
+}
+
+fn format_path_ends(parts: &[&str], left_count: usize, right_count: usize, sep: char, ellipsis: &str) -> String {
+    let sep_str = sep.to_string();
+    let left = &parts[..left_count];
+    let right = &parts[parts.len() - right_count..];
+    let prefix = if left[0].is_empty() { format!("{sep}{}", left[1..].join(&sep_str)) } else { left.join(&sep_str) };
+    let suffix = right.join(&sep_str);
+    if left_count + right_count >= parts.len() {
+        return if left[0].is_empty() { format!("{sep}{}", parts[1..].join(&sep_str)) } else { parts.join(&sep_str) };
+    }
+    if prefix.ends_with(sep) || (prefix.len() == sep.len_utf8() && prefix.starts_with(sep)) {
+        format!("{prefix}{ellipsis}{sep}{suffix}")
+    } else {
+        format!("{prefix}{sep}{ellipsis}{sep}{suffix}")
+    }
+}
+
+/// Truncate a filesystem path with an ellipsis in the middle (`truncatePathMiddle`).
+pub fn truncate_path_middle(path: &str, max_length: usize) -> String {
+    if max_length == 0 {
+        return String::new();
+    }
+    if utf16_len(path) <= max_length {
+        return path.to_owned();
+    }
+    let ellipsis = "…";
+    if max_length <= 1 {
+        return ellipsis.to_owned();
+    }
+    let budget = max_length - 1;
+    let sep = if path.contains('/') {
+        Some('/')
+    } else if path.contains('\\') {
+        Some('\\')
+    } else {
+        None
+    };
+    if let Some(sep) = sep {
+        let parts: Vec<&str> = path.split(sep).collect();
+        if parts.len() >= 2 {
+            let is_absolute_unix = parts[0].is_empty();
+            let is_windows_drive = parts
+                .first()
+                .is_some_and(|p| p.len() == 2 && p.as_bytes()[0].is_ascii_alphabetic() && p.as_bytes()[1] == b':');
+            let preferred_left = if (is_absolute_unix || is_windows_drive) && parts.len() >= 3 { 2 } else { 1 };
+            let mut left_count = preferred_left;
+            let mut right_count = 1;
+            let mut candidate = format_path_ends(&parts, left_count, right_count, sep, ellipsis);
+            if utf16_len(&candidate) > max_length && left_count > 1 {
+                left_count = 1;
+                candidate = format_path_ends(&parts, left_count, right_count, sep, ellipsis);
+            }
+            if utf16_len(&candidate) <= max_length {
+                while left_count + right_count < parts.len() {
+                    let grow_right = right_count <= left_count;
+                    let next_left = if grow_right { left_count } else { left_count + 1 };
+                    let next_right = if grow_right { right_count + 1 } else { right_count };
+                    if next_left + next_right > parts.len() {
+                        break;
+                    }
+                    let next = format_path_ends(&parts, next_left, next_right, sep, ellipsis);
+                    if utf16_len(&next) > max_length {
+                        break;
+                    }
+                    left_count = next_left;
+                    right_count = next_right;
+                    candidate = next;
+                }
+                if candidate.contains(ellipsis) {
+                    return candidate;
+                }
+            }
+        }
+    }
+    let head = budget.div_ceil(2);
+    let tail = budget / 2;
+    format!("{}{ellipsis}{}", path_text_edge(path, head, false), path_text_edge(path, tail, true))
+}
+
+/// Formats `path` per `format` within `max_length` UTF-16 units (`formatWorkspacePath`).
+pub fn format_workspace_path(path: &str, format: WorkspacePathFormat, max_length: usize) -> String {
+    if max_length == 0 {
+        return String::new();
+    }
+    if utf16_len(path) <= max_length {
+        return path.to_owned();
+    }
+    if max_length == 1 {
+        return "…".to_owned();
+    }
+    match format {
+        WorkspacePathFormat::Start => format!("{}…", path_text_edge(path, max_length - 1, false)),
+        WorkspacePathFormat::End => {
+            let sep = if path.contains('/') { '/' } else { '\\' };
+            let tail = path_text_edge(path, max_length - 1, true);
+            if let Some(boundary) = tail.find(sep)
+                && boundary < tail.len() - sep.len_utf8()
+            {
+                format!("…{}", &tail[boundary..])
+            } else {
+                format!("…{tail}")
+            }
+        }
+        WorkspacePathFormat::Middle => truncate_path_middle(path, max_length),
+    }
+}
+
+/// Secondary label on a workspace group row (`workspaceSecondaryLabel`).
+pub fn workspace_secondary_label(
+    workspace: &SidebarWorkspace,
+    show_workspace_paths: bool,
+    format: WorkspacePathFormat,
+) -> String {
+    if show_workspace_paths
+        && !workspace.no_workspace
+        && let Some(folder) = workspace.folder_path.as_deref().filter(|p| !p.is_empty())
+    {
+        format_workspace_path(folder, format, DEFAULT_PATH_TRUNCATE_LENGTH)
+    } else {
+        String::new()
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors parts::row_group_draggable with focus-within and optional path")]
+fn row_group_with_focus<S: 'static>(
+    key: &str,
+    expanded: bool,
+    glyph: &'static rune::Icon,
+    title: &str,
+    secondary: Option<(&str, &str, &str)>,
+    accessible_name: &str,
+    tab_stop: bool,
+    on_toggle: RowAction<S>,
+    actions: Option<El>,
+    rows: Vec<El>,
+    drop_indicator: Option<DropPlacement>,
+    on_drag: Option<GroupDrag<S>>,
+    on_head_focus_within: RowFocus<S>,
+    look: &Look,
+) -> El {
+    let p = &look.p;
+    let label_child = match secondary {
+        Some((path_key, path_text, full_path)) => col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text(title.to_owned()).font(look.t.regular).color(p.text).truncate().w_full().min_w(0.0))
+            .child(
+                text(path_text.to_owned())
+                    .key(path_key.to_owned())
+                    .font(look.t.small)
+                    .color(p.text3)
+                    .truncate()
+                    .w_full()
+                    .min_w(0.0)
+                    .help(full_path.to_owned()),
+            ),
+        None => text(title.to_owned()).font(look.t.regular).color(p.text).truncate().grow(1.0).min_w(0.0),
+    };
+    let mut header = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(format!("{} {accessible_name}", if expanded { "Collapse" } else { "Expand" }))
+        .expanded(expanded)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(crate::chat_row::ROW_HEIGHT)
+        .items_center()
+        .gap(10.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(RADII.control)
+        .fill(CLEAR)
+        .hover_fill(p.list_hover)
+        .press_fill(p.list_selection)
+        .focus_fill(p.list_selection)
+        .no_focus_ring()
+        .focusable(true)
+        .press_on_return()
+        .tab_index(if tab_stop { 0 } else { -1 })
+        .child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .a11y_hidden()
+                .child(icon(if expanded { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT }, 18.0).color(p.text2))
+                .child(icon(glyph, 18.0).color(p.text2)),
+        )
+        .child(label_child)
+        .on_press_tx(move |s: &mut S, tx| on_toggle(s, tx));
+    if let Some(drag) = &on_drag {
+        let drag = drag.clone();
+        header = header.drag_threshold(4.0).on_drag(move |s: &mut S, g, tx| drag(s, g, tx));
+    }
+    let mut head = row()
+        .key(format!("{key}-head"))
+        .w_full()
+        .items_center()
+        .gap(2.0)
+        .hover_group_pointer()
+        .on_focus_within_change(move |s: &mut S, on: bool, tx: &mut Tx| on_head_focus_within(s, on, tx))
+        .child(header);
+    if let Some(a) = actions {
+        head = head.child(a);
+    }
+    if let Some(drag) = on_drag {
+        head = head.drag_threshold(4.0).on_drag(move |s: &mut S, g, tx| drag(s, g, tx));
+    }
+    let indicator = || el().key(format!("{key}-drop-indicator")).h(2.0).w_full().radius(RADII.pill).fill(p.accent);
+    let mut group = col().key(format!("{key}-group")).w_full();
+    if drop_indicator == Some(DropPlacement::Before) {
+        group = group.child(indicator());
+    }
+    group = group.child(head);
+    if expanded {
+        let mut body = col().key(format!("{key}-rows")).w_full().gap(2.0);
+        body.extend_children(rows);
+        group = group.child(body);
+    }
+    if drop_indicator == Some(DropPlacement::After) {
+        group = group.child(indicator());
+    }
+    group
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_path_truncation_matches_ts_formats() {
+        let path = "/Users/xyz/work/long-parent/projects/aiden";
+        assert_eq!(truncate_path_middle("/Users/me/project", DEFAULT_PATH_TRUNCATE_LENGTH), "/Users/me/project");
+        assert_eq!(truncate_path_middle("/Users/sambitbiswas/projects/aiden-macos", 28), "/Users/…/aiden-macos");
+        assert_eq!(truncate_path_middle("abcdefghijklmnopqrstuvwxyz", 11), "abcde…vwxyz");
+        assert_eq!(truncate_path_middle("/Users/long/path", 0), "");
+        assert_eq!(truncate_path_middle("/Users/long/path", 1), "…");
+        assert_eq!(format_workspace_path(path, WorkspacePathFormat::Middle, 26), "/Users/…/projects/aiden");
+        assert_eq!(format_workspace_path(path, WorkspacePathFormat::End, 20), "…/projects/aiden");
+        assert_eq!(format_workspace_path(path, WorkspacePathFormat::Start, 20), "/Users/xyz/work/lon…");
+        assert_eq!(
+            format_workspace_path("/var/folders/xx/aiden-test/Aiden E2E workspace", WorkspacePathFormat::End, 24),
+            "…/Aiden E2E workspace"
+        );
+        assert_eq!(
+            format_workspace_path("/Users/me/projects/aiden-agent", WorkspacePathFormat::Start, 16),
+            "/Users/me/proje…"
+        );
+        for format in [WorkspacePathFormat::Middle, WorkspacePathFormat::End, WorkspacePathFormat::Start] {
+            for length in [0, 1, 2, 7, 20, 44] {
+                assert!(utf16_len(&format_workspace_path(path, format, length)) <= length);
+                assert!(
+                    utf16_len(&format_workspace_path("C:\\Users\\xyz\\long-parent\\projects\\aiden", format, length))
+                        <= length
+                );
+            }
+            assert_eq!(format_workspace_path(" /aiden ", format, DEFAULT_PATH_TRUNCATE_LENGTH), " /aiden ");
+            assert_eq!(format_workspace_path("", format, DEFAULT_PATH_TRUNCATE_LENGTH), "");
+            assert_eq!(format_workspace_path("/tmp/folder ", format, 99), "/tmp/folder ");
+            for unicode in ["/😀😀😀/project", "/e\u{0301}/e\u{0301}/e\u{0301}", "/👩‍💻👩‍💻/project"]
+            {
+                for length in [2, 3, 4, 8, 12] {
+                    let label = format_workspace_path(unicode, format, length);
+                    assert!(utf16_len(&label) <= length, "{unicode}@{length} -> {label}");
+                    assert!(!label.contains("…\u{0301}") && !label.contains("e…"));
+                    assert!(!label.contains("\u{200D}…") && !label.contains("…\u{200D}"));
+                }
+            }
+        }
+        let no_ws = SidebarWorkspace {
+            id: "no-ws".to_owned(),
+            name: "Chats".to_owned(),
+            folder_path: Some(path.to_owned()),
+            no_workspace: true,
+            created_at: 0.0,
+            updated_at: 0.0,
+        };
+        assert_eq!(workspace_secondary_label(&no_ws, true, WorkspacePathFormat::End), "");
+        let folderless = SidebarWorkspace { folder_path: None, no_workspace: false, ..no_ws };
+        assert_eq!(workspace_secondary_label(&folderless, true, WorkspacePathFormat::Middle), "");
     }
 }

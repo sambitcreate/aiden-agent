@@ -78,7 +78,8 @@ fn overflow_menus_name_what_they_act_on() {
     }
 }
 
-/// rust-only (narrowed from the TS case "settings reuses the chat sidebar width so the chrome does not jump"; the case is excluded in the ledger)
+/// rust-only (narrowed chat-only check; full comparison with Settings lives in
+/// `rust/features/settings/tests/parity/chat_sidebar_settings.rs`)
 #[test]
 fn the_sidebar_is_272_between_236_and_340() {
     let h = mount(one_workspace(&["Alpha"]));
@@ -100,9 +101,12 @@ fn collapse_moves_the_chrome_on_one_curve() {
     assert_eq!(end_sidebar, 0.0);
     assert!(mid_sidebar > 0.0 && mid_sidebar < 272.0, "the sidebar eases ({mid_sidebar})");
     // The title clears the leading cluster once the sidebar is gone.
-    // The title starts past the inset (plus the title button's own padding).
+    // The title container starts past the inset, after the header's `gap-3` (12 pt) and before
+    // the title button's own padding: React's `paddingLeft` clears the leading cluster and the
+    // 12 pt flex gap follows it.
     let inset = aiden_shell::look::collapsed_header_inset(Host::MacOs);
-    assert!(end_title >= inset && end_title - inset < 4.0, "{end_title} vs {inset}");
+    let gap = end_title - inset;
+    assert!((12.0..20.0).contains(&gap), "title container {end_title} vs inset {inset} (gap {gap})");
     assert!(
         mid_title < open_x && mid_title > end_title - 1.0,
         "the header moves with it ({open_x} → {mid_title} → {end_title})"

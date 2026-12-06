@@ -8,6 +8,12 @@
 //   path         the route the memory router opens (default "/")
 //   sizes        ["1280x800", ...] window sizes; variants get a `-<W>x<H>` suffix. Without it the
 //                story renders in the contract viewport and the variant has no suffix.
+//   viewport     "900x720": the one window size the Rust golden mounts (`Harness::mount(..,
+//                (900.0, 720.0), ..)`), without a variant suffix. Portaled dialogs, toasts and
+//                popover collisions then lay out against the same window as on the Rust side, and
+//                the story is never grown.
+//   pointer      "keep" leaves the pointer where the last step put it (a hover state the Rust
+//                golden sets, e.g. `ThinkingUi { hovered: true }`); by default it is parked.
 //   case         { selector } the captured element (default `[data-reference-story]`), and
 //                optional `tree` (selector whose subtree is `tree.json`, default the case)
 //   steps        what the capture does before the shot (see `runStep`)
@@ -15,6 +21,13 @@
 //   rects        { key: { selector, rune, scope? } } rects relative to the case; `scope:
 //                "document"` looks the selector up in the whole document (portaled popovers)
 //   rune         { story, test } the Rust golden that consumes the reference
+// The fixture may also carry `localStorage` (keys seeded before load) and `now` (epoch ms the
+// page's `Date` is fixed at, the Rust golden's clock).
+//
+// Every capture shows the v0.1 surface only: lib/v01-hidden.mjs removes what plan 8.2 hides
+// (Profile, Scheduled, workspace tools, unported Settings pages and rows, ...) before the shot.
+// After the steps the pointer is parked in the window's bottom-right corner so no row keeps a
+// hover look the Rust render (which has no pointer) cannot have.
 
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -23,6 +36,7 @@ import { chromium } from "playwright";
 import { createServer } from "vite";
 
 import { installApiStub, readFixture, stubOptions } from "./api-stub.mjs";
+import { V01_SETTINGS_PAGES, V01_SLASH_COMMANDS, installV01Hidden } from "./v01-hidden.mjs";
 import { axTreeOf } from "./ax-tree.mjs";
 import { appearanceSeed, readContract, repoRoot, variants } from "./contract.mjs";
 import { referenceShotsConfig } from "../vite.config.mjs";
@@ -56,16 +70,33 @@ export function readManifests(shard, story) {
     .filter((m) => !story || m.story === story);
 }
 
-/** Waits until the stub has seen no new IPC call and the DOM has not changed for a while. */
+/**
+ * Counts the page's requests in flight (module loads, lazy chunks, fonts): `settle` waits for
+ * zero instead of Playwright's `networkidle`, which a cold Vite transform could push past its
+ * timeout on the first story of a run.
+ */
+function trackRequests(page) {
+  let inflight = 0;
+  page.on("request", () => (inflight += 1));
+  page.on("requestfinished", () => (inflight = Math.max(0, inflight - 1)));
+  page.on("requestfailed", () => (inflight = Math.max(0, inflight - 1)));
+  page.__aidenInflight = () => inflight;
+}
+
+/**
+ * Waits until no request is in flight, the stub has seen no new IPC call and the DOM has not
+ * changed for a while.
+ */
 async function settle(page, { quietMs = 300, maxMs = 8000 } = {}) {
   const started = Date.now();
   let last = "";
   let quietSince = Date.now();
   while (Date.now() - started < maxMs) {
+    const inflight = page.__aidenInflight?.() ?? 0;
     const now = await page.evaluate(
       () => `${window.__aidenStub?.invoked.length ?? 0}:${document.body.innerHTML.length}:${document.getAnimations().length}`,
     );
-    if (now !== last) {
+    if (now !== last || inflight > 0) {
       last = now;
       quietSince = Date.now();
     } else if (Date.now() - quietSince >= quietMs) {
@@ -76,7 +107,9 @@ async function settle(page, { quietMs = 300, maxMs = 8000 } = {}) {
 }
 
 /** One manifest step. */
-async function runStep(page, step) {
+async function runStep(page, step, viewport) {
+  if (step.when === "compact" && viewport.width >= 700) return;
+  if (step.when === "wide" && viewport.width < 700) return;
   if (step.click) await page.locator(step.click).first().click(step.options ?? {});
   else if (step.dblclick) await page.locator(step.dblclick).first().dblclick();
   else if (step.rightClick) await page.locator(step.rightClick).first().click({ button: "right" });
@@ -131,13 +164,35 @@ async function assertRendered(page, manifest, variant, caseSelector) {
   if (problems.length) throw new Error(`${manifest.story} ${variant.name}: ${problems.join("\n")}`);
 }
 
+/** What the page holds when a capture failed: the failures the stub recorded, and the DOM. */
+async function failureDetail(page) {
+  try {
+    return await page.evaluate(() => {
+      const stub = window.__aidenStub ?? {};
+      return {
+        errors: stub.errors ?? [],
+        unhandled: [...new Set(stub.unhandled ?? [])],
+        invoked: [...new Set(stub.invoked ?? [])],
+        text: (document.body?.innerText ?? "").slice(0, 600),
+        html: document.body?.children.length ?? 0,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function captureStory({ browser, origin, contract, shard, manifest, variant, size, blocked, consoleLog }) {
-  const viewport = size ?? contract.viewport;
+  const fixedViewport = size ?? (manifest.viewport ? parseSize(manifest.viewport) : null);
+  const viewport = fixedViewport ?? contract.viewport;
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: contract.deviceScaleFactor,
     reducedMotion: "reduce",
     colorScheme: variant.mode,
+    // Recent-view buckets compare against the Rust golden's fixed UTC clock: pin the page's
+    // timezone so the capture does not depend on the machine's local offset.
+    timezoneId: "UTC",
   });
   const name = variantName(variant, size);
   // Only the local Vite origin: anything else is a bug in a story, not a reason to go online.
@@ -145,8 +200,10 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     blocked.push(`${shard}/${manifest.story}/${name}: ${route.request().url()}`);
     return route.abort();
   });
+  let page;
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
+    trackRequests(page);
     page.on("pageerror", (error) => consoleLog.push(`${manifest.story}/${name} pageerror: ${error.message}`));
     page.on("console", (message) => {
       if (message.type() === "error") consoleLog.push(`${manifest.story}/${name} console.error: ${message.text().slice(0, 400)}`);
@@ -156,23 +213,44 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
       installApiStub,
       stubOptions({ fixture, storageKey: contract.storageKey, appearance: appearanceSeed(variant) }),
     );
+    await page.addInitScript(installV01Hidden, { settingsPages: V01_SETTINGS_PAGES, slashCommands: V01_SLASH_COMMANDS });
+    // A fixture's `now` (epoch ms) fixes `Date` for the story, as the Rust golden fixes its clock
+    // (relative times, Recent view groups). Timers keep running.
+    if (typeof fixture.now === "number") await page.clock.setFixedTime(fixture.now);
+    // A fixture's `seededUuids: true` makes `crypto.randomUUID` count up from
+    // `00000000-0000-4000-8000-000000000001`, so ids the renderer mints (a new chat's draft id,
+    // which picks the composer placeholder) are the same on every capture.
+    if (fixture.seededUuids === true) {
+      await page.addInitScript(() => {
+        let next = 0;
+        crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++next).padStart(12, "0")}`;
+      });
+    }
     const url = new URL("/__reference-story.html", origin);
     url.searchParams.set("shard", shard);
     url.searchParams.set("story", manifest.story);
     url.searchParams.set("path", manifest.path ?? "/");
-    await page.goto(url.href, { waitUntil: "networkidle" });
+    // `load`, then the stub's own mounted flag, then `settle` (no request in flight): a cold Vite
+    // server transforms the whole renderer graph on the first story, so the budget is generous
+    // and the wait ends on a fact, never on a quiet-network guess.
+    await page.goto(url.href, { waitUntil: "load", timeout: 180_000 });
     await page.waitForFunction(() => window.__aidenStub?.mounted === true || (window.__aidenStub?.errors?.length ?? 0) > 0, null, {
-      timeout: 30_000,
+      timeout: 120_000,
     });
+    const mountErrors = await page.evaluate(() => window.__aidenStub?.errors ?? []);
+    if (mountErrors.length) throw new Error(`${manifest.story} ${name}: mount failed:\n  ${mountErrors.join("\n  ")}`);
     // The opaque window base under everything (RENDER_CONTRACT `base`).
     await page.addStyleTag({ content: `html, body { background: ${variant.base} !important; }` });
     const caseSelector = manifest.case?.selector ?? "[data-reference-story]";
     await page.evaluate(() => window.__aidenStub.emitFixtureNotifications());
     await settle(page);
     await page.locator(caseSelector).first().waitFor({ state: "visible", timeout: 15_000 });
-    for (const step of manifest.steps ?? []) await runStep(page, step);
+    for (const step of manifest.steps ?? []) await runStep(page, step, viewport);
+    if (manifest.pointer !== "keep") await page.mouse.move(viewport.width - 1, viewport.height - 1);
     await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => window.__aidenHideV01());
     await settle(page);
+    await page.evaluate(() => window.__aidenHideV01());
     await assertRendered(page, manifest, variant, caseSelector);
 
     const box = page.locator(caseSelector).first();
@@ -181,14 +259,15 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     if (treeSelector && treeSelector !== caseSelector) {
       await page.locator(treeSelector).first().evaluate((el) => el.setAttribute("data-reference-tree", ""));
     }
-    // A story taller than its viewport is captured whole: grow the viewport for the shot only
-    // (sized stories fill their window and never grow).
+    // A story taller than its viewport is captured whole: grow the viewport for the shot only.
+    // Sized stories and full-window (100vh) stories fill their window and never grow: they are
+    // captured at the size the Rust golden mounts (the contract viewport or the manifest size).
     const caseBox = await box.evaluate((el) => {
       const r = el.getBoundingClientRect();
       return { width: r.width, height: r.height };
     });
-    const grown = !size && Math.ceil(caseBox.height) + 128 > viewport.height;
-    if (grown) await page.setViewportSize({ width: viewport.width, height: Math.ceil(caseBox.height) + 128 });
+    const grown = !fixedViewport && Math.ceil(caseBox.height) > viewport.height;
+    if (grown) await page.setViewportSize({ width: viewport.width, height: Math.ceil(caseBox.height) });
     const dir = path.join(repoRoot, "rust/parity/reference", shard, manifest.story, name);
     mkdirSync(dir, { recursive: true });
     await box.screenshot({ path: path.join(dir, contract.files.png), animations: "disabled", caret: "hide" });
@@ -210,6 +289,12 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     const tree = await axTreeOf(page, treeSelector && treeSelector !== caseSelector ? "[data-reference-tree]" : "[data-reference-shot]");
     writeFileSync(path.join(dir, contract.files.tree), `${JSON.stringify(tree, null, 2)}\n`);
     return name;
+  } catch (error) {
+    const detail = page ? await failureDetail(page) : null;
+    const suffix = detail
+      ? `\n  render errors: ${detail.errors.join("\n  ")}\n  unhandled: ${detail.unhandled.join(", ")}\n  invoked: ${detail.invoked.join(", ")}\n  body: ${JSON.stringify(detail.text.slice(0, 400))}`
+      : "";
+    throw new Error(`${error instanceof Error ? error.message : String(error)}${suffix}`);
   } finally {
     await context.close();
   }

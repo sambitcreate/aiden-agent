@@ -1,0 +1,834 @@
+//! The app side of Settings → Providers: the provider list read from `~/.aiden/config.json`
+//! and `provider-model-cache.json`, the model selection, and the requests the page sends, each
+//! run on a worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are
+//! manual).
+
+pub mod analytics;
+pub mod onboarding;
+pub mod services;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use aiden_config::PortableConfigStores;
+use aiden_feature_models::ModelSelection;
+use aiden_feature_providers::{CatalogStatus, Discovery, ProvidersReply, ProvidersRequest};
+use aiden_json::{Object, Value};
+use aiden_provider_prefs::custom_model_options::{merge_discovered_model_metadata, parse_custom_model_options};
+use aiden_provider_prefs::model_picker_data::InfoByProvider;
+use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
+use aiden_providers::discovery::{DiscoveryProvider, ModelDiscovery};
+use aiden_providers::model_info::ModelCatalogReader;
+use aiden_providers::onboarding::validate_onboarding_provider_credential;
+use aiden_providers::portable_provider::{compose_stored_provider, split_stored_provider};
+use aiden_providers::provider_list::builtin_provider_records;
+
+use crate::app::{App, LaunchEnv, UiEvent, UiSender};
+use crate::providers::services::{ProviderServices, provider_connection};
+
+/// `RequestId`.
+pub type ProvidersRequestId = aiden_feature_providers::RequestId;
+/// What a request answers.
+pub type ProviderReply = ProvidersReply;
+
+/// What background provider work hands the UI thread.
+#[derive(Debug)]
+pub enum Event {
+    /// A Providers request finished.
+    Request { id: ProvidersRequestId, reply: Box<ProviderReply> },
+    /// A pi.dev catalog pass finished (launch, hourly or setup): reread the list and model facts.
+    CatalogRefreshed,
+}
+
+/// `launch_snapshot`: the environment the app captured at launch, as the provider services need
+/// it (`AuthContext::from_env`, the Linux keyring selection).
+pub fn launch_snapshot(env: &LaunchEnv) -> aiden_core::EnvSnapshot {
+    env.env_snapshot.clone()
+}
+
+/// The provider list, model selection and in-flight Providers requests.
+#[derive(Default)]
+pub struct ProvidersState {
+    /// The built-in and configured providers, in list order (built-ins first).
+    pub list: Vec<Provider>,
+    /// The list has been read from the profile.
+    pub loaded: bool,
+    /// The chat model in force (`lastProviderId`/`lastModel` in settings).
+    pub selection: ModelSelection,
+    /// Each listed model's display facts (`providers:modelInfo`).
+    pub models_info: Option<InfoByProvider>,
+    /// `useModelCatalogStatus`: the models.dev device cache (offline read at load and after a
+    /// manual update; never polled per frame).
+    pub catalog_status: CatalogStatus,
+    /// The Providers requests whose worker has not answered yet.
+    pub requests: HashMap<u64, ProvidersRequest>,
+    next_request: u64,
+}
+
+impl ProvidersState {
+    /// A new Providers request id.
+    pub fn next_request_id(&mut self) -> u64 {
+        self.next_request += 1;
+        self.next_request
+    }
+}
+
+fn str_field(o: &Object, key: &str) -> Option<String> {
+    o.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// The configured custom providers (`config.json` `providers`) with their cached models, then
+/// every built-in provider Pi owns (minus Codex), with `has_key` from `key_store`.
+pub fn load_providers(
+    stores: &PortableConfigStores,
+    key_store: &dyn Fn(&Provider) -> bool,
+) -> Result<Vec<Provider>, String> {
+    load_providers_with(stores, key_store, &|_| false)
+}
+
+fn load_custom_providers(
+    stores: &PortableConfigStores,
+    key_store: &dyn Fn(&Provider) -> bool,
+) -> Result<Vec<Provider>, String> {
+    let portable = stores.portable.load().map_err(|e| e.to_string())?;
+    let cache = stores.model_cache.load().unwrap_or(Value::Null);
+    let by_provider = cache.get("byProvider").and_then(Value::as_object).cloned().unwrap_or_default();
+    let builtin_ids: std::collections::BTreeSet<String> =
+        aiden_pi_ai::catalog::builtin_provider_ids().into_iter().map(str::to_owned).collect();
+    let mut out = Vec::new();
+    for item in portable.get("providers").and_then(Value::as_array).into_iter().flatten() {
+        let Some(o) = item.as_object() else { continue };
+        let (Some(id), Some(kind)) = (str_field(o, "id"), str_field(o, "kind")) else { continue };
+        // A stored record with a built-in id never shadows the built-in provider (TS filters).
+        if builtin_ids.contains(&id) {
+            continue;
+        }
+        let entry = by_provider.get(&id).and_then(Value::as_object);
+        let composed = compose_stored_provider(o, entry);
+        let cached_models: Vec<String> = composed
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(str::to_owned))
+            .collect();
+        let models = if !cached_models.is_empty() || entry.is_some() {
+            cached_models
+        } else {
+            o.get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::to_owned))
+                .collect()
+        };
+        let model_metadata = composed.get("modelMetadata").and_then(|m| aiden_json::from_value(m.clone()).ok());
+        let needs_key = o.get("needsKey").and_then(Value::as_bool).unwrap_or(true);
+        let mut provider = Provider {
+            label: str_field(o, "label").unwrap_or_else(|| id.clone()),
+            base_url: str_field(o, "baseUrl").unwrap_or_default(),
+            models,
+            model_metadata,
+            default_model: str_field(o, "defaultModel"),
+            needs_key,
+            deployment: str_field(o, "deployment"),
+            has_key: !needs_key,
+            id,
+            kind,
+            ..Provider::default()
+        };
+        if provider.needs_key {
+            provider.has_key = key_store(&provider);
+        }
+        out.push(provider);
+    }
+    Ok(out)
+}
+
+fn load_custom_provider(stores: &PortableConfigStores, provider_id: &str) -> Option<Provider> {
+    load_custom_providers(stores, &|_| false)
+        .ok()
+        .and_then(|list| list.into_iter().find(|provider| provider.id == provider_id))
+}
+
+/// [`load_providers`] with `canLogout` (Pi's store holds a credential for that built-in).
+pub fn load_providers_with(
+    stores: &PortableConfigStores,
+    key_store: &dyn Fn(&Provider) -> bool,
+    can_logout: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Provider>, String> {
+    let custom = load_custom_providers(stores, key_store)?;
+    let mut builtins = builtin_provider_records(&|_| false);
+    for provider in &mut builtins {
+        provider.has_key = key_store(provider);
+        provider.can_logout = Some(can_logout(&provider.id));
+    }
+    builtins.extend(custom);
+    Ok(builtins)
+}
+
+/// Validates and normalizes every `modelMetadata[id].overrides` entry through
+/// [`parse_custom_model_options`], matching TS `parseProvider` (`provider-payload.ts`).
+pub fn normalize_provider_custom_model_options(provider: &mut Provider) -> Result<(), String> {
+    let Some(metadata) = provider.model_metadata.as_mut() else {
+        return Ok(());
+    };
+    for entry in metadata.values_mut() {
+        if let Some(raw_overrides) = entry.overrides.as_ref() {
+            let parsed = parse_custom_model_options(Some(raw_overrides)).map_err(|e| e.to_string())?;
+            entry.overrides = parsed.map(|options| options.to_value());
+        }
+    }
+    Ok(())
+}
+
+/// The stored record of `provider` (TS `StoredProvider`, key order as TS writes it).
+pub fn stored_provider(provider: &Provider) -> Value {
+    let mut o = Object::new();
+    o.insert("id", Value::from(provider.id.as_str()));
+    o.insert("kind", Value::from(provider.kind.as_str()));
+    o.insert("label", Value::from(provider.label.as_str()));
+    o.insert("baseUrl", Value::from(provider.base_url.as_str()));
+    if let Some(model) = &provider.default_model {
+        o.insert("defaultModel", Value::from(model.as_str()));
+    }
+    o.insert("needsKey", Value::Bool(provider.needs_key));
+    if let Some(deployment) = &provider.deployment {
+        o.insert("deployment", Value::from(deployment.as_str()));
+    }
+    Value::Object(o)
+}
+
+/// Saves `provider` (replacing one with its id) and its discovered models, splitting portable
+/// `customModelOptions` into `config.json` and discovery metadata into `provider-model-cache.json`.
+pub fn save_provider(stores: &PortableConfigStores, provider: &Provider) -> Result<(), String> {
+    let mut normalized = provider.clone();
+    normalize_provider_custom_model_options(&mut normalized)?;
+    let Value::Object(mut full) = stored_provider(&normalized) else {
+        unreachable!("stored_provider always returns an object");
+    };
+    if !normalized.models.is_empty() {
+        full.insert("models", Value::Array(normalized.models.iter().map(|m| Value::from(m.as_str())).collect()));
+    }
+    if let Some(meta) = &normalized.model_metadata
+        && let Ok(v) = aiden_json::to_value(meta)
+    {
+        full.insert("modelMetadata", v);
+    }
+    let split = split_stored_provider(&full);
+    let intent = Value::Object(split.intent);
+    stores
+        .portable
+        .mutate(|doc| {
+            let o = doc.as_object_mut().ok_or_else(|| aiden_fs::StoreError::other("config.json is not an object"))?;
+            if !matches!(o.get("providers"), Some(Value::Array(_))) {
+                o.insert("providers", Value::Array(Vec::new()));
+            }
+            if let Some(items) = o.get_mut("providers").and_then(Value::as_array_mut) {
+                items.retain(|p| p.get("id").and_then(Value::as_str) != Some(normalized.id.as_str()));
+                items.push(intent.clone());
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    if split.cache.is_empty() {
+        return Ok(());
+    }
+    let cache_entry = Value::Object(split.cache);
+    stores
+        .model_cache
+        .mutate(|doc| {
+            if !doc.is_object() {
+                *doc = aiden_json::json!({ "byProvider": {} });
+            }
+            if let Some(o) = doc.as_object_mut() {
+                if !matches!(o.get("byProvider"), Some(Value::Object(_))) {
+                    o.insert("byProvider", Value::Object(Object::new()));
+                }
+                if let Some(by) = o.get_mut("byProvider").and_then(Value::as_object_mut) {
+                    by.insert(normalized.id.clone(), cache_entry.clone());
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// Removes provider `id` from `config.json` and drops its discovery cache entry so recreating the
+/// id never revives stale models (`config-store-core.ts::removeProvider`).
+pub fn remove_provider(stores: &PortableConfigStores, id: &str) -> Result<(), String> {
+    stores
+        .portable
+        .mutate(|doc| {
+            if let Some(items) = doc.as_object_mut().and_then(|o| o.get_mut("providers")).and_then(Value::as_array_mut)
+            {
+                items.retain(|p| p.get("id").and_then(Value::as_str) != Some(id));
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = stores.model_cache.mutate(|doc| {
+        if let Some(by) = doc.as_object_mut().and_then(|o| o.get_mut("byProvider")).and_then(Value::as_object_mut) {
+            by.remove(id);
+        }
+        Ok(())
+    }) {
+        eprintln!("Failed to clear model cache for removed provider {id}: {error}");
+    }
+    Ok(())
+}
+
+/// The built-in providers cannot be edited through the custom-provider paths.
+pub const BUILTIN_READ_ONLY: &str = "is built into Aiden and has no editable endpoint configuration.";
+/// `providers:remove` refused a built-in id.
+pub const REMOVE_BUILTIN: &str = "Providers built into Aiden cannot be removed.";
+
+/// Tests only: make the next `providers:remove` fail before it touches the profile, the way the
+/// Playwright fixture wraps the IPC handler. The retry then exercises the production path.
+static FAIL_NEXT_REMOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tests only: arm [`FAIL_NEXT_REMOVE`].
+pub fn fail_next_provider_remove_for_test() {
+    FAIL_NEXT_REMOVE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Runs one Providers request on a worker thread and answers through `ui`.
+pub fn run_request(
+    services: Arc<ProviderServices>,
+    discovery: Arc<ModelDiscovery>,
+    ui: UiSender,
+    id: ProvidersRequestId,
+    request: ProvidersRequest,
+) {
+    std::thread::spawn(move || {
+        let reply = answer_request(&services, &discovery, request);
+        ui.send(UiEvent::Providers(Event::Request { id, reply: Box::new(reply) }));
+    });
+}
+
+/// `connectionKey` (`main/handlers/providers.ts`): keyless drafts never pull a stored secret or
+/// stray typed key; keyed drafts use the typed override or the saved key for the exact connection.
+fn connection_key_for_discovery(
+    services: &ProviderServices,
+    draft: &Provider,
+    saved: Option<&Provider>,
+    api_key: Option<&str>,
+) -> Option<String> {
+    if !draft.needs_key {
+        return None;
+    }
+    if let Some(typed) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
+        return Some(typed.to_owned());
+    }
+    let draft_connection = provider_connection(draft);
+    if saved.is_some_and(|existing| provider_connection(existing) == draft_connection) {
+        return services.key_store.load(&draft_connection).map(|key| key.to_string());
+    }
+    None
+}
+
+/// The worker body: every request runs only on an explicit user action.
+fn answer_request(
+    services: &ProviderServices,
+    discovery: &ModelDiscovery,
+    request: ProvidersRequest,
+) -> ProvidersReply {
+    match request {
+        ProvidersRequest::Discover { draft, api_key } => {
+            let saved = load_custom_provider(&services.stores, &draft.id);
+            let key = connection_key_for_discovery(services, &draft, saved.as_ref(), api_key.as_deref());
+            let previous_metadata: BTreeMap<String, ProviderModelMetadata> = draft
+                .model_metadata
+                .clone()
+                .or_else(|| saved.and_then(|existing| existing.model_metadata))
+                .unwrap_or_default();
+            let target = DiscoveryProvider::new(&draft.id, &draft.kind, &draft.base_url);
+            ProvidersReply::Discovered(
+                discovery
+                    .discover_models(&target, key.as_deref())
+                    .map(|found| Discovery {
+                        recommended_model: found.recommended_model.clone().or_else(|| found.models.first().cloned()),
+                        model_metadata: merge_discovered_model_metadata(found.metadata_map(), &previous_metadata),
+                        models: found.models,
+                    })
+                    .map_err(|e| e.message),
+            )
+        }
+        ProvidersRequest::Save { provider, api_key } => {
+            ProvidersReply::Provider(save_with_key(services, provider, api_key.as_deref()))
+        }
+        ProvidersRequest::Remove { provider_id } => ProvidersReply::Removed(remove_with_key(services, &provider_id)),
+        ProvidersRequest::UpdateCatalogs => ProvidersReply::Catalogs(update_catalogs(services)),
+        ProvidersRequest::ValidateKey { provider_id, key } => {
+            match validate_and_store_key(services, discovery, &provider_id, &key) {
+                Ok((provider, catalog_warning)) => ProvidersReply::KeyStored { provider, catalog_warning },
+                Err(error) => ProvidersReply::Provider(Err(error)),
+            }
+        }
+        ProvidersRequest::SetBuiltinKey { provider_id, key } => {
+            ProvidersReply::Provider(set_builtin_key(services, &provider_id, &key))
+        }
+        ProvidersRequest::StartBuiltinAuth { .. } => {
+            ProvidersReply::Provider(Err("Signing in to this provider isn't available in this build yet.".to_owned()))
+        }
+    }
+}
+
+/// `providers:validateOnboardingApiKey`: check the key against the provider's catalog, store it
+/// bound to that connection, then refresh the catalog (`catalogWarning` on failure).
+fn validate_and_store_key(
+    services: &ProviderServices,
+    discovery: &ModelDiscovery,
+    provider_id: &str,
+    key: &str,
+) -> Result<(Provider, Option<String>), String> {
+    if provider_id != "openai" && provider_id != "anthropic" {
+        return Err("This provider does not support onboarding API-key validation.".to_owned());
+    }
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Enter an API key before validating the connection.".to_owned());
+    }
+    let mut record = builtin_provider_records(&|_| false)
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .ok_or_else(|| "This provider is unavailable in the installed catalog.".to_owned())?;
+    if record.base_url.is_empty() {
+        return Err("This provider does not expose a validation endpoint.".to_owned());
+    }
+    // The discovery connection carries the transport kind Pi uses for the validation request; the
+    // accepted key is Pi's credential for the provider (`this.credentials.modify`).
+    let kind = if provider_id == "anthropic" { "anthropic" } else { "openai" };
+    let target = DiscoveryProvider::new(&record.id, kind, &record.base_url);
+    let installed = record.models.clone();
+    let accessible =
+        validate_onboarding_provider_credential(discovery, &target, key, &installed, &|| true, &|api_key| {
+            services.store_pi_api_key(provider_id, api_key, false)
+        })?;
+    let catalog_warning = services.refresh_after_key(provider_id);
+    // The key is usable: the record lists the models the catalog proved accessible.
+    record.models = accessible;
+    let models = record.models.clone();
+    if let Some(metadata) = record.model_metadata.as_mut() {
+        metadata.retain(|id, _| models.contains(id));
+    }
+    record.has_key = true;
+    record.can_logout = Some(true);
+    // TS answers with the API-key method only.
+    let label = aiden_pi_ai::catalog::provider(provider_id).and_then(|p| p.api_key_name).unwrap_or("API key");
+    let can_login = aiden_pi_ai::catalog::provider(provider_id).is_some_and(|p| p.api_key_login);
+    record.auth_methods = Some(aiden_json::json!([{ "type": "api_key", "label": label, "canLogin": can_login }]));
+    Ok((record, catalog_warning))
+}
+
+/// `providers:auth:start` with Pi's API-key method (`envApiKeyAuth.login` prompts for the key and
+/// answers `{ type: "api_key", key }`), then `commitCredential`: store it as a fresh grant, refresh
+/// that provider's catalog, and answer the provider's new snapshot.
+fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) -> Result<Provider, String> {
+    if provider_id == aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID {
+        return Err("ChatGPT / Codex uses its native OAuth sign-in.".to_owned());
+    }
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Enter an API key before continuing.".to_owned());
+    }
+    let pi = aiden_pi_ai::catalog::provider(provider_id).ok_or("This Pi provider is no longer available.")?;
+    if !pi.api_key_login {
+        return Err(format!("{} does not offer interactive API-key setup.", pi.name));
+    }
+    services.store_pi_api_key(provider_id, key, true)?;
+    if let Some(warning) = services.refresh_after_key(provider_id) {
+        eprintln!("{warning}");
+    }
+    let mut provider = builtin_provider_records(&|_| false)
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .ok_or("This Pi provider is no longer available.")?;
+    let has_credential = services.has_pi_credential(provider_id);
+    provider.has_key = has_credential || services.env_api_key(provider_id).is_some();
+    provider.can_logout = Some(has_credential);
+    Ok(provider)
+}
+
+/// `providers:save` with credential rotation (`main/handlers/providers.ts` +
+/// `provider-credential-rotation.ts`): keyless-to-keyless saves never touch the secret store; a
+/// typed key is ignored when `!provider.needs_key`; a changed connection or keyed→keyless
+/// transition drops any old key before saving so a rotated endpoint never inherits the old secret.
+fn save_with_key(
+    services: &ProviderServices,
+    mut provider: Provider,
+    api_key: Option<&str>,
+) -> Result<Provider, String> {
+    if aiden_pi_ai::catalog::provider(&provider.id).is_some() {
+        return Err(format!("{} {BUILTIN_READ_ONLY}", provider.label));
+    }
+    normalize_provider_custom_model_options(&mut provider)?;
+    // TS `providers:save`: `const replacement = provider.needsKey ? replacementKey(keyOverride) : null;`
+    let replacement = if provider.needs_key { api_key.map(str::trim).filter(|key| !key.is_empty()) } else { None };
+    let previous = load_custom_provider(&services.stores, &provider.id);
+    let needs_credential_access = previous.as_ref().is_some_and(|p| p.needs_key) || provider.needs_key;
+    if !needs_credential_access {
+        // Keyless-to-keyless (or fresh keyless local provider): never read or write secrets.
+        crate::providers::save_provider(&services.stores, &provider)?;
+        return Ok(Provider { has_key: true, ..provider });
+    }
+    let connection = provider_connection(&provider);
+    let same_connection = previous.as_ref().is_some_and(|p| provider_connection(p) == connection);
+    if !same_connection || !provider.needs_key {
+        // A rotated endpoint or keyless transition must drop any prior key before the new config
+        // becomes usable.
+        services.key_store.delete_key(&provider.id).map_err(|error| error.to_string())?;
+    }
+    if let Some(key) = replacement {
+        services.key_store.save(&connection, key).map_err(|error| error.to_string())?;
+    }
+    crate::providers::save_provider(&services.stores, &provider)?;
+    let has_key = !provider.needs_key || services.has_stored_key(&provider);
+    Ok(Provider { has_key, ..provider })
+}
+
+/// `providers:remove`: the provider record first, then its key family (never the other way, so a
+/// failed config write leaves the key recoverable). Known keyless providers never touch secrets.
+fn remove_with_key(services: &ProviderServices, provider_id: &str) -> Result<(), String> {
+    if FAIL_NEXT_REMOVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err("Provider store is locked.".to_owned());
+    }
+    if aiden_pi_ai::catalog::provider(provider_id).is_some() {
+        return Err(REMOVE_BUILTIN.to_owned());
+    }
+    let previous = load_custom_provider(&services.stores, provider_id);
+    crate::providers::remove_provider(&services.stores, provider_id)?;
+    if previous.as_ref().is_none_or(|p| p.needs_key) {
+        services.key_store.remove(provider_id).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// `providers:updateCatalogs`: the one explicit models.dev request plus the Pi inventory refresh.
+fn update_catalogs(services: &ProviderServices) -> Result<aiden_feature_providers::CatalogUpdate, String> {
+    let result = services.catalog.update_catalogs()?;
+    Ok(aiden_feature_providers::CatalogUpdate {
+        inventory_ok: result.inventory_ok(),
+        models_dev_ok: result.models_dev.ok,
+    })
+}
+
+impl App {
+    /// Loads the provider list (built-ins + `config.json` + the model cache), the models.dev
+    /// display facts and the device-cache status, and keeps a usable selection.
+    pub fn reload_providers(&mut self) {
+        let provider_services = &self.services.provider_services;
+        // Pi's stored credential ids, read once (metadata only, no decryption).
+        let stored: std::collections::HashSet<String> = provider_services
+            .pi_credentials
+            .list(None)
+            .map(|infos| infos.into_iter().map(|info| info.provider_id).collect())
+            .unwrap_or_default();
+        let key_store = |provider: &Provider| {
+            if services::is_builtin(&provider.id) {
+                stored.contains(&provider.id) || provider_services.env_api_key(&provider.id).is_some()
+            } else {
+                provider_services.has_stored_key(provider)
+            }
+        };
+        let can_logout = |id: &str| stored.contains(id);
+        match load_providers_with(&self.services.stores, &key_store, &can_logout) {
+            Ok(list) => {
+                self.services.providers.set(list.clone());
+                self.providers.models_info = Some(model_info(&self.services.provider_services, &list));
+                self.providers.list = list;
+                self.providers.loaded = true;
+            }
+            Err(e) => self.toast_error_now("Providers could not be read.", Some(&e)),
+        }
+        let status = self.services.provider_services.catalog.catalog_status();
+        self.providers.catalog_status =
+            CatalogStatus { source: status.source.to_owned(), fetched_at: status.fetched_at.clone() };
+        self.reload_agent_slider();
+        self.ensure_selection();
+    }
+
+    /// A usable chat model: keep the saved one while its provider lists it, else the first
+    /// provider's default or first model. Only providers that can chat take part (a keyed
+    /// built-in without a key never becomes the selection).
+    fn ensure_selection(&mut self) {
+        let can_chat = |p: &Provider| !p.models.is_empty() && (!p.needs_key || p.has_key);
+        let valid = self.providers.list.iter().any(|p| {
+            can_chat(p)
+                && p.id == self.providers.selection.provider_id
+                && p.models.contains(&self.providers.selection.model)
+        });
+        if valid {
+            return;
+        }
+        if let Some((provider, model)) = self.providers.list.iter().filter(|p| can_chat(p)).find_map(|p| {
+            p.default_model
+                .clone()
+                .filter(|m| p.models.contains(m))
+                .or_else(|| p.models.first().cloned())
+                .map(|m| (p.id.clone(), m))
+        }) {
+            self.providers.selection = ModelSelection { provider_id: provider, model, thinking_level: None };
+        }
+    }
+
+    /// Saves the model selection to settings (`lastProviderId`, `lastModel`).
+    pub fn save_selection(&mut self) {
+        if self.providers.selection.model.is_empty() {
+            return;
+        }
+        let patch = aiden_json::json!({
+            "lastProviderId": self.providers.selection.provider_id,
+            "lastModel": self.providers.selection.model,
+        });
+        if let Err(e) = self.services.settings.set(&patch) {
+            self.toast_error_now("The model choice could not be saved.", Some(&e.to_string()));
+        }
+        if let Ok(settings) = self.services.settings.get() {
+            self.settings = Some(settings);
+        }
+    }
+
+    /// A new Providers request id.
+    pub fn next_request_id(&mut self) -> u64 {
+        self.providers.next_request_id()
+    }
+}
+
+/// `useProvidersModelInfo` (`providers:modelInfo`): each listed model's display facts through the
+/// offline reader (device cache over the bundled snapshot; no network).
+pub fn model_info(services: &ProviderServices, providers: &[Provider]) -> InfoByProvider {
+    providers
+        .iter()
+        .map(|p| {
+            let source = aiden_providers::catalog::CatalogProvider {
+                id: p.id.clone(),
+                kind: Some(p.kind.clone()),
+                base_url: p.base_url.clone(),
+                model_metadata: p.model_metadata.clone(),
+                deployment: p.deployment.clone(),
+            };
+            let models: std::collections::HashMap<String, aiden_provider_prefs::types::ModelInfo> =
+                services.reader.info_many(&source, &p.models).into_iter().collect();
+            (p.id.clone(), models)
+        })
+        .collect()
+}
+
+/// The generation runtime's key source: a built-in's stored Pi credential, else Pi's environment
+/// key from the launch snapshot; a custom connection's key only for its exact connection.
+pub fn credential_source(services: ProviderServices) -> crate::turns::generation::KeySource {
+    Arc::new(move |provider_id: &str| {
+        let provider = services.providers.get(provider_id)?;
+        services.stored_key(&provider).map(|key| key.to_string())
+    })
+}
+/// Registers the two Agent Slider step commands (`agentSlider.previous` / `agentSlider.next`) on
+/// the assembled kernel; `commands::kernel()` owns every other v0.1 command.
+pub fn register_slider_commands(kernel: &mut aiden_kernel::Kernel<App>) {
+    // A duplicate would mean `commands::kernel()` already registered the id; the first wins.
+    drop(kernel.commands.register(aiden_feature_models::feature::agent_slider_previous_handler::<App>()));
+    drop(kernel.commands.register(aiden_feature_models::feature::agent_slider_next_handler::<App>()));
+}
+
+/// Applies one finished Providers request (the request bookkeeping, the page's dialog delivery
+/// and the onboarding chooser's `onChoose`) or a finished catalog pass.
+pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
+    let Event::Request { id, reply } = event else {
+        // A launch/hourly pi.dev pass: a changed catalog changes the list and model facts.
+        s.reload_providers();
+        return;
+    };
+    let request = s.providers.requests.remove(&id);
+    if matches!(request, Some(ProvidersRequest::Save { .. } | ProvidersRequest::Remove { .. })) {
+        s.reload_providers();
+        s.save_selection();
+    }
+    let saved = match (&request, reply.as_ref()) {
+        (Some(ProvidersRequest::Save { .. }), aiden_feature_providers::ProvidersReply::Provider(Ok(provider)))
+        | (
+            Some(ProvidersRequest::ValidateKey { .. }),
+            aiden_feature_providers::ProvidersReply::KeyStored { provider, .. },
+        )
+        | (
+            Some(ProvidersRequest::SetBuiltinKey { .. }),
+            aiden_feature_providers::ProvidersReply::Provider(Ok(provider)),
+        ) => Some(provider.id.clone()),
+        _ => None,
+    };
+    let refresh_status = matches!(request, Some(ProvidersRequest::UpdateCatalogs));
+    aiden_feature_providers::deliver(s, id, *reply, tx);
+    if refresh_status {
+        s.reload_providers();
+    }
+    if saved.is_some() {
+        s.save_selection();
+    }
+    // The onboarding chooser's `onChoose`: a connection made during setup is the one setup
+    // continues with.
+    if let Some(saved) = saved
+        && s.onboarding_ui.open
+        && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
+        && let Some(provider) = s.providers.list.iter().find(|p| p.id == saved).cloned()
+    {
+        aiden_feature_onboarding::machine::use_connection(s, &provider);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
+    use aiden_core::{EnvSnapshot, FakeClock, Platform, SequentialIds};
+    use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
+    use aiden_providers::discovery::ModelDiscovery;
+    use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
+
+    use super::*;
+    use crate::app::{AppPaths, LaunchEnv, UiSender, WakeSlot};
+    use crate::providers::services::install_memory_keyring_for_test;
+    use crate::turns::generation::ProviderBook;
+
+    fn test_services() -> (tempfile::TempDir, ProviderServices) {
+        install_memory_keyring_for_test();
+        let temp = tempfile::tempdir().unwrap();
+        let config_dir = temp.path().join("aiden");
+        let user_data = temp.path().join("userData");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(config_dir.join("config.json"), r#"{"providers":[]}"#).unwrap();
+        let stores = Arc::new(PortableConfigStores::new(
+            ConfigRoots { portable: config_dir.clone(), user_data: user_data.clone(), home: home.clone() },
+            StoreHooks::default(),
+        ));
+        let paths = AppPaths { config_dir, user_data, home };
+        let env = LaunchEnv {
+            platform: Platform::MacOs,
+            env_snapshot: EnvSnapshot::from_pairs([("HOME".to_owned(), paths.home.to_string_lossy().into_owned())]),
+            clock: Arc::new(FakeClock::new(1_767_225_600_000)),
+            ids: Arc::new(SequentialIds::new(1, 1)),
+            child_env: Vec::new(),
+            dark: false,
+            viewport: (1280.0, 900.0),
+            version: "0.1.0-test".to_owned(),
+            opener: Arc::new(aiden_core::RecordingOpener::new()),
+            redirect: None,
+            transcript_image_allow_address: None,
+        };
+        let (ui, _rx) = UiSender::channel(WakeSlot::default());
+        let services = ProviderServices::new(&paths, &env, stores, ProviderBook::default(), ui);
+        (temp, services)
+    }
+
+    fn custom_provider(id: &str, base_url: &str, needs_key: bool) -> Provider {
+        Provider {
+            id: id.to_owned(),
+            kind: "openai".to_owned(),
+            label: "Custom Box".to_owned(),
+            base_url: base_url.to_owned(),
+            models: vec!["local-model".to_owned()],
+            default_model: Some("local-model".to_owned()),
+            needs_key,
+            deployment: Some("local".to_owned()),
+            ..Provider::default()
+        }
+    }
+
+    #[test]
+    fn save_with_key_sets_has_key_on_reload_and_drops_key_on_endpoint_rotation() {
+        let (_temp, services) = test_services();
+        let first = custom_provider("custom:box", "http://127.0.0.1:8080/v1", true);
+        let saved = save_with_key(&services, first.clone(), Some("  sk-first-secret  ")).unwrap();
+        assert!(saved.has_key);
+
+        // Reload must consult key_store for custom providers (regression: previously hardcoded !needs_key).
+        let reloaded = load_providers(&services.stores, &|p| services.has_stored_key(p)).unwrap();
+        let row = reloaded.iter().find(|p| p.id == "custom:box").expect("saved custom provider");
+        assert!(row.has_key, "reloaded custom provider with stored key must report has_key = true");
+        assert_eq!(services.stored_key(row).map(|k| k.to_string()).as_deref(), Some("sk-first-secret"));
+
+        // Rotating base_url without a replacement key must drop the prior key.
+        let rotated = custom_provider("custom:box", "http://127.0.0.1:9090/v1", true);
+        let saved_rotated = save_with_key(&services, rotated.clone(), None).unwrap();
+        assert!(!saved_rotated.has_key);
+        assert!(services.stored_key(&rotated).is_none(), "rotated endpoint must not inherit old key");
+    }
+
+    #[test]
+    fn save_with_key_keyless_ignores_stray_key_and_remove_cleans_cache() {
+        let (temp, services) = test_services();
+        let keyless = custom_provider("custom:local", "http://127.0.0.1:1234/v1", false);
+        let saved = save_with_key(&services, keyless, Some("stray-secret")).unwrap();
+        assert!(saved.has_key);
+        assert!(
+            !temp.path().join("userData").join("provider-keys.json").exists(),
+            "keyless-to-keyless save must not touch provider-keys.json"
+        );
+
+        remove_with_key(&services, "custom:local").unwrap();
+        let cache = services.stores.model_cache.load().unwrap();
+        assert!(
+            cache.get("byProvider").and_then(|b| b.get("custom:local")).is_none(),
+            "removing a provider must drop its model cache entry"
+        );
+    }
+
+    #[test]
+    fn custom_model_options_validate_round_trip_and_survive_rediscovery() {
+        let (_temp, services) = test_services();
+        let mut invalid = custom_provider("custom:opts", "http://127.0.0.1:8080/v1", false);
+        invalid.model_metadata = Some(BTreeMap::from([(
+            "local-model".to_owned(),
+            ProviderModelMetadata {
+                overrides: Some(aiden_json::json!({ "contextLength": 4096, "outputLimit": 8192 })),
+                ..ProviderModelMetadata::new("provider")
+            },
+        )]));
+        let err = save_with_key(&services, invalid, None).unwrap_err();
+        assert_eq!(err, "Maximum output tokens cannot exceed the context length.");
+
+        let mut valid = custom_provider("custom:opts", "http://127.0.0.1:8080/v1", false);
+        valid.model_metadata = Some(BTreeMap::from([(
+            "local-model".to_owned(),
+            ProviderModelMetadata {
+                overrides: Some(aiden_json::json!({
+                    "effortControl": "openai",
+                    "reasoning": true,
+                    "maxImages": 2
+                })),
+                manually_added: Some(true),
+                ..ProviderModelMetadata::new("provider")
+            },
+        )]));
+        save_with_key(&services, valid.clone(), None).unwrap();
+
+        let reloaded = load_custom_provider(&services.stores, "custom:opts").expect("reloaded");
+        let meta = reloaded.model_metadata.as_ref().and_then(|m| m.get("local-model")).expect("metadata");
+        assert_eq!(meta.manually_added, Some(true));
+        assert_eq!(meta.overrides.as_ref().and_then(|o| o.get("maxImages")).and_then(Value::as_f64), Some(2.0));
+
+        // Rediscovery must preserve overrides and manuallyAdded via merge_discovered_model_metadata.
+        struct FakeModelsFetch;
+        impl HttpFetch for FakeModelsFetch {
+            fn fetch(&self, _request: &FetchRequest) -> Result<FetchResponse, FetchError> {
+                Ok(FetchResponse::json(200, r#"{"data":[{"id":"local-model"}]}"#))
+            }
+        }
+        let discovery = ModelDiscovery::new(Arc::new(FakeModelsFetch), Arc::new(FakeClock::new(1_767_225_600_000)));
+        let ProvidersReply::Discovered(Ok(discovered)) =
+            answer_request(&services, &discovery, ProvidersRequest::Discover { draft: reloaded, api_key: None })
+        else {
+            panic!("expected successful discovery");
+        };
+        let merged = discovered.model_metadata.get("local-model").expect("merged metadata");
+        assert_eq!(merged.manually_added, Some(true));
+        assert_eq!(
+            merged.overrides.as_ref().and_then(|o| o.get("effortControl")).and_then(Value::as_str),
+            Some("openai")
+        );
+    }
+}

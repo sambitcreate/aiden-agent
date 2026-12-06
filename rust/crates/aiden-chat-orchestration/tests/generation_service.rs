@@ -2,7 +2,8 @@
 //! through the [`CommandSender`], events come back through the sink, and turns run over a real
 //! journal, compaction coordinator and rule book. Covers an approval-gated tool (allow,
 //! remembered grant, deny, wrong owner), provider retries with their exact waits, cut-off
-//! continuation, and admission.
+//! continuation, admission, per-response usage recording, compaction accounting and its timeline
+//! step, the request-local context fallback, and memory-backed prompt assembly.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::AgentTool;
 use aiden_agent_runtime::SessionPort;
+use aiden_agent_runtime::effects::EffectStore;
 use aiden_agent_runtime::session::MemorySession;
 use aiden_agent_testkit::{
     FakeLimits, FakeTool, FauxModel, FauxStep, TEST_EPOCH_MS, clock, error_reply, ids, llm_text, memory_session, reply,
@@ -20,19 +22,23 @@ use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval
 use aiden_approvals::rules::{SCOPED_APPROVAL_OFFER, ToolApprovalRuleTarget, WorkspaceApprovalIdentity};
 use aiden_chat_orchestration::projection::Deployment;
 use aiden_chat_orchestration::{
-    ApprovalAsk, ApprovalNeed, ApprovalPolicy, CommandSender, GenerationService, GenerationSink, ModelCatalog,
-    PromptSource, ServiceDeps, SessionFactory, ToolCatalog, open_rule_book,
+    ApprovalAsk, ApprovalNeed, ApprovalPolicy, ChatRunInputAdmissionRequest, ChatRunInputMode, CommandSender,
+    GenerationService, GenerationSink, ModelCatalog, OwedTurnContext, OwedTurnHost, OwedTurnPlan, PromptSource,
+    ResponseCostStatus, ResponseUsage, ResponseUsageStatus, ServiceDeps, SessionFactory, ToolCatalog, UsageRecorder,
+    open_rule_book,
 };
+use aiden_chats::store::{ChatStore, ChatStoreOptions, NewChat};
 use aiden_compaction::ProviderRetry;
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, GenerationEnd, GenerationEvent,
-    GenerationEventBody, GenerationOwner, GenerationOwnerKind, LimitNotice, StartReceipt, StartTurnParams, StatusPhase,
-    ToolPhase, UsageLimitWaitView, UsageOwner,
+    GenerationEventBody, GenerationOwner, GenerationOwnerKind, LimitNotice, MemoryFact, MemoryFactsPort, MemoryScope,
+    PortError, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageLimitWaitView, UsageOwner,
 };
 use aiden_json::{JsString, Object, Value, json};
 use aiden_pi_ai::{Model, StopReason};
+use aiden_protocol::GenerationCancellationOrigin;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 struct Models(Model);
 impl ModelCatalog for Models {
@@ -87,7 +93,11 @@ fn rule_target(command: &str) -> ToolApprovalRuleTarget {
     }
 }
 
-/// Asks for `run_command` with the scoped offer; every other tool runs.
+/// A Block rule's refusal, as `llm-client.ts` words it.
+const BLOCKED: &str = "A Block rule in Settings → Approvals stops this. Do not try it another way.";
+
+/// Asks for `run_command` with the scoped offer, except `git push --force`, which a Block rule
+/// refuses; every other tool runs.
 struct AskForCommands;
 impl ApprovalPolicy for AskForCommands {
     fn review(&self, _chat_id: &str, tool_name: &str, args: &Object) -> ApprovalNeed {
@@ -95,6 +105,9 @@ impl ApprovalPolicy for AskForCommands {
             return ApprovalNeed::Allow;
         }
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if command == "git push --force" {
+            return ApprovalNeed::Refuse(BLOCKED.to_owned());
+        }
         ApprovalNeed::Ask(Box::new(ApprovalAsk {
             summary: format!("Run {command}"),
             details: None,
@@ -288,6 +301,23 @@ async fn a_denied_command_never_runs_and_the_model_reads_why() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_blocked_command_is_refused_without_asking_and_the_model_reads_the_rule() {
+    let tool = Arc::new(FakeTool::text("run_command", "must not run"));
+    let calls = tool.calls();
+    let mut rig = rig(vec![command_call("c1", "git push --force"), text("I'll leave the push to you.")], vec![tool]);
+
+    rig.start("s1", "chat-1", "push it").await.unwrap();
+    let (events, end) = rig.until_end().await;
+    assert!(!events.iter().any(|b| matches!(b, GenerationEventBody::Approval(_))), "a blocked call never asks");
+    assert!(events.contains(&GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: "run_command".into() }));
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(content(&end), "I'll leave the push to you.");
+
+    let requests = rig.model.requests();
+    assert_eq!(llm_text(requests[1].last().unwrap()), BLOCKED);
+}
+
+#[tokio::test(start_paused = true)]
 async fn transient_provider_failures_report_each_retry_with_its_exact_wait() {
     let mut rig = rig(
         vec![
@@ -359,4 +389,615 @@ async fn admission_refuses_a_busy_chat_and_a_reached_limit() {
     let (_, end) = rig.until_end().await;
     assert_eq!(content(&end), "Done.");
     assert_eq!(rig.model.call_count(), 1);
+}
+
+#[derive(Default)]
+struct RecordingUsage(Mutex<Vec<ResponseUsage>>);
+
+impl UsageRecorder for RecordingUsage {
+    fn record(&self, usage: &ResponseUsage) {
+        self.0.lock().unwrap().push(usage.clone());
+    }
+}
+
+struct AllowAllTools;
+impl ApprovalPolicy for AllowAllTools {
+    fn review(&self, _chat_id: &str, _tool_name: &str, _args: &Object) -> ApprovalNeed {
+        ApprovalNeed::Allow
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_recorder_is_called_once_per_provider_response() {
+    let tool = Arc::new(FakeTool::text("read_file", "contents"));
+    let mut first = tool_reply(&[("c1", "read_file", json!({ "path": "a.txt" }))]);
+    first.usage.input = 100.0;
+    first.usage.output = 25.0;
+    first.usage.total_tokens = 125.0;
+    first.usage.cost.total = 0.01;
+    let mut second = text_reply("All read.");
+    second.usage.input = 200.0;
+    second.usage.output = 40.0;
+    second.usage.total_tokens = 240.0;
+    second.usage.cost.total = 0.02;
+
+    let model = FauxModel::new(vec![FauxStep::Reply(first), FauxStep::Reply(second)]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(RecordingUsage::default());
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(vec![tool])),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_usage_recorder(recorder.clone());
+
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-usage".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-usage".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("read a.txt"),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+
+    let recorded = recorder.0.lock().unwrap();
+    assert_eq!(recorded.len(), 2, "must record once per provider response");
+    assert_eq!(recorded[0].source, "chat");
+    assert_eq!(recorded[0].status, ResponseUsageStatus::Completed);
+    assert_eq!(recorded[0].tokens.unwrap().input, 100.0);
+    assert_eq!(recorded[0].cost_status, ResponseCostStatus::Reported);
+    assert_eq!(recorded[0].cost_usd, Some(0.01));
+    assert_eq!(recorded[1].tokens.unwrap().output, 40.0);
+    assert_eq!(recorded[1].cost_usd, Some(0.02));
+}
+
+#[tokio::test(start_paused = true)]
+async fn oversized_active_request_triggers_context_fallback_and_emergency_error() {
+    let model =
+        FauxModel::with_model(aiden_agent_testkit::model_with_window(8_000.0), vec![text("I see the context notice.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    });
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-emergency".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-emergency".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("x".repeat(100_000).as_str()),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+
+    let mut terminal = None;
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            terminal = Some(ev.body);
+            break;
+        }
+    }
+    match terminal {
+        Some(GenerationEventBody::Error { message, .. }) => {
+            assert_eq!(
+                message,
+                "The active request is too large for this model context. Retry with a larger-context model or fewer/lower-size attachments."
+            );
+        }
+        other => panic!("expected emergency Error, got {other:?}"),
+    }
+}
+
+struct MemoryBackedPrompt;
+impl PromptSource for MemoryBackedPrompt {
+    fn system_prompt(&self, _chat_id: &str, _model: &Model) -> String {
+        "Base prompt.".to_owned()
+    }
+
+    fn assemble_prompt_with_memory(
+        &self,
+        _chat_id: &str,
+        _model: &Model,
+        memory: Option<&dyn MemoryFactsPort>,
+    ) -> (String, Option<Object>) {
+        let fact = memory
+            .and_then(|m| m.facts(&MemoryScope::Global).ok())
+            .and_then(|facts| facts.into_iter().next())
+            .map(|f| String::from(f.text))
+            .unwrap_or_default();
+        let mut sections = Object::new();
+        sections.insert("memory", Value::from(fact.as_str()));
+        (format!("Base prompt.\n\n{fact}"), Some(sections))
+    }
+}
+
+struct FakeMemoryFacts;
+impl MemoryFactsPort for FakeMemoryFacts {
+    fn facts(&self, _scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
+        Ok(vec![MemoryFact { id: "f1".to_owned(), text: JsString::from("Remember rustfmt."), updated_at: 1.0 }])
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn memory_facts_port_feeds_prompt_source_hook() {
+    let model = FauxModel::new(vec![text("Got it.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(MemoryBackedPrompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_memory_facts(Arc::new(FakeMemoryFacts));
+
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-mem".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-mem".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("hi"),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+    let requests = model.requests();
+    let sys_json = aiden_json::to_string(&aiden_json::to_value(&requests[0][0]).unwrap());
+    assert_eq!(
+        sys_json.matches("Remember rustfmt.").count(),
+        1,
+        "memory text must appear once on the wire: {sys_json}"
+    );
+    match &requests[0][0] {
+        aiden_pi_ai::Message::System(sys) => {
+            assert!(
+                sys.sections.is_none(),
+                "prompt_sections must feed the context meter only, not SystemMessage.sections"
+            );
+        }
+        other => panic!("expected head SystemMessage, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompt_sections_stay_in_context_meter_while_system_sections_accept_only_refreshers() {
+    struct SplitPrompt;
+    impl PromptSource for SplitPrompt {
+        fn system_prompt(&self, _chat_id: &str, _model: &Model) -> String {
+            "Base prompt.\n\nMemory: keep clean.".to_owned()
+        }
+        fn context_prompt_sections(&self, _chat_id: &str, _model: &Model) -> Option<Object> {
+            let mut o = Object::new();
+            o.insert("memory", Value::from("Memory: keep clean."));
+            o.insert("skills", Value::from("Skill A"));
+            Some(o)
+        }
+        fn system_sections(&self, _chat_id: &str, _model: &Model) -> Option<Object> {
+            let mut o = Object::new();
+            o.insert("memory", Value::from("should not leak"));
+            o.insert(aiden_chat_orchestration::prompt::MCP_SERVERS_SECTION, Value::from("mcp server list"));
+            o.insert("agents-instructions-abc", Value::from("agents guidance"));
+            Some(o)
+        }
+    }
+
+    let model = FauxModel::new(vec![text("Ok.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(SplitPrompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    });
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-split".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-split".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("hi"),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+    let requests = model.requests();
+    match &requests[0][0] {
+        aiden_pi_ai::Message::System(sys) => {
+            let sections = sys.sections.as_ref().expect("refresher sections preserved");
+            assert!(!sections.contains_key("memory"));
+            assert!(!sections.contains_key("skills"));
+            assert_eq!(sections.get("mcp-servers").and_then(Value::as_str), Some("mcp server list"));
+            assert_eq!(sections.get("agents-instructions-abc").and_then(Value::as_str), Some("agents guidance"));
+        }
+        other => panic!("expected head SystemMessage, got {other:?}"),
+    }
+}
+
+fn structured_summary(label: &str) -> String {
+    format!(
+        "## Goal\n{label}\n\n## Constraints & Preferences\n- none\n\n## Progress\n### Done\n- [x] preserved state\n\n### In Progress\n- [ ] continue\n\n### Blocked\n- none\n\n## Key Decisions\n- preserve continuity\n\n## Next Steps\n1. Continue\n\n## Critical Context\n- {label}"
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_threshold_compaction_records_its_summary_usage_and_shows_a_timeline_step() {
+    // The replayed history and the reply both pass the window's threshold (4 000 - 1 000 reserve);
+    // the reply reports 3 500 input tokens.
+    let mut answer = text_reply("Answered.");
+    answer.usage.input = 3_500.0;
+    answer.usage.total_tokens = 3_500.0;
+    let model = FauxModel::with_model(aiden_agent_testkit::model_with_window(4_000.0), vec![FauxStep::Reply(answer)]);
+    let mut summary = reply(&structured_summary("checkpoint"), StopReason::Stop);
+    summary.usage.input = 1_200.0;
+    summary.usage.output = 300.0;
+    summary.usage.total_tokens = 1_500.0;
+    summary.usage.cost.total = 0.003;
+    model.set_summaries(vec![summary]);
+
+    let sessions = Arc::new(Sessions::default());
+    let session = memory_session("chat-compact");
+    for turn in 0..4 {
+        let at = TEST_EPOCH_MS as f64 + f64::from(turn) * 10.0;
+        session
+            .append_message(&aiden_agent_core::AgentMessage::user_text(
+                format!("turn-{turn}: {}", "x".repeat(1_000)),
+                at,
+            ))
+            .await
+            .unwrap();
+        let mut earlier = text_reply(&format!("answer-{turn}: {}", "y".repeat(1_000)));
+        earlier.timestamp = at + 1.0;
+        session.append_message(&aiden_agent_core::AgentMessage::Assistant(earlier)).await.unwrap();
+    }
+    sessions.0.lock().unwrap().insert("chat-compact".to_owned(), session);
+
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(RecordingUsage::default());
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: sessions.clone(),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_usage_recorder(recorder.clone());
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-compact".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-compact".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("next"),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    let mut terminal = None;
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            terminal = Some(ev.body);
+            break;
+        }
+    }
+    let Some(GenerationEventBody::Done(end)) = terminal else { panic!("expected Done, got {terminal:?}") };
+
+    let recorded = recorder.0.lock().unwrap().clone();
+    // One record per provider response: the turn's reply as `chat`, and every summary request the
+    // model received (before and after the reply) as `compaction`.
+    let count = |source: &str| recorded.iter().filter(|r| r.source == source).count();
+    assert_eq!(count("chat"), 1);
+    assert!(!model.completions().is_empty());
+    assert_eq!(count("compaction"), model.completions().len());
+    assert_eq!(count("chat") + count("compaction"), recorded.len());
+    let checkpoint = recorded.iter().find(|r| r.source == "compaction").unwrap();
+    assert_eq!(checkpoint.tokens.unwrap().total, 1_500.0);
+    assert_eq!(checkpoint.cost_usd, Some(0.003));
+    // Each summary is its own standalone request: a fresh `sessionId`, never the chat's, and
+    // `cacheRetention: "none"` so it never writes the parent's cache.
+    let identities = model.completion_identities();
+    assert_eq!(identities.len(), model.completions().len());
+    for (session_id, retention) in &identities {
+        assert!(session_id.as_deref().is_some_and(|id| !id.is_empty() && id != "chat-compact"), "{session_id:?}");
+        assert_eq!(*retention, Some(aiden_pi_ai::CacheRetention::None));
+    }
+
+    let snapshot = aiden_json::to_string(end.timeline_snapshot.as_ref().unwrap());
+    assert!(snapshot.contains("compact_context"), "{snapshot}");
+    assert!(snapshot.contains("\"completed\""), "{snapshot}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn effect_store_and_live_timeline_emit_during_tool_turn() {
+    let model = FauxModel::new(vec![
+        FauxStep::Reply(tool_reply(&[("tc-1", "read_file", json!({ "path": "notes.txt" }))])),
+        text("Read it."),
+    ]);
+    let tool = Arc::new(FakeTool::text("read_file", "hello"));
+    let data = tempfile::tempdir().unwrap();
+    let effects = Arc::new(EffectStore::open(data.path(), clock()));
+    effects.initialize().unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(vec![tool])),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_effect_store(effects.clone());
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-fx".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-fx".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("read notes"),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+
+    let mut timeline_events = 0usize;
+    while let Some(ev) = events.recv().await {
+        if matches!(ev.body, GenerationEventBody::Timeline { .. }) {
+            timeline_events += 1;
+        }
+        if ev.is_terminal() {
+            break;
+        }
+    }
+    assert!(timeline_events >= 1, "expected live Timeline events during tool execution");
+    assert_eq!(effects.operations_by_chat("chat-fx").unwrap().len(), 1);
+    assert_eq!(effects.effects_by_chat("chat-fx").unwrap().len(), 1);
+}
+
+struct RecordingOwedHost {
+    plans: Mutex<Vec<OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>>>,
+}
+
+impl OwedTurnHost<OwedTurnContext, GenerationCancellationOrigin> for RecordingOwedHost {
+    fn refuses(&self, _chat_id: &str) -> bool {
+        false
+    }
+    fn start(&self, plan: OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>) -> Result<(), String> {
+        self.plans.lock().unwrap().push(plan);
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn admit_run_input_commits_message_and_delivers_with_visible_id() {
+    let model = FauxModel::new(vec![
+        FauxStep::Reply(tool_reply(&[("tc-gate", "gate_tool", json!({}))])),
+        text("First done."),
+        text("Follow-up answered."),
+    ]);
+    let release = Arc::new(Notify::new());
+    let tool = Arc::new(FakeTool::text("gate_tool", "done").gated(release.clone()));
+    let started = tool.started();
+    let data = tempfile::tempdir().unwrap();
+    let chats_dir = data.path().join("chats");
+    std::fs::create_dir_all(&chats_dir).unwrap();
+    let chats = Arc::new(ChatStore::new(chats_dir, ChatStoreOptions::default()));
+    chats
+        .create(NewChat {
+            id: Some("chat-admit".to_owned()),
+            provider_id: Some("faux".to_owned()),
+            model: Some("faux".to_owned()),
+            ..NewChat::default()
+        })
+        .unwrap();
+    let owed_host = Arc::new(RecordingOwedHost { plans: Mutex::new(Vec::new()) });
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(vec![tool])),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_chat_store(chats.clone())
+    .with_owed_turn_host(owed_host.clone());
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-admit".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-admit".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("first"),
+            attachments: Vec::new(),
+            turn_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    started.notified().await;
+
+    let admitted = service
+        .admit_run_input(ChatRunInputAdmissionRequest {
+            chat_id: Some("chat-admit".to_owned()),
+            owner_document_id: Some("doc-1".to_owned()),
+            ..ChatRunInputAdmissionRequest::new("s-admit", ChatRunInputMode::Queue, "follow up prompt")
+        })
+        .await
+        .unwrap();
+    assert!(admitted.admitted);
+    assert!(admitted.committed);
+    let saved_id = admitted.message_id.clone().expect("committed message id");
+    let chat = chats.get("chat-admit").unwrap().unwrap();
+    let messages = chat.get("messages").and_then(Value::as_array).unwrap();
+    assert!(messages.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(saved_id.as_str())));
+
+    release.notify_one();
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+    assert!(model.requests().len() >= 3, "follow-up was delivered on the same run");
+    assert!(owed_host.plans.lock().unwrap().is_empty());
 }

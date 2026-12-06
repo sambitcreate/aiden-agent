@@ -1,0 +1,34 @@
+{
+  "about": "models-ui/providers-key-dialog-filled reference story fixture.",
+  "channels": {
+    "providers:list": [
+      {
+        "id": "anthropic",
+        "kind": "anthropic",
+        "label": "Anthropic",
+        "baseUrl": "",
+        "isBuiltin": true,
+        "needsKey": true,
+        "hasKey": false,
+        "models": [
+          "claude-fixture"
+        ],
+        "authMethods": [
+          {
+            "type": "api_key",
+            "canLogin": true,
+            "label": "API key"
+          }
+        ]
+      }
+    ],
+    "providers:auth:status": {
+      "configured": false
+    },
+    "providers:catalogStatus": {
+      "source": "bundled",
+      "fetchedAt": null
+    },
+    "settings:get": {}
+  }
+}

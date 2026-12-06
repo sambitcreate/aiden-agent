@@ -65,15 +65,14 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/composer_attach.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "e7951685bf5b687241aef7c3f7aa1e81f9fe7cf546ce93b7de8801a1d0b2ebf0"
-    },
-    "reason": "The pure core (aiden_composer_core::attach) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    }
   },
   {
     "ts": "renderer/lib/composer-attachment-operation.test.ts",
@@ -111,15 +110,14 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/composer_history.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "565e535a485e73c70029b3c18dcb7e83b8453e77da3fb46bf75002352ec775a1"
-    },
-    "reason": "The pure core (aiden_composer_core::history (prompt history is not in the Rune composer; see composer-edit-last)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    }
   },
   {
     "ts": "renderer/lib/composer-placeholder.test.ts",
@@ -157,7 +155,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/composer_type_focus.rs"
     ],
@@ -165,7 +163,7 @@
       "commit": "bdb4b26c6",
       "sha256": "b65578b9dd9d1c2f3a453af731656c77f4a249a49ca15b2527e36000f23ab19e"
     },
-    "reason": "The pure core (aiden_composer_core::type_focus (no type-to-focus in the composer or shell yet)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: AppSpec::on_key ends with shell_wiring::handle_type_focus, which applies decide_composer_type_focus/insert_text_at_selection so printable typing outside a field focuses the composer and inserts the text. Covered by tests/e2e/desktop_flows.rs e2e_composer_type_focus_routes_unfocused_typing_into_composer."
   },
   {
     "ts": "renderer/lib/context-pressure-feed.test.ts",
@@ -203,7 +201,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-transcript-core/tests/parity/generation_stream.rs"
     ],
@@ -233,7 +231,7 @@
         "milestone": "v0.4"
       }
     ],
-    "reason": "helper runs, helper transcripts, and artifact/native-visual channels are not part of v0.1; their cases port with those features"
+    "reason": "all 7 v0.1 cases are ported and pass against aiden_transcript_core::live_reply::LiveReplyStream, now wired in aiden-desktop (turns/mod.rs + hosts/transcript.rs::live_timeline) consuming live GenerationEventBody::Timeline events from GenerationTimelineProjector. Helper runs, helper transcripts and artifact/native-visual channels stay v0.4."
   },
   {
     "ts": "renderer/lib/reasoning-disclosure.test.ts",

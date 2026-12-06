@@ -31,8 +31,8 @@ fn main() {
             std::process::exit(1);
         }
     };
-    // The saved window state is read, never written: Rune exposes no window position at the
-    // pinned revision, and the profile's bounds belong to whichever app last saved them.
+    // Restore the saved size and maximized state; size and maximized changes are written back
+    // (debounced and on close), keeping stored x/y bounds since Rune exposes no window position.
     let window = aiden_desktop::ui_state::load_window_state(&paths.user_data);
     let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
     aiden_desktop::rune_app(move || aiden_desktop::App::new(paths, launch), &window).run();

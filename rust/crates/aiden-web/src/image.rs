@@ -68,8 +68,11 @@ pub fn transcript_image_url(value: &str) -> Result<Url, ImageFetchError> {
     normalize_web_fetch_url(&candidate).map_err(|e| ImageFetchError::Message(e.message()))
 }
 
-/// `fetchTranscriptImage`. No cookies, keys or referrer are sent.
-pub fn fetch_transcript_image(value: &str, options: &WebFetchOptions) -> Result<TranscriptImage, ImageFetchError> {
+/// Fetch and validate raw transcript image bytes. No cookies, keys or referrer are sent.
+pub fn fetch_transcript_image_bytes(
+    value: &str,
+    options: &WebFetchOptions,
+) -> Result<(ValidatedImage, Vec<u8>), ImageFetchError> {
     let url = transcript_image_url(value)?;
     let mut options = options.clone();
     options.max_bytes = Some(options.max_bytes.unwrap_or(TRANSCRIPT_IMAGE_MAX_BYTES).min(TRANSCRIPT_IMAGE_MAX_BYTES));
@@ -96,11 +99,17 @@ pub fn fetch_transcript_image(value: &str, options: &WebFetchOptions) -> Result<
     }
     let image = validate_studio_image(&result.bytes, Some(&result.media_type), &StudioLimits::default())
         .map_err(|e| ImageFetchError::Message(e.message))?;
+    Ok((image, result.bytes))
+}
+
+/// `fetchTranscriptImage`. No cookies, keys or referrer are sent.
+pub fn fetch_transcript_image(value: &str, options: &WebFetchOptions) -> Result<TranscriptImage, ImageFetchError> {
+    let (image, bytes) = fetch_transcript_image_bytes(value, options)?;
     Ok(TranscriptImage {
         mime_type: image.media_type.to_owned(),
         width: image.width,
         height: image.height,
-        data: base64::engine::general_purpose::STANDARD.encode(&result.bytes),
+        data: base64::engine::general_purpose::STANDARD.encode(&bytes),
     })
 }
 

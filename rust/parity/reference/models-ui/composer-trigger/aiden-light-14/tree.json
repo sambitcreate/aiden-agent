@@ -1,0 +1,13 @@
+{
+  "role": "button",
+  "name": "Selected model: Mid Model, Balanced on the Agent Slider. Choose a model.",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Balanced",
+      "states": [],
+      "children": []
+    }
+  ]
+}

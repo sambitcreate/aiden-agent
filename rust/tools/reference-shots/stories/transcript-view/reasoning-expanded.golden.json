@@ -1,0 +1,36 @@
+{
+  "comment": "Consumed by rust/features/transcript/tests/golden/main.rs (reasoning_expanded).",
+  "story": "reasoning-expanded",
+  "viewport": "900x900",
+  "rune": {
+    "story": "reasoning-expanded",
+    "test": "rust/features/transcript/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": ".reasoning-surface button[aria-expanded]"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "transcript"
+    },
+    "stack": {
+      "selector": "[data-live-content='chat']",
+      "rune": "transcript-stack"
+    },
+    "reasoning": {
+      "selector": ".reasoning-surface",
+      "rune": "reply:user-1-reasoning"
+    },
+    "reasoning-header": {
+      "selector": ".reasoning-surface button[aria-expanded]",
+      "rune": "reply:user-1-reasoning-header",
+      "text": true
+    }
+  }
+}

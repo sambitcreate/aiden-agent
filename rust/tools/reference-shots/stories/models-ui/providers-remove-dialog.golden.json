@@ -1,0 +1,32 @@
+{
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (remove_dialog).",
+  "story": "providers-remove-dialog",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-remove-dialog",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='alertdialog']"
+  },
+  "steps": [
+    {
+      "click": "button[aria-label='Remove LM Studio (local)']"
+    },
+    {
+      "waitFor": "[role='alertdialog']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "dialog": {
+      "selector": "[role='alertdialog']",
+      "rune": "provider-remove-dialog",
+      "scope": "document"
+    }
+  }
+}

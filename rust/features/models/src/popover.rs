@@ -151,7 +151,8 @@ fn popover_frame<H: ModelsHost + 'static>(
     look: &Look,
 ) -> El {
     let p = &look.p;
-    let mut surface = col().w(panel_w).clip_rounded(RADII.popover).radius(RADII.popover).fill(p.popover).child(panel);
+    let inner = col().w_full().clip_rounded(RADII.popover).child(panel);
+    let mut surface = col().w(panel_w).radius(RADII.popover).fill(p.popover).child(inner);
     for s in Pal::shadows(p.elevation.popover) {
         surface = surface.box_shadow(s);
     }
@@ -252,6 +253,10 @@ fn custom_detail<H: ModelsHost>(host: &H) -> String {
 
 /// Opens or closes the composer popover (`handleOpenChange` without `beforeOpen`).
 pub fn set_popover_open<H: ModelsHost>(s: &mut H, open: bool, tx: &mut Tx) {
+    set_popover_open_with(s, open, false, tx);
+}
+
+fn set_popover_open_with<H: ModelsHost>(s: &mut H, open: bool, keyboard: bool, tx: &mut Tx) {
     let sel = s.model_selection();
     let value = selected_value(&sel);
     let ui = &mut s.models_ui_mut().popover;
@@ -259,8 +264,10 @@ pub fn set_popover_open<H: ModelsHost>(s: &mut H, open: bool, tx: &mut Tx) {
     if open {
         ui.view = PopoverView::Slider;
         ui.list.reset("", (!value.is_empty()).then_some(value));
-        tx.focus(if s.agent_slider().is_some() { THUMB_KEY } else { OTHER_MODELS_KEY }, true);
+        // Seed first: TS focuses the thumb whenever the opened popover draws one
+        // (`onOpenAutoFocus` → `focusSlider`), including the first open that seeds the slider.
         seed_if_absent(s);
+        tx.focus(if s.agent_slider().is_some() { THUMB_KEY } else { OTHER_MODELS_KEY }, keyboard);
     } else {
         ui.list.preview = None;
         tx.focus(TRIGGER_KEY, false);
@@ -269,13 +276,13 @@ pub fn set_popover_open<H: ModelsHost>(s: &mut H, open: bool, tx: &mut Tx) {
 
 fn toggle_popover<H: ModelsHost>(s: &mut H, tx: &mut Tx) {
     let open = !s.models_ui().popover.open;
-    set_popover_open(s, open, tx);
+    set_popover_open_with(s, open, false, tx);
 }
 
 /// `model.change` (Cmd-Shift-M): opens the popover when it can.
 pub fn open_model_popover<H: ModelsHost>(s: &mut H, tx: &mut Tx) {
     if can_open_popover(s) && !s.models_ui().popover.open {
-        set_popover_open(s, true, tx);
+        set_popover_open_with(s, true, true, tx);
     }
 }
 
@@ -331,6 +338,23 @@ fn select_stop<H: ModelsHost>(s: &mut H, index: usize) {
         let level = stop.thinking_level.clone();
         s.choose_stop(&p, &m, level.as_deref());
     }
+}
+
+/// `agentSlider.previous` / `agentSlider.next`: move the open chat to the neighbouring stop that
+/// can run (`agentSliderStepTarget`), skipping stops that cannot, and do nothing while a reply runs.
+pub fn step_agent_slider<H: ModelsHost>(s: &mut H, direction: isize) {
+    if s.generation_busy() {
+        return;
+    }
+    let Some((_, views, position)) = slider_state(s) else { return };
+    let Some(index) = step_agent_slider_stop(&views, &position, direction) else { return };
+    if Some(index) == position.stop_index {
+        return;
+    }
+    let Some(stop) = views.get(index).filter(|v| v.available) else { return };
+    let (Some(provider_id), Some(model)) = (stop.provider_id.clone(), stop.model.clone()) else { return };
+    let level = stop.thinking_level.clone();
+    s.choose_stop(&provider_id, &model, level.as_deref());
 }
 
 fn choose_from_list<H: ModelsHost>(s: &mut H, entry: ModelEntry, tx: &mut Tx) {
@@ -508,15 +532,8 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
             .child(reset);
         let fraction = stop_fraction(position.thumb_index, count);
         let usable = TRACK_W - THUMB - INSET * 2.0;
-        let mut track = el()
-            .key("agent-slider-track")
-            .mx(4.0)
-            .mt(12.0)
-            .mb(4.0)
-            .h(32.0)
-            .w(TRACK_W)
-            .radius(RADII.pill)
-            .fill(p.control);
+        let mut track =
+            el().key("agent-slider-track").mx(4.0).mt(12.0).h(32.0).w(TRACK_W).radius(RADII.pill).fill(p.control);
         track = if busy {
             track.opacity(aiden_ui::components::DISABLED_OPACITY)
         } else {
@@ -549,8 +566,12 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
             let half = if count > 1 { usable / (count - 1) as f32 / 2.0 } else { TRACK_W / 2.0 };
             let left = (centre - half).max(0.0);
             let width = ((centre + half).min(TRACK_W) - left).max(0.0);
-            let mut target =
-                el().key(format!("agent-slider-stop-{index}")).pin(Some(left), Some(0.0), None, Some(0.0)).w(width);
+            // `aria-hidden` click targets: the thumb is the slider's only accessible part.
+            let mut target = el()
+                .key(format!("agent-slider-stop-{index}"))
+                .pin(Some(left), Some(0.0), None, Some(0.0))
+                .w(width)
+                .a11y_hidden();
             if !view.available {
                 target = target.help(format!("{}: {}", view.label, view.reason_text.clone().unwrap_or_default()));
             }
@@ -620,7 +641,7 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
         body = body.child(el().role("separator").mx(8.0).mt(10.0).mb(4.0).h(1.0).fill(p.separator));
     }
     let pretty = pretty_accelerator_for_platform(Some(OTHER_MODELS_SHORTCUT), platform);
-    let mut other = ghost(OTHER_MODELS_KEY, "Other models…", false, p)
+    let mut other = ghost(OTHER_MODELS_KEY, format!("Other models… {pretty}"), false, p)
         .w_full()
         .justify_start()
         .gap(8.0)

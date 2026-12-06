@@ -1,0 +1,38 @@
+{
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (key_dialog).",
+  "story": "providers-key-dialog",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-key-dialog",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('Connect AI')"
+    },
+    {
+      "click": "button:has-text('I have an API key')"
+    },
+    {
+      "click": "button:has-text('Anthropic')"
+    },
+    {
+      "waitFor": "[role='dialog']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "dialog": {
+      "selector": "[role='dialog']",
+      "rune": "provider-key-dialog",
+      "scope": "document"
+    }
+  }
+}

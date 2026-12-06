@@ -1,0 +1,415 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "How do I cut a release?",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "heading",
+      "name": "Release checklist",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Release checklist",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Before tagging, confirm the ",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "strong",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "build",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "StaticText",
+          "name": " is green and the ",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "emphasis",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "changelog",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "StaticText",
+          "name": " names every fix. See ",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "link",
+          "name": "the guide",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "the guide",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "StaticText",
+          "name": ".",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "list",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "listitem",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "ListMarker",
+              "name": "1. ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Bump the version in ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "code",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "package.json",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": ".",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "listitem",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "ListMarker",
+              "name": "2. ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Run the full test suite.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "listitem",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "ListMarker",
+              "name": "3. ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Tag and push.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "list",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "listitem",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "ListMarker",
+              "name": "• ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Desktop builds sign on macOS and Linux.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "listitem",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "ListMarker",
+              "name": "• ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "The CLI ships from its own lockfile.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "blockquote",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Never tag from a dirty tree.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "table",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "rowgroup",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "row",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "columnheader",
+                  "name": "Step",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Step",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "columnheader",
+                  "name": "Owner",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Owner",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "row",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "cell",
+              "name": "Build",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Build",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "cell",
+              "name": "CI",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "CI",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "row",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "cell",
+              "name": "Notes",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Notes",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "cell",
+              "name": "Release lead",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Release lead",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Response details: Took 8s, Model claude-sonnet-4-5, 900 input tokens, 420 output tokens across 1 request.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

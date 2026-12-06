@@ -71,6 +71,54 @@ pub fn prepare(
     }
 }
 
+/// pi's `onPayload`: sees the built request body for `model` and may return a replacement.
+pub type PayloadFn = dyn Fn(&aiden_json::Value, &Model) -> Option<aiden_json::Value> + Send + Sync;
+
+/// [`prepare`] with pi's `onPayload`: the hook sees the request body and its replacement is
+/// what goes on the wire.
+pub fn prepare_with_payload(
+    model: &Model,
+    context: &Context,
+    options: &SimpleStreamOptions,
+    now: f64,
+    on_payload: Option<&PayloadFn>,
+) -> Result<(HttpRequest, Box<dyn ProtocolStream>), String> {
+    let (mut request, parser) = prepare(model, context, options, now)?;
+    if let Some(hook) = on_payload {
+        let payload = aiden_json::parse(&request.body).map_err(|e| format!("Request body is not JSON: {e}"))?;
+        if let Some(replacement) = hook(&payload, model) {
+            request.body = aiden_json::to_string(&replacement);
+        }
+    }
+    Ok((request, parser))
+}
+
+/// [`stream_simple`] with pi's `onPayload` (see [`prepare_with_payload`]).
+pub fn stream_simple_with_payload(
+    client: &Client,
+    model: &Model,
+    context: &Context,
+    options: &SimpleStreamOptions,
+    abort: AbortHandle,
+    on_payload: Option<&PayloadFn>,
+) -> Result<EventStream, String> {
+    if on_payload.is_none() || model.api == API_FAUX {
+        return stream_simple(client, model, context, options, abort);
+    }
+    let now = client.clock.now_ms() as f64;
+    let (sender, receiver) = mpsc::channel();
+    let (request, mut parser) = prepare_with_payload(model, context, options, now, on_payload)?;
+    let worker_abort = abort.clone();
+    std::thread::spawn(move || {
+        let mut sink = |event: AssistantMessageEvent| {
+            // The consumer may have dropped the stream; nothing is left to tell.
+            sender.send(event).ok();
+        };
+        run(&request, parser.as_mut(), &worker_abort, &mut sink);
+    });
+    Ok(EventStream::new(receiver, abort))
+}
+
 /// `streamSimple`. `Err` is what pi throws synchronously (a missing API key, an unknown API).
 pub fn stream_simple(
     client: &Client,

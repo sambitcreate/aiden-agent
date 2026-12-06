@@ -87,6 +87,58 @@ impl<S: 'static> Harness<S> {
         Self { rt, now_ms: 0.0, viewport, scale }
     }
 
+    /// Mounts under the golden render contract (master plan 5.4): the contract's device scale
+    /// ([`RENDER_SCALE`]), the contract's reduced motion, and the scheme's opaque base (`#f6f7f9`
+    /// light, `#181b21` dark) as the offscreen clear colour.
+    ///
+    /// Rune has no clear-colour setter of its own: [`Runtime::clear_color`] is the fill of the
+    /// view's root element, so `view` must fill its root with [`crate::golden::base`] (the value
+    /// `Pal::window_base` holds). This checks that it did, so a golden story never renders over
+    /// Rune's black default; a view that doesn't fill its root fails here with the expected
+    /// colour instead of comparing the wrong backdrop.
+    ///
+    /// ```
+    /// use aiden_rune_test::{Harness, golden};
+    ///
+    /// fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El {
+    ///     rune::el().fill(golden::base(false)).w_full().h_full()
+    /// }
+    ///
+    /// let _harness = Harness::mount_golden((), view, (1280.0, 800.0), false);
+    /// ```
+    pub fn mount_golden(state: S, view: fn(&S, &mut Cx<S>) -> El, viewport: (f32, f32), dark: bool) -> Self {
+        let contract = crate::golden::contract::contract();
+        let scale = contract.device_scale_factor;
+        assert_eq!(scale, RENDER_SCALE, "the render contract's deviceScaleFactor is the harness scale");
+        let mut harness = Self::mount_scaled(state, view, viewport, dark, scale);
+        if contract.reduced_motion {
+            harness.rt.set_system_reduced_motion(true);
+            harness.rt.frame(0.0);
+        }
+        if let Err(got) = harness.clear_is(crate::golden::base(dark)) {
+            panic!(
+                "a golden renders over the contract base: fill the view root with \
+                 `aiden_rune_test::golden::base({dark})` (clear colour {got:?})"
+            );
+        }
+        harness
+    }
+
+    /// The mounted viewport, in points.
+    pub fn viewport(&self) -> (f32, f32) {
+        self.viewport
+    }
+
+    /// `Ok` when the offscreen clear colour (the app root's fill, sRGB-encoded as
+    /// [`Runtime::clear_color`] reports it) is the opaque `base` within half a code value;
+    /// otherwise the clear colour.
+    pub(crate) fn clear_is(&self, base: rune::Color) -> Result<(), [f32; 4]> {
+        let got = self.rt.clear_color();
+        let encode = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        let want = [encode(base.r), encode(base.g), encode(base.b), 1.0];
+        if got.iter().zip(want.iter()).all(|(got, want)| (got - want).abs() <= 0.5 / 255.0) { Ok(()) } else { Err(got) }
+    }
+
     /// The state.
     pub fn state(&self) -> &S {
         &self.rt.state
@@ -319,4 +371,51 @@ fn keyed_states(a11y: &serde_json::Value) -> std::collections::HashMap<String, V
     let mut out = std::collections::HashMap::new();
     walk(a11y, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_view(_: &(), _: &mut Cx<()>) -> El {
+        rune::el().fill(crate::golden::base(false)).w_full().h_full()
+    }
+
+    fn dark_view(_: &(), _: &mut Cx<()>) -> El {
+        rune::el().fill(crate::golden::base(true)).w_full().h_full()
+    }
+
+    fn unfilled_view(_: &(), _: &mut Cx<()>) -> El {
+        rune::el().w_full().h_full()
+    }
+
+    /// The encoded contract base, as `Runtime::clear_color` reports it.
+    fn encoded(dark: bool) -> [f32; 4] {
+        let base = crate::golden::base(dark);
+        let encode = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        [encode(base.r), encode(base.g), encode(base.b), 1.0]
+    }
+
+    fn assert_base(harness: &Harness<()>, dark: bool) {
+        let got = harness.rt.clear_color();
+        for (got, want) in got.iter().zip(encoded(dark)) {
+            assert!((got - want).abs() <= 0.5 / 255.0, "{got} vs {want}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn mount_golden_renders_over_the_contract_base_at_the_contract_scale() {
+        let light = Harness::mount_golden((), base_view, (1280.0, 800.0), false);
+        assert_eq!(light.rt.env.scale, RENDER_SCALE);
+        assert_base(&light, false);
+        let dark = Harness::mount_golden((), dark_view, (1280.0, 800.0), true);
+        assert_eq!(dark.rt.env.scale, RENDER_SCALE);
+        assert_base(&dark, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "fill the view root")]
+    fn mount_golden_rejects_a_view_that_does_not_fill_its_root() {
+        let _ = Harness::mount_golden((), unfilled_view, (200.0, 100.0), false);
+    }
 }

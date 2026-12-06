@@ -1,0 +1,40 @@
+{
+  "comment": "Consumed by rust/features/models/tests/golden/main.rs (composer_model_list).",
+  "story": "composer-list",
+  "viewport": "720x560",
+  "rune": {
+    "story": "composer-list",
+    "test": "rust/features/models/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": ".composer-model-trigger"
+    },
+    {
+      "click": "button:has-text('Other models')"
+    },
+    {
+      "waitFor": "[role='dialog'][aria-label='Choose agent'] input"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "trigger": {
+      "selector": ".composer-model-trigger",
+      "rune": "composer-model-trigger",
+      "text": true
+    },
+    "popover": {
+      "selector": "[role='dialog'][aria-label='Choose agent']",
+      "rune": "agent-model-popover",
+      "scope": "document"
+    }
+  }
+}

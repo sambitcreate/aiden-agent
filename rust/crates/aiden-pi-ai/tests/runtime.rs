@@ -436,3 +436,52 @@ fn cost_uses_per_million_rates() {
     assert_eq!(usage.cost.cache_read, 0.3);
     assert_eq!(usage.cost.total, 33.3);
 }
+
+// --- Client identity and payload hook ----------------------------------------------------------
+
+/// `main/services/pi-client-identity.ts`: Aiden ships without pi's attribution
+/// (`AIDEN_PI_CLIENT_IDENTITY = { attribution: null }`), so an OpenRouter request carries no
+/// `HTTP-Referer` / `X-OpenRouter-Title` / `X-OpenRouter-Categories`, and keeps pi's User-Agent.
+#[test]
+fn aidens_requests_to_openrouter_carry_no_pi_attribution_headers() {
+    let server = FakeHttp::start(|_| Response::text(500, "{\"error\":{\"message\":\"stop\"}}"));
+    let mut model =
+        aiden_pi_ai::catalog::pinned_models("openrouter").into_iter().next().expect("pinned OpenRouter model");
+    model.base_url = format!("{}/api/v1", server.url());
+    let options = SimpleStreamOptions { api_key: Some("sk-or-fixture".to_owned()), ..SimpleStreamOptions::default() };
+    stream_simple(&client(), &model, &user("hi"), &options, AbortHandle::new()).unwrap().result();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    for name in ["http-referer", "x-openrouter-title", "x-openrouter-categories", "x-title"] {
+        assert_eq!(requests[0].header(name), None, "{name}");
+    }
+    assert!(requests[0].header("user-agent").is_some_and(|agent| agent.starts_with("pi/")));
+}
+
+#[test]
+fn a_payload_hook_replaces_the_body_that_goes_on_the_wire() {
+    let server = FakeHttp::start(|_| Response::text(500, "{\"error\":{\"message\":\"stop\"}}"));
+    let mut model =
+        aiden_pi_ai::catalog::pinned_models("openrouter").into_iter().next().expect("pinned OpenRouter model");
+    model.base_url = format!("{}/api/v1", server.url());
+    let options = SimpleStreamOptions { api_key: Some("sk-or-fixture".to_owned()), ..SimpleStreamOptions::default() };
+    let hook = |payload: &Value, seen: &Model| {
+        let mut body = payload.as_object().cloned().unwrap_or_default();
+        body.insert("hooked", Value::from(seen.id.as_str()));
+        Some(Value::Object(body))
+    };
+    aiden_pi_ai::transport::stream_simple_with_payload(
+        &client(),
+        &model,
+        &user("hi"),
+        &options,
+        AbortHandle::new(),
+        Some(&hook),
+    )
+    .unwrap()
+    .result();
+    let requests = server.requests();
+    let body = aiden_json::parse(&requests[0].body_text()).unwrap();
+    assert_eq!(body.get("hooked").and_then(Value::as_str), Some(model.id.as_str()));
+    assert!(body.get("messages").is_some());
+}

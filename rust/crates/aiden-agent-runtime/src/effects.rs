@@ -1,14 +1,31 @@
 //! Tool-effect evidence outside the chat journal (`pi-runtime-effect-core.ts`,
 //! `pi-runtime-effect-store.ts`): one record per run operation and per effectful tool call,
-//! kept in `pi-runtime-effects.json` so a crash never repeats an effect that may have
-//! escaped. Verification receipts and workflow evidence are later milestones.
+//! kept in `pi-runtime-effects.json` under `<userData>/rust-runs/` (plan D11) so a crash never
+//! repeats an effect that may have escaped.
+//!
+//! The port keeps the TS store's contract:
+//! - startup recovery is single-flight: concurrent callers share one recovery sweep, a failed
+//!   startup stays closed and may retry, and a corrupt or unsupported store is quarantined
+//!   without overwriting its bytes;
+//! - preparation is durable before dispatch, and a failed terminal write leaves local unknown
+//!   evidence that the next write or restart preserves;
+//! - byte/count pressure prunes only terminal operations whose effects are recovered (or were
+//!   never dispatched) and never evicts unknown evidence;
+//! - chat deletion refuses live work and then removes terminal and unknown records, and chat
+//!   reconciliation removes orphan history while keeping visible chats.
+//!
+//! Verification receipts and workflow evidence are later milestones (v0.3); the store never
+//! touches their files.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use aiden_core::Clock;
+use aiden_fs::store::{AccessHook, CacheFence};
 use aiden_fs::{DataStore, DataStoreOptions, StoreError};
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -24,8 +41,22 @@ pub const MAX_JSON_NODES: usize = 8_192;
 pub const MAX_JSON_DEPTH: usize = 32;
 /// The store file.
 pub const EFFECTS_FILE: &str = "pi-runtime-effects.json";
-/// `maxBytes` of the store.
+/// `MAX_STORE_BYTES` of the store.
 pub const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
+/// `STORE_WRITE_HEADROOM_BYTES`: the room a write keeps free below [`MAX_STORE_BYTES`].
+pub const STORE_WRITE_HEADROOM_BYTES: usize = 256 * 1024;
+/// `STARTUP_CANCELLED`: recovery digest of a `prepared` effect (it never dispatched).
+pub const STARTUP_CANCELLED_LABEL: &str = "startup_cancelled_before_dispatch";
+/// `STARTUP_UNKNOWN`: recovery digest of a started never-replay effect.
+pub const STARTUP_UNKNOWN_LABEL: &str = "startup_never_replay_outcome_unknown";
+/// `STARTUP_INTERRUPTED`: recovery digest of a started replay-safe effect (not resumed).
+pub const STARTUP_INTERRUPTED_LABEL: &str = "startup_safe_replay_not_resumed";
+/// `EXPLICIT_CANCELLED`: digest of an explicit cancel before dispatch.
+pub const EXPLICIT_CANCELLED_LABEL: &str = "cancelled_before_dispatch";
+/// `TERMINAL_WRITE_UNKNOWN`: digest of a terminal write that could not be published.
+pub const TERMINAL_WRITE_UNKNOWN_LABEL: &str = "terminal_persistence_failed_unknown";
+/// The `rust-runs/` folder under the app's userData (plan D11).
+pub const RUST_RUNS_DIR: &str = "rust-runs";
 
 /// Replay policy (`never` unless a tool declares `safe`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -62,6 +93,13 @@ pub enum OperationState {
     HostFailed,
     /// `interrupted`.
     Interrupted,
+}
+
+impl OperationState {
+    /// `isPiRuntimeOperationTerminal`.
+    pub fn is_terminal(self) -> bool {
+        self != Self::Running
+    }
 }
 
 /// `DurablePiRuntimeEffectState`.
@@ -169,7 +207,7 @@ pub struct Effect {
     pub replay: Replay,
     /// State.
     pub state: EffectState,
-    /// [`digest_arguments`].
+    /// [`digest_arguments`] (or the snapshot digest when `arguments` is kept).
     pub argument_digest: String,
     /// Canonical arguments, kept only for `safe` replays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,6 +222,13 @@ pub struct Effect {
     /// When the recovery boundary was journaled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_recorded_at: Option<f64>,
+}
+
+impl Effect {
+    /// Whether this record is terminal.
+    pub fn is_terminal(&self) -> bool {
+        self.state.is_terminal()
+    }
 }
 
 /// `DurablePiRuntimeEffectDatabase`.
@@ -212,12 +257,17 @@ pub fn is_safe_identity(value: &str) -> bool {
     (1..=256).contains(&len) && value.trim() == value && !value.chars().any(|c| (c as u32) <= 0x1f || c as u32 == 0x7f)
 }
 
+/// `^[a-f0-9]{64}$`.
+pub fn is_hex_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// An argument snapshot failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct ArgumentError(pub &'static str);
 
-fn utf16_sorted_keys(object: &aiden_json::Object) -> Vec<&String> {
+fn utf16_sorted_keys(object: &Object) -> Vec<&String> {
     let mut keys: Vec<&String> = object.keys().collect();
     keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     keys
@@ -239,7 +289,7 @@ fn snapshot(value: &Value, nodes: &mut usize, depth: usize) -> Result<Value, Arg
             Value::Array(items.iter().map(|i| snapshot(i, nodes, depth + 1)).collect::<Result<_, _>>()?)
         }
         Value::Object(object) => {
-            let mut out = aiden_json::Object::new();
+            let mut out = Object::new();
             for key in utf16_sorted_keys(object) {
                 if let Some(v) = object.get(key) {
                     out.insert(key.clone(), snapshot(v, nodes, depth + 1)?);
@@ -409,107 +459,581 @@ fn invalid(message: &str) -> EffectError {
     EffectError::Invalid(message.to_owned())
 }
 
-/// `PiRuntimeEffectStore`.
+// --- Strict parsers (`parseDurablePiRuntime*`) -------------------------------------------------
+
+fn number(value: Option<&Value>) -> Option<f64> {
+    match value {
+        Some(Value::Number(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+fn text<'a>(record: &'a Object, key: &str) -> Option<&'a str> {
+    match record.get(key) {
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn timestamp(record: &Object, key: &str) -> Option<f64> {
+    let value = number(record.get(key))?;
+    (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+fn nonnegative_integer(record: &Object, key: &str) -> Option<f64> {
+    let value = number(record.get(key))?;
+    let safe = value.is_finite() && value.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&value);
+    safe.then_some(value)
+}
+
+fn lane(record: &Object) -> Option<Lane> {
+    match text(record, "lane")? {
+        "foreground" => Some(Lane::Foreground),
+        "child" => Some(Lane::Child),
+        _ => None,
+    }
+}
+
+fn operation_state(record: &Object) -> Option<OperationState> {
+    match text(record, "state")? {
+        "running" => Some(OperationState::Running),
+        "completed" => Some(OperationState::Completed),
+        "app_cancelled" => Some(OperationState::AppCancelled),
+        "provider_failed" => Some(OperationState::ProviderFailed),
+        "host_failed" => Some(OperationState::HostFailed),
+        "interrupted" => Some(OperationState::Interrupted),
+        _ => None,
+    }
+}
+
+fn effect_state(record: &Object) -> Option<EffectState> {
+    match text(record, "state")? {
+        "prepared" => Some(EffectState::Prepared),
+        "dispatch_started" => Some(EffectState::DispatchStarted),
+        "completed" => Some(EffectState::Completed),
+        "remote_error" => Some(EffectState::RemoteError),
+        "cancelled_before_dispatch" => Some(EffectState::CancelledBeforeDispatch),
+        "unknown" => Some(EffectState::Unknown),
+        "interrupted" => Some(EffectState::Interrupted),
+        _ => None,
+    }
+}
+
+fn replay(record: &Object) -> Option<Replay> {
+    match text(record, "replay")? {
+        "safe" => Some(Replay::Safe),
+        "never" => Some(Replay::Never),
+        _ => None,
+    }
+}
+
+fn exact_keys(record: &Object, required: &[&str], optional: &[&str]) -> bool {
+    required.iter().all(|key| record.contains_key(key))
+        && record.keys().all(|key| {
+            let key = key.as_str();
+            required.contains(&key) || optional.contains(&key)
+        })
+}
+
+fn safe_identities(record: &Object, keys: &[&str]) -> bool {
+    keys.iter().all(|key| text(record, key).is_some_and(is_safe_identity))
+}
+
+/// `parseDurablePiRuntimeEffectOwner`.
+pub fn parse_owner(value: &Value) -> Option<EffectOwner> {
+    let Value::Object(record) = value else { return None };
+    if !exact_keys(record, &["effectId", "operationId", "runId", "chatId"], &[])
+        || !safe_identities(record, &["effectId", "operationId", "runId", "chatId"])
+    {
+        return None;
+    }
+    Some(EffectOwner {
+        effect_id: text(record, "effectId")?.to_owned(),
+        operation_id: text(record, "operationId")?.to_owned(),
+        run_id: text(record, "runId")?.to_owned(),
+        chat_id: text(record, "chatId")?.to_owned(),
+    })
+}
+
+/// `parseDurablePiRuntimeOperation`.
+pub fn parse_operation(value: &Value) -> Option<Operation> {
+    let Value::Object(record) = value else { return None };
+    if !exact_keys(
+        record,
+        &[
+            "version",
+            "operationId",
+            "runId",
+            "sessionId",
+            "chatId",
+            "lane",
+            "contributionRevision",
+            "state",
+            "startedAt",
+            "updatedAt",
+        ],
+        &[],
+    ) || number(record.get("version")) != Some(1.0)
+        || !safe_identities(record, &["operationId", "runId", "sessionId", "chatId"])
+    {
+        return None;
+    }
+    let lane = lane(record)?;
+    let contribution_revision = nonnegative_integer(record, "contributionRevision")?;
+    let state = operation_state(record)?;
+    let started_at = timestamp(record, "startedAt")?;
+    let updated_at = timestamp(record, "updatedAt")?;
+    if updated_at < started_at {
+        return None;
+    }
+    Some(Operation {
+        version: 1,
+        operation_id: text(record, "operationId")?.to_owned(),
+        run_id: text(record, "runId")?.to_owned(),
+        session_id: text(record, "sessionId")?.to_owned(),
+        chat_id: text(record, "chatId")?.to_owned(),
+        lane,
+        contribution_revision: contribution_revision as u64,
+        state,
+        started_at,
+        updated_at,
+    })
+}
+
+/// `parseDurablePiRuntimeEffect`.
+pub fn parse_effect(value: &Value) -> Option<Effect> {
+    let Value::Object(record) = value else { return None };
+    if !exact_keys(
+        record,
+        &[
+            "version",
+            "effectId",
+            "operationId",
+            "runId",
+            "sessionId",
+            "chatId",
+            "lane",
+            "turnId",
+            "toolCallId",
+            "toolName",
+            "replay",
+            "state",
+            "argumentDigest",
+            "preparedAt",
+            "updatedAt",
+        ],
+        &["arguments", "terminalDigest", "recoveryRecordedAt"],
+    ) || number(record.get("version")) != Some(1.0)
+        || !safe_identities(
+            record,
+            &["effectId", "operationId", "runId", "sessionId", "chatId", "turnId", "toolCallId", "toolName"],
+        )
+    {
+        return None;
+    }
+    let lane = lane(record)?;
+    let replay = replay(record)?;
+    let state = effect_state(record)?;
+    let argument_digest = text(record, "argumentDigest")?;
+    if !is_hex_digest(argument_digest) {
+        return None;
+    }
+    let prepared_at = timestamp(record, "preparedAt")?;
+    let updated_at = timestamp(record, "updatedAt")?;
+    if updated_at < prepared_at {
+        return None;
+    }
+    let recovery_recorded_at = match record.get("recoveryRecordedAt") {
+        None => None,
+        Some(_) => {
+            let recorded = timestamp(record, "recoveryRecordedAt")?;
+            if recorded < updated_at {
+                return None;
+            }
+            Some(recorded)
+        }
+    };
+    let terminal = state.is_terminal();
+    let terminal_digest = match record.get("terminalDigest") {
+        None => {
+            if terminal {
+                return None;
+            }
+            None
+        }
+        Some(_) => {
+            let digest = text(record, "terminalDigest")?;
+            if !terminal || !is_hex_digest(digest) {
+                return None;
+            }
+            Some(digest.to_owned())
+        }
+    };
+    let arguments = match (replay, record.get("arguments")) {
+        (Replay::Never, None) => None,
+        (Replay::Never, Some(_)) => return None,
+        (Replay::Safe, None) => return None,
+        (Replay::Safe, Some(arguments)) => {
+            let (snapshot, _, digest) = snapshot_arguments(arguments).ok()?;
+            if digest != argument_digest {
+                return None;
+            }
+            Some(snapshot)
+        }
+    };
+    Some(Effect {
+        version: 1,
+        effect_id: text(record, "effectId")?.to_owned(),
+        operation_id: text(record, "operationId")?.to_owned(),
+        run_id: text(record, "runId")?.to_owned(),
+        session_id: text(record, "sessionId")?.to_owned(),
+        chat_id: text(record, "chatId")?.to_owned(),
+        lane,
+        turn_id: text(record, "turnId")?.to_owned(),
+        tool_call_id: text(record, "toolCallId")?.to_owned(),
+        tool_name: text(record, "toolName")?.to_owned(),
+        replay,
+        state,
+        argument_digest: argument_digest.to_owned(),
+        arguments,
+        prepared_at,
+        updated_at,
+        terminal_digest,
+        recovery_recorded_at,
+    })
+}
+
+/// `parseDurablePiRuntimeEffectDatabase`: exact schema plus cross-record invariants.
+pub fn parse_database(value: &Value) -> Option<EffectDatabase> {
+    let Value::Object(record) = value else { return None };
+    if !exact_keys(record, &["version", "revision", "operations", "effects"], &[])
+        || number(record.get("version")) != Some(1.0)
+    {
+        return None;
+    }
+    nonnegative_integer(record, "revision")?;
+    let Value::Array(operation_values) = record.get("operations")? else { return None };
+    let Value::Array(effect_values) = record.get("effects")? else { return None };
+    if operation_values.len() > MAX_OPERATIONS || effect_values.len() > MAX_EFFECTS {
+        return None;
+    }
+    let operations: Vec<Operation> = operation_values.iter().map(parse_operation).collect::<Option<_>>()?;
+    let effects: Vec<Effect> = effect_values.iter().map(parse_effect).collect::<Option<_>>()?;
+    let operation_ids: HashSet<&str> = operations.iter().map(|o| o.operation_id.as_str()).collect();
+    if operation_ids.len() != operations.len() {
+        return None;
+    }
+    let effect_ids: HashSet<&str> = effects.iter().map(|e| e.effect_id.as_str()).collect();
+    if effect_ids.len() != effects.len() {
+        return None;
+    }
+    let operations_by_id: BTreeMap<&str, &Operation> =
+        operations.iter().map(|o| (o.operation_id.as_str(), o)).collect();
+    let mut tool_calls: HashSet<(&str, &str, &str)> = HashSet::new();
+    for effect in &effects {
+        let operation = operations_by_id.get(effect.operation_id.as_str())?;
+        if operation.run_id != effect.run_id
+            || operation.session_id != effect.session_id
+            || operation.chat_id != effect.chat_id
+            || operation.lane != effect.lane
+        {
+            return None;
+        }
+        if !tool_calls.insert((effect.operation_id.as_str(), effect.turn_id.as_str(), effect.tool_call_id.as_str())) {
+            return None;
+        }
+    }
+    Some(EffectDatabase { version: 1, revision: nonnegative_integer(record, "revision")? as u64, operations, effects })
+}
+
+// --- The store --------------------------------------------------------------------------------
+
+struct Startup {
+    running: bool,
+    attempt: u64,
+    outcome: Option<(u64, Result<(), EffectError>)>,
+    initialized: bool,
+    waiters: usize,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self { running: false, attempt: 0, outcome: None, initialized: false, waiters: 0 }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Byte size the store's writes produce: `JSON.stringify(database, null, 2) + "\n"`.
+pub fn serialized_database_bytes(database: &EffectDatabase) -> usize {
+    let value = aiden_json::to_value(database).unwrap_or(Value::Null);
+    aiden_json::to_string_pretty(&value).len() + 1
+}
+
+/// `pruneOneTerminalOperation`: the least-recently updated terminal operation whose effects are
+/// all recovered (or were never dispatched). Unknown effects without a recovery marker block
+/// their operation from ever being pruned.
+fn prune_one_terminal_operation(database: &mut EffectDatabase) -> bool {
+    let candidate = database
+        .operations
+        .iter()
+        .filter(|operation| operation.state.is_terminal())
+        .filter(|operation| {
+            !database.effects.iter().any(|effect| {
+                effect.operation_id == operation.operation_id
+                    && effect.state != EffectState::CancelledBeforeDispatch
+                    && effect.recovery_recorded_at.is_none()
+            })
+        })
+        .min_by(|left, right| {
+            left.updated_at.total_cmp(&right.updated_at).then_with(|| left.operation_id.cmp(&right.operation_id))
+        })
+        .map(|operation| operation.operation_id.clone());
+    let Some(operation_id) = candidate else { return false };
+    database.operations.retain(|operation| operation.operation_id != operation_id);
+    database.effects.retain(|effect| effect.operation_id != operation_id);
+    true
+}
+
+/// `pruneToWritableSize`: keep the write below the store ceiling.
+fn prune_to_writable_size(database: &mut EffectDatabase) -> Result<(), EffectError> {
+    while serialized_database_bytes(database) > MAX_STORE_BYTES as usize - STORE_WRITE_HEADROOM_BYTES {
+        if !prune_one_terminal_operation(database) {
+            return Err(invalid("Pi runtime effect history is at byte capacity."));
+        }
+    }
+    Ok(())
+}
+
+/// `makeDataStore`, with the DataStore's own hooks exposed as test seams.
+pub fn effect_data_store(
+    root: impl Into<PathBuf>,
+    clock: Arc<dyn Clock>,
+    before_access: Option<AccessHook>,
+    before_write_publish: Option<CacheFence<EffectDatabase>>,
+) -> DataStore<EffectDatabase> {
+    let options = DataStoreOptions {
+        before_access,
+        max_bytes: Some(MAX_STORE_BYTES),
+        file_mode: Some(0o600),
+        normalize: Some(Arc::new(|value: &Value| parse_database(value).unwrap_or_default())),
+        is_safe: Some(Arc::new(|value: &Value| parse_database(value).is_some())),
+        reload_before_write: false,
+        reject_corrupt_write: true,
+        reject_unsafe_write: true,
+        before_write_publish,
+        clock,
+        ..DataStoreOptions::default()
+    };
+    DataStore::at(EFFECTS_FILE, EffectDatabase::default(), root, options)
+}
+
+/// `PiRuntimeEffectStore`: process-owned durable effect evidence for foreground and child runs.
+/// It stores replay arguments only for explicitly safe tools and never retries an effect by
+/// itself; whether an operation resumes remains a harness policy decision.
 pub struct EffectStore {
     store: DataStore<EffectDatabase>,
     clock: Arc<dyn Clock>,
-    initialized: std::sync::atomic::AtomicBool,
+    startup: Mutex<Startup>,
+    wake: Condvar,
+    /// A terminal write that could not be published: same-process unknown evidence.
+    local_unknown: Mutex<BTreeMap<String, Effect>>,
+    /// Completed startup sweeps (observability for the single-flight contract).
+    startup_sweeps: AtomicUsize,
+    /// Startup recovery attempts, failed ones included (TS `loadCalls`).
+    startup_attempts: AtomicUsize,
 }
 
 impl EffectStore {
-    /// A store under `root`.
+    /// A store rooted at `root` (use [`EffectStore::open`] for the app profile).
     pub fn new(root: impl Into<PathBuf>, clock: Arc<dyn Clock>) -> Self {
-        let options = DataStoreOptions {
-            max_bytes: Some(MAX_STORE_BYTES),
-            file_mode: Some(0o600),
-            reject_corrupt_write: true,
-            reject_unsafe_write: true,
-            reload_before_write: false,
-            clock: clock.clone(),
-            ..DataStoreOptions::default()
-        };
+        Self::from_data_store(effect_data_store(root, clock.clone(), None, None), clock)
+    }
+
+    /// The app's store under `<userData>/rust-runs/` (plan D11).
+    pub fn open(user_data: impl AsRef<Path>, clock: Arc<dyn Clock>) -> Self {
+        Self::new(user_data.as_ref().join(RUST_RUNS_DIR), clock)
+    }
+
+    /// A store over a caller-built `DataStore` (fault injection, alternate roots).
+    pub fn from_data_store(store: DataStore<EffectDatabase>, clock: Arc<dyn Clock>) -> Self {
         Self {
-            store: DataStore::at(EFFECTS_FILE, EffectDatabase::default(), root, options),
+            store,
             clock,
-            initialized: std::sync::atomic::AtomicBool::new(false),
+            startup: Mutex::new(Startup::new()),
+            wake: Condvar::new(),
+            local_unknown: Mutex::new(BTreeMap::new()),
+            startup_sweeps: AtomicUsize::new(0),
+            startup_attempts: AtomicUsize::new(0),
         }
     }
 
-    fn now(&self) -> f64 {
-        self.clock.now_ms() as f64
+    /// `currentTime()`: a non-negative finite clock reading.
+    fn current_time(&self) -> Result<f64, EffectError> {
+        let value = self.clock.now_ms() as f64;
+        if !value.is_finite() || value < 0.0 {
+            return Err(invalid("Invalid Pi effect-store clock."));
+        }
+        Ok(value)
     }
 
     fn require_initialized(&self) -> Result<(), EffectError> {
-        if self.initialized.load(std::sync::atomic::Ordering::Acquire) {
+        if lock(&self.startup).initialized {
             Ok(())
         } else {
             Err(invalid("Pi runtime effect storage is not initialized."))
         }
     }
 
-    fn mutate<R>(&self, f: impl FnOnce(&mut EffectDatabase, f64) -> Result<R, EffectError>) -> Result<R, EffectError> {
-        let now = self.now();
-        let mut outcome: Option<Result<R, EffectError>> = None;
-        self.store.mutate(|db| {
-            let mut next = db.clone();
-            match f(&mut next, now) {
-                Ok(value) => {
-                    next.revision += 1;
-                    prune(&mut next);
-                    *db = next;
-                    outcome = Some(Ok(value));
+    /// A snapshot of the database (including same-process local unknown evidence).
+    pub fn database(&self) -> Result<EffectDatabase, EffectError> {
+        let mut database = self.store.load()?;
+        let local = lock(&self.local_unknown);
+        for effect in &mut database.effects {
+            if let Some(known) = local.get(&effect.effect_id) {
+                *effect = known.clone();
+            }
+        }
+        Ok(database)
+    }
+
+    /// Startup recovery sweeps that committed (successful attempts only).
+    pub fn startup_sweeps(&self) -> usize {
+        self.startup_sweeps.load(Ordering::SeqCst)
+    }
+
+    /// Startup recovery attempts this store ran, failed ones included. Concurrent callers that
+    /// share one attempt count once.
+    pub fn startup_attempts(&self) -> usize {
+        self.startup_attempts.load(Ordering::SeqCst)
+    }
+
+    /// Callers currently waiting on another caller's startup recovery.
+    pub fn waiting_startup_callers(&self) -> usize {
+        lock(&self.startup).waiters
+    }
+
+    /// `initialize()`: every caller crosses one startup boundary. Concurrent callers share a
+    /// single recovery sweep; a failed attempt stays closed for its waiters and later callers
+    /// may retry; corrupt or unsafe snapshots stay quarantined in the store's cache, so
+    /// repairing the file needs a fresh store.
+    pub fn initialize(&self) -> Result<(), EffectError> {
+        loop {
+            let mut guard = lock(&self.startup);
+            if guard.initialized {
+                return Ok(());
+            }
+            if guard.running {
+                let seen = guard.attempt;
+                guard.waiters += 1;
+                while guard.running && guard.attempt == seen {
+                    guard = self.wake.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
-                Err(error) => outcome = Some(Err(error)),
+                guard.waiters -= 1;
+                if guard.initialized {
+                    return Ok(());
+                }
+                if let Some((attempt, outcome)) = &guard.outcome
+                    && *attempt == seen
+                {
+                    return outcome.clone();
+                }
+                continue;
+            }
+            guard.running = true;
+            guard.attempt += 1;
+            let attempt = guard.attempt;
+            drop(guard);
+            let outcome = self.initialize_once();
+            let mut guard = lock(&self.startup);
+            guard.running = false;
+            guard.outcome = Some((attempt, outcome.clone()));
+            if outcome.is_ok() {
+                guard.initialized = true;
+            }
+            self.wake.notify_all();
+            drop(guard);
+            return outcome;
+        }
+    }
+
+    /// `initializeOnce()`: recover one interrupted run, then release evidence.
+    fn initialize_once(&self) -> Result<(), EffectError> {
+        self.startup_attempts.fetch_add(1, Ordering::SeqCst);
+        self.store.load()?;
+        if self.store.loaded_from_corrupt_file()? {
+            return Err(invalid("Pi runtime effect storage is unreadable and was preserved."));
+        }
+        if self.store.loaded_from_unsafe_file()? {
+            return Err(invalid("Pi runtime effect storage has an unsupported shape and was preserved."));
+        }
+        let restart_at = self.current_time()?;
+        self.store.mutate(|database| {
+            let mut changed = false;
+            for effect in &mut database.effects {
+                if effect.state.is_terminal() {
+                    continue;
+                }
+                changed = true;
+                let updated_at = effect.updated_at.max(restart_at);
+                let (state, label) = match effect.state {
+                    EffectState::Prepared => (EffectState::CancelledBeforeDispatch, STARTUP_CANCELLED_LABEL),
+                    _ if effect.replay == Replay::Never => (EffectState::Unknown, STARTUP_UNKNOWN_LABEL),
+                    _ => (EffectState::Interrupted, STARTUP_INTERRUPTED_LABEL),
+                };
+                effect.state = state;
+                effect.updated_at = updated_at;
+                effect.terminal_digest = Some(terminal_digest(label));
+            }
+            for operation in &mut database.operations {
+                if operation.state == OperationState::Running {
+                    changed = true;
+                    operation.state = OperationState::Interrupted;
+                    operation.updated_at = operation.updated_at.max(restart_at);
+                }
+            }
+            if changed {
+                database.revision += 1;
             }
             Ok(())
         })?;
-        outcome.unwrap_or_else(|| Err(invalid("The effect store did not run the update.")))
+        self.startup_sweeps.fetch_add(1, Ordering::SeqCst);
+        // Terminal operations are the durable publication outbox for verification receipts,
+        // retried off the startup path. Receipts are private evidence (v0.3) and must never
+        // delay or fail runtime recovery, so the Rust store publishes none yet.
+        Ok(())
     }
 
-    /// A snapshot of the database.
-    pub fn database(&self) -> Result<EffectDatabase, EffectError> {
-        Ok(self.store.load()?)
-    }
-
-    /// `initialize()`: startup recovery. Live operations become interrupted; prepared effects
-    /// were never dispatched; a started dispatch is `unknown` (never) or `interrupted` (safe).
-    pub fn initialize(&self) -> Result<(), EffectError> {
-        if self.store.loaded_from_corrupt_file()? || self.store.loaded_from_unsafe_file()? {
-            return Err(invalid("The Pi runtime effect store is unreadable."));
-        }
-        let db = self.store.load()?;
-        let live = db.operations.iter().any(|o| o.state == OperationState::Running)
-            || db.effects.iter().any(|e| !e.state.is_terminal());
-        if !live {
-            self.initialized.store(true, std::sync::atomic::Ordering::Release);
-            return Ok(());
-        }
-        let recovered = self.mutate(|db, now| {
-            for operation in &mut db.operations {
-                if operation.state == OperationState::Running {
-                    operation.state = OperationState::Interrupted;
-                    operation.updated_at = now;
+    fn mutate<R>(&self, f: impl FnOnce(&mut EffectDatabase, f64) -> Result<R, EffectError>) -> Result<R, EffectError> {
+        let now = self.current_time()?;
+        let mut outcome: Option<Result<R, EffectError>> = None;
+        let written = self.store.mutate(|database| {
+            let mut next = database.clone();
+            match f(&mut next, now) {
+                Ok(value) => {
+                    *database = next;
+                    outcome = Some(Ok(value));
+                    Ok(())
+                }
+                Err(error) => {
+                    outcome = Some(Err(error.clone()));
+                    Err(StoreError::other(error.to_string()))
                 }
             }
-            for effect in &mut db.effects {
-                let next = match (effect.state, effect.replay) {
-                    (EffectState::Prepared, _) => EffectState::CancelledBeforeDispatch,
-                    (EffectState::DispatchStarted, Replay::Never) => EffectState::Unknown,
-                    (EffectState::DispatchStarted, Replay::Safe) => EffectState::Interrupted,
-                    (state, _) => state,
-                };
-                if next != effect.state {
-                    effect.state = next;
-                    effect.updated_at = now;
-                    effect.terminal_digest = Some(terminal_digest("startup-recovery"));
-                }
-            }
-            Ok(())
         });
-        if recovered.is_ok() {
-            self.initialized.store(true, std::sync::atomic::Ordering::Release);
+        match outcome {
+            Some(Err(error)) => Err(error),
+            Some(Ok(value)) => {
+                written.map_err(EffectError::from)?;
+                Ok(value)
+            }
+            None => {
+                written.map_err(EffectError::from)?;
+                Err(invalid("The effect store did not run the update."))
+            }
         }
-        recovered
     }
 
     /// `startOperation`.
@@ -517,11 +1041,11 @@ impl EffectStore {
         self.require_initialized()?;
         for id in [&input.operation_id, &input.run_id, &input.session_id, &input.chat_id] {
             if !is_safe_identity(id) {
-                return Err(invalid("Invalid Pi runtime operation identity."));
+                return Err(invalid("Invalid Pi runtime operation preparation."));
             }
         }
-        self.mutate(|db, now| {
-            if let Some(existing) = db.operations.iter().find(|o| o.operation_id == input.operation_id) {
+        self.mutate(|database, now| {
+            if let Some(existing) = database.operations.iter().find(|o| o.operation_id == input.operation_id) {
                 let same = existing.run_id == input.run_id
                     && existing.session_id == input.session_id
                     && existing.chat_id == input.chat_id
@@ -533,9 +1057,10 @@ impl EffectStore {
                     Err(invalid("Pi runtime operation identity was reused."))
                 };
             }
-            let live = db.operations.iter().filter(|o| o.state == OperationState::Running).count();
-            if live >= MAX_OPERATIONS {
-                return Err(invalid("Too many live Pi runtime operations."));
+            while database.operations.len() >= MAX_OPERATIONS {
+                if !prune_one_terminal_operation(database) {
+                    return Err(invalid("Pi runtime operation history is at capacity."));
+                }
             }
             let operation = Operation {
                 version: 1,
@@ -549,7 +1074,9 @@ impl EffectStore {
                 started_at: now,
                 updated_at: now,
             };
-            db.operations.push(operation.clone());
+            database.operations.push(operation.clone());
+            database.revision += 1;
+            prune_to_writable_size(database)?;
             Ok(operation)
         })
     }
@@ -557,32 +1084,72 @@ impl EffectStore {
     /// `finishOperation`: every effect of the operation must already be terminal.
     pub fn finish_operation(&self, operation_id: &str, state: OperationState) -> Result<Operation, EffectError> {
         self.require_initialized()?;
-        let db = self.store.load()?;
-        let unsettled = db.effects.iter().any(|e| e.operation_id == operation_id && !e.state.is_terminal());
-        let running =
-            db.operations.iter().any(|o| o.operation_id == operation_id && o.state == OperationState::Running);
-        if unsettled && running {
-            return Err(invalid("Pi runtime operation has an unsettled effect."));
+        if !is_safe_identity(operation_id) || state == OperationState::Running {
+            return Err(invalid("Invalid Pi runtime operation completion."));
         }
-        self.finish_operation_closing(operation_id, state)
+        let now = self.current_time()?;
+        let local = lock(&self.local_unknown).clone();
+        let local_terminal: Vec<Effect> =
+            local.values().filter(|effect| effect.operation_id == operation_id).cloned().collect();
+        let finished = self.mutate(|database, _| {
+            let Some(index) = database.operations.iter().position(|o| o.operation_id == operation_id) else {
+                return Err(invalid("Pi runtime operation was not found."));
+            };
+            for effect in &mut database.effects {
+                if let Some(known) = local.get(&effect.effect_id)
+                    && known.operation_id == operation_id
+                {
+                    *effect = known.clone();
+                }
+            }
+            if database.operations[index].state.is_terminal() {
+                if database.operations[index].state == state {
+                    if !local_terminal.is_empty() {
+                        database.revision += 1;
+                    }
+                    return Ok(database.operations[index].clone());
+                }
+                return Err(invalid("Pi runtime operation is already terminal."));
+            }
+            if database.effects.iter().any(|effect| effect.operation_id == operation_id && !effect.is_terminal()) {
+                return Err(invalid("Pi runtime operation has an unsettled effect."));
+            }
+            let operation = &mut database.operations[index];
+            operation.state = state;
+            operation.updated_at = operation.updated_at.max(now);
+            database.revision += 1;
+            Ok(operation.clone())
+        })?;
+        for effect in &local_terminal {
+            lock(&self.local_unknown).remove(&effect.effect_id);
+        }
+        Ok(finished)
     }
 
-    /// The harness's finish: live effects of the operation close with it (prepared ones were
-    /// never dispatched; a started `never` effect is `unknown`, a `safe` one `interrupted`).
+    /// The harness's finish (`finishEffectOperation`): live effects of the operation close with
+    /// it the way the TS harness closes its tracked effects (a prepared one is cancelled before
+    /// dispatch, a started `never` effect is `unknown`, a `safe` one `interrupted`, each with the
+    /// same terminal digest), then the operation finishes.
     pub fn finish_operation_closing(
         &self,
         operation_id: &str,
         state: OperationState,
     ) -> Result<Operation, EffectError> {
         self.require_initialized()?;
-        if state == OperationState::Running {
-            return Err(invalid("An operation cannot finish as running."));
+        if !is_safe_identity(operation_id) || state == OperationState::Running {
+            return Err(invalid("Invalid Pi runtime operation completion."));
         }
-        self.mutate(|db, now| {
-            let Some(operation) = db.operations.iter_mut().find(|o| o.operation_id == operation_id) else {
+        let local = lock(&self.local_unknown).clone();
+        let finished = self.mutate(|database, now| {
+            for effect in &mut database.effects {
+                if let Some(known) = local.get(&effect.effect_id) {
+                    *effect = known.clone();
+                }
+            }
+            let Some(operation) = database.operations.iter_mut().find(|o| o.operation_id == operation_id) else {
                 return Err(invalid("Pi runtime operation was not found."));
             };
-            if operation.state != OperationState::Running {
+            if operation.state.is_terminal() {
                 return if operation.state == state {
                     Ok(operation.clone())
                 } else {
@@ -590,19 +1157,30 @@ impl EffectStore {
                 };
             }
             operation.state = state;
-            operation.updated_at = now;
+            operation.updated_at = operation.updated_at.max(now);
             let finished = operation.clone();
-            for effect in db.effects.iter_mut().filter(|e| e.operation_id == operation_id && !e.state.is_terminal()) {
-                effect.state = match effect.state {
-                    EffectState::Prepared => EffectState::CancelledBeforeDispatch,
-                    _ if effect.replay == Replay::Safe => EffectState::Interrupted,
-                    _ => EffectState::Unknown,
+            for effect in database.effects.iter_mut().filter(|e| e.operation_id == operation_id && !e.is_terminal()) {
+                let (next, label) = match effect.state {
+                    EffectState::Prepared => (EffectState::CancelledBeforeDispatch, EXPLICIT_CANCELLED_LABEL),
+                    _ if effect.replay == Replay::Safe => (EffectState::Interrupted, "interrupted"),
+                    _ => (EffectState::Unknown, "unknown"),
                 };
-                effect.updated_at = now;
-                effect.terminal_digest = Some(terminal_digest("operation-finished"));
+                effect.state = next;
+                effect.updated_at = effect.updated_at.max(now);
+                effect.terminal_digest = Some(terminal_digest(label));
             }
+            database.revision += 1;
             Ok(finished)
-        })
+        })?;
+        let closed: Vec<String> = lock(&self.local_unknown)
+            .values()
+            .filter(|effect| effect.operation_id == operation_id)
+            .map(|effect| effect.effect_id.clone())
+            .collect();
+        for effect_id in closed {
+            lock(&self.local_unknown).remove(&effect_id);
+        }
+        Ok(finished)
     }
 
     /// `prepareEffect`: records the call before it can dispatch.
@@ -613,13 +1191,15 @@ impl EffectStore {
                 return Err(invalid("Invalid Pi runtime effect identity."));
             }
         }
-        let argument_digest = digest_arguments(&input.arguments)?;
-        let arguments = match input.replay {
-            Replay::Safe => Some(snapshot_arguments(&input.arguments)?.0),
-            Replay::Never => None,
+        let (argument_digest, arguments) = match input.replay {
+            Replay::Safe => {
+                let (snapshot, _, digest) = snapshot_arguments(&input.arguments)?;
+                (digest, Some(snapshot))
+            }
+            Replay::Never => (digest_arguments(&input.arguments)?, None),
         };
-        self.mutate(|db, now| {
-            let operation = db
+        self.mutate(|database, now| {
+            let operation = database
                 .operations
                 .iter()
                 .find(|o| o.operation_id == input.operation.operation_id)
@@ -628,10 +1208,12 @@ impl EffectStore {
                 || operation.run_id != input.operation.run_id
                 || operation.chat_id != input.operation.chat_id
                 || operation.session_id != input.operation.session_id
+                || operation.lane != input.operation.lane
+                || operation.contribution_revision != input.operation.contribution_revision
             {
                 return Err(invalid("Pi runtime effect does not belong to an active operation."));
             }
-            if let Some(existing) = db.effects.iter().find(|e| e.effect_id == input.effect_id) {
+            if let Some(existing) = database.effects.iter().find(|e| e.effect_id == input.effect_id) {
                 let same = existing.operation_id == input.operation.operation_id
                     && existing.run_id == input.operation.run_id
                     && existing.chat_id == input.operation.chat_id
@@ -648,15 +1230,17 @@ impl EffectStore {
                     Err(invalid("Pi runtime effect identity was reused."))
                 };
             }
-            if db.effects.iter().any(|e| {
+            if database.effects.iter().any(|e| {
                 e.operation_id == input.operation.operation_id
                     && e.turn_id == input.turn_id
                     && e.tool_call_id == input.tool_call_id
             }) {
                 return Err(invalid("Pi runtime tool-call identity was reused."));
             }
-            if db.effects.len() >= MAX_EFFECTS {
-                return Err(invalid("Too many Pi runtime effects."));
+            while database.effects.len() >= MAX_EFFECTS {
+                if !prune_one_terminal_operation(database) {
+                    return Err(invalid("Pi runtime effect history is at capacity."));
+                }
             }
             let effect = Effect {
                 version: 1,
@@ -671,167 +1255,355 @@ impl EffectStore {
                 tool_name: input.tool_name.clone(),
                 replay: input.replay,
                 state: EffectState::Prepared,
-                argument_digest: argument_digest.clone(),
-                arguments: arguments.clone(),
+                argument_digest,
+                arguments,
                 prepared_at: now,
                 updated_at: now,
                 terminal_digest: None,
                 recovery_recorded_at: None,
             };
-            db.effects.push(effect.clone());
+            database.effects.push(effect.clone());
+            database.revision += 1;
+            prune_to_writable_size(database)?;
             Ok(effect)
         })
+    }
+
+    fn ownership(effect: &Effect, owner: &EffectOwner) -> bool {
+        effect.effect_id == owner.effect_id
+            && effect.operation_id == owner.operation_id
+            && effect.run_id == owner.run_id
+            && effect.chat_id == owner.chat_id
     }
 
     fn transition(
         &self,
         owner: &EffectOwner,
-        from: &[EffectState],
+        from: EffectState,
         to: EffectState,
-        digest: Option<String>,
+        digest: Option<&str>,
     ) -> Result<Effect, EffectError> {
         self.require_initialized()?;
-        self.mutate(|db, now| {
-            let terminal = digest.is_some();
-            let owned = db.effects.iter_mut().find(|e| e.effect_id == owner.effect_id).filter(|effect| {
-                effect.operation_id == owner.operation_id
-                    && effect.run_id == owner.run_id
-                    && effect.chat_id == owner.chat_id
-            });
-            let Some(effect) = owned else {
-                return Err(invalid(if terminal {
-                    "Pi runtime effect was not found or ownership changed."
-                } else {
-                    "Pi runtime effect ownership mismatch."
-                }));
+        self.mutate(|database, now| {
+            let Some(effect) = database
+                .effects
+                .iter_mut()
+                .find(|e| e.effect_id == owner.effect_id)
+                .filter(|e| Self::ownership(e, owner))
+            else {
+                return Err(invalid("Pi runtime effect ownership mismatch."));
             };
-            if effect.state == to && (digest.is_none() || effect.terminal_digest == digest) {
-                return Ok(effect.clone());
-            }
-            if !from.contains(&effect.state) {
-                return Err(if terminal {
-                    invalid("Pi runtime effect was not dispatch-started.")
+            if effect.state != from {
+                return if effect.state == to {
+                    Ok(effect.clone())
                 } else {
-                    EffectError::Invalid(format!(
+                    Err(EffectError::Invalid(format!(
                         "Pi runtime effect cannot move from {} to {}.",
                         effect.state.as_str(),
                         to.as_str()
-                    ))
-                });
+                    )))
+                };
             }
             effect.state = to;
-            effect.updated_at = now;
-            if digest.is_some() {
-                effect.terminal_digest = digest.clone();
+            effect.updated_at = effect.updated_at.max(now);
+            if let Some(digest) = digest {
+                effect.terminal_digest = Some(digest.to_owned());
             }
+            database.revision += 1;
             Ok(effect.clone())
         })
     }
 
     /// `markEffectDispatchStarted`.
     pub fn mark_dispatch_started(&self, owner: &EffectOwner) -> Result<Effect, EffectError> {
-        self.transition(owner, &[EffectState::Prepared], EffectState::DispatchStarted, None)
+        self.transition(owner, EffectState::Prepared, EffectState::DispatchStarted, None)
     }
 
     /// `cancelEffectBeforeDispatch`.
     pub fn cancel_before_dispatch(&self, owner: &EffectOwner) -> Result<Effect, EffectError> {
-        self.transition(owner, &[EffectState::Prepared], EffectState::CancelledBeforeDispatch, None)
+        self.transition(
+            owner,
+            EffectState::Prepared,
+            EffectState::CancelledBeforeDispatch,
+            Some(&terminal_digest(EXPLICIT_CANCELLED_LABEL)),
+        )
     }
 
-    /// `finishEffect`.
+    /// `finishEffect`: a failed publication after the terminal mutation leaves same-process
+    /// unknown evidence instead of losing the fact that the call may have escaped.
     pub fn finish_effect(&self, owner: &EffectOwner, state: EffectState, digest: &str) -> Result<Effect, EffectError> {
+        self.require_initialized()?;
+        for id in [&owner.effect_id, &owner.operation_id, &owner.run_id, &owner.chat_id] {
+            if !is_safe_identity(id) {
+                return Err(invalid("Invalid Pi runtime effect completion."));
+            }
+        }
         if !matches!(
             state,
             EffectState::Completed | EffectState::RemoteError | EffectState::Unknown | EffectState::Interrupted
-        ) {
-            return Err(invalid("Invalid Pi runtime effect terminal state."));
+        ) || !is_hex_digest(digest)
+        {
+            return Err(invalid("Invalid Pi runtime effect completion."));
         }
-        self.transition(owner, &[EffectState::DispatchStarted], state, Some(digest.to_owned()))
+        let now = self.current_time()?;
+        let mut dispatched_prior: Option<Effect> = None;
+        let outcome = self.mutate(|database, _| {
+            let Some(effect) = database
+                .effects
+                .iter_mut()
+                .find(|e| e.effect_id == owner.effect_id)
+                .filter(|e| Self::ownership(e, owner))
+            else {
+                return Err(invalid("Pi runtime effect was not found or ownership changed."));
+            };
+            if effect.state != EffectState::DispatchStarted {
+                return if effect.state == state && effect.terminal_digest.as_deref() == Some(digest) {
+                    Ok(effect.clone())
+                } else {
+                    Err(invalid("Pi runtime effect was not dispatch-started."))
+                };
+            }
+            dispatched_prior = Some(effect.clone());
+            effect.state = state;
+            effect.updated_at = effect.updated_at.max(now);
+            effect.terminal_digest = Some(digest.to_owned());
+            database.revision += 1;
+            Ok(effect.clone())
+        });
+        match outcome {
+            Ok(finished) => {
+                lock(&self.local_unknown).remove(&owner.effect_id);
+                Ok(finished)
+            }
+            Err(error) => {
+                if let Some(prior) = dispatched_prior {
+                    let unknown = Effect {
+                        state: EffectState::Unknown,
+                        updated_at: prior.updated_at.max(now),
+                        terminal_digest: Some(terminal_digest(TERMINAL_WRITE_UNKNOWN_LABEL)),
+                        ..prior
+                    };
+                    lock(&self.local_unknown).insert(owner.effect_id.clone(), unknown);
+                }
+                Err(error)
+            }
+        }
     }
 
-    /// `getEffect`.
+    /// `getEffect(effectId)` without an owner check (inspection).
     pub fn effect(&self, effect_id: &str) -> Result<Option<Effect>, EffectError> {
+        if let Some(known) = lock(&self.local_unknown).get(effect_id) {
+            return Ok(Some(known.clone()));
+        }
         Ok(self.store.load()?.effects.into_iter().find(|e| e.effect_id == effect_id))
+    }
+
+    /// `getEffect(owner)`: `None` when the owner does not own the record.
+    pub fn effect_for_owner(&self, owner: &EffectOwner) -> Result<Option<Effect>, EffectError> {
+        self.require_initialized()?;
+        if let Some(known) = lock(&self.local_unknown).get(&owner.effect_id) {
+            return Ok(Self::ownership(known, owner).then(|| known.clone()));
+        }
+        Ok(self
+            .store
+            .load()?
+            .effects
+            .into_iter()
+            .find(|effect| effect.effect_id == owner.effect_id && Self::ownership(effect, owner)))
     }
 
     /// `listOperationsByChat`.
     pub fn operations_by_chat(&self, chat_id: &str) -> Result<Vec<Operation>, EffectError> {
+        self.require_initialized()?;
+        if !is_safe_identity(chat_id) {
+            return Ok(Vec::new());
+        }
         Ok(self.store.load()?.operations.into_iter().filter(|o| o.chat_id == chat_id).collect())
     }
 
     /// `listEffectsByChat`.
     pub fn effects_by_chat(&self, chat_id: &str) -> Result<Vec<Effect>, EffectError> {
-        Ok(self.store.load()?.effects.into_iter().filter(|e| e.chat_id == chat_id).collect())
+        self.require_initialized()?;
+        if !is_safe_identity(chat_id) {
+            return Ok(Vec::new());
+        }
+        let local = lock(&self.local_unknown);
+        Ok(self
+            .store
+            .load()?
+            .effects
+            .into_iter()
+            .filter(|e| e.chat_id == chat_id)
+            .map(|e| local.get(&e.effect_id).cloned().unwrap_or(e))
+            .collect())
     }
 
-    /// `listEffectsNeedingRecoveryByChat`: unknown or interrupted effects without a journaled
-    /// recovery boundary.
+    /// `listEffectsNeedingRecoveryByChat`: terminal effects whose result may be absent from the
+    /// recovered branch and that no journaled boundary has covered yet.
     pub fn effects_needing_recovery(&self, chat_id: &str) -> Result<Vec<Effect>, EffectError> {
+        self.require_initialized()?;
+        if !is_safe_identity(chat_id) {
+            return Ok(Vec::new());
+        }
+        let local = lock(&self.local_unknown);
         Ok(self
-            .effects_by_chat(chat_id)?
+            .store
+            .load()?
+            .effects
             .into_iter()
-            .filter(|e| {
-                matches!(e.state, EffectState::Unknown | EffectState::Interrupted) && e.recovery_recorded_at.is_none()
+            .map(|e| local.get(&e.effect_id).cloned().unwrap_or(e))
+            .filter(|effect| {
+                effect.chat_id == chat_id
+                    && effect.recovery_recorded_at.is_none()
+                    && matches!(
+                        effect.state,
+                        EffectState::Completed
+                            | EffectState::RemoteError
+                            | EffectState::Unknown
+                            | EffectState::Interrupted
+                    )
             })
             .collect())
     }
 
-    /// `markRecoveryRecorded`.
+    /// `markRecoveryRecorded`: publish only after the Pi recovery boundary and its idempotency
+    /// marker commit.
     pub fn mark_recovery_recorded(&self, owner: &EffectOwner) -> Result<Effect, EffectError> {
-        self.mutate(|db, now| {
-            let effect = db
-                .effects
-                .iter_mut()
-                .find(|e| e.effect_id == owner.effect_id && e.chat_id == owner.chat_id)
-                .ok_or_else(|| invalid("Unknown Pi runtime effect."))?;
-            if effect.recovery_recorded_at.is_none() {
-                effect.recovery_recorded_at = Some(now);
+        self.require_initialized()?;
+        for id in [&owner.effect_id, &owner.operation_id, &owner.run_id, &owner.chat_id] {
+            if !is_safe_identity(id) {
+                return Err(invalid("Invalid Pi runtime effect recovery owner."));
             }
-            Ok(effect.clone())
-        })
-    }
-
-    /// `deleteChat`: refuses live work, then removes every record of the chat.
-    pub fn delete_chat(&self, chat_id: &str) -> Result<(), EffectError> {
-        self.mutate(|db, _| {
-            if db.operations.iter().any(|o| o.chat_id == chat_id && o.state == OperationState::Running)
-                || db.effects.iter().any(|e| e.chat_id == chat_id && !e.state.is_terminal())
+        }
+        let recorded_at = self.current_time()?;
+        let local = lock(&self.local_unknown).get(&owner.effect_id).cloned();
+        let recovered = self.mutate(|database, _| {
+            let Some(index) = database.effects.iter().position(|e| e.effect_id == owner.effect_id) else {
+                return Err(invalid("Pi runtime effect recovery ownership mismatch."));
+            };
+            let durable = &database.effects[index];
+            if !Self::ownership(durable, owner) || local.as_ref().is_some_and(|effect| !Self::ownership(effect, owner))
             {
-                return Err(invalid("The chat still has live Pi runtime work."));
+                return Err(invalid("Pi runtime effect recovery ownership mismatch."));
             }
-            db.operations.retain(|o| o.chat_id != chat_id);
-            db.effects.retain(|e| e.chat_id != chat_id);
+            let effect = local.clone().unwrap_or_else(|| durable.clone());
+            if effect.recovery_recorded_at.is_some() {
+                return Ok(effect);
+            }
+            if !effect.state.is_terminal() {
+                return Err(invalid("An active Pi runtime effect cannot be recovery-recorded."));
+            }
+            let recovered = Effect { recovery_recorded_at: Some(effect.updated_at.max(recorded_at)), ..effect };
+            database.effects[index] = recovered.clone();
+            database.revision += 1;
+            Ok(recovered)
+        })?;
+        lock(&self.local_unknown).remove(&owner.effect_id);
+        Ok(recovered)
+    }
+
+    /// `acknowledgeChatEffectsDurable`: a visible foreground commit proves only foreground-lane
+    /// effects have a durable Pi result; child effects stay pending until their own boundary.
+    pub fn acknowledge_chat_effects_durable(&self, chat_id: &str) -> Result<(), EffectError> {
+        self.require_initialized()?;
+        if !is_safe_identity(chat_id) {
+            return Err(invalid("Invalid Pi runtime effect chat acknowledgement."));
+        }
+        let recorded_at = self.current_time()?;
+        self.mutate(|database, _| {
+            let mut changed = false;
+            for effect in &mut database.effects {
+                if effect.chat_id != chat_id
+                    || effect.lane != Lane::Foreground
+                    || effect.recovery_recorded_at.is_some()
+                    || !effect.state.is_terminal()
+                    || effect.state == EffectState::CancelledBeforeDispatch
+                {
+                    continue;
+                }
+                changed = true;
+                effect.recovery_recorded_at = Some(effect.updated_at.max(recorded_at));
+            }
+            if changed {
+                database.revision += 1;
+            }
             Ok(())
         })
     }
 
-    /// `reconcileChats`: drop terminal history of chats that no longer exist.
-    pub fn reconcile_chats(&self, valid: &std::collections::BTreeSet<String>) -> Result<(), EffectError> {
-        self.mutate(|db, _| {
-            db.operations.retain(|o| valid.contains(&o.chat_id) || o.state == OperationState::Running);
-            db.effects.retain(|e| valid.contains(&e.chat_id) || !e.state.is_terminal());
+    /// `deleteChat`: refuses live work (same-process unknown evidence counts as terminal), then
+    /// removes every operation and effect record of the chat. This is the wave-2 desktop delete.
+    pub fn delete_chat(&self, chat_id: &str) -> Result<(), EffectError> {
+        self.require_initialized()?;
+        if !is_safe_identity(chat_id) {
+            return Ok(());
+        }
+        let local = lock(&self.local_unknown).clone();
+        self.mutate(|database, _| {
+            let live_operation = database.operations.iter().any(|operation| {
+                if operation.chat_id != chat_id || operation.state != OperationState::Running {
+                    return false;
+                }
+                let local_terminal = local.values().any(|effect| effect.operation_id == operation.operation_id);
+                if !local_terminal {
+                    return true;
+                }
+                database.effects.iter().any(|effect| {
+                    if effect.operation_id != operation.operation_id {
+                        return false;
+                    }
+                    let effective = local.get(&effect.effect_id).unwrap_or(effect);
+                    !effective.state.is_terminal()
+                })
+            });
+            let live_effect = database.effects.iter().any(|effect| {
+                let effective = local.get(&effect.effect_id).unwrap_or(effect);
+                effective.chat_id == chat_id && !effective.state.is_terminal()
+            });
+            if live_operation || live_effect {
+                return Err(invalid("Pi runtime chat has active durable effects and cannot be deleted."));
+            }
+            let operation_ids: HashSet<String> = database
+                .operations
+                .iter()
+                .filter(|operation| operation.chat_id == chat_id)
+                .map(|operation| operation.operation_id.clone())
+                .collect();
+            let prior_operations = database.operations.len();
+            let prior_effects = database.effects.len();
+            database.operations.retain(|operation| operation.chat_id != chat_id);
+            database
+                .effects
+                .retain(|effect| effect.chat_id != chat_id && !operation_ids.contains(effect.operation_id.as_str()));
+            if database.operations.len() != prior_operations || database.effects.len() != prior_effects {
+                database.revision += 1;
+            }
             Ok(())
-        })
+        })?;
+        lock(&self.local_unknown).retain(|_, effect| effect.chat_id != chat_id);
+        Ok(())
     }
-}
 
-/// Byte and count pressure: terminal operations go first, oldest first, with their resolved
-/// effects; unknown or interrupted effects without a recovery boundary are never evicted.
-fn prune(db: &mut EffectDatabase) {
-    let retained = |e: &Effect| {
-        !e.state.is_terminal()
-            || (matches!(e.state, EffectState::Unknown | EffectState::Interrupted) && e.recovery_recorded_at.is_none())
-    };
-    let budget = (MAX_STORE_BYTES - 256 * 1024) as usize;
-    let size = |db: &EffectDatabase| serde_json::to_vec(db).map(|v| v.len()).unwrap_or(0);
-    while db.operations.len() > MAX_OPERATIONS || db.effects.len() > MAX_EFFECTS || size(db) > budget {
-        let Some(index) = db.operations.iter().position(|o| {
-            o.state != OperationState::Running
-                && !db.effects.iter().any(|e| e.operation_id == o.operation_id && retained(e))
-        }) else {
-            break;
-        };
-        let removed = db.operations.remove(index);
-        db.effects.retain(|e| e.operation_id != removed.operation_id);
+    /// `reconcileChats`: remove private effect evidence whose visible chat no longer exists.
+    pub fn reconcile_chats(&self, valid: &BTreeSet<String>) -> Result<(), EffectError> {
+        self.require_initialized()?;
+        let valid: BTreeSet<String> = valid.iter().filter(|chat_id| is_safe_identity(chat_id)).cloned().collect();
+        self.mutate(|database, _| {
+            let orphan_ids: BTreeSet<String> = database
+                .operations
+                .iter()
+                .filter(|operation| !valid.contains(&operation.chat_id))
+                .map(|operation| operation.operation_id.clone())
+                .collect();
+            if orphan_ids.is_empty() {
+                return Ok(());
+            }
+            database.operations.retain(|operation| !orphan_ids.contains(&operation.operation_id));
+            database.effects.retain(|effect| !orphan_ids.contains(&effect.operation_id));
+            database.revision += 1;
+            Ok(())
+        })?;
+        lock(&self.local_unknown).retain(|_, effect| valid.contains(&effect.chat_id));
+        Ok(())
     }
 }

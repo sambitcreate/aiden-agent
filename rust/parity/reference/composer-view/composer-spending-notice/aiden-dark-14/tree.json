@@ -1,0 +1,164 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "alert",
+      "name": "Spending limit reached",
+      "states": [],
+      "children": [
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Ada reached its $20.00 spending limit this month.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "It has spent $20.40. Allow $20.00 more to keep going, or change the limit in Settings.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Change limits",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Change limits",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Allow $20.00 more",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Allow $20.00 more",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "textbox",
+              "name": "Follow up",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Attach files or images",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Thinking",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Medium",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "Choose model",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "GPT-5",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "Send message",
+              "states": [
+                "disabled"
+              ],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Summarize the thread.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "alert",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Generation failed",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": "Aiden still couldn’t reach the model provider after retrying. Check the connection and try again.",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Try again",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Try again",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Switch model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Switch model",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

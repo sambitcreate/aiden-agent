@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_shell_core::sidebar::{
-    GroupMenuItem, SidebarChatSort, SidebarProjectSort, SidebarRowPullRequest, SidebarView, SidebarWorkspace,
+    DropPlacement, GroupMenuItem, SidebarChatSort, SidebarProjectSort, SidebarRowPullRequest, SidebarView,
+    SidebarWorkspace,
 };
 use aiden_ui::components::overlay::{DialogState, MenuState};
 use aiden_ui::components::shell::{SidebarLimits, SplitView};
@@ -255,6 +256,15 @@ pub struct ShellUi {
     pub notice: Option<String>,
     /// The person holds the shortcut modifier: rows show their ⌘-number hints.
     pub shortcuts_revealed: bool,
+    /// Host clock (ms) when a held Command modifier will reveal `⌘1-9` hints.
+    pub shortcut_reveal_due_ms: Option<f64>,
+    /// Target key to restore focus to when closing the active menu (overrides the anchor when
+    /// opened from a chat row via `Shift+F10` / `ContextMenu`).
+    pub(crate) menu_return: Option<String>,
+    /// Workspace group currently being drag-reordered (`project_key`).
+    pub dragging_project: Option<String>,
+    /// Active drop indicator target `(project_key, placement)` during workspace drag-reorder.
+    pub project_drop_target: Option<(String, DropPlacement)>,
     pub divider_drag: Option<ResizeDrag>,
     /// The activity mark's clock, seconds.
     pub mark_time: f64,
@@ -295,6 +305,10 @@ impl ShellUi {
             dialog_state: DialogState::new(),
             notice: None,
             shortcuts_revealed: false,
+            shortcut_reveal_due_ms: None,
+            menu_return: None,
+            dragging_project: None,
+            project_drop_target: None,
             divider_drag: None,
             mark_time: 0.0,
             last_rows: Vec::new(),
@@ -316,11 +330,13 @@ impl ShellUi {
     /// Opens `menu` (closing any other); `keyboard` highlights its first item.
     pub fn open_menu(&mut self, menu: OpenMenu, keyboard: bool) {
         self.menu = Some(menu);
+        self.menu_return = None;
         self.menu_state.set_open(&mut self.layers, true, keyboard);
     }
 
     pub fn close_menu(&mut self) {
         self.menu = None;
+        self.menu_return = None;
         self.menu_state.set_open(&mut self.layers, false, false);
     }
 
@@ -374,6 +390,11 @@ pub trait SidebarHost: ShellUiAccess {
     }
     /// Go back (`-1`) or forward (`1`) in history.
     fn traverse(&mut self, _direction: i32, _tx: &mut Tx) {}
+    /// The generated-title reveal the sidebar row for its chat draws (TS `GeneratedTitleReveal`
+    /// in `chat-sidebar.tsx`). The desktop host feeds it from `ChatTopBarHost::title_reveal`.
+    fn sidebar_title_reveal(&self) -> Option<&crate::top_bar_presence::TitleReveal> {
+        None
+    }
     /// The window's areas for F6, beyond the sidebar (the conversation, the message box, the
     /// panel), in visiting order. The shell adds the sidebar.
     fn regions(&self) -> Vec<RegionSpec> {
@@ -383,6 +404,12 @@ pub trait SidebarHost: ShellUiAccess {
     /// capture phase). True when a command took it.
     fn command_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
+    }
+    /// Workspace path formatting in workspace group headers (`settings.appearance.showWorkspacePaths`
+    /// / `workspacePathFormat`). Defaults to `None` (hidden) so hosts and goldens without an
+    /// opt-in keep single-line workspace rows.
+    fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
+        None
     }
 }
 
@@ -395,6 +422,25 @@ pub trait ChatTopBarHost: ShellUiAccess {
         let title = self.top_bar().title.clone();
         tx.copy(title);
     }
+    /// The generated-title reveal in flight (`ChatTitleRevealEvent` from `chat-layout.tsx`): the
+    /// chat, the title that was replaced and the new one. The app keeps it for
+    /// `CHAT_TITLE_FADE_OUT_MS + CHAT_TITLE_REVEAL_DURATION_MS + 50` ms and then clears it. The
+    /// chat's sidebar row draws it with `top_bar_presence::title_reveal_text`; the header shows
+    /// the title whole. The default has no reveal.
+    fn title_reveal(&self) -> Option<&crate::top_bar_presence::TitleReveal> {
+        None
+    }
+    /// The `Open` control's folder, discovered editors and remembered choice
+    /// (`workspaces:externalEditors` and `editor-preference`). The default is empty, so the
+    /// header draws no `Open` and no divider.
+    fn top_bar_editors(&self) -> crate::top_bar_presence::EditorAccess {
+        crate::top_bar_presence::EditorAccess::default()
+    }
+    /// `workspace.openPreferredEditor`: open the workspace in the remembered editor
+    /// (`workspaces:openInEditor`).
+    fn open_preferred_editor(&mut self, _tx: &mut Tx) {}
+    /// `Choose editor`: show the editor menu. Wave 2 draws it from the same editor list.
+    fn open_editor_menu(&mut self, _tx: &mut Tx) {}
 }
 
 /// Both halves of the chat shell.

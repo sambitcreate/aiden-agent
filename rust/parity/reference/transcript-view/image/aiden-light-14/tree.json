@@ -1,0 +1,117 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "figure",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Open screenshot.png preview",
+          "states": [],
+          "children": [
+            {
+              "role": "image",
+              "name": "screenshot.png",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "notes.txt",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "512 B",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "What is in this screenshot?",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "A settings window with the Appearance pane open.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 {
+  "comment": "Consumed by rust/crates/aiden-shell/tests/golden/main.rs (shell-delete-dialog).",
   "story": "shell-delete-dialog",
   "rune": {
     "story": "shell-delete-dialog",
@@ -9,8 +10,27 @@
     "600x800"
   ],
   "case": {
-    "selector": "[data-reference-story]"
+    "selector": "[data-reference-story]",
+    "tree": "[role=alertdialog]"
   },
+  "steps": [
+    {
+      "when": "compact",
+      "click": "[data-sidebar-toggle]"
+    },
+    {
+      "hover": "button:has-text('Sidebar polish')"
+    },
+    {
+      "click": "button[aria-label='More for Sidebar polish']",
+      "options": {
+        "force": true
+      }
+    },
+    {
+      "click": "[role=menuitem]:has-text('Delete')"
+    }
+  ],
   "rects": {
     "case": {
       "selector": ":scope",
@@ -18,12 +38,11 @@
     },
     "sidebar": {
       "selector": "[data-sidebar]",
-      "rune": "shell-sidebar"
+      "rune": "sidebar"
     },
     "top-bar": {
-      "selector": "[data-chat-top-bar]",
+      "selector": "main [data-toolbar]",
       "rune": "chat-top-bar"
     }
-  },
-  "actions": "open Sidebar polish's ••• menu, choose Delete"
+  }
 }

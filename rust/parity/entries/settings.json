@@ -277,11 +277,6 @@
     },
     "excludedCases": [
       {
-        "title": "4c: with designLive, Find a frame is rebindable and Tidy up and Copy as image are read-only built-in keys",
-        "reason": "needs the Built-in keys group (BUILT_IN_KEYS) and rebinding, both v0.2",
-        "milestone": "v0.2"
-      },
-      {
         "title": "a failed save leaves the switch as it was and says why",
         "reason": "enabling and disabling bindings is v0.2 (keybinding editor); v0.1's page is read-only",
         "milestone": "v0.2"
@@ -295,6 +290,11 @@
         "title": "recording a shortcut keeps the recorder enabled and focused while it saves",
         "reason": "recording shortcuts is v0.2 (keybinding editor)",
         "milestone": "v0.2"
+      },
+      {
+        "title": "4c: with designLive, Find a frame is rebindable and Tidy up and Copy as image are read-only built-in keys",
+        "milestone": "v0.2",
+        "reason": "designLive and rebinding (Change shortcut for ... buttons) are v0.2; the read-only Built-in keys group itself is in v0.1"
       }
     ]
   },

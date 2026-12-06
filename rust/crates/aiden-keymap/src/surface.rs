@@ -7,7 +7,7 @@ use crate::commands::{COMMANDS, CommandId};
 use crate::menu::MenuNode;
 
 /// The commands that have a surface in v0.1 (master plan, w1-shell-core scope).
-pub const V0_1_COMMANDS: [CommandId; 28] = [
+pub const V0_1_COMMANDS: [CommandId; 29] = [
     CommandId::ChatNew,
     CommandId::ChatPrevious,
     CommandId::ChatNext,
@@ -35,6 +35,7 @@ pub const V0_1_COMMANDS: [CommandId; 28] = [
     CommandId::AgentSliderPrevious,
     CommandId::AgentSliderNext,
     CommandId::WorkspaceOpenFolder,
+    CommandId::WorkspaceOpenPreferredEditor,
     CommandId::ChatNewIn,
 ];
 

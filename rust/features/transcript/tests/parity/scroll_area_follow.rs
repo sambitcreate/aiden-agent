@@ -5,9 +5,19 @@
 //! [`FollowController`]: `rerender` is the layout pass after content changed, `move_to` is the
 //! engine moving the viewport, and smooth jumps are recorded, landing where the test says.
 
+use aiden_feature_transcript::fakes::FakeHost;
 use aiden_feature_transcript::follow::{
     FollowController, JumpMotion, Key, KeyTarget, ScrollPadding, Scrollport, Wheel, scrollbar_gutter,
 };
+use aiden_feature_transcript::list::{
+    CHAT_COLUMN_MAX_W, FOOTER_KEY, JUMP_COLUMN_KEY, JUMP_LAYER_KEY, SCROLL_KEY, STACK_KEY, STACK_PADDING_Y,
+    TOOLBAR_KEY, TRANSCRIPT_KEY, column_gutter,
+};
+use aiden_feature_transcript::{TranscriptChrome, TranscriptHost, sync, view_with_chrome};
+use aiden_rune_test::Harness;
+use aiden_transcript_core::follow::JUMP_BUTTON_SHOW_DELAY_MS;
+use rune::{Cx, El, col, row, text};
+use serde_json::json;
 
 const CLIENT_HEIGHT: f64 = 400.0;
 
@@ -317,12 +327,89 @@ fn follow_re_arms_only_when_the_reader_comes_back_down_near_the_end() {
     assert!(port.following(), "within 40px of the end, heading down");
 }
 
-/// rust-only (narrowed from the TS case "the transcript reserves room for the overlaid toolbar, composer, and floating chrome"; the case is excluded in the ledger)
+struct ChromeView {
+    host: FakeHost,
+    toolbar_height: Option<f32>,
+    footer_height: Option<f32>,
+}
+
+aiden_feature_transcript::delegate_transcript_host!(ChromeView, host);
+
+fn chrome_view(s: &ChromeView, cx: &mut Cx<ChromeView>) -> El {
+    let layer_w = cx.layout_size(TRANSCRIPT_KEY).map_or(415.0, |sz| sz[0]) - s.chrome_insets().scrollbar_gutter;
+    let toolbar = s.toolbar_height.map(|h| row().h(h).w_full().child(text("Chat title")));
+    let footer = s.footer_height.map(|h| {
+        row().w_full().justify_center().child(
+            col()
+                .key("composer-col")
+                .w_full()
+                .max_w(CHAT_COLUMN_MAX_W)
+                .px(column_gutter(layer_w))
+                .h(h)
+                .child(text("Composer")),
+        )
+    });
+    view_with_chrome(s, cx, TranscriptChrome { toolbar, footer })
+}
+
+fn by_key<S>(h: &Harness<S>, key: &str) -> rune::ElementInfo {
+    h.by_key(key).unwrap_or_else(|| panic!("missing element {key}")).info
+}
+
+fn by_text<S>(h: &Harness<S>, needle: &str) -> rune::ElementInfo {
+    h.elements()
+        .into_iter()
+        .find(|e| !e.inert && e.text.as_deref() == Some(needle))
+        .unwrap_or_else(|| panic!("missing text {needle:?}"))
+}
+
+fn is_descendant(child: &rune::ElementInfo, ancestor: &rune::ElementInfo) -> bool {
+    child.path.starts_with(&format!("{}/", ancestor.path))
+}
+
+/// ts: the transcript reserves room for the overlaid toolbar, composer, and floating chrome
 #[test]
 fn the_transcript_reserves_room_for_the_overlaid_chrome() {
     let padding = ScrollPadding::new(52.0, 120.0, 56.0);
     assert_eq!(padding.top, 52.0);
     assert_eq!(padding.bottom, 176.0);
+
+    let mut host = FakeHost::new(
+        "chat-chrome",
+        FakeHost::messages(json!([
+            { "id": "user-1", "role": "user", "content": "Last transcript row", "createdAt": 1 }
+        ])),
+    );
+    host.insets.content_bottom_offset = 56.0;
+    sync(&mut host);
+    let mut h = Harness::mount(
+        ChromeView { host, toolbar_height: Some(52.0), footer_height: Some(120.0) },
+        chrome_view,
+        (900.0, 600.0),
+        false,
+    );
+    h.settle();
+
+    let scroll = by_key(&h, SCROLL_KEY);
+    let stack = by_key(&h, STACK_KEY);
+    let toolbar = by_key(&h, TOOLBAR_KEY);
+    let footer = by_key(&h, FOOTER_KEY);
+    let row_el = by_key(&h, "message:user-1");
+    let title = by_text(&h, "Chat title");
+    let composer = by_text(&h, "Composer");
+
+    assert!((toolbar.rect[3] - 52.0).abs() < 0.5, "toolbar height {:?}", toolbar.rect);
+    assert!((footer.rect[3] - 120.0).abs() < 0.5, "footer height {:?}", footer.rect);
+    let top_inset = row_el.rect[1] - stack.rect[1];
+    let bottom_inset = (stack.rect[1] + stack.rect[3]) - (row_el.rect[1] + row_el.rect[3]);
+    assert!((top_inset - (52.0 + STACK_PADDING_Y)).abs() < 1.0, "top inset {top_inset} vs {}", 52.0 + STACK_PADDING_Y);
+    assert!(
+        (bottom_inset - (120.0 + 56.0 + STACK_PADDING_Y)).abs() < 1.0,
+        "bottom inset {bottom_inset} vs {}",
+        120.0 + 56.0 + STACK_PADDING_Y
+    );
+    assert!(!is_descendant(&composer, &scroll), "the composer is not scrolled away");
+    assert!(!is_descendant(&title, &scroll), "the toolbar is outside the scrollport");
 }
 
 /// ts: growth deferred during a scrollbar hold snaps to the new bottom on release without movement
@@ -365,12 +452,67 @@ fn reading_keys_in_a_focused_nested_scroller_leave_follow_alone() {
     assert_eq!(port.top(), port.bottom(), "transcript stays pinned even after nested scroll");
 }
 
-/// rust-only (narrowed from the TS case "the jump button is centred on the chat column the composer uses, not on the scrollport box"; the case is excluded in the ledger)
+/// ts: the jump button is centred on the chat column the composer uses, not on the scrollport box
 #[test]
 fn the_jump_button_layer_keeps_the_footers_scrollbar_gutter() {
     // The layer the button and the footer share ends at the classic scrollbar's gutter.
     assert_eq!(scrollbar_gutter(415.0, 400.0), 15.0);
     assert_eq!(scrollbar_gutter(400.0, 400.0), 0.0, "overlay scrollbars take no room");
+
+    let messages: Vec<_> = (0..24)
+        .map(|i| {
+            json!({
+                "id": format!("m-{i}"),
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "content": format!("chunk {i} with enough text to overflow the viewport"),
+                "createdAt": i + 1
+            })
+        })
+        .collect();
+    let mut host = FakeHost::new("chat-jump", FakeHost::messages(json!(messages)));
+    host.reduced = true;
+    host.insets.scrollbar_gutter = 15.0;
+    sync(&mut host);
+    let mut h = Harness::mount(
+        ChromeView { host, toolbar_height: None, footer_height: Some(64.0) },
+        chrome_view,
+        (415.0, 400.0),
+        false,
+    );
+    h.settle();
+
+    // Scroll to the top of the conversation so the viewport stands far above the bottom.
+    h.update(|_, tx| tx.scroll_to_y(SCROLL_KEY, 0.0));
+    h.advance(50.0);
+    h.update(|s, _| {
+        s.host.now += JUMP_BUTTON_SHOW_DELAY_MS;
+        sync(&mut s.host);
+    });
+    h.advance(50.0);
+
+    let jump = h.by_role("button", "Scroll to bottom").expect("Scroll to bottom button shows");
+    let scroll = by_key(&h, SCROLL_KEY);
+    let column = by_key(&h, JUMP_COLUMN_KEY);
+    let layer = by_key(&h, JUMP_LAYER_KEY);
+    let footer_layer = by_key(&h, FOOTER_KEY);
+    let composer_col = by_key(&h, "composer-col");
+
+    assert!(is_descendant(&jump.info, &column), "the button sits inside the chat column wrapper");
+    assert!(!is_descendant(&column, &scroll), "the column floats over the scrollport, like the footer");
+
+    let layer_right = layer.rect[0] + layer.rect[2];
+    let footer_right = footer_layer.rect[0] + footer_layer.rect[2];
+    assert!((layer_right - footer_right).abs() < 0.5, "button layer {layer_right} vs footer {footer_right}");
+    assert!((415.0 - footer_right - 15.0).abs() < 0.5, "15px scrollbar gutter kept: {footer_right}");
+
+    let jump_cx = jump.info.rect[0] + jump.info.rect[2] / 2.0;
+    let composer_cx = composer_col.rect[0] + composer_col.rect[2] / 2.0;
+    let scroll_cx = scroll.rect[0] + scroll.rect[2] / 2.0;
+    assert!((jump_cx - composer_cx).abs() < 0.5, "centred on composer column ({jump_cx} vs {composer_cx})");
+    assert!((jump_cx - scroll_cx).abs() > 5.0, "not centred on the full scrollport ({jump_cx} vs {scroll_cx})");
+
+    h.focus("transcript-jump");
+    assert_eq!(h.focused().as_deref(), Some("transcript-jump"), "still reachable by keyboard");
 }
 
 /// ts: small scrolls chained from an embedded frame keep the reader's place while the reply grows

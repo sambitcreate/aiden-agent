@@ -33,7 +33,7 @@ fn pills(h: &Harness<Piece>) -> Vec<String> {
     let pills: Vec<String> = h
         .elements()
         .into_iter()
-        .filter(|e| e.role == "img" && e.key.as_deref().is_some_and(|k| k.starts_with("row-")))
+        .filter(|e| e.role == "image" && e.key.as_deref().is_some_and(|k| k.starts_with("row-")))
         .filter_map(|e| e.label)
         .collect();
     let name = std::iter::once("Fix the build".to_owned()).chain(pills.iter().cloned()).collect::<Vec<_>>().join(" ");

@@ -1,0 +1,22 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_question).",
+  "story": "composer-question",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-question",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "question": {
+      "selector": ".ask-user-question-shell",
+      "rune": "ask-user-question"
+    }
+  }
+}

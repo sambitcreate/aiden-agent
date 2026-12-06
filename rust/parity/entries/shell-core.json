@@ -5,7 +5,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/application_lifecycle_core.rs"
     ],
@@ -13,7 +13,7 @@
       "commit": "bdb4b26c6",
       "sha256": "0cb577705a5dd9f0d0a4e857d0224eddd14a74f40ec2b51ac434eb7c54fc5230"
     },
-    "reason": "The pure core (aiden_shell_core::lifecycle) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: the Rune spec installs App::handle_close_request (lib.rs on_close_request), which runs LifecycleCheck + CloseFlow and quits only where should_quit_after_all_windows_close says so (Linux), while macOS keeps running (keep_running + on_reopen). Covered by tests/e2e/desktop_flows.rs e2e_lifecycle_mac_keeps_running_and_linux_quits_on_last_window_close."
   },
   {
     "ts": "main/handlers/window-controls.test.ts",
@@ -21,7 +21,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/window_controls.rs"
     ],
@@ -29,7 +29,7 @@
       "commit": "bdb4b26c6",
       "sha256": "62b83d20f67b912514a4b9a353c45ea23192d3f5d3aeec8c9ef894ebdac689d7"
     },
-    "reason": "The pure core (aiden_shell_core::window_controls) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: WindowControlsTracker follows the native window (poll and set_viewport call App::sync_window_controls on maximize/unmaximize/resize, broadcasting app:window-state through native_ipc). The app:window:* command handler (App::window_control -> handle_window_control, show-menu -> menu::open_popup) is reached only from Aiden's own Linux frame (window-controls.tsx and ui.tsx WindowMenuButton), which v0.1 does not show (D23: system title bar; the frame and its controls are v0.2). Covered by tests/e2e/desktop_flows.rs e2e_window_controls_track_and_broadcast_state."
   },
   {
     "ts": "main/services/aiden-app-navigation.test.ts",
@@ -37,7 +37,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/aiden_app_navigation.rs"
     ],
@@ -45,7 +45,7 @@
       "commit": "bdb4b26c6",
       "sha256": "3793b52457d40029a4cf191f7a2fe3ce782adc497f45bde372587cb69b475ed2"
     },
-    "reason": "The pure core (aiden_shell_core::app_navigation) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: App::request_app_navigation runs AidenAppNavigation open/acknowledge against the window's document owner and opens the destination through App::navigate (Blocked while a modal is open); poll ticks its request deadlines and close/reload invalidate the owner. Its only Electron producers are the aiden_open agent tool (aiden-app-tools.ts) and Live app control, neither of which ships in v0.1 (Live and app controls are 8.2/later). Covered by tests/e2e/desktop_flows.rs e2e_app_navigation_routes_through_aiden_app_navigation."
   },
   {
     "ts": "main/services/application-menu-core.test.ts",
@@ -132,7 +132,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "source-contract",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/renderer_readiness_core.rs"
     ],
@@ -148,7 +148,7 @@
       "commit": "bdb4b26c6",
       "sha256": "abd03b69c830190dc0ed44a5d0c94e7bacb9865a39c52971f210ae78bba563ef"
     },
-    "reason": "The pure core (aiden_shell_core::readiness) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: App::new resets and marks the RendererReadinessGate ready once state is loaded, close disposes it and App::reload_state (the Rune analogue of a renderer reload: no separate renderer process exists) resets, reloads every store and marks it ready again. Covered by tests/e2e/desktop_flows.rs e2e_readiness_resets_and_recovers_on_state_reload; the renderer-process-crash case stays n/a."
   },
   {
     "ts": "main/services/startup-ipc-admission.test.ts",
@@ -293,7 +293,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/chat_draft_git_mode.rs"
     ],
@@ -301,7 +301,7 @@
       "commit": "bdb4b26c6",
       "sha256": "59674409cadd5f8d3388fbb6881031f29e370df04d93baa68be18c503431db31"
     },
-    "reason": "The pure core (aiden_shell_core::drafts) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: the desktop draft lives in aiden_shell_core::drafts::ChatDrafts (App::sync_current_draft on launch, New chat and workspace changes; commit_draft_send when the first message creates the chat), so drafts inherit and remember the per-workspace git mode. Choosing worktree mode (draft-work-in.tsx, git-branch-picker) is the managed-worktrees UI, a v0.3 capability (plan section 10), so v0.1 only reaches it through App::set_draft_git_mode. Covered by tests/e2e/desktop_flows.rs e2e_chat_draft_git_mode_persists_per_workspace."
   },
   {
     "ts": "renderer/lib/chat-draft.test.ts",
@@ -339,7 +339,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/chat_title_reveal.rs"
     ],
@@ -347,7 +347,7 @@
       "commit": "bdb4b26c6",
       "sha256": "c15eabfe8f89baf32185a4c31ca2a59e571ace616ef21abcbb43a16f6542989d"
     },
-    "reason": "The pure core (aiden_shell_core::title_reveal (the top bar has no title fade or reveal yet)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: App subscribes to ChatStore::on_title_changed, sets App::title_reveal when a title updates from New chat/empty, clears it in App::poll after CHAT_TITLE_FADE_OUT_MS + CHAT_TITLE_REVEAL_DURATION_MS + 50 ms, and ChatTopBarHost::title_reveal feeds aiden_shell. Covered by tests/e2e/chat_shell_interactions.rs::title_reveal_plays_on_auto_title_and_clears_after_delay."
   },
   {
     "ts": "renderer/lib/command-system-core.test.ts",
@@ -370,7 +370,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shell-core/tests/parity/guarded_history.rs"
     ],
@@ -378,7 +378,7 @@
       "commit": "bdb4b26c6",
       "sha256": "5ca59170b5a841bb24f31fc1b23d9d38f1d81b94c86960320a46b6ad0e9f8ccc"
     },
-    "reason": "The pure core (aiden_shell_core::history) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: every route push/replace and Back/Forward (App::traverse_history from the Go menu and shortcuts) goes through GuardedHistory (shell_wiring push_route_to_history/replace_route_in_history/traverse_guarded_history), honouring leave blockers. Covered by tests/e2e/desktop_flows.rs e2e_guarded_history_blocks_and_allows_back_forward."
   },
   {
     "ts": "renderer/lib/sidebar-chat-shortcuts.test.ts",

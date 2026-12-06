@@ -1,0 +1,195 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "textbox",
+          "name": "Follow up",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Attach files or images",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "button",
+              "name": "Approvals: Auto. Show options.",
+              "states": [
+                "expanded",
+                "focused"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Auto",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radiogroup",
+              "name": "Approvals",
+              "states": [],
+              "children": [
+                {
+                  "role": "radio",
+                  "name": "Approvals: Use Settings (Ask)",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Use Settings (Ask)",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Approvals: Auto",
+                  "states": [
+                    "checked"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Auto",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Approvals: Ask",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Ask",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Approvals: Never ask",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Never ask",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Thinking",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Medium",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Choose model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "GPT-5",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Send message",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

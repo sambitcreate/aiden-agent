@@ -103,7 +103,8 @@ impl RenderContract {
             return Err("render contract: goldens need an opaque sidebar and settled, reduced motion".to_owned());
         }
         for theme in &contract.themes {
-            let base = contract.base.get(&theme.name).ok_or_else(|| format!("render contract: no base for {}", theme.name))?;
+            let base =
+                contract.base.get(&theme.name).ok_or_else(|| format!("render contract: no base for {}", theme.name))?;
             if rune::color::hex(base).is_none_or(|c| c.a < 1.0) {
                 return Err(format!("render contract: base {base} of {} is not an opaque #rrggbb", theme.name));
             }
@@ -142,16 +143,24 @@ pub fn contract() -> &'static RenderContract {
     CONTRACT.get_or_init(|| RenderContract::load().unwrap_or_else(|e| panic!("{e}")))
 }
 
+/// The scheme's opaque base (`#f6f7f9` light, `#181b21` dark, also monochrome dark). Golden views
+/// fill their root with it: Rune's offscreen clear colour is the app root's fill
+/// ([`rune::Runtime::clear_color`]), so the contract base reaches every render through
+/// [`crate::Harness::mount_golden`].
+pub fn base(dark: bool) -> rune::Color {
+    contract().base_color(dark.into())
+}
+
 /// A reference variant directory name for an Aiden theme: `aiden-light-14`, or with a window
 /// size `aiden-dark-14-1280x800` (the names `rust/tools/reference-shots` writes).
-pub fn variant_name(dark: bool, font: u32, size: Option<(f32, f32)>) -> String {
+pub fn variant_name(dark: bool, font: u32, size: Option<(u32, u32)>) -> String {
     variant_for(Scheme::from(dark).aiden_theme(), font, size)
 }
 
 /// A reference variant directory name for any contract theme (`monochrome-dark-12`, …).
-pub fn variant_for(theme: &str, font: u32, size: Option<(f32, f32)>) -> String {
+pub fn variant_for(theme: &str, font: u32, size: Option<(u32, u32)>) -> String {
     match size {
-        Some((w, h)) => format!("{theme}-{font}-{}x{}", w.round(), h.round()),
+        Some((w, h)) => format!("{theme}-{font}-{w}x{h}"),
         None => format!("{theme}-{font}"),
     }
 }
@@ -175,7 +184,8 @@ mod tests {
     }
 
     fn with(field: &str, value: &str) -> String {
-        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(contract_path()).unwrap()).unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(contract_path()).unwrap()).unwrap();
         let mut target = &mut v;
         let mut parts = field.split('.').peekable();
         while let Some(part) = parts.next() {
@@ -202,9 +212,11 @@ mod tests {
     #[test]
     fn variant_names_match_the_reference_shot_directories() {
         assert_eq!(variant_name(false, 14, None), "aiden-light-14");
-        assert_eq!(variant_name(true, 14, Some((1280.0, 800.0))), "aiden-dark-14-1280x800");
-        assert_eq!(variant_name(false, 12, Some((600.0, 800.0))), "aiden-light-12-600x800");
+        assert_eq!(variant_name(true, 14, Some((1280, 800))), "aiden-dark-14-1280x800");
+        assert_eq!(variant_name(false, 12, Some((600, 800))), "aiden-light-12-600x800");
         assert_eq!(variant_for("monochrome-dark", 18, None), "monochrome-dark-18");
+        assert_eq!(base(true).hex(), "#181b21ff");
+        assert_eq!(base(false).hex(), "#f6f7f9ff");
         // Every name the contract implies exists for a captured design story.
         let c = RenderContract::load().unwrap();
         for theme in &c.themes {

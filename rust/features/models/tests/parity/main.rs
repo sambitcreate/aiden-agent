@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
 mod agent_model_popover;
+mod agent_slider_commands;
 mod model_picker;
 mod thinking_control;
 

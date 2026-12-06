@@ -1,0 +1,147 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "notes.txt",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Remove notes.txt",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "image",
+              "name": "screenshot.png",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "screenshot.png",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Remove screenshot.png",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "textbox",
+          "name": "Follow up",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "What changed here?",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Attach files or images",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Thinking",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Medium",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Choose model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "GPT-5",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Send message",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

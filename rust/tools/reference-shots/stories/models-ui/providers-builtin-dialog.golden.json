@@ -1,0 +1,38 @@
+{
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (builtin_setup_dialog).",
+  "story": "providers-builtin-dialog",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-builtin-dialog",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('Connect AI')"
+    },
+    {
+      "click": "button:has-text('I have an API key')"
+    },
+    {
+      "click": "button:has-text('Mistral')"
+    },
+    {
+      "waitFor": "[role='dialog']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "dialog": {
+      "selector": "[role='dialog']",
+      "rune": "builtin-provider-dialog",
+      "scope": "document"
+    }
+  }
+}

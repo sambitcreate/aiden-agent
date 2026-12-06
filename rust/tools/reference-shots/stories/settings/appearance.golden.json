@@ -1,0 +1,63 @@
+{
+  "comment": "Consumed by rust/features/settings/tests/golden/main.rs (appearance).",
+  "story": "appearance",
+  "viewport": "1280x900",
+  "path": "/settings?section=appearance",
+  "rune": {
+    "story": "appearance",
+    "test": "rust/features/settings/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "sidebar": {
+      "selector": "[aria-labelledby='appearance-sidebar-title']",
+      "rune": "appearance-sidebar-section"
+    },
+    "nav": {
+      "selector": "nav[aria-label='Settings']",
+      "rune": "settings-nav"
+    },
+    "page": {
+      "selector": ".settings-page",
+      "rune": "settings-page"
+    },
+    "theme": {
+      "selector": ".appearance-theme-section",
+      "rune": "appearance-theme-section"
+    },
+    "chat": {
+      "selector": "section.settings-group",
+      "rune": "appearance-chat"
+    },
+    "chat-width": {
+      "selector": "section.appearance-layout-section",
+      "rune": "appearance-chat-width-section"
+    },
+    "mode": {
+      "selector": ".appearance-mode-picker",
+      "rune": "appearance-mode"
+    },
+    "tiles": {
+      "selector": ".appearance-theme-grid",
+      "rune": "appearance-theme"
+    },
+    "current": {
+      "selector": ".appearance-current-theme",
+      "rune": "appearance-current-theme"
+    },
+    "chat-width-picker": {
+      "selector": ".appearance-width-picker",
+      "rune": "appearance-width"
+    },
+    "sidebar-picker": {
+      "selector": ".appearance-sidebar-picker",
+      "rune": "appearance-sidebar"
+    }
+  }
+}

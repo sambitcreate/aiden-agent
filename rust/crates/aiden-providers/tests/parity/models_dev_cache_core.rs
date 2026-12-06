@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
+use aiden_json::Value;
 use aiden_providers::catalog::{ModelCatalog, parse_model_catalog};
 use aiden_providers::http::{FetchResponse, HttpFetch};
 use aiden_providers::models_dev::*;
@@ -73,6 +74,54 @@ fn foreground_fetch_uses_only_the_fixed_anonymous_models_dev_request() {
     assert_eq!(captured.headers, [("accept".to_owned(), "application/json".to_owned())]);
     assert_eq!(captured.method, "GET");
     assert_eq!(captured.body, None, "anonymous: no body");
+
+    // The TS `redirect: "error"`, `credentials: "omit"` and `referrerPolicy: "no-referrer"`
+    // init fields are transport policy here: the real transport returns a 3xx and never follows
+    // it, and the wire request carries no cookie, referrer or authorization header.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let wire = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::clone(&wire);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            lines.push(line.trim_end().to_owned());
+        }
+        *recorded.lock().unwrap() = lines;
+        use std::io::Write;
+        stream
+            .write_all(
+                b"HTTP/1.1 302 Found\r\nlocation: https://elsewhere.example/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .unwrap();
+    });
+    let wire_request = aiden_providers::http::FetchRequest::get(
+        format!("http://{address}/api.json"),
+        vec![("accept".to_owned(), "application/json".to_owned())],
+        1_000,
+        MAX_MODELS_DEV_RESPONSE_BYTES,
+    );
+    let wire_response = aiden_providers::http::UreqFetch.fetch(&wire_request).unwrap();
+    server.join().unwrap();
+    assert_eq!(wire_response.status, 302, "a redirect is returned, never followed");
+    let lines = wire.lock().unwrap().clone();
+    assert!(lines.iter().any(|line| line.eq_ignore_ascii_case("accept: application/json")), "{lines:?}");
+    assert!(
+        lines.iter().all(|line| {
+            !matches!(
+                line.split(':').next().unwrap_or("").to_ascii_lowercase().as_str(),
+                "cookie" | "referer" | "authorization"
+            )
+        }),
+        "no credentials or referrer on the wire: {lines:?}"
+    );
 }
 
 /// ts: cache hydration is same-version only and refresh publishes after durable write
@@ -166,7 +215,8 @@ impl HttpFetch for Hung {
         &self,
         _: &aiden_providers::http::FetchRequest,
     ) -> Result<FetchResponse, aiden_providers::http::FetchError> {
-        let _ = self.0.lock().unwrap().recv();
+        // Block until the test drops the sender (the hung fetch ignores its timeout).
+        while self.0.lock().unwrap().recv().is_ok() {}
         Ok(FetchResponse::json(200, "{}"))
     }
 }
@@ -178,4 +228,39 @@ fn foreground_fetch_enforces_its_deadline_when_a_fetch_implementation_ignores_ab
     let error = fetch_models_dev_catalog_with_deadline(Arc::new(Hung(Mutex::new(never))), 10).unwrap_err();
     assert!(error.contains("refresh deadline"), "{error}");
     drop(hold);
+}
+
+/// Not a TS port: the exact `models-dev-display-cache.json` bytes and mode `models-dev-cache.ts`
+/// writes, recorded from the real TS `ModelsDevCacheRuntime.refresh()` over a real `DataStore` by
+/// `rust/tools/ts-fixtures/provider-protocol/models-dev-cache-file.mjs`.
+#[test]
+fn the_cache_file_bytes_match_the_typescript_data_store() {
+    let fixture = json(&aiden_testkit::repo_file("rust/parity/fixtures/provider-protocol/models-dev-cache-file.json"));
+    let expected = fixture.get("file").and_then(Value::as_str).unwrap();
+    let now_ms = fixture.get("nowMs").and_then(Value::as_f64).unwrap() as i64;
+    let app_version = fixture.get("appVersion").and_then(Value::as_str).unwrap().to_owned();
+    let expected_status = fixture.get("status").unwrap();
+    let expected_mode = fixture.get("mode").and_then(Value::as_f64).unwrap() as u32;
+    let document = parse_models_dev_cache_document(fixture.get("document").unwrap()).unwrap();
+    let root = aiden_testkit::TempRoot::new();
+    let clock = Arc::new(aiden_testkit::FakeClock::new(now_ms));
+    let store = models_dev_cache_store(root.path(), clock.clone(), Arc::new(aiden_testkit::SequentialIds::new(1, 1)));
+    let runtime = ModelsDevCacheRuntime::new(
+        move || app_version.clone(),
+        Arc::new(DataStoreModelsDevCacheStore(store)),
+        move || Ok(document.catalog.clone().unwrap()),
+        move || now_ms,
+    );
+
+    let refreshed = runtime.refresh().unwrap();
+
+    assert_eq!(Some(refreshed.status.source), expected_status.get("source").and_then(Value::as_str));
+    assert_eq!(refreshed.status.fetched_at.as_deref(), expected_status.get("fetchedAt").and_then(Value::as_str));
+    let path = root.join(MODELS_DEV_CACHE_FILE);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, expected_mode);
+    }
 }

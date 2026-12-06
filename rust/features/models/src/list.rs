@@ -225,6 +225,27 @@ pub fn row_key(list_key: &str, value: &str) -> String {
     format!("{list_key}-row-{safe}")
 }
 
+/// The raw `text-small-strong` utility: its size and line height at the inherited weight (400).
+/// Only `<Text variant="small-strong">` adds `font-medium`.
+fn small_strong_plain(t: &Type) -> rune::TextStyle {
+    rune::TextStyle { weight: aiden_ui::typo::weight::REGULAR, ..t.small_strong }
+}
+
+/// cmdk's default accessible name for `Command.List` (`aria-label={label ?? "Suggestions"}`).
+pub const LISTBOX_NAME: &str = "Suggestions";
+
+/// A model row's accessible name as Chromium computes it from the `CommandItem`'s content: the
+/// label, then the provider line (`providerLabel` + deployment suffix), then the format. The
+/// `aria-describedby` description and the icons are hidden from the name.
+pub fn option_name(entry: &ModelEntry) -> String {
+    let mut name = format!("{} {}{}", entry.label, entry.provider_label, deployment_suffix(entry));
+    if let Some(format) = &entry.format {
+        name.push(' ');
+        name.push_str(format);
+    }
+    name
+}
+
 /// The filter field's key.
 pub fn filter_key(list_key: &str) -> String {
     format!("{list_key}-filter")
@@ -240,8 +261,12 @@ pub struct ListProps<H: 'static> {
     pub choose: fn(&mut H, ModelEntry, &mut Tx),
     /// Escape from the filter (close, or back to the slider).
     pub escape: fn(&mut H, &mut Tx),
-    /// The list's accessible name.
+    /// cmdk's visually hidden `<label>` (`Command label`): the filter field's accessible name,
+    /// because cmdk's input carries `aria-labelledby` to it, which outranks the `aria-label`
+    /// below in Chromium (the React `tree.json` names the combobox by it).
     pub label: &'static str,
+    /// The filter's `aria-label` attribute (`filterLabel`). Chromium does not expose it: cmdk's
+    /// `aria-labelledby` wins, so the field is named by [`Self::label`].
     pub filter_label: &'static str,
     pub placeholder: &'static str,
 }
@@ -412,7 +437,7 @@ fn model_row<H: ModelsHost + 'static>(
     let value = entry.value.clone();
     let on = cx.preview == Some(entry.value.as_str());
     let is_pinned = cx.pinned.contains(&entry.value);
-    let mut label = text(entry.label.clone()).font(t.small_strong).color(p.text).truncate();
+    let mut label = text(entry.label.clone()).font(small_strong_plain(t)).color(p.text).truncate();
     for r in &row_data.ranges {
         label = label
             .text_highlight(TextHighlight::new(byte_range(&entry.label, r), aiden_ui::pal::CLEAR).color(p.match_text));
@@ -441,7 +466,7 @@ fn model_row<H: ModelsHost + 'static>(
     let mut item = row()
         .key(row_key(cx.list_key, &entry.value))
         .role("option")
-        .label(entry.label.clone())
+        .label(option_name(entry))
         .description(row_description(entry, is_pinned, cx.platform))
         .focus_selected(on)
         .items_center()
@@ -508,7 +533,8 @@ pub fn model_list<H: ModelsHost + 'static>(
             text_input(&ui.search, t.regular)
                 .key(filter_key(props.key))
                 .role("combobox")
-                .label(props.filter_label)
+                .label(props.label)
+                .expanded(true)
                 .single_line()
                 .placeholder(props.placeholder, p.text2)
                 .caret(p.text, p.list_selection)
@@ -522,9 +548,13 @@ pub fn model_list<H: ModelsHost + 'static>(
     let mut list = col()
         .key(format!("{}-list", props.key))
         .role("listbox")
-        .label(props.label)
-        .max_h(aiden_ui::components::command::command_list_height(host.viewport().1))
+        // cmdk's `Command.List` with no `label` prop is named "Suggestions".
+        .label(LISTBOX_NAME)
+        .h(aiden_ui::components::command::command_list_height(host.viewport().1))
+        // `p-1 overflow-y-auto`: styles.css gives every `overflow-y-auto` box
+        // `scrollbar-gutter: stable`, so the rows stop a scrollbar's width short of the edge.
         .padding(4.0)
+        .pr(4.0 + aiden_ui::components::shell::SCROLLBAR_GUTTER)
         .scroll(ScrollSpec::default());
     if model.rows().next().is_none() {
         list = list.child(
@@ -568,7 +598,7 @@ pub fn model_list<H: ModelsHost + 'static>(
                 .radius(RADII.menu)
                 .fill(if on { p.list_selection } else { aiden_ui::pal::CLEAR })
                 .child(icon(&aiden_icons::lucide::ELLIPSIS, 16.0).color(p.text3))
-                .child(text(title.clone()).font(t.small_strong).color(p.text).grow(1.0).min_w(0.0).truncate())
+                .child(text(title.clone()).font(small_strong_plain(t)).color(p.text).grow(1.0).min_w(0.0).truncate())
                 .child(text(detail.clone()).font(t.small).color(p.text3))
                 .on_hover(move |s: &mut H| (props.ui_mut)(s).preview = Some(SHOW_MORE_MODELS.to_owned()))
                 .on_press_tx(move |s: &mut H, tx| activate(s, &props, SHOW_MORE_MODELS, tx)),
@@ -606,6 +636,10 @@ pub fn model_list<H: ModelsHost + 'static>(
     };
     section
 }
+
+/// `border-t border-separator pt-2`: Rune's `border_sides` takes no layout space, while the CSS
+/// 1 px top border sits above the 8 px padding.
+const BORDERED_PT: f32 = 8.0 + 1.0;
 
 /// `ModelHoverDetails`: the read-only detail card.
 pub fn detail_card(
@@ -658,17 +692,24 @@ pub fn detail_card(
     if let Some(a) = also_via {
         head = head.child(text(a.to_owned()).font(t.small).color(p.text3).truncate());
     }
-    let mut body = col().grow(1.0).min_h(0.0).min_w(0.0).scroll(ScrollSpec::default()).child(
-        row()
-            .items_start()
-            .gap(8.0)
-            .min_w(0.0)
-            .child(el().mt(2.0).child(provider_mark_for(entry, 16.0, p)))
-            .child(head),
-    );
+    // `overflow-y-auto`: `scrollbar-gutter: stable` keeps a scrollbar's width on the right.
+    let mut body = col()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .pr(aiden_ui::components::shell::SCROLLBAR_GUTTER)
+        .scroll(ScrollSpec::default())
+        .child(
+            row()
+                .items_start()
+                .gap(8.0)
+                .min_w(0.0)
+                .child(el().mt(2.0).child(provider_mark_for(entry, 16.0, p)))
+                .child(head),
+        );
     if caps.is_empty() && rows.is_empty() {
         body = body.child(
-            el().mt(8.0).pt(8.0).border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(
+            el().mt(8.0).pt(BORDERED_PT).border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(
                 text(if metadata_loading { "Loading model details…" } else { "No additional model details." })
                     .font(t.small)
                     .color(p.text3)
@@ -680,7 +721,7 @@ pub fn detail_card(
             body = body.child(text(caps.join(" · ")).font(t.small).color(p.text2).mt(8.0).wrap());
         }
         if !rows.is_empty() {
-            let mut dl = col().mt(8.0).gap(4.0).pt(8.0).border_sides([1.0, 0.0, 0.0, 0.0], p.separator);
+            let mut dl = col().mt(8.0).gap(4.0).pt(BORDERED_PT).border_sides([1.0, 0.0, 0.0, 0.0], p.separator);
             for (label, value) in rows {
                 dl = dl.child(
                     row()
@@ -695,9 +736,10 @@ pub fn detail_card(
         }
     }
     body = body.child(
-        el().mt(8.0).pt(8.0).border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(
+        el().mt(8.0).pt(BORDERED_PT).border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(
             text(entry.model.clone())
-                .font(rune::TextStyle { family: t.code.family, ..t.mini })
+                // `font-mono text-mini leading-4`.
+                .font(rune::TextStyle { family: t.code.family, line_height: 16.0, ..t.mini })
                 .color(p.text4)
                 .truncate()
                 .help(entry.model.clone()),

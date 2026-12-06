@@ -191,16 +191,11 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
     ],
     "excludedCases": [
-      {
-        "title": "mounted established Composer blocks attachment intake until failed send restores its payload",
-        "reason": "owed to v0.1 and not built yet: the attachment intake fence (no new intake until a failed send restores its payload) guards the v0.1 composer's attachments",
-        "milestone": "v0.1"
-      },
       {
         "title": "mounted Composer for a remote chat offers no local attachment or workspace surface and sends plain text",
         "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
@@ -315,8 +310,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "fae13444c40a9a3219356799838862931fce05d51ab0fa33af4530deb51d8e1d"
-    },
-    "reason": "the v0.1 attachment intake fence is not built; later-milestone cases (remote chats, design chips, Live) wait for their milestones"
+    }
   },
   {
     "ts": "renderer/components/composer-edit-last.test.tsx",
@@ -324,8 +318,21 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "pending",
-    "reason": "owed to v0.1 and not built yet: prompt history (↑ recall, live-fill, Edit in fork) is part of the v0.1 composer but the Rune composer does not have it"
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/composer_edit_last.rs"
+    ],
+    "portedAgainst": {
+      "commit": "e018159fa",
+      "sha256": "b6dd0e615bb3c56ffab708d5233cbae0f26e1dd9aab8541275b31223497c3312"
+    },
+    "excludedCases": [
+      {
+        "title": "Enter commits recalled prompt without sending; Alt+Enter forks settled turns unless session-blocked",
+        "reason": "Edit in fork (Alt+Enter) is deferred to v0.2 per plan 8.2 chat fork; plain Enter commit without sending is covered by composer_edit_last::enter_commits_recalled_prompt_without_sending",
+        "milestone": "v0.2"
+      }
+    ]
   },
   {
     "ts": "renderer/components/composer-restore-unsent.test.tsx",
@@ -348,7 +355,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/composer.rs"
     ],
@@ -438,53 +445,12 @@
         "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
-      },
-      {
-        "title": "a workspace that follows Settings → Approvals shows no approvals chip",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a customized workspace shows its mode, and Use Settings hands it back to the global mode",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "choosing an approvals option from the keyboard keeps the menu open for the next choice",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a workspace stored as Full access reads as Never ask, and Auto needs a usable model",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a Chat only workspace keeps its chip and points to Workspace settings instead of changing it here",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a No workspace chat always shows the chip and can switch to Chat only and back",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "arrow keys move between approval choices without changing them; Enter chooses",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "approvals menu ignores stationary post-mount pointer events and opens only on real hover movement",
-        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
-        "milestone": "v0.1"
       }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "ea8a84a7a6b0fc6388dc2159ce826971ba6bd2fe5ac8d570fbcd50103e12c6e6"
-    },
-    "reason": "the v0.1 footer approvals chip is not built; its cases are excluded to v0.1"
+    }
   },
   {
     "ts": "renderer/components/context-meter.test.tsx",

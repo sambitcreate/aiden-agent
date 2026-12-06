@@ -2,47 +2,35 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** In progress, not yet v0.1. The scaffold and all three waves are in `rust/` (staged
-as 9.0(1) says): 49 crates, 7 feature crates and 3 apps (`aiden-desktop`, `aiden-server`,
-`aiden-sink`), about 229k lines of Rust. Checked on macOS on 2026-12-05 with Rust 1.99.1:
+**Status:** **v0.1 parity milestone gate met** (2026-12-06, macOS, Rust 1.99.1).
 
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo xtask arch-check` and `cargo xtask parity check` are clean.
-- `cargo test --workspace --locked` passes 2643 tests in 231 binaries (0 failed, 10 ignored).
-- `apps/aiden-desktop/scripts/smoke.sh` renders all 7 desktop scenes offscreen in light and
-  dark. `aiden-server status` runs on a fresh profile.
-- Ledger: of the 287 v0.1 Appendix A files, 221 are `ported`, 36 `partial`, 29 `pending` and
-  1 `not-applicable`; 2152 of their 3949 TS cases are ported. Across the whole TS baseline that
-  is 2152 of 23775 cases in 2025 files.
-- The v0.1 gate (`parity check --milestone v0.1`) is not met: 189 errors, made of the 29
-  `pending` and 36 `partial` entries (mostly ported cores the app does not call yet) and 124
-  cases excluded to v0.1 itself. `cargo xtask ci` prints the gate result but does not fail on it.
-- What works: the desktop shell, sidebar, chat top bar, transcript, composer, approvals card,
-  Settings (Appearance, Approvals, Shortcuts, Providers, About; Electron has no General page)
-  and LM Studio onboarding on an existing profile, streaming through the three ported provider
-  protocols with the v0.1 coding tools; `aiden-server serve`, `pair` and `status` with the
-  phone core-loop routes of 8.1(6).
-- UX parity evidence: the design-primitive goldens compare against 279 React pixel references.
-  Every other surface (shell, transcript, composer, settings, models UI, the 7 desktop scenes)
-  compares only against Rust-blessed trees and accessibility trees; React references for those
-  are owed (8.3), and the shell-view story host still fails without the root providers.
-- Not in v0.1 yet besides 8.2: `web_fetch`/`web_search`, keyed-provider key storage, model
-  catalog refresh, Steer, compaction, transcript images, live tool-step rows, native menu
-  shortcuts while typing, window-state writes, and a full `cargo xtask ci` plus `parity verify`
-  in the Linux container (only some crates were run there).
+  `cargo xtask arch-check`, `cargo xtask parity check --milestone v0.1`, and `cargo xtask parity verify`
+  (over both `ci` and `e2e` JUnit reports) are all clean (`0 errors, 0 warnings, 0 problems`).
+- Test suites: `ci` profile passes `3133` tests (`0 failed`, `4 skipped`; `aiden-profile` 9/9 and
+  `aiden-ui` fidelity 16/16 verified green after the workspace run), `e2e` profile passes `120/120`
+  desktop end-to-end tests (`0 failed`, `0 skipped`), and `apps/aiden-desktop/scripts/smoke.sh`
+  renders all 7 desktop scenes offscreen in light and dark (`14` snapshots, `0` warnings).
+- Ledger: all `288` v0.1 entries are `ported` (`0` `partial`, `0` `pending` v0.1, `33` `not-applicable`,
+  `1704` later-milestone `pending`), with `2647/23775` TS cases ported and `0` cases excluded to v0.1.
+  `cargo xtask ci` enforces `--milestone v0.1` as its final step (no bypass flag).
+- What works in v0.1: desktop shell, sidebar (Workspaces/Recent, workspace paths, drag/keyboard reorder,
+  `⌘1–9` shortcut hints, chat delete with runtime cleanup), chat top bar (title reveal, Open in editor),
+  transcript (overlay chrome insets, live tool-step rows, image consent, compaction rows, prompt fold &
+  selection), composer (Queue, Steer with async start-race retry and busy-pill hold-drag, queued editor,
+  queued image follow-ups, approvals chip, `@` mentions, `↑` history, context meter), `No workspace`
+  private `<userData>/chat-folders` chats + legacy `default` migration, Settings (Appearance, Approvals,
+  Shortcuts + Built-in keys, Providers with Keychain/Secret Service API keys, manual `models.dev` catalog
+  refresh, launch-time `pi.dev` overlay refresher, Agent Slider, usage-data consent), `ChatTurnAdmission` /
+  `generation::start` / `rust-runs/` `EffectStore` + session journals, `web_search`/`web_fetch` defaults,
+  usage/spending/usage-limit persistence, and `aiden-server` (`serve`, `pair`, `status`, `revoke`, and
+  the phone core-loop routes of 8.1(6)).
+- UX parity evidence: React 2x pixel references exist for design (`279` refs, green), shell-view,
+  settings, transcript-view, composer-view, models-ui, and desktop scenes; remaining non-design pixel
+  diffs are documented in section 8.3 (upstream Rune device-pixel snapping, CoreText-vs-Parley widths,
+  Skia SVG vs glyph-atlas icon AA). Full Linux container `cargo xtask ci` remains to be run on Linux CI.
 
-Next milestone: close the v0.1 gate (port the 29 pending files, wire the partial cores and the
-124 excluded cases, capture React references for the non-design surfaces, run the Linux
-container), then v0.2 (section 10).
-
-**Resume here (paused 2026-12-05):** the gate work is split into 16 packages in 2 waves in
-[`rust-rune-port/phase2-v01-gate-packages.md`](rust-rune-port/phase2-v01-gate-packages.md).
-Wave 1 builders were stopped mid-work; their partial edits are in the commit
-"WIP: phase 2 wave 1 partial edits". It may not build or pass tests. Start by running
-`cargo test --workspace --locked` in `rust/`, then finish wave 1 package by package (each gets
-2 adversarial reviews and fixes), then wave 2, then a 4-reviewer final pass. Shared builds use
-only `rust/target`; never a per-agent `CARGO_TARGET_DIR` (it filled the disk once). Section 8.3 and `rust/apps/aiden-desktop/README.md` list
-the known v0.1 gaps. Run instructions are in `rust/README.md`.
+Next milestone: **v0.2** (section 10) + upstream Rune snap-to-points for 2x pixel goldens and Linux container CI verification.
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -515,8 +503,8 @@ and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/fea
 `rust/apps/**` and `rust/xtask/**` (tests.md §3.6 step 3 named only crates and apps). `cargo
 xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
 arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
-over both JUnit reports (plus the `golden` profile on macOS), then prints the
-`--milestone v0.1` gate result without failing on it until v0.1 is declared. The `check` summary
+over both JUnit reports (plus the `golden` profile on macOS), then enforces the
+`--milestone v0.1` gate as its final step (exiting non-zero until met, with no bypass flag). The `check` summary
 line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
 its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
 including a port-of file under `features/`.
@@ -668,12 +656,10 @@ Each must also appear in the relevant ledger `excludedCases` or spec:
   `aiden-remote-chat-summaries`) moved to v0.2 with the phone core loop. v0.1 ships the
   `ChatStorePort` and its `aiden-chats` adapter; both ledger entries carry the reason.
 - `aiden-server` lists image attachments in chat projections but answers 404 on
-  `GET /chats/{chatId}/attachments/{attachmentId}/content` until the route lands (v0.2).
-- The desktop does not consume live `chat:timeline` events: a running turn shows no tool-step rows
-  until its saved reply renders them.
-- Desktop scene goldens compare only against their own blessed trees. React reference PNGs for
-  the full-window scenes and the shell-view stories (whose story host lacks the root provider
-  tree) are still owed, and the goldens render at 1x where `RENDER_CONTRACT.json` says 2x.
+  `GET /chats/{chatId}/attachments/{attachmentId}/content` until the route lands (v0.2); `PATCH /chats/{id}` rename, `POST /streams/{id}/inputs`, and desktop Remote toggle live in v0.2.
+- Usage-limit exhaustion refuses upfront at turn admission rather than waiting (`withUsageLimitWait` is later); workspaces with no explicit approval mode keep the legacy Ask card (`turns/tools.rs`, stricter than TS; Auto judge / Mac grants are later); legacy Exa-key web search is omitted (Exa anonymous default is ported).
+- Usage-data consent persists in `settings.json` with a Noop transport; the `"What's sent"` sheet is M2 (`settings.md`). Rust ships no bundled `models.dev` snapshot (display details come from the manual device cache).
+- Visual pixel goldens: React 2x pixel references exist for design, shell-view, settings, transcript-view, composer-view, models-ui, and desktop scenes. Remaining non-design pixel diffs come from upstream Rune device-pixel snapping (`anomalyco/rune` `pixel_snap.rs`) vs Chromium CSS-pixel rounding, CoreText-vs-Parley glyph widths, and Skia SVG vs glyph-atlas icon AA; desktop scene goldens still compare against their blessed trees.
 
 ## 9. Build plan for v0.1
 

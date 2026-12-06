@@ -74,6 +74,7 @@ pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -
     let child_env = aiden_tools::bounded_shell::run_command_base_env(env);
     LaunchEnv {
         platform,
+        env_snapshot: env.clone(),
         clock: Arc::new(SystemClock::new()),
         ids: Arc::new(RandomIds),
         child_env,
@@ -82,6 +83,7 @@ pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -
         version: env!("CARGO_PKG_VERSION").to_owned(),
         opener: Arc::new(crate::links::SystemOpener),
         redirect: None,
+        transcript_image_allow_address: None,
     }
 }
 

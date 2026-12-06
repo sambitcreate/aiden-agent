@@ -6,7 +6,7 @@ use std::rc::Rc;
 use aiden_theme::{Rgba, ShadowSpec};
 use aiden_ui::Pal;
 use aiden_ui::pal::to_shadow;
-use rune::{El, Key, KeyEvent, Tx, col, text};
+use rune::{El, Key, KeyEvent, Tx, col, el, text};
 
 use crate::Look;
 
@@ -23,14 +23,16 @@ pub fn page_heading(key: &str, title: &str, description: Option<&str>, look: &Lo
     heading
 }
 
-/// A section `h2` (`.appearance-theme-section > h2`): `text-strong` 600, margin 0 4 12.
+/// A section `h2` (`.appearance-theme-section > h2`): `text-strong` 600, margin 0 4 12. The
+/// rule sets the size but not the line height, so the heading inherits the body's 1.5 (21 at
+/// 14 pt) — not `--text-strong--line-height` (20).
 pub fn section_heading(key: &str, title: &str, look: &Look) -> El {
     text(title.to_owned())
         .key(key.to_owned())
         .role("heading")
         .level(2)
         .label(title.to_owned())
-        .font(look.t.settings_group)
+        .font(look.t.settings_group.lh(look.t.settings_group.size * 1.5))
         .color(look.p.text)
         .mx(4.0)
         .mb(12.0)
@@ -51,6 +53,13 @@ pub fn with_shadows(mut e: El, layers: &[ShadowSpec]) -> El {
         e = e.box_shadow(to_shadow(s));
     }
     e
+}
+
+/// `overflow: hidden` + `box-shadow` on one CSS box: Rune's `clip_rounded` would clip the
+/// element's own shadows too, so the shadows go on an unclipped wrapper with the same width and
+/// corner radius, and `clipped` (which carries `clip_rounded`) sits inside it.
+pub fn shadowed_clip(clipped: El, radius: f32, layers: &[ShadowSpec]) -> El {
+    with_shadows(col().w_full().radius(radius).child(clipped), layers)
 }
 
 /// Selects a radio value.
@@ -120,6 +129,81 @@ pub fn field(
     layout: aiden_ui::components::settings::FieldLayout,
     look: &Look,
 ) -> El {
+    field_responsive(key, label, description, control, layout, false, look)
+}
+
+/// A Settings `FieldSet` (`section.settings-group`: a `text-strong` 600 title, 12 below, over
+/// the 72 % popover card with control elevation) whose separators are the reference's absolute
+/// `.settings-field::after` line: inset 16, at the row's bottom, with no layout height. The
+/// aiden-ui `field_set_with` adds a 1 pt separator row between fields, which pushes every later
+/// row down (REQUEST GS-shell); the pages here assemble their groups instead.
+pub fn settings_group(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Look) -> El {
+    use aiden_theme::generated::SETTINGS;
+    use aiden_ui::components::settings::settings_card_fill;
+    let (p, t) = (&look.p, &look.t);
+    let mut title_row = rune::row()
+        .items_center()
+        .gap(6.0)
+        .child(text(title.to_owned()).role("heading").level(3).font(t.settings_group).color(p.text));
+    if let Some(hint) = hint {
+        title_row = title_row.child(hint);
+    }
+    let mut card = col().key(format!("{key}-card")).radius(SETTINGS.card_radius).fill(settings_card_fill(p));
+    for s in p.elevation.control {
+        card = card.box_shadow(to_shadow(s));
+    }
+    let n = rows.len();
+    for (i, row_el) in rows.into_iter().enumerate() {
+        if i + 1 < n {
+            card = card.child(row_el.child(
+                el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator),
+            ));
+        } else {
+            card = card.child(row_el);
+        }
+    }
+    col().key(key.to_owned()).mb(28.0).child(rune::col().mx(4.0).mb(12.0).child(title_row)).child(card)
+}
+
+/// A Settings field whose description carries a second, tertiary caption line inside the same
+/// description block (`<span class="mt-1 block text-tertiary">`), as the usage-data row does.
+pub fn field_with_caption(key: &str, label: &str, description: &str, caption: &str, control: El, look: &Look) -> El {
+    use aiden_theme::generated::SETTINGS;
+    let (p, t) = (&look.p, &look.t);
+    let copy = col()
+        .min_w(0.0)
+        .child(
+            rune::row()
+                .items_center()
+                .gap(6.0)
+                .child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0)),
+        )
+        .child(text(description.to_owned()).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap())
+        .child(text(caption.to_owned()).font(t.small).color(p.text3).mt(4.0).max_w(544.0).wrap());
+    rune::row()
+        .key(key.to_owned())
+        .role("group")
+        .label(label.to_owned())
+        .items_center()
+        .w_full()
+        .px(SETTINGS.row_inset)
+        .py(12.0)
+        .min_h(64.0)
+        .gap(SETTINGS.row_gap)
+        .child(copy.grow(1.0))
+        .child(rune::row().justify_end().child(control))
+}
+
+/// Settings field with container-width responsive stacking when `narrow` (`<= 540px`).
+pub fn field_responsive(
+    key: &str,
+    label: &str,
+    description: Option<&str>,
+    control: El,
+    layout: aiden_ui::components::settings::FieldLayout,
+    narrow: bool,
+    look: &Look,
+) -> El {
     use aiden_theme::generated::SETTINGS;
     use aiden_ui::components::settings::FieldLayout;
     let (p, t) = (&look.p, &look.t);
@@ -127,18 +211,22 @@ pub fn field(
         rune::row().items_center().gap(6.0).child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0)),
     );
     if let Some(d) = description {
-        copy = copy.child(text(d.to_owned()).font(t.small).color(p.text2).mt(2.0).wrap());
+        // `mt-0.5 max-w-[34rem] text-small text-secondary`.
+        copy = copy.child(text(d.to_owned()).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap());
     }
     let base = match layout {
         FieldLayout::Trailing => {
             rune::row().items_center().child(copy.grow(1.0)).child(rune::row().justify_end().child(control))
         }
-        // `minmax(0,1fr) minmax(0,1fr)`.
+        // `minmax(0,1fr) minmax(0,1fr)` on wide content; stacks vertically below 540px.
+        FieldLayout::Split if narrow => col().gap(8.0).child(copy).child(control.w_full()),
         FieldLayout::Split => rune::row()
             .equal_columns(2)
             .items_center()
             .child(copy)
-            .child(rune::row().min_w(0.0).justify_end().child(control.w_full())),
+            // A select/input fills its column itself (`SelectTrigger` is `w-full`); a button or
+            // switch keeps its own width at the column's end.
+            .child(rune::row().min_w(0.0).justify_end().child(control)),
         FieldLayout::Vertical => col().child(copy).child(control.w_full()),
     };
     base.key(key.to_owned())

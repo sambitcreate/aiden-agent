@@ -45,6 +45,10 @@ pub type CancelRun = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 pub type ApproveRun = Arc<dyn Fn(&str, ApprovalDecision, &str, Option<ApprovalScope>) -> bool + Send + Sync>;
 /// `notifyChatChanged` / `notifyApprovalChanged`.
 pub type Notify = Arc<dyn Fn(&str) + Send + Sync>;
+/// Replaces the host's `canAllow` rule for a published approval: `(toolName,
+/// claimsStructuredDetails) -> canAllow`. Only router contract tests set it, mirroring TS's fake
+/// stream service (`approvalCanAllow`); production keeps the TS rule.
+pub type ApprovalCanAllow = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 /// Stream service options.
 #[derive(Clone)]
@@ -69,6 +73,11 @@ pub struct StreamOptions {
     pub notify_approval_changed: Option<Notify>,
     /// `chat:…` audiences whose prompts live 30 minutes (`isChatAudience`).
     pub is_chat_audience: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Override for a device approval's lifetime (`None` uses `APPROVAL_LIFETIME_MS`); only router
+    /// contract tests set it, to reproduce TS's fake `expiresAt`. Chat audiences keep 30 minutes.
+    pub approval_lifetime_ms: Option<i64>,
+    /// Override for approval `canAllow` policy (`None` uses the host rule).
+    pub approval_can_allow: Option<ApprovalCanAllow>,
 }
 
 impl StreamOptions {
@@ -85,6 +94,8 @@ impl StreamOptions {
             notify_chat_changed: None,
             notify_approval_changed: None,
             is_chat_audience: Arc::new(|device_id: &str| device_id.starts_with("chat:")),
+            approval_lifetime_ms: None,
+            approval_can_allow: None,
         }
     }
 }
@@ -144,6 +155,7 @@ struct Stream {
     projection: RunProjectionState,
     open_delta: Option<(u64, i64)>,
     invalidated: bool,
+    revoked: bool,
     replay_subscribers: usize,
     evict_after_delivery: bool,
     version: watch::Sender<u64>,
@@ -415,6 +427,9 @@ impl EventCursor {
     pub fn pull(&mut self) -> Pull {
         let mut state = lock(&self.shared);
         let Some(stream) = state.streams.get_mut(&self.stream_id) else { return Pull::Abort };
+        if stream.revoked {
+            return Pull::Abort;
+        }
         let first = stream.events.front().map_or(1, |e| e.sequence);
         if self.needs_gap {
             self.needs_gap = false;
@@ -572,6 +587,7 @@ impl StreamService {
                     projection: RunProjectionState::default(),
                     open_delta: None,
                     invalidated: false,
+                    revoked: false,
                     replay_subscribers: 0,
                     evict_after_delivery: false,
                     version: watch::channel(0).0,
@@ -805,15 +821,20 @@ impl StreamService {
         let mut denials = Vec::new();
         let mut cancels = Vec::new();
         {
-            let state = lock(&self.shared);
+            let mut state = lock(&self.shared);
             for (id, approval) in &state.approvals {
                 if approval.device_id == device_id {
                     denials.push((id.clone(), approval.owner_document_id.clone(), approval.chat_id.clone()));
                 }
             }
-            for stream in state.streams.values() {
-                if stream.device_id == device_id && !stream.state.is_terminal() {
-                    cancels.push(stream.stream_id.clone());
+            for stream in state.streams.values_mut() {
+                if stream.device_id == device_id {
+                    stream.revoked = true;
+                    stream.invalidated = true;
+                    stream.version.send_modify(|v| *v += 1);
+                    if !stream.state.is_terminal() {
+                        cancels.push(stream.stream_id.clone());
+                    }
                 }
             }
         }
@@ -868,6 +889,9 @@ impl StreamService {
         self.require(device_id, stream_id)?;
         let mut state = lock(&self.shared);
         let stream = state.streams.get_mut(stream_id).ok_or_else(not_found)?;
+        if stream.revoked {
+            return Err(not_found());
+        }
         if after > stream.last_sequence() {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The stream cursor is ahead of Aiden.", 400));
         }
@@ -1039,6 +1063,7 @@ impl Shared {
                     projection: RunProjectionState::default(),
                     open_delta: None,
                     invalidated: false,
+                    revoked: false,
                     replay_subscribers: 0,
                     evict_after_delivery: false,
                     version: watch::channel(0).0,
@@ -1205,9 +1230,13 @@ impl Shared {
             let lifetime = if (this.options.is_chat_audience)(&device_id) {
                 CHAT_AUDIENCE_PROMPT_LIFETIME_MS
             } else {
-                APPROVAL_LIFETIME_MS
+                this.options.approval_lifetime_ms.unwrap_or(APPROVAL_LIFETIME_MS)
             };
             let expires_at = now + lifetime;
+            let can_allow = match &this.options.approval_can_allow {
+                Some(policy) => policy(&tool_name, claims_details),
+                None => tool_name != "classify" && tool_name != "generate_image" && !claims_details,
+            };
             let approval = Approval {
                 stream_id: stream_id.into(),
                 device_id,
@@ -1216,7 +1245,7 @@ impl Shared {
                 summary: summary.clone(),
                 tool_call_id,
                 tool_name: tool_name.clone(),
-                can_allow: tool_name != "classify" && tool_name != "generate_image" && !claims_details,
+                can_allow,
                 scopes: offered_scopes(payload.get("scopes")),
                 expires_at,
             };

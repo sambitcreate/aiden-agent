@@ -1,0 +1,1076 @@
+{
+  "about": "Reference shot coverage inventory (surface -> stories -> variants) for wave-2 golden packages.",
+  "surfaces": {
+    "design": {
+      "status": "captured",
+      "stories": {
+        "badge": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "badge-compact": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "button-sizes": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "button-variants": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "callout": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "checkbox": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "command-list": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "context-menu": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "datatable-disclosure": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "dropdown-menu": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "empty-state-stat": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "error-view": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "input": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "list-search": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "marks": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "popover": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "popover-anchor": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "radio": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "radio-choice-card": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "segmented-tabs": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "select": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "settings-page": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "sidebar-rows": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "slider-progress": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "status": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "switch": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "text": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "textarea": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "toasts": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        },
+        "tooltip-hint-hovercard": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-12",
+            "aiden-dark-14",
+            "aiden-dark-18",
+            "aiden-light-12",
+            "aiden-light-14",
+            "aiden-light-18",
+            "monochrome-dark-12",
+            "monochrome-dark-14",
+            "monochrome-dark-18"
+          ]
+        }
+      }
+    },
+    "shell-view": {
+      "status": "captured",
+      "stories": {
+        "shell-add-workspace-menu": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-collapsed": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "shell-compact-sheet": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-600x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-delete-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-empty": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-recent": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-rename-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-row-states": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "shell-workspaces": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "topbar-detached": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "topbar-normal": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        },
+        "topbar-not-repo": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-dark-14-600x800",
+            "aiden-light-14-1280x800",
+            "aiden-light-14-600x800"
+          ]
+        }
+      }
+    },
+    "settings": {
+      "status": "captured",
+      "stories": {
+        "about": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "appearance": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "appearance-page": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "approvals": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "approvals-what-changed": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "onboarding-checking": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "onboarding-profile": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "onboarding-provider": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "onboarding-provider-connected": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "onboarding-tour": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "search-no-match": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "settings-search-result": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "shortcuts": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        }
+      }
+    },
+    "desktop": {
+      "status": "captured",
+      "stories": {
+        "a11y-chat-window": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "a11y-delete-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "a11y-settings-appearance": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "a11y-settings-providers": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "approval-pending": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "chat-history": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "first-launch": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "onboarding": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "settings-appearance": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "streaming": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        },
+        "workspace-picker": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14-1280x800",
+            "aiden-light-14-1280x800"
+          ]
+        }
+      }
+    },
+    "transcript-view": {
+      "status": "captured",
+      "stories": {
+        "code-blocks": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "empty-chat": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "image": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "image-consent": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "live-tool-steps": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "long-chat": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "long-markdown": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "provider-failure": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "reasoning-collapsed": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "reasoning-expanded": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "streaming-mid-reveal": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "tool-activity": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        }
+      }
+    },
+    "composer-view": {
+      "status": "captured",
+      "stories": {
+        "approval-card-answered": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "approval-card-command": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "approval-card-diff": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-approval-slot": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-approvals-chip": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "composer-approvals-menu": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "composer-busy": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-busy-menu": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "composer-empty": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-picker-open": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-question": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-queued": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-queued-editor": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "composer-slash-palette": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-spending-notice": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-with-attachments": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-with-draft": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        }
+      }
+    },
+    "models-ui": {
+      "status": "captured",
+      "stories": {
+        "composer-list": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-slider": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "composer-trigger": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "picker-search": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-advanced": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-advanced-catalogs": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "providers-builtin-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-chooser": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-connections": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-editor": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-empty": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-key-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-key-dialog-filled": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ],
+          "rustGolden": "missing: wave 2 adds it (see the manifest comment)"
+        },
+        "providers-local-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "providers-remove-dialog": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "thinking-collapsed": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        },
+        "thinking-expanded": {
+          "status": "captured",
+          "variants": [
+            "aiden-dark-14",
+            "aiden-light-14"
+          ]
+        }
+      }
+    }
+  }
+}

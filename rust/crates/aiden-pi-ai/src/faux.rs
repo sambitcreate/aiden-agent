@@ -125,7 +125,10 @@ pub fn stream_reply(message: &AssistantMessage, abort: &AbortHandle, now: f64) -
             }
             Content::ToolCall(call) => {
                 partial.content.push(faux_tool_call(&call.id, &call.name, aiden_json::Object::new()));
-                events.push(AssistantMessageEvent::ToolcallStart { content_index: index });
+                events.push(AssistantMessageEvent::ToolcallStart {
+                    content_index: index,
+                    partial: crate::event::tool_call_block(&partial.content, index),
+                });
                 let mut args = ToolCallArgumentsStream::default();
                 for chunk in split(&aiden_json::to_string(&Value::Object(call.arguments.clone()))) {
                     if abort.is_aborted() {
@@ -136,7 +139,11 @@ pub fn stream_reply(message: &AssistantMessage, abort: &AbortHandle, now: f64) -
                     if let Some(Content::ToolCall(p)) = partial.content.get_mut(index) {
                         p.arguments = partial_args;
                     }
-                    events.push(AssistantMessageEvent::ToolcallDelta { content_index: index, delta: chunk });
+                    events.push(AssistantMessageEvent::ToolcallDelta {
+                        content_index: index,
+                        delta: chunk,
+                        partial: crate::event::tool_call_block(&partial.content, index),
+                    });
                 }
                 events.push(AssistantMessageEvent::ToolcallEnd { content_index: index, tool_call: call.clone() });
             }

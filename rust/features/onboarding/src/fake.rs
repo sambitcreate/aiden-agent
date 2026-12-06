@@ -36,6 +36,8 @@ pub struct FakeOnboardingHost {
     pub fail_name: Option<String>,
     pub calls: Vec<FakeCall>,
     pub errors: Vec<String>,
+    /// What `app_icon` answers.
+    pub app_icon: Option<rune::Pixels>,
 }
 
 impl FakeOnboardingHost {
@@ -53,6 +55,7 @@ impl FakeOnboardingHost {
             fail_name: None,
             calls: Vec::new(),
             errors: Vec::new(),
+            app_icon: None,
         };
         crate::machine::loaded(&mut host, Ok(snapshot(SatisfiedStep::None, None, false, false)));
         host
@@ -119,6 +122,9 @@ impl AppFeedback for FakeOnboardingHost {
 impl AppOverlays for FakeOnboardingHost {}
 
 impl OnboardingHost for FakeOnboardingHost {
+    fn app_icon(&self) -> Option<rune::Pixels> {
+        self.app_icon.clone()
+    }
     fn onboarding_ui(&self) -> &OnboardingUi {
         &self.ui
     }

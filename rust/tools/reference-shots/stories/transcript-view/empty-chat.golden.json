@@ -1,0 +1,22 @@
+{
+  "comment": "Consumed by rust/features/transcript/tests/golden/main.rs (empty_chat).",
+  "story": "empty-chat",
+  "viewport": "900x900",
+  "rune": {
+    "story": "empty-chat",
+    "test": "rust/features/transcript/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "transcript"
+    },
+    "stack": {
+      "selector": "[data-live-content='chat']",
+      "rune": "transcript-stack"
+    }
+  }
+}

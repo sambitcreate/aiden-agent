@@ -29,7 +29,7 @@ fn pill(
 ) -> El {
     row()
         .key(key)
-        .role("img")
+        .role("image")
         .label(label.to_owned())
         .help(tooltip.to_owned())
         .items_center()
@@ -99,7 +99,7 @@ pub fn chat_row_status(
             });
             let mut w = el()
                 .key(format!("{key}-working"))
-                .role("img")
+                .role("image")
                 .label(state.label().to_owned())
                 .help(state.label().to_owned())
                 .size(20.0, 20.0)
@@ -129,7 +129,7 @@ pub fn chat_row_status(
         labels.push("Unread".to_owned());
         c = c.child(
             el().key(format!("{key}-unread"))
-                .role("img")
+                .role("image")
                 .label("Unread")
                 .help("New reply")
                 .size(20.0, 20.0)

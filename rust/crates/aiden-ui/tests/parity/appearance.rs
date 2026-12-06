@@ -24,21 +24,39 @@ fn kit(dark: bool) -> (Pal, Type) {
     (Pal::fallback(if dark { Scheme::Dark } else { Scheme::Light }), Type::at(14.0, 12.0))
 }
 
-const BADGES: [(&str, BadgeColor, Tone); 3] =
-    [("accent", BadgeColor::Blue, Tone::Accent), ("green", BadgeColor::Green, Tone::Green), ("red", BadgeColor::Red, Tone::Red)];
+const BADGES: [(&str, BadgeColor, Tone); 3] = [
+    ("accent", BadgeColor::Blue, Tone::Accent),
+    ("green", BadgeColor::Green, Tone::Green),
+    ("red", BadgeColor::Red, Tone::Red),
+];
 
 fn view(s: &Primitives, _cx: &mut Cx<Primitives>) -> El {
     let (p, t) = kit(s.dark);
     let mut c = col().key("root").w_full().h_full().fill(p.window_base).padding(16.0).gap(8.0).items_start();
     for (name, color, _) in BADGES {
-        c = c.child(
-            el().key(format!("badge-{name}"))
-                .child(badge_icon(name, Some(&aiden_icons::lucide::CHECK), color, false, &p, &t)),
-        );
+        c = c.child(el().key(format!("badge-{name}")).child(badge_icon(
+            name,
+            Some(&aiden_icons::lucide::CHECK),
+            color,
+            false,
+            &p,
+            &t,
+        )));
     }
     c.child(el().key("callout-red").child(callout("Failed", Some("Try again.".into()), Some(Tone::Red), &p, &t)))
-        .child(el().key("radio-on").child(radio_dot(true, &p)))
-        .child(el().key("radio-off").child(radio_dot(false, &p)))
+        .child(radio_dot(true, &p).key("radio-on"))
+        .child(radio_dot(false, &p).key("radio-off"))
+}
+
+fn scheme_name(dark: bool) -> &'static str {
+    if dark { "dark" } else { "light" }
+}
+
+fn element(h: &Harness<Primitives>, key: &str) -> rune::runtime::ElementInfo {
+    h.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+        .unwrap_or_else(|| panic!("no element keyed {key}"))
 }
 
 fn descendants(h: &Harness<Primitives>, key: &str) -> Vec<rune::runtime::ElementInfo> {
@@ -87,21 +105,38 @@ fn status_primitives_keep_semantic_fills_and_icons_without_decorative_edges() {
 
         // RadioGroupItem: bg-tertiary, hover:bg-secondary, checked bg-fill-accent with the
         // fill-accent-foreground dot; never an edge.
-        let on = descendants(&h, "radio-on");
-        assert_eq!(on[0].fill, p.fill_accent.rest);
-        assert_eq!(on[1].fill, p.fill_accent.foreground);
-        assert_eq!((on[1].rect[2], on[1].rect[3]), (6.0, 6.0), "size-1.5 indicator");
-        let off = descendants(&h, "radio-off");
-        assert_eq!(off[0].fill, p.text3, "bg-tertiary");
-        assert_eq!(off.len(), 1, "no indicator while unchecked");
-        for e in on.iter().chain(&off) {
-            assert_eq!(e.border_color, None);
-        }
+        let on = element(&h, "radio-on");
+        assert_eq!(on.fill, p.fill_accent.rest);
+        assert_eq!(on.border_color, None, "the checked item has no edge");
+        let indicator = descendants(&h, "radio-on");
+        assert_eq!(indicator.len(), 1, "checked draws the indicator");
+        assert_eq!(indicator[0].fill, p.fill_accent.foreground);
+        assert_eq!((indicator[0].rect[2], indicator[0].rect[3]), (6.0, 6.0), "size-1.5 indicator");
+        let off = element(&h, "radio-off");
+        assert_eq!(off.fill, p.text3, "bg-tertiary");
+        assert_eq!(off.border_color, None, "the unchecked item has no edge");
+        assert!(descendants(&h, "radio-off").is_empty(), "no indicator while unchecked");
+        // `hover:bg-secondary`: the fill is a paint-time replacement (not `ElementInfo::fill`),
+        // so read the dot's centre pixel.
         assert!(h.hover("radio-off"));
         h.settle();
-        let hovered = &descendants(&h, "radio-off")[0];
-        eprintln!("hover={} fill={:?} t2={:?} t3={:?}", hovered.hover, hovered.fill, p.text2, p.text3);
-        assert_eq!(hovered.fill, p.text2, "hover:bg-secondary");
+        if aiden_rune_test::pixel_goldens_enabled("status primitive hover") {
+            let snap = h.snap().unwrap_or_else(|| panic!("no GPU for the status primitive hover pixel"));
+            let rect = element(&h, "radio-off").rect;
+            let (x, y) = ((rect[0] + rect[2] / 2.0) as usize, (rect[1] + rect[3] / 2.0) as usize);
+            let at = (y * snap.width as usize + x) * 4;
+            let got = [snap.rgba[at], snap.rgba[at + 1], snap.rgba[at + 2]];
+            let want = p.text2.premul_srgb(1.0);
+            for (channel, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                let expected = (w * 255.0).round() as i32;
+                assert!(
+                    (*g as i32 - expected).abs() <= 2,
+                    "{} hover:bg-secondary channel {channel}: {got:?} vs {:?}",
+                    scheme_name(dark),
+                    [want[0] * 255.0, want[1] * 255.0, want[2] * 255.0]
+                );
+            }
+        }
     }
 
     // The static fallbacks the views draw before an appearance applies match the resolver.

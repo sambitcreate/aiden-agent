@@ -37,6 +37,7 @@ aiden-tools.workspace = true
 aiden-provider-prefs.workspace = true
 aiden-shared.workspace = true
 aiden-compaction.workspace = true
+aiden-memory.workspace = true
 futures-util.workspace = true
 sha2.workspace = true
 base64.workspace = true

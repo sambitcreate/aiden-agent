@@ -1,0 +1,161 @@
+//! `SidebarHost` and `ChatTopBarHost`: the shell's navigation, workspace and chat actions.
+
+use std::path::PathBuf;
+
+use aiden_core::OpenRequest;
+use aiden_keymap::CommandId;
+use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
+use aiden_shell::focus_regions::RegionSpec;
+use aiden_shell::host::{ChatTopBarHost, SidebarData, SidebarHost, TopBarData};
+use aiden_shell::top_bar_presence::{EditorAccess, TitleReveal};
+use aiden_shell_core::focus::FocusRegion;
+use aiden_shell_core::route::Route;
+use aiden_shell_core::sidebar::GroupMenuItem;
+use rune::{KeyEvent, Tx};
+
+use crate::app::App;
+
+impl SidebarHost for App {
+    fn sidebar(&self) -> &SidebarData {
+        &self.sidebar
+    }
+    fn open_chat(&mut self, id: &str, tx: &mut Tx) {
+        if self.is_draft(id) && self.sidebar.chats.iter().any(|c| c.id == id && c.draft) {
+            self.open_draft(id);
+            // TS: a draft route's composer autofocuses (draft-agent-chats.spec.ts clicks the
+            // typed draft row and expects the composer focused with the text back).
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+        } else {
+            self.navigate(Route::Chat { chat_id: id.to_owned() });
+        }
+    }
+    fn new_chat(&mut self, workspace_id: Option<&str>, tx: &mut Tx) {
+        App::new_chat(self, workspace_id);
+        tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+    }
+    fn new_chat_in(&mut self, tx: &mut Tx) {
+        App::new_chat(self, None);
+        aiden_feature_composer::open_picker::<App>(self, tx);
+    }
+    fn navigate(&mut self, path: &str, _tx: &mut Tx) {
+        App::navigate(self, Route::parse(path));
+    }
+    fn rename_chat(&mut self, id: &str, title: &str) -> Result<(), String> {
+        self.services.chats.rename(id, title, None).map_err(|e| e.to_string())?;
+        self.reload_chats();
+        self.sync();
+        Ok(())
+    }
+    fn delete_chat(&mut self, id: &str) -> Result<(), String> {
+        self.delete_chat_entry(id)
+    }
+    fn add_workspace_folder(&mut self, path: PathBuf, _tx: &mut Tx) {
+        match crate::workspaces::add_folder(self, &path) {
+            Ok(id) => {
+                self.composer_snap.active_workspace_id = Some(id);
+                self.reload_workspaces();
+                self.sync();
+            }
+            Err(e) => self.toast_error_now("The folder could not be added.", Some(&e)),
+        }
+    }
+    fn new_empty_workspace(&mut self, _tx: &mut Tx) {
+        match crate::workspaces::create(self, "New workspace", None) {
+            Ok(_) => {
+                self.reload_workspaces();
+                self.sync();
+            }
+            Err(e) => self.toast_error_now("The workspace could not be created.", Some(&e)),
+        }
+    }
+    fn workspace_action(&mut self, workspace_id: &str, item: GroupMenuItem, _tx: &mut Tx) {
+        if item == GroupMenuItem::ShowInFileManager
+            && let Some(folder) =
+                self.workspaces.iter().find(|w| w.id == workspace_id).and_then(|w| w.folder_path.as_deref())
+            && let Err(err) = self.env.opener.open(OpenRequest::Reveal(PathBuf::from(folder)))
+        {
+            self.toast_error_now("Could not reveal workspace folder.", Some(&err));
+        }
+    }
+    fn retry_load(&mut self, _tx: &mut Tx) {
+        self.reload_chats();
+        self.sync();
+    }
+    fn persist(&mut self, key: &str, value: String) {
+        crate::ui_state::persist(self, key, &value);
+    }
+    fn history(&self) -> (bool, bool) {
+        (self.history_index > 0, self.history_index + 1 < self.history.len())
+    }
+    fn traverse(&mut self, direction: i32, _tx: &mut Tx) {
+        self.traverse_history(direction);
+    }
+    fn regions(&self) -> Vec<RegionSpec> {
+        vec![
+            // Composer comes first so `current_region` picks it over `conversation` when the
+            // composer dock overlays the scrollport inside `"conversation"`.
+            RegionSpec {
+                region: FocusRegion::Composer,
+                container: "chat-footer".to_owned(),
+                entry: Some(aiden_feature_composer::COMPOSER_INPUT_KEY.to_owned()),
+            },
+            RegionSpec {
+                region: FocusRegion::Chat,
+                container: "conversation".to_owned(),
+                entry: Some("conversation".to_owned()),
+            },
+        ]
+    }
+    fn sidebar_title_reveal(&self) -> Option<&TitleReveal> {
+        self.title_reveal.as_ref()
+    }
+    fn command_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        crate::commands::dispatch_key(self, ev, tx)
+    }
+    fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
+        self.appearance.show_workspace_paths.then_some(self.appearance.workspace_path_format)
+    }
+}
+
+impl ChatTopBarHost for App {
+    fn top_bar(&self) -> &TopBarData {
+        &self.top
+    }
+    fn title_reveal(&self) -> Option<&TitleReveal> {
+        self.title_reveal.as_ref()
+    }
+    fn top_bar_editors(&self) -> EditorAccess {
+        let Some(workspace) = self.top_bar_workspace_entry() else {
+            return EditorAccess::default();
+        };
+        if workspace.no_workspace {
+            return EditorAccess::default();
+        }
+        let Some(folder_path) = workspace.folder_path.clone().filter(|p| !p.is_empty()) else {
+            return EditorAccess::default();
+        };
+        let kp = KeyboardPlatform::from_host(self.env.platform);
+        let shortcut = self
+            .bindings()
+            .get(CommandId::WorkspaceOpenPreferredEditor)
+            .map(|b| pretty_accelerator_for_platform(Some(b), kp))
+            .filter(|s| !s.is_empty());
+        self.external_editors.to_access(Some(workspace.id.clone()), Some(folder_path), shortcut)
+    }
+    fn open_preferred_editor(&mut self, _tx: &mut Tx) {
+        let access = self.top_bar_editors();
+        let Some(workspace_id) = access.workspace_id.as_deref() else { return };
+        let Some(editor) = access.preferred_editor() else { return };
+        let label = editor.label.clone();
+        if let Err(err) = self.open_workspace_in_editor(&editor.id, workspace_id) {
+            self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&err));
+        }
+    }
+    fn open_editor_menu(&mut self, tx: &mut Tx) {
+        App::open_editor_menu(self, tx);
+    }
+    fn rename_open_chat(&mut self, title: &str) -> Result<(), String> {
+        let Some(id) = self.open_chat_id().map(str::to_owned) else { return Ok(()) };
+        SidebarHost::rename_chat(self, &id, title)
+    }
+}

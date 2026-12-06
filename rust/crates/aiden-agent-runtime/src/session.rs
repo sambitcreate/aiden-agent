@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use aiden_core::{Clock, IdSource};
 use aiden_fs::{DataStore, DataStoreOptions};
 use aiden_json::Value;
-use aiden_pi_ai::{StopReason, Usage};
+use aiden_pi_ai::{AssistantMessage, StopReason, Usage};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use aiden_agent_core::{AgentMessage, BranchSummaryMessage, CompactionSummaryMessage};
+
+use crate::effects::Effect;
 
 /// A journal failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -128,12 +130,9 @@ pub trait SessionPort: Send + Sync {
     async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError>;
 }
 
-/// Assistant replies a compaction's retained tail drops.
-fn kept_in_tail(message: &AgentMessage) -> bool {
-    !matches!(message, AgentMessage::Assistant(a) if matches!(a.stop_reason, StopReason::Error | StopReason::Aborted | StopReason::Deferred))
-}
-
-/// `buildSessionContext`: the latest compaction on the branch, then what follows it.
+/// `buildSessionContext`: the latest compaction on the branch, then what follows it. The
+/// retained tail is copied verbatim (pi-session-port.ts keeps every tail message, including a
+/// failed assistant reply the compaction coordinator may leave for a later rollback).
 pub fn build_context_entries(branch: &[SessionEntry]) -> Vec<AgentMessage> {
     let start = branch.iter().rposition(|e| matches!(e.kind, EntryKind::Compaction { .. }));
     let mut messages = Vec::new();
@@ -150,7 +149,7 @@ pub fn build_context_entries(branch: &[SessionEntry]) -> Vec<AgentMessage> {
                     tokens_before: *tokens_before,
                     timestamp: *timestamp,
                 }));
-                messages.extend(retained_tail.iter().filter(|m| kept_in_tail(m)).cloned());
+                messages.extend(retained_tail.iter().cloned());
             }
             &branch[index + 1..]
         }
@@ -329,5 +328,316 @@ impl SessionPort for MemorySession {
         self.save(&next)?;
         *journal = next;
         Ok(())
+    }
+}
+
+/// `AIDEN_EFFECT_RECOVERY_MARKER`: the custom entry that records one effect id as covered by a
+/// journaled recovery boundary, so a restart never records the same boundary twice.
+pub const EFFECT_RECOVERY_MARKER: &str = "aiden.effect-recovery.v1";
+
+/// `recordPiEffectRecoveryBoundary`'s `describe` hook: what the caller knows the pending calls
+/// already did (for example the chats a cut-off `child_chats` start created).
+pub type EffectRecoveryDescriber = dyn Fn(&[Effect]) -> Option<String> + Send + Sync;
+
+fn recovery_marker(effect_id: &str) -> Value {
+    let mut data = aiden_json::Object::new();
+    data.insert("effectId", Value::String(effect_id.into()));
+    Value::Object(data)
+}
+
+fn recorded_effect_ids(entries: &[SessionEntry]) -> std::collections::BTreeSet<String> {
+    entries
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::Custom { custom_type, data } if custom_type == EFFECT_RECOVERY_MARKER => {
+                data.get("effectId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `recordPiEffectRecoveryBoundary`: journal one assistant message that carries what the caller
+/// knows a cut-off call already did, plus one idempotency marker per covered effect. A second
+/// pass over the same effects adds nothing.
+pub async fn record_effect_recovery_boundary(
+    session: &dyn SessionPort,
+    effects: &[Effect],
+    describe: Option<&EffectRecoveryDescriber>,
+    timestamp: f64,
+) -> Result<(), SessionError> {
+    if effects.is_empty() {
+        return Ok(());
+    }
+    let recorded = recorded_effect_ids(&session.branch().await?);
+    let pending: Vec<&Effect> = effects.iter().filter(|effect| !recorded.contains(&effect.effect_id)).collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut tool_names: Vec<&str> = Vec::new();
+    for effect in &pending {
+        if !tool_names.contains(&effect.tool_name.as_str()) {
+            tool_names.push(effect.tool_name.as_str());
+        }
+    }
+    tool_names.truncate(20);
+    let mut text = String::from(
+        "Aiden recovery boundary: one or more prior tool calls may have crossed execution before their results were durably committed.",
+    );
+    if !tool_names.is_empty() {
+        text.push_str(" Tools involved: ");
+        text.push_str(&tool_names.join(", "));
+        text.push('.');
+    }
+    text.push_str(
+        " Do not repeat these operations automatically. Inspect the current state or ask the user before retrying.",
+    );
+    let pending_owned: Vec<Effect> = pending.iter().map(|effect| (*effect).clone()).collect();
+    let known = describe.and_then(|describe| describe(&pending_owned)).map(|text| text.trim().to_owned());
+    if let Some(known) = known.filter(|text| !text.is_empty()) {
+        text.push(' ');
+        text.push_str(&known);
+    }
+    let message = AgentMessage::Assistant(AssistantMessage {
+        content: vec![aiden_pi_ai::Content::text(text)],
+        api: "openai-completions".to_owned(),
+        provider: "aiden".to_owned(),
+        model: "effect-recovery".to_owned(),
+        response_model: None,
+        response_id: None,
+        provider_thinking_level: None,
+        thinking_level: None,
+        diagnostics: None,
+        usage: Usage::default(),
+        stop_reason: StopReason::Stop,
+        deferred: None,
+        error_message: None,
+        raw_stop_reason: None,
+        end_turn: None,
+        timestamp,
+        duration_ms: None,
+    });
+    let transaction_id = aiden_core::RandomIds.uuid();
+    append_transaction(session, &transaction_id, async {
+        session.append_message(&message).await?;
+        for effect in &pending {
+            session.append_custom_entry(EFFECT_RECOVERY_MARKER, recovery_marker(&effect.effect_id)).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `AIDEN_PI_TRANSACTION`: begin/commit markers around a multi-entry journal append, so a
+/// crash mid-append leaves an open envelope that [`recover_uncommitted_transaction`] rolls back.
+pub const PI_TRANSACTION_MARKER: &str = "aiden.pi-transaction.v1";
+
+fn transaction_marker(transaction_id: &str, phase: &str) -> Value {
+    let mut data = aiden_json::Object::new();
+    data.insert("transactionId", Value::String(transaction_id.into()));
+    data.insert("phase", Value::String(phase.into()));
+    Value::Object(data)
+}
+
+/// `transactionMarker(data)`: `(transactionId, phase)` of a well-formed marker.
+fn parse_transaction_marker(data: &Value) -> Option<(String, &str)> {
+    let id = data.get("transactionId").and_then(Value::as_str).filter(|id| !id.is_empty())?;
+    let phase = data.get("phase").and_then(Value::as_str).filter(|phase| matches!(*phase, "begin" | "commit"))?;
+    Some((id.to_owned(), phase))
+}
+
+/// `appendPiTransaction(session, operation)`: `begin`, the appends, `commit`. A failed append
+/// moves the leaf back to where the transaction started; a failed rollback reports both errors.
+pub async fn append_transaction<T>(
+    session: &dyn SessionPort,
+    transaction_id: &str,
+    operation: impl std::future::Future<Output = Result<T, SessionError>>,
+) -> Result<T, SessionError> {
+    let original_leaf = session.leaf_id().await?;
+    let body = async {
+        session.append_custom_entry(PI_TRANSACTION_MARKER, transaction_marker(transaction_id, "begin")).await?;
+        let result = operation.await?;
+        session.append_custom_entry(PI_TRANSACTION_MARKER, transaction_marker(transaction_id, "commit")).await?;
+        Ok(result)
+    };
+    match body.await {
+        Ok(result) => Ok(result),
+        Err(error) => match session.move_to(original_leaf.as_deref()).await {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(SessionError(format!(
+                "The Pi journal write failed and its partial branch could not be rolled back: {}; rollback: {}",
+                error.0, rollback.0
+            ))),
+        },
+    }
+}
+
+/// `recoverUncommittedTransaction(session)`: when the branch holds a `begin` without its
+/// `commit` (a crash mid-append), move the leaf to the parent of the earliest open envelope so
+/// the partial suffix leaves the model context. Run it when a journal is opened.
+pub async fn recover_uncommitted_transaction(session: &dyn SessionPort) -> Result<(), SessionError> {
+    let branch = session.branch().await?;
+    let markers = || {
+        branch.iter().filter_map(|entry| match &entry.kind {
+            EntryKind::Custom { custom_type, data } if custom_type == PI_TRANSACTION_MARKER => {
+                parse_transaction_marker(data).map(|marker| (entry, marker))
+            }
+            _ => None,
+        })
+    };
+    let mut open: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (_, (id, phase)) in markers() {
+        if phase == "begin" {
+            open.insert(id);
+        } else {
+            open.remove(&id);
+        }
+    }
+    if open.is_empty() {
+        return Ok(());
+    }
+    let earliest = markers().find(|(_, (id, phase))| *phase == "begin" && open.contains(id));
+    if let Some((entry, _)) = earliest {
+        session.move_to(entry.parent_id.as_deref()).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use aiden_core::{FakeClock, SequentialIds};
+
+    use super::*;
+    use crate::effects::{EffectState, Lane, Replay};
+
+    fn session() -> MemorySession {
+        MemorySession::new("chat", Arc::new(FakeClock::new(1)), Arc::new(SequentialIds::new(7, 0)))
+    }
+
+    fn pending(effect_id: &str) -> Effect {
+        Effect {
+            version: 1,
+            effect_id: effect_id.to_owned(),
+            operation_id: "operation".to_owned(),
+            run_id: "run".to_owned(),
+            session_id: "session".to_owned(),
+            chat_id: "chat".to_owned(),
+            lane: Lane::Foreground,
+            turn_id: "turn".to_owned(),
+            tool_call_id: format!("call-{effect_id}"),
+            tool_name: "write_file".to_owned(),
+            replay: Replay::Never,
+            state: EffectState::Unknown,
+            argument_digest: "0".repeat(64),
+            arguments: None,
+            prepared_at: 1.0,
+            updated_at: 1.0,
+            terminal_digest: Some("0".repeat(64)),
+            recovery_recorded_at: None,
+        }
+    }
+
+    fn roles(context: &SessionContext) -> Vec<&'static str> {
+        context.messages.iter().map(AgentMessage::role).collect()
+    }
+
+    fn phases(entries: &[SessionEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                EntryKind::Custom { custom_type, data } if custom_type == PI_TRANSACTION_MARKER => {
+                    data.get("phase").and_then(Value::as_str).map(str::to_owned)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Fails effect-recovery marker appends while `fail` is set.
+    struct FailingMarkers {
+        inner: MemorySession,
+        fail: AtomicBool,
+    }
+
+    #[async_trait]
+    impl SessionPort for FailingMarkers {
+        fn session_id(&self) -> String {
+            self.inner.session_id()
+        }
+        async fn append_message(&self, message: &AgentMessage) -> Result<String, SessionError> {
+            self.inner.append_message(message).await
+        }
+        async fn append_compaction(&self, compaction: CompactionAppend) -> Result<String, SessionError> {
+            self.inner.append_compaction(compaction).await
+        }
+        async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
+            self.inner.append_branch_summary(from_id, summary).await
+        }
+        async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
+            if custom_type == EFFECT_RECOVERY_MARKER && self.fail.load(Ordering::SeqCst) {
+                return Err(SessionError("marker write failed".to_owned()));
+            }
+            self.inner.append_custom_entry(custom_type, data).await
+        }
+        async fn build_context(&self) -> Result<SessionContext, SessionError> {
+            self.inner.build_context().await
+        }
+        async fn branch(&self) -> Result<Vec<SessionEntry>, SessionError> {
+            self.inner.branch().await
+        }
+        async fn entries(&self) -> Result<Vec<SessionEntry>, SessionError> {
+            self.inner.entries().await
+        }
+        async fn leaf_id(&self) -> Result<Option<String>, SessionError> {
+            self.inner.leaf_id().await
+        }
+        async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError> {
+            self.inner.move_to(id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn the_recovery_boundary_commits_inside_one_transaction() {
+        let journal = session();
+        journal.append_message(&AgentMessage::user_text("request", 1.0)).await.unwrap();
+        record_effect_recovery_boundary(&journal, &[pending("a"), pending("b")], None, 2.0).await.unwrap();
+        let branch = journal.branch().await.unwrap();
+        assert_eq!(phases(&branch), ["begin", "commit"]);
+        assert_eq!(recorded_effect_ids(&branch).into_iter().collect::<Vec<_>>(), ["a", "b"]);
+        // A committed envelope is never rolled back on reopen.
+        recover_uncommitted_transaction(&journal).await.unwrap();
+        assert_eq!(roles(&journal.build_context().await.unwrap()), ["user", "assistant"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_boundary_append_rolls_back_and_a_retry_records_it_once() {
+        let journal = FailingMarkers { inner: session(), fail: AtomicBool::new(true) };
+        journal.append_message(&AgentMessage::user_text("request", 1.0)).await.unwrap();
+        let error = record_effect_recovery_boundary(&journal, &[pending("a")], None, 2.0).await.unwrap_err();
+        assert_eq!(error.0, "marker write failed");
+        assert_eq!(roles(&journal.build_context().await.unwrap()), ["user"]);
+        assert!(recorded_effect_ids(&journal.branch().await.unwrap()).is_empty());
+
+        journal.fail.store(false, Ordering::SeqCst);
+        record_effect_recovery_boundary(&journal, &[pending("a")], None, 3.0).await.unwrap();
+        record_effect_recovery_boundary(&journal, &[pending("a")], None, 4.0).await.unwrap();
+        assert_eq!(roles(&journal.build_context().await.unwrap()), ["user", "assistant"]);
+    }
+
+    #[tokio::test]
+    async fn reopening_after_a_crash_mid_boundary_drops_the_partial_suffix() {
+        let journal = session();
+        journal.append_message(&AgentMessage::user_text("request", 1.0)).await.unwrap();
+        // A crash after `begin` and the boundary message, before any marker or `commit`.
+        journal.append_custom_entry(PI_TRANSACTION_MARKER, transaction_marker("crashed", "begin")).await.unwrap();
+        journal.append_message(&AgentMessage::user_text("partial", 2.0)).await.unwrap();
+        recover_uncommitted_transaction(&journal).await.unwrap();
+        assert_eq!(roles(&journal.build_context().await.unwrap()), ["user"]);
+        // Without markers on the branch, the next restart records the boundary exactly once.
+        record_effect_recovery_boundary(&journal, &[pending("a")], None, 3.0).await.unwrap();
+        record_effect_recovery_boundary(&journal, &[pending("a")], None, 4.0).await.unwrap();
+        assert_eq!(roles(&journal.build_context().await.unwrap()), ["user", "assistant"]);
     }
 }

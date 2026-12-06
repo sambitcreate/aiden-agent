@@ -1067,3 +1067,62 @@ fn a_malformed_image_attachment_is_dropped_not_stored_empty() {
     let updated = store.get(&chat_id).unwrap().unwrap();
     assert_eq!(messages(&updated)[1].get("attachments"), None);
 }
+
+/// ts: quarantines a corrupt index and reconstructs surviving chats during deletion
+#[test]
+fn quarantines_a_corrupt_index_and_reconstructs_surviving_chats_during_deletion() {
+    let dir = Scratch::new("aiden-chat-corrupt-index-remove-");
+    let store = store(dir.path());
+    let removed = store.create(NewChat { title: Some("Remove me".into()), ..Default::default() }).unwrap();
+    let survivor = store.create(NewChat { title: Some("Keep me".into()), ..Default::default() }).unwrap();
+    let removed_id = id(&removed);
+    let survivor_id = id(&survivor);
+    let seen = Arc::new(AtomicUsize::new(0));
+    let listener_seen = seen.clone();
+    let _sub = store.on_index_changed(move || {
+        listener_seen.fetch_add(1, Ordering::SeqCst);
+    });
+
+    fs::write(dir.path().join("index.json"), "[{\"id\":\"truncated\"").unwrap();
+    store.remove(&removed_id).unwrap();
+
+    assert!(!dir.path().join(format!("{removed_id}.json")).exists());
+    let ids: Vec<String> = store.list(None).unwrap().iter().map(id).collect();
+    assert_eq!(ids, std::slice::from_ref(&survivor_id));
+    assert!(seen.load(Ordering::SeqCst) >= 1, "delete notifies index listeners");
+
+    let names: Vec<String> =
+        fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().any(|n| n.starts_with(".index.json.") && n.ends_with(".corrupt")));
+    assert!(!names.iter().any(|n| n.ends_with(".chat-delete.tmp") || n.ends_with(".index-write.tmp")));
+
+    let restarted = super::support::store(dir.path());
+    let restarted_ids: Vec<String> = restarted.list(None).unwrap().iter().map(id).collect();
+    assert_eq!(restarted_ids, [survivor_id]);
+}
+
+/// ts: keeps the chat index when payload removal fails operationally
+#[test]
+fn keeps_the_index_entry_when_removing_a_chat_payload_fails() {
+    let dir = Scratch::new("aiden-chat-remove-fails-");
+    let store = store(dir.path());
+    let chat_id = id(&store.create(NewChat { title: Some("Keep indexed".into()), ..Default::default() }).unwrap());
+    let payload = dir.path().join(format!("{chat_id}.json"));
+    fs::remove_file(&payload).unwrap();
+    fs::create_dir(&payload).unwrap();
+
+    assert!(store.remove(&chat_id).is_err());
+    assert!(payload.is_dir());
+    let index = parse_file(&dir.path().join("index.json"));
+    let has_entry = index.as_array().unwrap().iter().any(|e| e.get("id").and_then(Value::as_str) == Some(&chat_id));
+    assert!(has_entry);
+}
+
+/// ts: rejects a traversal-shaped chat id before removing any payload
+#[test]
+fn rejects_a_traversal_shaped_chat_id_before_removing_any_payload() {
+    let dir = Scratch::new("aiden-chat-remove-traversal-");
+    let store = store(dir.path());
+    let err = store.remove("../outside").unwrap_err();
+    assert!(err.to_string().contains("Invalid chat id"), "got {err}");
+}

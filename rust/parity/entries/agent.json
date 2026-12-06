@@ -5,7 +5,50 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_parse.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "ee48335876d0c3277bff16f412a2bc269abb28a30872663d96083571ae7d0ec7"
+    },
+    "reason": "the start, create, append and first-message envelopes and the cancel origin are ported in aiden_chat_orchestration::parse with no non-test caller yet: w2-desktop-turns calls parse::* from the desktop turn handlers and w2-server from POST /chats/{id}/turns",
+    "excludedCases": [
+      {
+        "title": "registered chat:start forwards foreground delegation and the appended turn to generation",
+        "reason": "bundles the Electron chat handler with esbuild and asserts renderer IPC behaviour; Rust has no Electron IPC or renderer document, and the same admission path is covered by the chat-turn-admission row",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "chat lifecycle handling detaches the renderer instead of aborting inference",
+        "reason": "reads chat.ts and llm-client.ts source text; owner-detach behaviour is covered by the chat-generation-owner row",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "user Stop acknowledges only a generation owned by the calling document",
+        "reason": "asserts Electron handler source text; owner-checked Stop is covered by the chat-generation-owner row",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "parseChatAppend validates grabbedElements strictly, clears dangling thumbnails, and counts retained bytes",
+        "reason": "browser element grabs are v0.4 (plan section 10); v0.1 accepts an empty list and refuses a populated one",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "parseChatFirstMessage allows empty content when grabbedElements are attached",
+        "reason": "browser element grabs are v0.4 (plan section 10)",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "materializeGrabbedElementDraft output passes strict parseChatAppend and parseChatFirstMessage validation",
+        "reason": "browser element grabs are v0.4 (plan section 10)",
+        "milestone": "v0.4"
+      }
+    ]
   },
   {
     "ts": "main/services/chat-generation-owner.test.ts",
@@ -13,7 +56,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_generation_owner.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "f124a905143571fcd8079dbe15047a84c50b645177affae69fce88526f67360a"
+    },
+    "reason": "both cases ported and passing; aiden-server's paired-device turn flow creates every run's GenerationOwner through create_remote_chat_generation_owner (turns.rs remote_owner) for POST /chats/{id}/turns and publishes through it until terminal cleanup invalidates it."
   },
   {
     "ts": "main/services/chat-generation-start.test.ts",
@@ -21,7 +72,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_generation_start.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "a1cdc5d70ffe47da3f8f89871fd2e3c05c3dc54fc3637ca8f011f2726ce6c99b"
+    },
+    "reason": "8/8 cases ported and passing; start_generation_and_maybe_title is called by the desktop send and owed paths (App::start_turn_with, App::start_owed_turn) with desktop_chat_execution_options(messageTurnId, onTurnAccepted, onTurnSettings), and by aiden-server Turns::start for POST /chats/{id}/turns. The desktop/server title hook is a no-op because model-generated titles are not ported (AppendMeta::auto_title seeds the title)."
   },
   {
     "ts": "main/services/chat-owed-turns.test.ts",
@@ -29,7 +88,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_owed_turns.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "be7cf7f7c52367a4f07c415b91ea9d5203b4246d57cd13afb0fc1dac4f88cff8"
+    },
+    "reason": "aiden_chat_orchestration::owed_turns::ChatOwedTurns (open, hold, settle_after, stop) is owned by GenerationService, settled on run completion, and wired in aiden-desktop (turns::DesktopOwedTurnHost / Event::StartOwed) to start owed follow-up turns."
   },
   {
     "ts": "main/services/chat-prompt-assembly.test.ts",
@@ -37,7 +104,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_prompt_assembly.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "4abb128c475b82ce417fabca1c2e71b7a7488d7943563ce7650c99ea2622408a"
+    },
+    "reason": "Every case ported 1:1 against aiden_chat_orchestration::prompt::{assemble_chat_prompt, build_workspace_chat_base_prompt}. Desktop PromptSource (turns::generation::Prompt) wires assemble_prompt_with_memory to assemble_workspace_prompt_with_memory with DesktopMemoryFacts over MemoryReader::always_on(scope_id, 6)."
   },
   {
     "ts": "main/services/chat-prompt-sections.test.ts",
@@ -45,7 +120,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_prompt_sections.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "025cebe082b60db793484c55ed9a8a166650c23f95fd1ca84e7eceb5465a7b2b"
+    },
+    "reason": "Every case ported 1:1 against aiden_chat_orchestration::prompt::sections (ChatMcpServersSection, journaled_mcp_servers_section) over the runtime SessionPort. MCP itself is v0.2, so no v0.1 turn shows an mcp_servers section yet; the journaling contract is in place for it."
   },
   {
     "ts": "main/services/chat-run-input-admission.test.ts",
@@ -53,7 +136,15 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_run_input_admission.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "88f4eaad2b25d0611b72dee77ff7d34e0483d2f3578b8535a2a1891cc81a3fbe"
+    },
+    "reason": "aiden_chat_orchestration::admission::ChatRunInputAdmission::admit (Steer and Queue receipts) is implemented for GenerationService (RunInputGeneration over RuntimeHarness::queue_*_with_options with visible_chat_message_id) and wired in aiden-desktop App::run_input; w2-server routes Remote run-input to it."
   },
   {
     "ts": "main/services/chat-turn-admission-lifecycle.test.ts",
@@ -61,7 +152,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_turn_admission_lifecycle.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "36d704e52288e20c4528eedf9a71f290dffa8ec977e31384499dd664f3942998"
+    },
+    "reason": "all cases ported and passing; the lifecycle runs under the same process-wide ChatTurnAdmission the app reaches: aiden-desktop App::start_turn_with / start_owed_turn and aiden-server Turns::start begin, settle, hand off and release every chat turn through it."
   },
   {
     "ts": "main/services/chat-turn-admission.test.ts",
@@ -69,7 +168,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_turn_admission.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "fc64ee834630196125950b65450354b0c5cce0f1ac8c0e77b7e8e31474f9a6e4"
+    },
+    "reason": "all cases ported and passing; reached by non-test code: the desktop send path (aiden-desktop App::start_turn_with) admits every turn through the process-wide Services.admission with ChatTurnAdmission::try_begin -> reserve_append_payload -> store append (isCurrent = lease.is_active) -> settle_async_work -> DesktopGenerationStart::start handoff, and aiden-server admits each phone turn in Turns::start the same way (try_begin, settle after the saved append, handoff registers the StartTurn)."
   },
   {
     "ts": "main/services/generation-context.test.ts",
@@ -77,7 +184,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "c717c6235017876c85c3005a585f28f65d6889a6d6599479d6aa80026bbcbdee"
+    },
+    "reason": "all 44 cases ported and passing; GenerationService::start_turn builds the request-local context transform (assert_generation_context_capacity, create_generation_context_transform via AgentHooks::transform_context) for desktop and aiden serve"
   },
   {
     "ts": "main/services/generation-emergency-outcome.test.ts",
@@ -85,7 +200,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_emergency_outcome.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "074f4a070cc18098f52f81519d0b0bcc547814380ce9fc21ef4bea4685fa4da3"
+    },
+    "reason": "GenerationService settles a completed run whose active payload was replaced with generation_emergency_user_error's closed copy"
   },
   {
     "ts": "main/services/generation-initialization-terminal.test.ts",
@@ -93,7 +216,15 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_initialization_terminal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "d09d50d69827ed87b90b77b2800835393ac23bbeb266fee0ed79cceb494f666f"
+    },
+    "reason": "3/3 cases ported and passing; non-test code reaches persist_generation_initialization_terminal: aiden-desktop App::persist_initialization_failure writes the terminal assistant message for a Failed StartTurn reply, and aiden-server Turns::persist_initialization_failure does the same after a start fails post-append. A cancellation cannot interleave with the service's synchronous StartTurn handling, so only the failed status is reachable there."
   },
   {
     "ts": "main/services/pi-agent-runtime-harness-finish-turn.test.ts",
@@ -116,9 +247,13 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness.rs"
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_queue.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_failures.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_effects.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_context.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -134,11 +269,6 @@
         "title": "extension observer failures are reported without corrupting the Pi turn",
         "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
         "milestone": "v0.2"
-      },
-      {
-        "title": "critical lifecycle failures abort and surface one typed host failure",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "trusted extension snapshots compose Pi tools and prompt resources exactly once",
@@ -171,11 +301,6 @@
         "milestone": "v0.2"
       },
       {
-        "title": "managed run commits an assistant tool plan before executing effects",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership",
         "reason": "codemode, MCP in the loop and the browser are v0.4",
         "milestone": "v0.4"
@@ -204,121 +329,6 @@
         "title": "nested termination fences tool calls already queued by a script",
         "reason": "codemode, MCP in the loop and the browser are v0.4",
         "milestone": "v0.4"
-      },
-      {
-        "title": "managed effects record dispatch and terminal evidence outside the Pi journal",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a quit records the running reply as interrupted, while Stop records it as cancelled",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed effects allow provider tool-call IDs to repeat across turns",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed effects fail before dispatch when preparation cannot become durable",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed effects stop continuation when terminal evidence cannot persist",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed run fails closed when a tool plan cannot become durable",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed before-tool policy faults stop before another provider request",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed run starts no second provider step when a tool result cannot persist",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a priced ${stopReason} reply that reaches the chat cap sends no recovery request",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed startup infrastructure failures stay out of the journal and use host taxonomy",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed provider-hook infrastructure faults use policy taxonomy",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed outcomes keep provider failure details behind the private journal",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "critical lifecycle faults outrank a concurrent app cancellation",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "Stop mid-stream reports only a cancellation to the journal and the visible turn recovers intact",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed startup keeps a prior failed assistant durable",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed run preserves a prior failed assistant for a later ordinary prompt",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "preflight without valid usage semantically compacts before provider I/O",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "preflight without valid usage consumes a pending summary host fault before provider I/O",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "cancellation after a large tool result does not wait for forced compaction",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "cancellation exposes no detached forced between-tool checkpoint",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "an irreducible active tool result uses bounded projection without a no-op checkpoint",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "emergency checkpoint with durable history (${engine}, ${overCap ? \"at cap\" : \"under cap\"}${writeFails ? \", write fails\" : \"\"})",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "hidden history removal fails closed without a durable checkpoint (${overCap ? \"spending stop\" : \"normal finish\"})",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "provider hooks receive curated options and compose payload/response hooks in Pi order",
@@ -356,84 +366,9 @@
         "milestone": "v0.2"
       },
       {
-        "title": "volatile memory follows every cache-stable prompt and skill contribution",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "custom entry projectors are snapshotted while Aiden's namespace stays private",
         "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
         "milestone": "v0.2"
-      },
-      {
-        "title": "managed steering is accepted only while active and queued input is durable",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "Stop before Pi emits accepted steering reports it as undelivered",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "admitted steering appears once in the visible chat and journals its committed id",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "two inputs admitted in the same millisecond each reach the model with only their own hook context",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "Stop before Pi reads admitted steering keeps it as history, not undelivered guidance",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "Stop after a queued follow-up is admitted keeps it as history and never runs it",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a committed follow-up a run ends without draining is reported as owed, not silently dropped",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a failed visible projection of queued input is a managed session failure with recovery",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "cancellation does not wait on a stalled queued projection (${lateResult} later)",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a queued projection saved just after cancellation still forces transaction recovery",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "queueAdmissionBlocked mirrors receipt rejection without consuming capacity",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a provider output cap below the configured maximum stays terminal and Continue skips compaction",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "terminal responses skip between-turn pressure and settle through the terminal check",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "context projection observers see the coordinator's projection and cannot fault the run",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "the meter's projection breaks static context down and lists tools deferred behind tool search",
@@ -441,39 +376,9 @@
         "milestone": "v0.2"
       },
       {
-        "title": "between-tool pressure includes queued steering before the next provider request",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed queues reject agent-end input after the final durable drain",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed queues close before a terminal provider-error turn can accept lost input",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed queues replay already-accepted input after a terminal provider error",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "managed queues never override a terminal journal failure",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "canonical observers use supplied child identity without owning settlement",
         "reason": "child runs (subagents) are v0.4",
         "milestone": "v0.4"
-      },
-      {
-        "title": "canonical observers never label private synthetic host failures durable",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "managed runtime installs disclosed tools at the next turn and budgets their actual schemas",
@@ -486,11 +391,6 @@
         "milestone": "v0.4"
       },
       {
-        "title": "host preparation failures remain closed, including explicit host faults concurrent with Stop",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "disclosed browser tools remain executable and budgeted after managed provider recovery",
         "reason": "codemode, MCP in the loop and the browser are v0.4",
         "milestone": "v0.4"
@@ -499,11 +399,6 @@
         "title": "custom tool disabling removes base and extension tools from a frozen runtime snapshot",
         "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
         "milestone": "v0.2"
-      },
-      {
-        "title": "provider diagnostics classify before outcome redaction without exporting the raw error",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "AGENTS edits enter only the next logical model request and preserve the tool snapshot",
@@ -516,19 +411,9 @@
         "milestone": "v0.6"
       },
       {
-        "title": "a section patch the host declares durable is journaled where it was added mid-reply, and other patches stay per-run",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "deferred MCP schemas stay outside provider requests while discovery and approved effects remain available",
         "reason": "codemode, MCP in the loop and the browser are v0.4",
         "milestone": "v0.4"
-      },
-      {
-        "title": "a persisted system-only prefix adds no hidden summary before bounded active fallback",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "an MCP server that finished discovery after the turn started is searchable and callable through codemode",
@@ -549,14 +434,9 @@
         "title": "a receipt that cannot be written never fails the command or the run",
         "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
         "milestone": "v0.3"
-      },
-      {
-        "title": "Aiden's requests to OpenRouter carry no pi attribution headers",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       }
     ],
-    "reason": "the core managed run (journaling, side-by-side reads, retries with exact waits, cut-off and Stop continuations, queues, early abort) is ported; effect-store wiring, emergency projection, queue-durability failures and between-tool pressure are v0.1 work still to port; extensions, on-demand tools, codemode/MCP, receipts and design cases port with their features"
+    "reason": "all v0.1 cases ported and pass; aiden-chat-orchestration::GenerationService builds RuntimeHarness::with_extras with Durability.effects = Some(EffectBinding) (EffectStore in aiden-desktop; aiden-server opens one but does not yet pass it to with_effect_store), runtime_identity.session_id = chat id, RunInputGeneration::queue_steer/queue_follow_up, and HarnessExtras::before_queued_user = ChatStoreQueuedUser (queued guidance is saved to the visible chat first and its id returned, as llm-client.ts durability.beforeQueuedUser). on_steering_receipt and on_compaction_trigger stay unset, as the TS desktop leaves them; emergency-checkpoint VCC variants wait for VCC (later) and same-ms UserPromptSubmit hook context is covered at the harness boundary until hooks ship (v0.3)."
   },
   {
     "ts": "main/services/pi-compaction-core.test.ts",
@@ -564,7 +444,7 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs"
     ],
@@ -574,159 +454,9 @@
     },
     "excludedCases": [
       {
-        "title": "${trigger === \"automatic\" ? \"an\" : \"a\"} ${trigger} compaction never sends a memory fact in a state update to the summarizer",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a summary does not keep a removed fact the chat also stated, when the turn reads the journal with it projected out",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "a local compaction keeps a retained tail whose state update carries a memory fact",
         "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
         "milestone": "later"
-      },
-      {
-        "title": "summary instructions reach the summary request once the compaction starts",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a failing summary-instruction source never fails the compaction",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "repeated split with no new history preserves current upstream fallback behavior",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "overflow retries once per recovery streak and resets after success",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "length-stop with a full input window remains durable but is removed from retry context",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "raising the output limit does not compact a prior output-limited turn on Continue",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "an output-limited turn near the context threshold compacts without an overflow retry",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a usage limit the wait gave up on fails once with its reset time instead of retrying",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "transient hidden summary failure retries once with upstream request isolation",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "transient hidden summary retry exhaustion is bounded and non-destructive",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "cancelling transient summary backoff starts no retry request",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "split summary calls receive separate current-upstream request identities",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "an empty successful summary follows current upstream checkpoint semantics",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "compaction preserves closed isolated host-failure provenance",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "an ordinary nonempty summary follows current upstream checkpoint semantics",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a length-stopped summary follows current upstream checkpoint semantics",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "split-turn output follows current upstream checkpoint semantics",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a complete split-turn summary commits both independently valid halves",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "pre-prompt pressure does not compact without valid usage",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "projected pressure keeps the lifecycle reserve decision authoritative",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "pre-prompt pressure ignores usage from before the latest checkpoint",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "retained system updates after the usage anchor count toward pre-prompt and post-turn pressure",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "oversized summarizer input follows current upstream's single request path",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "cancelling summary generation leaves the journal uncompacted",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "cancellation racing checkpoint append restores the exact prior branch leaf",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "failed checkpoint publication restores durable context: ${failure}",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "failed checkpoint rollback preserves a newer journal leaf",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "checkpoint rollback failure remains a closed session failure",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "chat synchronization is idempotent and markers stay out of context",
@@ -772,21 +502,6 @@
         "title": "primary generation reconciles a visible assistant after a journal batch failure",
         "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
         "milestone": "v0.2"
-      },
-      {
-        "title": "Stop's terminal never waits on an unresolved queued-guidance save",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "compaction transport awaits exactly one usage record for success, errors and aborts",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a compaction summary sends the same split system blocks as the chat's turn",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "journal synchronization stores the exact enriched skill turn once",
@@ -879,11 +594,6 @@
         "milestone": "v0.2"
       },
       {
-        "title": "corrupt indexed headers delete with private chat data",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "deleting one chat never matches another journal's body text",
         "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
         "milestone": "v0.2"
@@ -929,29 +639,9 @@
         "milestone": "v0.2"
       },
       {
-        "title": "model ownership: ${entryPoint} ignores stale ${changedIdentity} usage",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "model ownership: ${entryPoint} measures content after switching to a smaller model",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "model ownership: ${entryPoint} rejects foreign fallback usage after a zero-usage response",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "model ownership: ${entryPoint} remeasures a reopened checkpoint for the new model",
         "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
         "milestone": "v0.2"
-      },
-      {
-        "title": "foreign response labels preserve transient retry and success resets its allowance",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "${mode} small-model compaction reduces retained content and survives restart",
@@ -979,11 +669,6 @@
         "milestone": "later"
       },
       {
-        "title": "switching a long chat from a million-token model to a 272k model compacts before provider I/O",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "oversized recovery keeps the split-turn prefix in its own Pi summary channel",
         "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
         "milestone": "later"
@@ -1004,37 +689,18 @@
         "milestone": "later"
       },
       {
-        "title": "compaction failure diagnostics keep the later cause after budget recovery starts",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "renderer compaction defaults match the pi runtime defaults they describe",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "proactive LLM compaction skips system-only input without changing manual compaction",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "proactive empty-input handling leaves a previous checkpoint and its current tail intact",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "system-only proactive input retains local VCC compaction behavior",
         "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
         "milestone": "later"
       },
       {
-        "title": "proactive LLM compaction still summarizes a genuine active-turn prefix beside system history",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
+        "title": "Stop's terminal never waits on an unresolved queued-guidance save",
+        "reason": "greps main/services/llm-client.ts for collectUndeliveredGuidance/returnLateGuidance; Rust runtime settlement never awaits undelivered guidance in aiden-agent-runtime",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
       }
     ],
-    "reason": "the LLM coordinator (checkpoints, repeated summaries, provider retry state, feasibility and thresholds) is ported; memory-fact, summary-instruction, overflow-streak, model-ownership and cancellation cases are v0.1 work still to port; journal-file cases wait for durable journals (D11) and VCC cases for the VCC engine"
+    "reason": "all 43 v0.1 cases are ported and pass, reaching Coordinator, AccountedSummaryRuntime (via aiden-chat-orchestration::GenerationService), CompactionSessionStore (<userData>/rust-runs/) and delete_chat/reconcile_chats (wired in aiden-desktop). Summary requests forward SummaryRequestMeta (session_id, cache_retention) through ModelRuntimePort::complete_with_identity, so the desktop PiRuntime payload hook applies the chat stable head prompt-cache breakpoints to summaries as to foreground turns."
   },
   {
     "ts": "main/services/pi-runtime-effect-store.test.ts",
@@ -1042,7 +708,7 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-agent-runtime/tests/parity/pi_runtime_effect_store.rs"
     ],
@@ -1052,84 +718,9 @@
     },
     "excludedCases": [
       {
-        "title": "strict parsers enforce exact schemas and replay argument invariants",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "restart recovery installs one durable no-repeat boundary before releasing evidence",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "byte pressure prunes terminal history before it can block a new run",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "startup reconciliation distinguishes prepared, never-replay, and safe effects",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a terminal persistence failure exposes local unknown evidence and restart preserves uncertainty",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "same-process local unknown evidence does not block explicit chat deletion",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "unknown effects are never evicted under pressure but explicit chat deletion removes them",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "chat deletion rejects live work and then explicitly deletes terminal unknown records",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "startup reconciliation removes orphan effect history but retains visible chats",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "corrupt and unsupported stores are rejected without overwriting their bytes",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "concurrent startup callers share recovery and cannot interrupt newly admitted work",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "failed shared startup stays closed and can retry recovery",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "startup quarantine requires a fresh store after repairing ${invalidSnapshot}",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "a failed durable recovery write can retry without repeating external effects",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
-      },
-      {
         "title": "restart retries lifecycle receipt publication after effect recovery already committed",
         "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
         "milestone": "v0.3"
-      },
-      {
-        "title": "startup chat reconciliation completes with unreadable private evidence files",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       },
       {
         "title": "reconciliation fences receipt catch-up items that have not been published yet",
@@ -1145,14 +736,9 @@
         "title": "legacy printable runtime identities remain usable with private receipt identities",
         "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
         "milestone": "v0.3"
-      },
-      {
-        "title": "a recovery boundary carries what the caller knows a cut-off call already did, once",
-        "reason": "not yet ported to the Rust harness; in v0.1 scope",
-        "milestone": "v0.1"
       }
     ],
-    "reason": "replay metadata, argument snapshots, durable transitions and fail-closed identity checks are ported; restart recovery, pressure pruning, quarantine and deletion reconciliation are v0.1 work still to port; receipts and legacy identities port with their features"
+    "reason": "all 20 v0.1 cases pass against aiden-agent-runtime EffectStore; aiden-desktop opens and initializes <userData>/rust-runs/pi-runtime-effects.json, passes it via GenerationService::with_effect_store into Durability.effects, and cleans it up in delete_chat/reconcile_chats. Verification receipts port in v0.3."
   },
   {
     "ts": "main/services/pi-session-port.test.ts",
@@ -1160,7 +746,7 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-agent-runtime/tests/parity/pi_session_port.rs"
     ],
@@ -1180,7 +766,7 @@
         "milestone": "v0.2"
       }
     ],
-    "reason": "the session port and checkpoint tails are ported; entry projectors and migration receipts port with extensions and legacy migrations"
+    "reason": "the session port and checkpoint tails are ported; entry projectors and migration receipts port in v0.2"
   },
   {
     "ts": "main/services/pi-thinking-disclosure.integration.test.ts",
@@ -1203,6 +789,151 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a turn's hook context is journaled after its prompt and later turns keep it (${label})",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: hooks are v0.3"
+      },
+      {
+        "title": "a tool loaded in one turn is declared from the start of the next",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: on-demand tool loading is v0.2"
+      },
+      {
+        "title": "a Bot's second turn extends the first, memory section included",
+        "milestone": "v0.5",
+        "reason": "plan 8.2 / section 10: Bots are v0.5"
+      },
+      {
+        "title": "a Bot's own memory save keeps the next turn's prefix",
+        "milestone": "v0.5",
+        "reason": "plan 8.2 / section 10: Bots are v0.5"
+      },
+      {
+        "title": "an MCP server admitted mid-turn is callable at once and joins the section at the next turn (${label})",
+        "milestone": "v0.4",
+        "reason": "plan 8.2 / section 10: MCP client / codemode mid-turn loop is v0.4"
+      },
+      {
+        "title": "an MCP server removed mid-chat leaves the section at the next turn (${label})",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: live MCP client server management is v0.2"
+      },
+      {
+        "title": "a workspace chat with inline visuals On request: a /visualize turn and a plain turn",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: generative UI /visualize is v0.3"
+      },
+      {
+        "title": "a Bot chat: a routine turn, a person's turn and a Telegram turn",
+        "milestone": "v0.5",
+        "reason": "plan 8.2 / section 10: Bots & Telegram are v0.5"
+      },
+      {
+        "title": "an unattended follow-up declares the chat's tools and refuses what nobody can approve",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: unattended scheduled follow-ups are v0.3"
+      },
+      {
+        "title": "an unattended follow-up in a chat with connectors keeps the chat's connector section",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: unattended scheduled follow-ups are v0.3"
+      },
+      {
+        "title": "a chat that never connected a server shows no connector section on its follow-up",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: unattended scheduled follow-ups are v0.3"
+      },
+      {
+        "title": "the turn a settled run owes its chat declares the chat's tools and refuses what needs a window",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: settled-run owed turns are v0.3"
+      },
+      {
+        "title": "a goal's kickoff rides after the person's objective, and its round keeps the chat's prefix",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: goals are v0.3"
+      },
+      {
+        "title": "in a compacted chat, pausing, Needs you and resuming a goal leave the requests' bytes alone; Done drops the reminder once",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: goals are v0.3"
+      },
+      {
+        "title": "a scheduled run in a chat, then a turn on this computer: the desktop turn keeps the chat's tools",
+        "milestone": "v0.3",
+        "reason": "plan 8.2 / section 10: scheduled runs are v0.3"
+      },
+      {
+        "title": "a paired device without question prompts and a turn on this computer",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: ask_user_question / paired-device prompts are v0.2"
+      },
+      {
+        "title": "loading a tool mid-turn leaves the next step's prefix unchanged (${label})",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: on-demand tool loading in harness is v0.2"
+      },
+      {
+        "title": "a tool loaded on one turn leaves the next turn's tool list unchanged (${label})",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: on-demand tools and upstream TS todo are v0.2"
+      },
+      {
+        "title": "loading a tool mid-turn leaves the next step's prefix unchanged (Anthropic Messages)",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: on-demand tool loading in harness is v0.2"
+      },
+      {
+        "title": "a tool loaded on one turn leaves the next turn's tools on the wire unchanged (Anthropic Messages)",
+        "milestone": "v0.2",
+        "reason": "plan 8.2 / section 10: on-demand tool loading in harness is v0.2"
+      },
+      {
+        "title": "Bot open work changing between turns does not change system",
+        "milestone": "v0.5",
+        "reason": "plan 8.2 / section 10: Bots are v0.5"
+      },
+      {
+        "title": "a person's Bot memory edit rewrites system once and never re-sends the text it replaced (${label})",
+        "milestone": "v0.5",
+        "reason": "plan 8.2 / section 10: Bots are v0.5"
+      },
+      {
+        "title": "a Bot memory re-read that only adds keeps every earlier system message (${label})",
+        "milestone": "v0.5",
+        "reason": "plan 8.2 / section 10: Bots are v0.5"
+      },
+      {
+        "title": "screenshots leave earlier messages unchanged until the ninth, which cuts them to the newest three",
+        "milestone": "v0.4",
+        "reason": "plan 8.2 / section 10: browser/Computer Use screenshot tool loop is v0.4; screenshot trimming is covered in generation_context"
+      },
+      {
+        "title": "${label}: two design turns whose DESIGN.md counts differ send the same system prompt and tools",
+        "milestone": "v0.6",
+        "reason": "plan 8.2 / section 10: Design mode is v0.6"
+      },
+      {
+        "title": "a remote-audience turn and a turn on this computer (${label})",
+        "milestone": "v0.3",
+        "reason": "plan section 10: the case hinges on the generative UI phone turn note (v0.3) and refusals of hooks (v0.3), workspace_artifact and computer_use (v0.4); none of these tools exist in v0.1"
+      },
+      {
+        "title": "the Google wire renders a chat's system instruction and tools inline, and every request extends the one before it",
+        "milestone": "v0.2",
+        "reason": "plan 8.1(3) ports only anthropic-messages, openai-responses and openai-completions; the google-generative-ai wire is hidden in v0.1 (8.3, D10)"
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/prompt_prefix_stability.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "20dc9e348b2abe43745f002189fdeb72a03d98d07a9fc7fd2208a524366b73a3"
+    },
+    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. \"no message is edited in place\" checks prefix extension because Rust requests own cloned messages; its load_tools/computer_use steps are v0.2/v0.4. Desktop Prompt calls assemble_workspace_prompt_with_memory, remembers stable_head in StableHeadRegistry, and PiRuntime + RuntimeHarness::with_extras pass session_id for prompt-cache breakpoints."
   }
 ]

@@ -145,6 +145,17 @@ impl QuestionState {
     }
 }
 
+/// A send currently in flight, retained until settled so a failed send restores its payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingSend {
+    /// The submitted draft and attachments (text already includes formatted mentions).
+    pub draft: crate::SubmittedDraft,
+    /// Raw editor text before mention prefixing, restored on failed send.
+    pub raw_text: String,
+    /// Staged `@` mention chips, restored on failed send.
+    pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
+}
+
 /// Everything the composer view keeps.
 #[derive(Debug, Clone, Default)]
 pub struct ComposerState {
@@ -158,6 +169,10 @@ pub struct ComposerState {
     pub drop_hover: bool,
     /// A send is in flight.
     pub sending: bool,
+    /// The in-flight send payload, cleared on settle or restored on failure.
+    pub pending_send: Option<PendingSend>,
+    /// Attachment intake operation fence.
+    pub attach_op: aiden_composer_core::attach::AttachmentOperation,
     /// The last send failed, and why.
     pub send_error: Option<String>,
     /// The slash palette.
@@ -185,4 +200,42 @@ pub struct ComposerState {
     pub busy_menu_highlight: Option<usize>,
     /// A held press opened the mode menu, so its release is not also a send.
     pub busy_hold_opened: bool,
+    /// The footer approvals menu is open.
+    pub approvals_menu_open: bool,
+    /// The approvals menu's keyboard/focused option index.
+    pub approvals_highlighted: Option<usize>,
+    /// Hover suppression after Esc inside the approvals control.
+    pub approvals_hover_suppressed: bool,
+    /// Pointer is currently inside the approvals control.
+    pub approvals_pointer_inside: bool,
+    /// Pointer is currently inside the approvals menu overlay.
+    pub approvals_menu_hovered: bool,
+    /// Focus is currently within the approvals control or menu.
+    pub approvals_focus_within: bool,
+    /// Last seen pointer position on the approvals trigger, to ignore stationary synthetic events.
+    pub approvals_last_pointer: Option<[f32; 2]>,
+    /// Whether an approval mode save is in flight.
+    pub approvals_saving: bool,
+    /// Prompt history browsing state.
+    pub history: aiden_composer_core::history::HistoryState,
+    /// Recalled prompt text for which `/` and `@` palettes remain suppressed until edited or cleared.
+    pub history_palette_suppress: Option<String>,
+    /// Staged `@` workspace mention chips.
+    pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
+    /// Highlighted path in the `@` mention picker.
+    pub mention_selected: Option<String>,
+    /// Trigger start offset where `@` mention picker was dismissed via Escape.
+    pub mention_dismissed_trigger: Option<usize>,
+    /// Active queued-message editor dialog id (`None` when closed).
+    pub queued_editing_id: Option<String>,
+    /// Separate `TextEdit` for the queued-message editor dialog (never touches `edit`).
+    pub queued_edit_text: TextEdit,
+    /// The queued-message editor's text field holds focus (its fill deepens to `control`).
+    pub queued_edit_focused: bool,
+    /// Last laid-out window rect of `"composer-busy-send"` for hold-drag-release menu selection.
+    pub busy_send_rect: [f32; 4],
+    /// Last laid-out window rects of `[Steer, Queue]` rows inside the busy menu.
+    pub busy_item_rects: [Option<[f32; 4]>; 2],
+    /// Client-side blocked-send explanation (e.g. >1 MiB UTF-8 or steer receipt/validation), cleared on draft edit.
+    pub client_send_blocked_reason: Option<String>,
 }

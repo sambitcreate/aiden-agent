@@ -1,0 +1,264 @@
+//! port-of: renderer/components/chat-top-bar-presence.test.tsx
+//!
+//! The v0.1 header control in this file is `Open` in editor; the workspace tool buttons
+//! (Terminal, Files) and their Git-busy treatment arrive with the environment panel in v0.2 and
+//! Git mutations in v0.3, and their cases are excluded in the ledger.
+
+use std::path::PathBuf;
+
+use aiden_rune_test::Harness;
+use aiden_shell::host::{
+    ChatTopBarHost, ChipData, GitInfo, ShellUi, SidebarChat, SidebarData, SidebarHost, TopBarData,
+};
+use aiden_shell::look::Look;
+use aiden_shell::top_bar::{TOP_BAR_KEY, chat_top_bar};
+use aiden_shell::top_bar_presence::{
+    CHOOSE_EDITOR_KEY, Editor, EditorAccess, OPEN_IN_EDITOR_BUTTON_KEY, OPEN_IN_EDITOR_DIVIDER_KEY,
+    OPEN_IN_EDITOR_GROUP_KEY, OPEN_IN_EDITOR_PRESENCE_KEY, TitleReveal, title_reveal_text,
+};
+use aiden_shell_core::sidebar::GroupMenuItem;
+use aiden_shell_core::title_reveal::create_chat_title_reveal;
+use aiden_ui::platform::Host;
+use rune::{Cx, El, Tx, col};
+
+/// The chat header as the chat pane builds it.
+struct Header {
+    ui: ShellUi,
+    top: TopBarData,
+    sidebar: SidebarData,
+    editors: EditorAccess,
+    reveal: Option<TitleReveal>,
+    opened: Vec<String>,
+    menus: u32,
+}
+
+impl Header {
+    fn new(editors: EditorAccess) -> Self {
+        let mut header = Self {
+            ui: ShellUi::new(Host::MacOs, (900.0, 200.0), false, 272.0),
+            top: TopBarData {
+                chat_id: Some("chat-1".to_owned()),
+                title: "Fix sync".to_owned(),
+                persisted: true,
+                workspace: Some(ChipData {
+                    name: "site".to_owned(),
+                    folder_path: Some("/Users/person/site".to_owned()),
+                    access: true,
+                    git: Some(GitInfo { is_repo: false, branch: None, detached: false }),
+                    no_workspace: false,
+                }),
+            },
+            sidebar: SidebarData::default(),
+            editors,
+            reveal: None,
+            opened: Vec::new(),
+            menus: 0,
+        };
+        header.sidebar.chats = vec![SidebarChat::new("chat-1", "site", "Fix sync", 0.0)];
+        header.sidebar.open_chat = Some("chat-1".to_owned());
+        header
+    }
+}
+
+fn look(h: &Header) -> Look {
+    Look::new(h.ui.dark, Host::MacOs, false, false)
+}
+
+fn view(h: &Header, _cx: &mut Cx<Header>) -> El {
+    col().w_full().h_full().fill(look(h).p.window_base).child(chat_top_bar(h, None, &look(h)))
+}
+
+impl aiden_shell::host::ShellUiAccess for Header {
+    fn ui(&self) -> &ShellUi {
+        &self.ui
+    }
+    fn ui_mut(&mut self) -> &mut ShellUi {
+        &mut self.ui
+    }
+}
+
+impl SidebarHost for Header {
+    fn sidebar(&self) -> &SidebarData {
+        &self.sidebar
+    }
+    fn open_chat(&mut self, _id: &str, _tx: &mut Tx) {}
+    fn new_chat(&mut self, _workspace_id: Option<&str>, _tx: &mut Tx) {}
+    fn new_chat_in(&mut self, _tx: &mut Tx) {}
+    fn navigate(&mut self, _path: &str, _tx: &mut Tx) {}
+    fn rename_chat(&mut self, _id: &str, _title: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete_chat(&mut self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn add_workspace_folder(&mut self, _path: PathBuf, _tx: &mut Tx) {}
+    fn new_empty_workspace(&mut self, _tx: &mut Tx) {}
+    fn workspace_action(&mut self, _workspace_id: &str, _item: GroupMenuItem, _tx: &mut Tx) {}
+    fn retry_load(&mut self, _tx: &mut Tx) {}
+    fn persist(&mut self, _key: &str, _value: String) {}
+}
+
+impl ChatTopBarHost for Header {
+    fn top_bar(&self) -> &TopBarData {
+        &self.top
+    }
+    fn rename_open_chat(&mut self, title: &str) -> Result<(), String> {
+        self.top.title = title.to_owned();
+        Ok(())
+    }
+    fn top_bar_editors(&self) -> EditorAccess {
+        self.editors.clone()
+    }
+    fn title_reveal(&self) -> Option<&TitleReveal> {
+        self.reveal.as_ref()
+    }
+    fn open_preferred_editor(&mut self, _tx: &mut Tx) {
+        if let Some(editor) = self.editors.preferred_editor() {
+            self.opened.push(editor.id.clone());
+        }
+    }
+    fn open_editor_menu(&mut self, _tx: &mut Tx) {
+        self.menus += 1;
+    }
+}
+
+fn ready_editors() -> EditorAccess {
+    EditorAccess {
+        workspace_id: Some("site".to_owned()),
+        folder_path: Some("/Users/person/site".to_owned()),
+        editors: vec![Editor::new("cursor", "Cursor")],
+        preferred: Some("cursor".to_owned()),
+        shortcut: None,
+    }
+}
+
+fn has(h: &Harness<Header>, key: &str) -> bool {
+    h.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+}
+
+fn opacity(h: &Harness<Header>, key: &str) -> f32 {
+    h.elements()
+        .iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+        .unwrap_or_else(|| panic!("no element keyed {key}"))
+        .opacity
+}
+
+/// ts: Open stays out of the header, divider included, until the editor list arrives, then slides in
+#[test]
+fn open_stays_out_of_the_header_divider_included_until_the_editor_list_arrives_then_slides_in() {
+    // A header whose discovery has not finished: no greyed Open, and no divider waiting for it.
+    let mut h = Harness::mount(Header::new(EditorAccess::default()), view, (900.0, 200.0), false);
+    h.settle();
+    assert!(h.by_role("group", "Open workspace in editor").is_none(), "no greyed Open while loading");
+    assert!(!has(&h, OPEN_IN_EDITOR_GROUP_KEY), "no group");
+    assert!(!has(&h, OPEN_IN_EDITOR_DIVIDER_KEY), "no divider is left waiting for it");
+    assert!(h.by_role("button", "Open workspace in Cursor").is_none());
+    assert!(has(&h, TOP_BAR_KEY), "the header itself is there");
+
+    // The discovery finishes: Open arrives with its divider and its slide-in.
+    h.update(|s, tx| {
+        s.editors = ready_editors();
+        tx.animated();
+    });
+    assert!(h.by_role("group", "Open workspace in editor").is_some(), "the group mounts");
+    assert!(has(&h, OPEN_IN_EDITOR_DIVIDER_KEY), "the divider arrives with it");
+    let entering = opacity(&h, OPEN_IN_EDITOR_PRESENCE_KEY);
+    assert!(entering < 1.0, "it starts its entrance: opacity {entering}");
+    h.settle();
+    assert_eq!(opacity(&h, OPEN_IN_EDITOR_PRESENCE_KEY), 1.0, "then it shows whole");
+    assert!(h.by_role("button", "Open workspace in Cursor").is_some());
+
+    // Back in a fresh header (from Settings, say), the remembered list shows Open at once.
+    let fresh = Harness::mount(Header::new(ready_editors()), view, (900.0, 200.0), false);
+    let open = fresh.by_role("group", "Open workspace in editor").expect("Open at once");
+    assert_eq!(open.info.opacity, 1.0, "no slide on a fresh header");
+    assert!(fresh.by_role("button", "Open workspace in Cursor").is_some());
+}
+
+/// The picker's actions: `Open` opens the preferred editor, `Choose editor` asks for the menu,
+/// with Enter as well as a click (`TS opens the editor menu with Enter`).
+#[test]
+fn open_and_choose_editor_run_the_host_actions() {
+    let mut h = Harness::mount(Header::new(ready_editors()), view, (900.0, 200.0), false);
+    h.settle();
+    h.click(OPEN_IN_EDITOR_BUTTON_KEY);
+    assert_eq!(h.state().opened, vec!["cursor".to_owned()]);
+    h.click(CHOOSE_EDITOR_KEY);
+    assert_eq!(h.state().menus, 1);
+
+    h.focus(OPEN_IN_EDITOR_BUTTON_KEY);
+    h.press("Enter");
+    assert_eq!(h.state().opened, vec!["cursor".to_owned(), "cursor".to_owned()], "Enter presses Open");
+    h.focus(CHOOSE_EDITOR_KEY);
+    h.press("Enter");
+    assert_eq!(h.state().menus, 2, "Enter presses Choose editor");
+}
+
+/// The generated-title reveal (`GeneratedTitleReveal` in `chat-sidebar.tsx`): the previous
+/// title fades out over the first 200 ms while the generated one reveals character by character,
+/// staggered by `createChatTitleReveal`. TS draws it in the chat's sidebar row only, so the
+/// header keeps the new title whole while a reveal is in flight.
+#[test]
+fn a_generated_title_reveals_itself_and_the_header_shows_it_whole() {
+    let mut h = Harness::mount(header_at("Fix sync", "Fix sync now"), view, (900.0, 200.0), false);
+    h.settle();
+    assert!(h.by_role("button", "Fix sync now").is_some(), "the title menu is named for the new title");
+    assert!(!has(&h, "chat-title-reveal"), "no reveal in the header");
+
+    let mut h = Harness::mount(
+        Reveal(TitleReveal::new("chat-1", "Fix sync", "Fix sync now")),
+        reveal_view,
+        (400.0, 60.0),
+        false,
+    );
+    // The words are hidden from assistive tech: the row's label carries the name.
+    let tree = h.a11y().to_string();
+    assert!(!tree.contains("Fix sync now"), "the reveal spans are aria-hidden");
+
+    // The previous title and one span per character of the generated one.
+    let previous = h.by_key("chat-title-reveal-previous").expect("the old title");
+    assert_eq!(previous.info.text.as_deref(), Some("Fix sync"));
+    let characters = create_chat_title_reveal("Fix sync now");
+    let spans: Vec<_> = characters
+        .iter()
+        .enumerate()
+        .map(|(index, _)| h.by_key(&format!("chat-title-reveal-{index}")).unwrap_or_else(|| panic!("char {index}")))
+        .collect();
+    assert_eq!(spans.len(), characters.len());
+    let text: String = spans.iter().filter_map(|n| n.info.text.as_deref()).collect();
+    assert_eq!(text.replace('\u{a0}', " "), "Fix sync now");
+
+    // The characters start hidden and their entrances are staggered: at 210 ms only the early
+    // ones have begun, and by the end of the sweep they all show.
+    assert_eq!(reveal_opacity(&h, "chat-title-reveal-0"), 0.0, "characters start hidden");
+    h.advance(210.0);
+    let early = reveal_opacity(&h, "chat-title-reveal-0");
+    let late = reveal_opacity(&h, &format!("chat-title-reveal-{}", characters.len() - 1));
+    assert!(early > late, "the first character leads: {early} > {late}");
+    h.advance(600.0);
+    assert_eq!(reveal_opacity(&h, "chat-title-reveal-0"), 1.0);
+    assert_eq!(reveal_opacity(&h, &format!("chat-title-reveal-{}", characters.len() - 1)), 1.0);
+}
+
+struct Reveal(TitleReveal);
+
+fn reveal_view(s: &Reveal, _cx: &mut Cx<Reveal>) -> El {
+    let look = Look::new(false, Host::MacOs, false, false);
+    col().w_full().h_full().fill(look.p.window_base).child(title_reveal_text(&s.0, look.t.regular, look.p.text, false))
+}
+
+fn reveal_opacity(h: &Harness<Reveal>, key: &str) -> f32 {
+    h.elements()
+        .iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+        .unwrap_or_else(|| panic!("no element keyed {key}"))
+        .opacity
+}
+
+fn header_at(previous: &str, title: &str) -> Header {
+    let mut header = Header::new(EditorAccess::default());
+    header.top.title = title.to_owned();
+    header.reveal = Some(TitleReveal::new("chat-1", previous, title));
+    header
+}

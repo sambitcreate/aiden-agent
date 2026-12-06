@@ -24,4 +24,5 @@ pub mod sidebar;
 pub mod split;
 pub mod status;
 pub mod top_bar;
+pub mod top_bar_presence;
 pub mod window_controls;

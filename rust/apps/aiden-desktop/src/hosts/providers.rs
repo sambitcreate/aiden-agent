@@ -1,0 +1,47 @@
+//! `ProvidersHost`: the Settings → Providers page, its worker requests and the chooser's page.
+
+use aiden_feature_providers::{CatalogStatus, ProvidersHost, ProvidersLoad, ProvidersRequest, ProvidersUi, RequestId};
+use aiden_feature_settings::Look;
+use aiden_settings_core::SettingsSection;
+use rune::El;
+
+use crate::app::App;
+
+/// The Providers page in Settings (`aiden_feature_providers::providers_page` over the app).
+pub(super) fn providers_page(s: &App, _section: SettingsSection, look: &Look) -> El {
+    let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
+    aiden_feature_providers::providers_page(s, &look)
+}
+
+impl ProvidersHost for App {
+    fn providers_ui(&self) -> &ProvidersUi {
+        &self.providers_ui
+    }
+    fn providers_ui_mut(&mut self) -> &mut ProvidersUi {
+        &mut self.providers_ui
+    }
+    fn provider_list(&self) -> ProvidersLoad<'_> {
+        if self.providers.loaded { ProvidersLoad::Ready(&self.providers.list) } else { ProvidersLoad::Loading }
+    }
+    fn refetch_providers(&mut self) {
+        App::reload_providers(self);
+    }
+    fn catalog_status(&self) -> CatalogStatus {
+        self.providers.catalog_status.clone()
+    }
+    fn request(&mut self, request: ProvidersRequest) -> RequestId {
+        let id = self.next_request_id();
+        self.providers.requests.insert(id, request.clone());
+        crate::providers::run_request(
+            std::sync::Arc::new(self.services.provider_services.clone()),
+            self.services.discovery.clone(),
+            self.services.ui.clone(),
+            id,
+            request,
+        );
+        id
+    }
+    fn viewport(&self) -> (f32, f32) {
+        App::viewport(self)
+    }
+}

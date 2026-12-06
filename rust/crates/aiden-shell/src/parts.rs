@@ -2,14 +2,20 @@
 //! expanded), `SectionHeader` (label, count, optional collapse, actions) and `SelectionBar`
 //! (the count and Delete / Clear selection under the list).
 
+use std::rc::Rc;
+
 use aiden_icons::lucide;
+use aiden_shell_core::sidebar::DropPlacement;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::CLEAR;
-use rune::{El, col, el, icon, row, text};
+use rune::{Drag, El, Tx, col, el, icon, row, text};
 
 use crate::chat_row::{ROW_HEIGHT, RowAction};
 use crate::look::Look;
+
+/// Drag handler on a workspace group header (manual workspace reordering).
+pub type GroupDrag<S> = Rc<dyn Fn(&mut S, &mut Drag, &mut Tx)>;
 
 /// TS `RowGroup`'s header: a row button labelled `Expand X` / `Collapse X` with
 /// `aria-expanded`, the disclosure chevron and the group's glyph, then `actions`. The rows
@@ -27,8 +33,40 @@ pub fn row_group<S: 'static>(
     rows: Vec<El>,
     look: &Look,
 ) -> El {
+    row_group_draggable(
+        key,
+        expanded,
+        glyph,
+        title,
+        accessible_name,
+        tab_stop,
+        on_toggle,
+        actions,
+        rows,
+        None,
+        None,
+        look,
+    )
+}
+
+/// [`row_group`] with optional manual-sort drag reordering and drop indicator.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn row_group_draggable<S: 'static>(
+    key: &str,
+    expanded: bool,
+    glyph: &'static rune::Icon,
+    title: &str,
+    accessible_name: &str,
+    tab_stop: bool,
+    on_toggle: RowAction<S>,
+    actions: Option<El>,
+    rows: Vec<El>,
+    drop_indicator: Option<DropPlacement>,
+    on_drag: Option<GroupDrag<S>>,
+    look: &Look,
+) -> El {
     let p = &look.p;
-    let header = row()
+    let mut header = row()
         .key(key.to_owned())
         .role("button")
         .label(format!("{} {accessible_name}", if expanded { "Collapse" } else { "Expand" }))
@@ -59,16 +97,31 @@ pub fn row_group<S: 'static>(
         )
         .child(text(title.to_owned()).font(look.t.regular).color(p.text).truncate().grow(1.0).min_w(0.0))
         .on_press_tx(move |s: &mut S, tx| on_toggle(s, tx));
+    if let Some(drag) = &on_drag {
+        let drag = drag.clone();
+        header = header.drag_threshold(4.0).on_drag(move |s: &mut S, g, tx| drag(s, g, tx));
+    }
     let mut head =
         row().key(format!("{key}-head")).w_full().items_center().gap(2.0).hover_group_pointer().child(header);
     if let Some(a) = actions {
         head = head.child(a);
     }
-    let mut group = col().key(format!("{key}-group")).w_full().child(head);
+    if let Some(drag) = on_drag {
+        head = head.drag_threshold(4.0).on_drag(move |s: &mut S, g, tx| drag(s, g, tx));
+    }
+    let indicator = || el().key(format!("{key}-drop-indicator")).h(2.0).w_full().radius(RADII.pill).fill(p.accent);
+    let mut group = col().key(format!("{key}-group")).w_full();
+    if drop_indicator == Some(DropPlacement::Before) {
+        group = group.child(indicator());
+    }
+    group = group.child(head);
     if expanded {
         let mut body = col().key(format!("{key}-rows")).w_full().gap(2.0);
         body.extend_children(rows);
         group = group.child(body);
+    }
+    if drop_indicator == Some(DropPlacement::After) {
+        group = group.child(indicator());
     }
     group
 }
@@ -181,10 +234,22 @@ pub fn inline_state(key: &str, title: &str, description: &str, alert: bool, look
         .key(key.to_owned())
         .role(if alert { "alert" } else { "status" })
         .items_center()
+        .w_full()
         .px(24.0)
         .py(24.0)
         .child(text(title.to_owned()).font(look.t.strong).color(p.text))
-        .child(text(description.to_owned()).font(look.t.small).color(p.text2).mt(4.0).max_w(384.0).wrap());
+        // `text-center` with `max-w-sm`: the description wraps at the sidebar's content width
+        // (the column centres it), not at its 384 pt cap.
+        .child(
+            text(description.to_owned())
+                .font(look.t.small)
+                .color(p.text2)
+                .mt(4.0)
+                .w_full()
+                .max_w(384.0)
+                .align(rune::Align::Center)
+                .wrap(),
+        );
     if alert {
         c = c.label(title.to_owned());
     }

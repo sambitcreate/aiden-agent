@@ -1,4 +1,5 @@
 {
+  "comment": "Consumed by rust/crates/aiden-shell/tests/golden/main.rs (shell-recent).",
   "story": "shell-recent",
   "rune": {
     "story": "shell-recent",
@@ -11,6 +12,12 @@
   "case": {
     "selector": "[data-reference-story]"
   },
+  "steps": [
+    {
+      "when": "compact",
+      "click": "[data-sidebar-toggle]"
+    }
+  ],
   "rects": {
     "case": {
       "selector": ":scope",
@@ -18,10 +25,10 @@
     },
     "sidebar": {
       "selector": "[data-sidebar]",
-      "rune": "shell-sidebar"
+      "rune": "sidebar"
     },
     "top-bar": {
-      "selector": "[data-chat-top-bar]",
+      "selector": "main [data-toolbar]",
       "rune": "chat-top-bar"
     }
   }

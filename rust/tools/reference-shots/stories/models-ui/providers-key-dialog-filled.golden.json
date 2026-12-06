@@ -1,0 +1,49 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `providers-key-dialog-filled` to rust/features/providers/tests/golden/main.rs (900x720; behaviour is covered by rust/features/providers/tests/parity/providers_settings.rs).",
+  "story": "providers-key-dialog-filled",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-key-dialog-filled",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('Connect AI')"
+    },
+    {
+      "click": "button:has-text('I have an API key')"
+    },
+    {
+      "click": "button:has-text('Anthropic')"
+    },
+    {
+      "waitFor": "[role='dialog'] input[type='password']"
+    },
+    {
+      "fill": {
+        "selector": "[role='dialog'] input[type='password']",
+        "text": "sk-ant-test-key-0123456789"
+      }
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "dialog": {
+      "selector": "[role='dialog']",
+      "rune": "provider-key-dialog",
+      "scope": "document"
+    },
+    "input": {
+      "selector": "[role='dialog'] input[type='password']",
+      "rune": "provider-key-input-shell",
+      "scope": "document"
+    }
+  }
+}

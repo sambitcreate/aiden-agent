@@ -35,23 +35,21 @@ pub struct ForkOffer {
 
 /// `CopyButton`: the clipboard icon that turns into a check for a moment.
 pub fn copy_button<H: TranscriptHost + 'static>(key: &str, copy_text: &str, copied: bool, theme: &MarkdownTheme) -> El {
-    let p = &theme.pal;
-    let t = &theme.ty;
     let id = key.to_owned();
     let value = copy_text.to_owned();
-    let button = Button::<H>::new(key.to_owned(), COPY_MESSAGE)
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(if copied { &aiden_icons::lucide::CHECK } else { &aiden_icons::lucide::COPY })
-        .icon_only()
-        .reduced(theme.reduced_motion)
-        .on_press(move |h, tx| {
+    let button = aiden_markdown::code_block::inline_action_button::<H>(
+        key.to_owned(),
+        COPY_MESSAGE,
+        if copied { &aiden_icons::lucide::CHECK } else { &aiden_icons::lucide::COPY },
+        None,
+        Some(if copied { COPIED } else { COPY_MESSAGE }),
+        move |h, tx| {
             h.transcript_effect(TranscriptEffect::CopyText(value.clone()), tx);
             let now = h.now_ms();
             h.transcript_ui_mut().copied = Some((id.clone(), now));
-        })
-        .build(p, t)
-        .help(if copied { COPIED } else { COPY_MESSAGE });
+        },
+        theme,
+    );
     let announcement = rune::el()
         .key(format!("{key}-status"))
         .role("status")
@@ -167,7 +165,7 @@ fn user_text<H: TranscriptHost + 'static>(key: &str, content: &str, theme: &Mark
         .key(key.to_owned())
         .font(theme.ty.regular)
         .color(p.text)
-        .wrap()
+        .wrap_anywhere()
         .selectable(true);
     for link in links {
         body = body.link(link);
@@ -191,8 +189,14 @@ pub fn user_message<H: TranscriptHost + 'static>(
     let t = &theme.ty;
     let ui = host.transcript_ui();
     let content = message.content.as_str();
-    let mut stack =
-        col().key(format!("{key}-user")).max_w(USER_BUBBLE_MAX_W).min_w(0.0).items_end().gap(8.0).hover_group();
+    let mut stack = col()
+        .key(format!("{key}-user"))
+        .max_w(USER_BUBBLE_MAX_W)
+        .min_w(0.0)
+        .shrink()
+        .items_end()
+        .gap(8.0)
+        .hover_group();
     if let Some(skill) = message.skill.as_ref().and_then(parse_skill_provenance_v1) {
         stack = stack.child(
             row()
@@ -231,7 +235,9 @@ pub fn user_message<H: TranscriptHost + 'static>(
         }
         let mut bubble = col()
             .key(format!("{key}-bubble"))
+            .max_w(USER_BUBBLE_MAX_W)
             .min_w(0.0)
+            .shrink()
             .radius(aiden_theme::generated::RADII.dialog)
             .fill(p.control)
             .px(16.0)
@@ -322,8 +328,19 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
     let previews: BTreeSet<usize> = ui.code_previews.iter().filter(|(k, _)| k == doc_key).map(|(_, i)| *i).collect();
     let copied =
         ui.copied.as_ref().and_then(|(k, _)| k.strip_prefix(&format!("{doc_key}#code-"))?.parse::<usize>().ok());
-    let images: Vec<(String, aiden_markdown::ImageView)> =
-        ui.images.keys().filter(|(s, _)| s == scope).map(|(s, src)| (src.clone(), ui.image_view(s, src))).collect();
+    let images: Vec<(String, aiden_markdown::ImageView)> = aiden_markdown::images::images(source)
+        .into_iter()
+        .filter(|img| img.is_external())
+        .map(|img| {
+            let ui_view = ui.images.get(&(scope.to_owned(), img.src.clone())).map(|_| ui.image_view(scope, &img.src));
+            let view = match ui_view {
+                Some(v) => v,
+                None if host.transcript_image_consented(scope, &img.src) => host.transcript_image(scope, &img.src),
+                None => aiden_markdown::ImageView::default(),
+            };
+            (img.src, view)
+        })
+        .collect();
     let doc = doc_key.to_owned();
     let image_scope = scope.to_owned();
     ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())

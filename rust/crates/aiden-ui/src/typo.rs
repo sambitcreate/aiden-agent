@@ -122,7 +122,9 @@ pub fn ui_family(stack: &str) -> Family {
 /// `--font-code-family` as a Rune family. `ui-monospace` is the platform monospaced font.
 pub fn code_family(stack: &str) -> Family {
     if stack == CODE_FONT_STACKS[0] {
-        Family::SystemMono
+        // Chromium does not implement `ui-monospace`; the CSS stack falls through to
+        // SFMono-Regular, then Menlo on this Mac.
+        Family::Named("SFMono-Regular, Menlo, Monaco, Consolas")
     } else if stack == CODE_FONT_STACKS[1] {
         Family::Named("Menlo, Monaco, Courier New")
     } else if stack == CODE_FONT_STACKS[2] {

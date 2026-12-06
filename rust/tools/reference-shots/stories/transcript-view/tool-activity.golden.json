@@ -1,0 +1,30 @@
+{
+  "comment": "Consumed by rust/features/transcript/tests/golden/main.rs (tool_activity).",
+  "story": "tool-activity",
+  "viewport": "900x900",
+  "rune": {
+    "story": "tool-activity",
+    "test": "rust/features/transcript/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "transcript"
+    },
+    "stack": {
+      "selector": "[data-live-content='chat']",
+      "rune": "transcript-stack"
+    },
+    "reply": {
+      "selector": "[data-transcript-reply]",
+      "rune": "reply:user-1"
+    },
+    "activity-first": {
+      "selector": "[data-transcript-reply] .activity-feed",
+      "rune": "reply:user-1-activity-0-tool-1"
+    }
+  }
+}

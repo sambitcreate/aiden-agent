@@ -374,8 +374,10 @@ fn a_claim_check_on_a_lone_compaction_keeps_one_line() {
         json!({ "claimCheck": { "kind": "unverified_success", "stepIds": ["tool-1"] } }),
     );
     let h = mount(t);
+    let visible_text =
+        h.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    assert_eq!(visible_text.matches("Compacted context").count(), 1, "{visible_text}");
     let text = markup(&h);
-    assert_eq!(text.matches("Compacted context").count(), 1, "{text}");
     assert!(text.contains("LLM · 1.0s · ~100 → 40 tokens") && text.contains("Success not verified"));
     assert!(h.all_by_role("listitem").is_empty());
 }

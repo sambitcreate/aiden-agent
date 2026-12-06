@@ -145,13 +145,32 @@ pub fn workspace_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal
     let current = snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id));
     let shown = match current {
         Some(w) if w.no_workspace => "No workspace".to_owned(),
-        Some(w) => w.name.clone(),
+        // `folderName`: the folder's last path segment, else the workspace name.
+        Some(w) => w
+            .folder_path
+            .as_deref()
+            .and_then(|f| f.split('/').rfind(|part| !part.is_empty()))
+            .map_or_else(|| w.name.clone(), str::to_owned),
         None => "Workspace".to_owned(),
+    };
+    let aria_label = match &blocked {
+        Some(reason) => format!("{shown}. Workspace unavailable: {reason}"),
+        None => format!("{shown}. Choose a workspace."),
     };
     let mut trigger = Button::<H>::new(PICKER_TRIGGER_KEY, &shown)
         .variant(Variant::Transparent)
         .size(Size::Small)
-        .icon(&lucide::FOLDER)
+        // `text-secondary` on the whole chip: the folder and the name share the secondary ink.
+        .content(
+            row().items_center().gap(6.0).child(icon(&lucide::FOLDER, 16.0).color(p.text2)).child(
+                text(shown.clone())
+                    .key("workspace-chip-label")
+                    // The chip's `text-strong` line box inherits the case's 21 pt line height.
+                    .font(rune::TextStyle { line_height: 21.0, ..t.button })
+                    .color(p.text2)
+                    .nowrap(),
+            ),
+        )
         .expanded(open)
         .on_press(|h: &mut H, tx| {
             if h.composer().picker.open {
@@ -161,9 +180,14 @@ pub fn workspace_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal
             }
         })
         .build(p, t)
-        .label("Choose a workspace")
-        .has_popup(HasPopup::Dialog);
-    let mut out = row().items_center();
+        .label(aria_label)
+        .has_popup(HasPopup::Dialog)
+        // `flex-1 min-w-0 max-w-[16rem]`: the chip fills its row (capped), so its icon and name
+        // sit centered in the context bar.
+        .grow(1.0)
+        .min_w(0.0)
+        .max_w(256.0);
+    let mut out = row().w_full().items_center();
     if let Some(reason) = &blocked {
         trigger = trigger.described_by(BLOCKED_KEY).help(reason.clone()).description(reason.clone());
         out = out.child(sr_only(text(reason.clone()).key(BLOCKED_KEY).role("status").live_region(LiveRegion::Polite)));

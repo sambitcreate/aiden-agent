@@ -1,8 +1,10 @@
-//! Tree, rect and pixel goldens (nextest `binary(golden)`, `cargo xtask test --profile golden`).
+//! Tree, rect and pixel goldens against the React reference (nextest `binary(golden)`,
+//! `cargo xtask test --profile golden`).
 //!
-//! No React reference is captured for the approval card yet, so each story compares against
-//! its Rust-owned `rune-tree.json` under `rust/parity/reference/composer-view/<story>/<variant>/`.
-//! `AIDEN_UPDATE_GOLDENS=1` rewrites them; `AIDEN_SNAP_DIR=<dir>` also writes an offscreen PNG.
+//! Each story mounts at the manifest's viewport with [`Harness::mount_golden`] (2x, the golden
+//! render contract) and compares its accessibility tree, keyed rects and pixels with the React
+//! capture under `rust/parity/reference/composer-view/<story>/aiden-<light|dark>-14/`.
+//! `AIDEN_SNAP_DIR=<dir>` also writes an offscreen PNG per story.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
@@ -11,41 +13,56 @@ use aiden_core::EnvSnapshot;
 use aiden_feature_approvals::fake::{FakeApprovalsHost, view};
 use aiden_feature_approvals::{ApprovalStatus, ApprovalsState, PendingApproval};
 use aiden_rune_test::Harness;
-use aiden_rune_test::golden::{assert_tree, reference_dir};
+use aiden_rune_test::golden::{StoryManifest, assert_story};
 use aiden_shared::tool_approval_preview::tool_approval_preview;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 
 const SHARD: &str = "composer-view";
 
 fn golden(story: &str, state: impl Fn() -> ApprovalsState) {
-    let env = EnvSnapshot::capture(["AIDEN_UPDATE_GOLDENS", "AIDEN_SNAP_DIR"]);
+    let env = EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
+    let manifest = StoryManifest::load(SHARD, story);
+    let window = manifest.windows()[0];
     for dark in [false, true] {
-        let variant = if dark { "dark" } else { "light" };
         let mut host = FakeApprovalsHost::new(state());
         host.reduced = true;
-        let mut h = Harness::mount(host, view, (560.0, 520.0), dark);
+        host.window_height = Some(window.viewport.1);
+        let mut h = Harness::mount_golden(host, view, window.viewport, dark);
+        h.update(|_, _| {});
         h.settle();
-        let dir = reference_dir(SHARD, story, variant);
-        let file = dir.join("rune-tree.json");
-        let tree = h.tree();
-        if env.get("AIDEN_UPDATE_GOLDENS") == Some("1") {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&file, serde_json::to_string_pretty(&tree).unwrap() + "\n").unwrap();
-        }
-        let expected: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&file)
-                .unwrap_or_else(|_| panic!("{} is missing: run with AIDEN_UPDATE_GOLDENS=1", file.display())),
-        )
-        .unwrap();
-        assert_tree(&tree, &dir, &expected);
+        // Compare first (a rendered frame names a live region from its text), then write the
+        // snapshot even when the comparison failed.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_story(&mut h, SHARD, story, &window.variant(dark), false);
+        }));
         if let Some(snaps) = env.get("AIDEN_SNAP_DIR") {
-            let _ = h.snap_to(std::path::Path::new(snaps).join(format!("w2-composer-view-{story}-{variant}.png")));
+            let variant = if dark { "dark" } else { "light" };
+            let dir = std::path::Path::new(snaps);
+            let _ = h.snap_to(dir.join(format!("w2-composer-view-{story}-{variant}.png")));
+            write_mask(&mut h, window.viewport, dir.join(format!("w2-composer-view-{story}-{variant}-mask.png")));
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
         }
     }
 }
 
+/// Writes the automatic text and corner mask (white = masked) next to the snapshot, so a
+/// reviewer can tell which differing pixels the comparator counts.
+fn write_mask<S>(h: &mut Harness<S>, viewport: (f32, f32), path: std::path::PathBuf) {
+    let Some(snap) = h.snap() else { return };
+    let rects = aiden_rune_test::golden::rune_masks(&h.elements(), [0.0, 0.0, viewport.0, viewport.1]);
+    let mask = aiden_rune_test::golden::rect_mask(&rects, snap.width, snap.height, 2.0);
+    let rgba: Vec<u8> = mask.iter().flat_map(|&m| if m { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    if let Err(err) = (aiden_rune_test::Snap { width: snap.width, height: snap.height, rgba }).write_png(&path) {
+        eprintln!("write_mask {}: {err}", path.display());
+    }
+}
+
 fn presented(pending: PendingApproval) -> ApprovalsState {
-    let mut state = ApprovalsState::default();
+    // The stories render `ChatApprovalCard` without `keyboardShortcuts` (its default `false`),
+    // so neither button shows the ⌘⌫ / ⌘↩ hint.
+    let mut state = ApprovalsState { keyboard_shortcuts: false, ..ApprovalsState::default() };
     state.present(pending, 1);
     state
 }

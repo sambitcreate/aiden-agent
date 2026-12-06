@@ -123,6 +123,21 @@
       "branch": null,
       "detached": true
     },
-    "app:getPlatform": "darwin"
-  }
+    "app:getPlatform": "darwin",
+    "workspaces:gitInfo": {
+      "isRepo": true,
+      "branch": null,
+      "detached": true
+    }
+  },
+  "localStorage": {
+    "aiden-agent.sidebar.v1": {
+      "view": "projects",
+      "expandedWorkspaceIds": [
+        "w1",
+        "w3"
+      ]
+    }
+  },
+  "now": 10000000
 }

@@ -1,0 +1,286 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "listbox",
+          "name": "Slash commands",
+          "states": [],
+          "children": [
+            {
+              "role": "option",
+              "name": "Compact chat Compact this chat using the engine selected in Settings.",
+              "states": [
+                "selected"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Compact chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Compact this chat using the engine selected in Settings.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Copy latest response Copy the latest assistant response.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Copy latest response",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Copy the latest assistant response.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Delete chat Delete this chat after you confirm.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Delete chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Delete this chat after you confirm.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Keyboard shortcuts Review and customize keyboard shortcuts.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Keyboard shortcuts",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review and customize keyboard shortcuts.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Choose model Open the current model selector.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose model",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open the current model selector.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Rename chat Rename the current chat.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Rename chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Rename the current chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "New chat Start a new chat in this workspace.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "New chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Start a new chat in this workspace.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open Settings Open Aiden settings.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open Settings",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open Aiden settings.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "35 commands.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "textbox",
+          "name": "Follow up",
+          "states": [
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "/",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Attach files or images",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Thinking",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Medium",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Choose model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "GPT-5",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Send message",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

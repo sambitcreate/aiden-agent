@@ -59,9 +59,16 @@ impl<S: 'static> PrimaryNav<S> {
                     .icon_only()
                     .disabled(self.new_agent_disabled)
                     .on_press(move |s: &mut S, tx| open(s, tx))
+                    .tint(look.p.text3)
                     .build(&look.p, &look.t)
-                    .has_popup(rune::HasPopup::Dialog)
-                    .group_opacity(0.0, 1.0);
+                    .has_popup(rune::HasPopup::Dialog);
+                // `opacity-0 group-hover:opacity-100` for an enabled chevron; while New Agent
+                // is disabled the web's `disabled:opacity-45` wins and the chevron stays faint.
+                chevron = if self.new_agent_disabled {
+                    chevron.opacity(aiden_ui::components::DISABLED_OPACITY)
+                } else {
+                    chevron.group_opacity(0.0, 1.0)
+                };
                 if let Some(k) = &self.new_chat_in_shortcut {
                     chevron = chevron.shortcut_hint(k.clone());
                 }

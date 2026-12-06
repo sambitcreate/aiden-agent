@@ -18,6 +18,8 @@ aiden-provider-prefs.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true
+image.workspace = true
+aiden-feature-providers.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true
 serde_json.workspace = true

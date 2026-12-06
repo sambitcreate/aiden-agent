@@ -1,0 +1,8 @@
+{
+  "about": "settings/approvals: Settings view (approvals).",
+  "channels": {
+    "settings:get": {},
+    "bots:list": [],
+    "browser:link-preference": "ask"
+  }
+}

@@ -55,9 +55,7 @@
             {
               "role": "radio",
               "name": "System",
-              "states": [
-                "checked"
-              ],
+              "states": [],
               "children": [
                 {
                   "role": "generic",
@@ -97,7 +95,9 @@
             {
               "role": "radio",
               "name": "Dark",
-              "states": [],
+              "states": [
+                "checked"
+              ],
               "children": [
                 {
                   "role": "generic",
@@ -427,59 +427,6 @@
         },
         {
           "role": "group",
-          "name": "Open chat links in",
-          "states": [],
-          "children": [
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Open chat links in",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Local dev servers always open in Aiden. ⌘-click a link to open it in the other browser.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "combobox",
-              "name": "Open chat links in",
-              "states": [],
-              "children": [
-                {
-                  "role": "generic",
-                  "name": "",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Ask each time",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "role": "group",
           "name": "Send behavior while busy",
           "states": [],
           "children": [
@@ -558,159 +505,6 @@
             {
               "role": "switch",
               "name": "Show context usage in composer",
-              "states": [
-                "checked"
-              ],
-              "children": []
-            }
-          ]
-        },
-        {
-          "role": "group",
-          "name": "Inline visuals",
-          "states": [],
-          "children": [
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Inline visuals",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Let Aiden draw charts, diagrams, and interactive explainers in the chat.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "combobox",
-              "name": "Inline visuals",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Automatic",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "role": "generic",
-      "name": "",
-      "states": [],
-      "children": [
-        {
-          "role": "heading",
-          "name": "Quick Chat",
-          "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "Quick Chat",
-              "states": [],
-              "children": []
-            }
-          ]
-        },
-        {
-          "role": "group",
-          "name": "Default chat mode",
-          "states": [],
-          "children": [
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Default chat mode",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Where new floating Quick Chats start. Temporary chats stay out of your sidebar until you save or attach them.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "combobox",
-              "name": "Default Quick Chat mode",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Temporary",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "role": "group",
-          "name": "Keep mini-modal open when clicking outside",
-          "states": [],
-          "children": [
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Keep mini-modal open when clicking outside",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "generic",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "switch",
-              "name": "Keep mini-modal open when clicking outside",
               "states": [
                 "checked"
               ],
@@ -873,25 +667,6 @@
                 {
                   "role": "StaticText",
                   "name": "Recent only",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "radio",
-              "name": "Inbox (Beta)",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Inbox",
-                  "states": [],
-                  "children": []
-                },
-                {
-                  "role": "StaticText",
-                  "name": "Beta",
                   "states": [],
                   "children": []
                 }

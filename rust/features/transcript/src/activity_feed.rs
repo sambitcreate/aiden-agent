@@ -255,7 +255,7 @@ fn step_row(key: &str, m: &LineModel, theme: &MarkdownTheme, line: El) -> El {
 pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: bool, theme: &MarkdownTheme) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
-    let header_content: El = match &model.header {
+    let (header_content, header_label, is_ticker): (El, Option<String>, bool) = match &model.header {
         FeedHeader::Ticker { rows, masked, announce, live } => {
             let mut stack = col().key(format!("{key}-stack"));
             for m in rows {
@@ -268,44 +268,38 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
                 let cell = row().key(format!("{key}-tick-{}", m.id)).h(24.0).items_center().min_w(0.0).child(line);
                 stack = stack.child(row_in(cell, theme.reduced_motion));
             }
-            let mut window = col()
-                .key(format!("{key}-window"))
-                .grow(1.0)
-                .min_w(0.0)
-                .clip_rounded(0.0)
-                .label(announce.clone())
-                .child(stack);
+            let mut window = col().key(format!("{key}-window")).grow(1.0).min_w(0.0).clip_rounded(0.0).child(stack);
             if *masked {
                 // `mask-image: linear-gradient(transparent 0%, black 45%)` over the 72 px window.
                 window = window.clip_fade_linear(0.0, TICKER_MASK_FADE, 0.0, 0.0);
             }
             if *live {
-                window = window.role("status").live_region(LiveRegion::Polite);
+                window = window.role("status").live_region(LiveRegion::Polite).label(announce.clone());
             }
-            window
+            (window, Some(announce.clone()), true)
         }
-        FeedHeader::Summary { text: Some(summary), shimmer, .. } => shimmer_label(
-            &format!("{key}-summary"),
-            summary,
-            *shimmer,
-            paused || theme.reduced_motion,
-            t.small_strong,
-            p,
+        FeedHeader::Summary { text: Some(summary), shimmer, .. } => (
+            shimmer_label(
+                &format!("{key}-summary"),
+                summary,
+                *shimmer,
+                paused || theme.reduced_motion,
+                t.small_strong,
+                p,
+            ),
+            Some(summary.clone()),
+            false,
         ),
-        FeedHeader::Summary { line: Some(line), .. } => step_line(&format!("{key}-summary"), line, theme, false),
-        FeedHeader::Summary { .. } => row(),
+        FeedHeader::Summary { line: Some(line), .. } => {
+            (step_line(&format!("{key}-summary"), line, theme, false), Some(line.text()), false)
+        }
+        FeedHeader::Summary { .. } => (row(), None, false),
     };
     // `-mx-1.5 … px-1.5`: the label lines up with the reply text while the hover and focus fill
     // reaches 6 px past the column on each side (stretch plus negative margins widens it 12 px).
-    let mut header = row()
-        .key(format!("{key}-header"))
-        .self_stretch()
-        .mx(-6.0)
-        .gap(8.0)
-        .px(6.0)
-        .py(2.0)
-        .items_center()
-        .child(header_content);
+    let mut header =
+        row().key(format!("{key}-header")).self_stretch().mx(-6.0).gap(8.0).px(6.0).py(2.0).child(header_content);
+    header = if is_ticker { header.items_end() } else { header.items_center() };
     if model.issues > 0 {
         header = header.child(text(issues_label(model.issues)).font(t.small_strong).color(p.support[2].fill).nowrap());
     }
@@ -314,13 +308,16 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
     }
     let toggle = key.to_owned();
     let open = model.open;
+    if let Some(label) = header_label {
+        header = header.label(label);
+    }
     header = header
         .role("button")
         .focusable(true)
         .expanded(open)
         .radius(aiden_theme::generated::RADII.control)
         .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0).color(p.text3).a11y_hidden().rotate(if open {
-            90.0
+            std::f32::consts::FRAC_PI_2
         } else {
             0.0
         }))

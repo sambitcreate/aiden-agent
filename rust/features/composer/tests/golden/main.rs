@@ -1,47 +1,81 @@
-//! Tree, rect and pixel goldens (nextest `binary(golden)`, `cargo xtask test --profile golden`).
+//! Tree, rect and pixel goldens against the React reference (nextest `binary(golden)`,
+//! `cargo xtask test --profile golden`).
 //!
-//! No React reference is captured for this shard yet (the reference-shots runner only drives
-//! component-sink stories), so each story compares against its Rust-owned `rune-tree.json`
-//! under `rust/parity/reference/composer-view/<story>/<variant>/`. `AIDEN_UPDATE_GOLDENS=1`
-//! rewrites them; `AIDEN_SNAP_DIR=<dir>` also writes an offscreen PNG per story.
+//! Each story mounts at the manifest's viewport with [`Harness::mount_golden`] (2x, the golden
+//! render contract) and compares its accessibility tree, keyed rects and pixels with the React
+//! capture under `rust/parity/reference/composer-view/<story>/aiden-<light|dark>-14/`.
+//! `AIDEN_SNAP_DIR=<dir>` also writes an offscreen PNG per story.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 use aiden_composer_core::ask_user_question::{AskUserQuestion, AskUserQuestionOption, AskUserQuestionPrompt};
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_core::EnvSnapshot;
+use aiden_feature_approvals::{ApprovalsState, PendingApproval};
 use aiden_feature_composer::fake::{FakeComposerHost, view};
-use aiden_feature_composer::{COMPOSER_INPUT_KEY, SpendingState, SpendingStatus, WorkspaceEntry};
+use aiden_feature_composer::{
+    ApprovalMode, COMPOSER_INPUT_KEY, SpendingState, SpendingStatus, WorkspaceApprovals, WorkspaceEntry,
+};
 use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_rune_test::Harness;
-use aiden_rune_test::golden::{assert_tree, reference_dir};
+use aiden_rune_test::golden::{StoryManifest, assert_story};
+use aiden_shared::tool_approval_preview::tool_approval_preview;
+use aiden_shared::tool_approval_scope::ToolApprovalScope;
+use rune::ImageCache;
+
+mod slot_host;
+
+use slot_host::SlotHost;
 
 const SHARD: &str = "composer-view";
 
 fn golden(story: &str, setup: impl Fn(&mut Harness<FakeComposerHost>), host: impl Fn() -> FakeComposerHost) {
-    let env = EnvSnapshot::capture(["AIDEN_UPDATE_GOLDENS", "AIDEN_SNAP_DIR"]);
+    golden_with(story, setup, host, view);
+}
+
+/// [`golden`] over any composer host and its page.
+fn golden_with<S: 'static>(
+    story: &str,
+    setup: impl Fn(&mut Harness<S>),
+    host: impl Fn() -> S,
+    view: fn(&S, &mut rune::Cx<S>) -> rune::El,
+) {
+    let env = EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
+    let manifest = StoryManifest::load(SHARD, story);
+    let window = manifest.windows()[0];
+    assert_eq!(window.viewport, manifest.viewport.map_or(window.viewport, |(w, h)| (w as f32, h as f32)));
     for dark in [false, true] {
-        let variant = if dark { "dark" } else { "light" };
-        let mut h = Harness::mount(host(), view, (720.0, 640.0), dark);
+        let mut h = Harness::mount_golden(host(), view, window.viewport, dark);
+        h.update(|_, _| {});
         h.settle();
         setup(&mut h);
         h.settle();
-        let dir = reference_dir(SHARD, story, variant);
-        let file = dir.join("rune-tree.json");
-        let tree = h.tree();
-        if env.get("AIDEN_UPDATE_GOLDENS") == Some("1") {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&file, serde_json::to_string_pretty(&tree).unwrap() + "\n").unwrap();
-        }
-        let expected: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&file)
-                .unwrap_or_else(|_| panic!("{} is missing: run with AIDEN_UPDATE_GOLDENS=1", file.display())),
-        )
-        .unwrap();
-        assert_tree(&tree, &dir, &expected);
+        // Compare first (a rendered frame names a live region from its text), then write the
+        // snapshot even when the comparison failed.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_story(&mut h, SHARD, story, &window.variant(dark), false);
+        }));
         if let Some(snaps) = env.get("AIDEN_SNAP_DIR") {
-            let _ = h.snap_to(std::path::Path::new(snaps).join(format!("w2-composer-view-{story}-{variant}.png")));
+            let variant = if dark { "dark" } else { "light" };
+            let dir = std::path::Path::new(snaps);
+            let _ = h.snap_to(dir.join(format!("w2-composer-view-{story}-{variant}.png")));
+            write_mask(&mut h, window.viewport, dir.join(format!("w2-composer-view-{story}-{variant}-mask.png")));
         }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// Writes the automatic text and corner mask (white = masked) next to the snapshot, so a
+/// reviewer can tell which differing pixels the comparator counts.
+fn write_mask<S>(h: &mut Harness<S>, viewport: (f32, f32), path: std::path::PathBuf) {
+    let Some(snap) = h.snap() else { return };
+    let rects = aiden_rune_test::golden::rune_masks(&h.elements(), [0.0, 0.0, viewport.0, viewport.1]);
+    let mask = aiden_rune_test::golden::rect_mask(&rects, snap.width, snap.height, 2.0);
+    let rgba: Vec<u8> = mask.iter().flat_map(|&m| if m { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    if let Err(err) = (aiden_rune_test::Snap { width: snap.width, height: snap.height, rgba }).write_png(&path) {
+        eprintln!("write_mask {}: {err}", path.display());
     }
 }
 
@@ -57,6 +91,7 @@ fn base() -> FakeComposerHost {
     FakeComposerHost::new().with_workspaces(workspaces(), Some("api"))
 }
 
+/// A chatting composer with the shell's model and thinking slot stand-ins.
 fn chatting() -> FakeComposerHost {
     let mut host = base();
     host.snap.has_messages = true;
@@ -79,6 +114,24 @@ fn attachment(id: &str, name: &str, mime: &str, kind: AttachmentKind) -> Attachm
         text: None,
         extra: Default::default(),
     }
+}
+
+/// The opaque white 240×150 image the React story stages (`PNG` in `fixtures.jsx`).
+fn solid_image(width: u32, height: u32) -> rune::Image {
+    let cache = ImageCache::new(std::sync::Arc::new(|| {}));
+    cache.rgba(width, height, vec![255u8; (width * height * 4) as usize])
+}
+
+/// The real approval card the shell docks in the slot (the React story's `ChatApprovalCard`),
+/// drawn against the same state as the composer.
+fn approval_slot(host: FakeComposerHost) -> SlotHost {
+    let mut pending = PendingApproval::new("slot-1", "run_command", "Run command: npm test");
+    pending.preview = tool_approval_preview("run_command", &aiden_json::json!({ "command": "npm test" }));
+    pending.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Chat];
+    // The story's `ChatApprovalCard` has no `keyboardShortcuts` (default `false`).
+    let mut state = ApprovalsState { keyboard_shortcuts: false, ..ApprovalsState::default() };
+    state.present(pending, 1);
+    SlotHost::new(host, state)
 }
 
 fn none(_: &mut Harness<FakeComposerHost>) {}
@@ -106,9 +159,18 @@ fn composer_with_attachments() {
         let mut host = chatting();
         host.state.edit = rune::TextEdit::new("What changed here?");
         host.state.attachments = vec![
-            attachment("a1", "notes.txt", "text/plain", AttachmentKind::Text),
-            attachment("a2", "screenshot.png", "image/png", AttachmentKind::Image),
+            {
+                let mut a = attachment("a1", "notes.txt", "text/plain", AttachmentKind::Text);
+                a.text = Some("notes".into());
+                a
+            },
+            {
+                let mut a = attachment("a2", "screenshot.png", "image/png", AttachmentKind::Image);
+                a.data = Some("png".to_owned());
+                a
+            },
         ];
+        host.thumbnails.insert("a2".to_owned(), solid_image(240, 150));
         host
     });
 }
@@ -125,10 +187,29 @@ fn composer_busy() {
 }
 
 #[test]
+fn composer_busy_menu() {
+    golden(
+        "composer-busy-menu",
+        |h| {
+            let trigger = h.by_key("composer-busy-mode").expect("busy mode trigger");
+            h.click_node(&trigger);
+        },
+        || {
+            let mut host = chatting();
+            host.snap.is_generating = true;
+            host.snap.steer_available = true;
+            host.state.edit = rune::TextEdit::new("Then run the tests");
+            host
+        },
+    );
+}
+
+#[test]
 fn composer_queued() {
     golden("composer-queued", none, || {
         let mut host = chatting();
         host.snap.is_generating = true;
+        host.snap.steer_available = true;
         host.snap.queued = vec![
             QueuedChatMessage::text("q1", "Then run the tests"),
             QueuedChatMessage::text("q2", "And open a draft PR"),
@@ -138,12 +219,36 @@ fn composer_queued() {
 }
 
 #[test]
+fn composer_queued_editor() {
+    golden(
+        "composer-queued-editor",
+        |h| {
+            let edit = h.by_role("button", "Edit queued message 1").expect("edit queued message");
+            h.click_node(&edit);
+        },
+        || {
+            let mut host = chatting();
+            host.snap.is_generating = true;
+            host.snap.steer_available = true;
+            host.snap.queued = vec![
+                QueuedChatMessage::text("q1", "Then run the tests"),
+                QueuedChatMessage::text("q2", "And open a draft PR"),
+            ];
+            host
+        },
+    );
+}
+
+#[test]
 fn composer_slash_palette() {
     golden(
         "composer-slash-palette",
         |h| {
             h.focus(COMPOSER_INPUT_KEY);
             h.type_text("/");
+            // The story's `hover: #slash-option-command-compact`: the pointer moving over the row
+            // selects it (`onPointerMove`), and the capture parks the pointer afterwards.
+            h.update(|s, _| s.state.slash.selected = Some("slash-option-command-compact".to_owned()));
         },
         chatting,
     );
@@ -155,8 +260,20 @@ fn composer_picker_open() {
 }
 
 #[test]
-fn composer_approval_slot() {
-    golden("composer-approval-slot", none, chatting);
+fn composer_spending_notice() {
+    golden("composer-spending-notice", none, || {
+        let mut host = chatting();
+        host.snap.spending = Some(SpendingStatus {
+            bot_name: Some("Ada".to_owned()),
+            bot: true,
+            period: "month".to_owned(),
+            limit_usd: 20.0,
+            extra_usd: 0.0,
+            spent_usd: 20.4,
+            state: SpendingState::Reached,
+        });
+        host
+    });
 }
 
 #[test]
@@ -200,46 +317,33 @@ fn composer_question() {
 }
 
 #[test]
-fn composer_spending_notice() {
-    golden("composer-spending-notice", none, || {
+fn composer_approval_slot() {
+    golden_with("composer-approval-slot", |_| {}, || approval_slot(chatting()), slot_host::view);
+}
+
+#[test]
+fn composer_approvals_chip() {
+    golden("composer-approvals-chip", none, || {
         let mut host = chatting();
-        host.snap.spending = Some(SpendingStatus {
-            bot_name: Some("Ada".to_owned()),
-            bot: true,
-            period: "month".to_owned(),
-            limit_usd: 20.0,
-            extra_usd: 0.0,
-            spent_usd: 20.4,
-            state: SpendingState::Reached,
-        });
+        host.workspace_approvals =
+            Some(WorkspaceApprovals { permission: None, approval_mode: Some(ApprovalMode::Auto) });
         host
     });
 }
 
-/// The pixel gap, stated rather than skipped: no React `reference.png` has been captured for this
-/// shard yet (`rust/tools/reference-shots/run.mjs` drives only the design shard's component
-/// sink, not the per-package `/__reference-story.html` stories), so the goldens above compare
-/// the tree with the Rust-owned `rune-tree.json` only and visual parity with React is unverified.
-/// `cargo test --test golden -- --ignored` lists every story still missing its reference; drop
-/// the `ignore` once the shard's references are captured and its pixels pass.
 #[test]
-#[ignore = "React pixel references for this shard are not captured yet; visual parity is unverified"]
-fn every_story_has_a_react_pixel_reference() {
-    let root = reference_dir(SHARD, "", "");
-    let mut missing = Vec::new();
-    let mut stories: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.path().is_dir()).collect();
-    stories.sort_by_key(std::fs::DirEntry::path);
-    for story in stories {
-        for variant in std::fs::read_dir(story.path()).unwrap().flatten().filter(|e| e.path().is_dir()) {
-            if !variant.path().join("reference.png").exists() {
-                missing.push(variant.path().strip_prefix(&root).unwrap().display().to_string());
-            }
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "{} story variants have no React reference.png:\n{}",
-        missing.len(),
-        missing.join("\n")
+fn composer_approvals_menu() {
+    golden(
+        "composer-approvals-menu",
+        |h| {
+            let trigger = h.by_key("composer-permission-trigger").expect("approvals chip");
+            h.click_node(&trigger);
+        },
+        || {
+            let mut host = chatting();
+            host.workspace_approvals =
+                Some(WorkspaceApprovals { permission: None, approval_mode: Some(ApprovalMode::Auto) });
+            host
+        },
     );
 }

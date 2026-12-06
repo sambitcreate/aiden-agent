@@ -1,6 +1,8 @@
 //! port-of: tests/e2e/onboarding-lmstudio.spec.ts
 
-use aiden_e2e::{AppHarness, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID, Options, read_json};
+use aiden_e2e::{
+    AppHarness, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, E2E_PROFILE_NAME, LM_STUDIO_PROVIDER_ID, Options, read_json,
+};
 use aiden_json::Value;
 
 const DEFAULT_LM_STUDIO_BASE_URL: &str = "http://127.0.0.1:1234/v1";
@@ -63,6 +65,30 @@ fn selected_model_visible(app: &AppHarness) -> bool {
 fn keys_of(v: &Value) -> Vec<String> {
     v.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
 }
+
+/// ts: onboarding opens API-key setup for an additional provider
+#[test]
+fn onboarding_opens_api_key_setup_for_an_additional_provider() {
+    let mut app = AppHarness::launch(Options::default().empty());
+    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+    app.fill("onboarding-name", E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+
+    app.click_starting("button", "I have an API key");
+    app.click_button("Google");
+    let setup = "Set up Google";
+    app.wait_until("the Google setup dialog", |a| a.role("dialog", setup).is_some());
+    app.click_button("Gemini API key");
+    // The dialog now shows the secure password field (`input[type="password"]`).
+    app.wait_until("the API-key password field", |a| {
+        a.h.by_key(aiden_feature_providers::dialogs::BUILTIN_KEY_INPUT).is_some()
+    });
+}
+
+// ts: the feature tour explains Calendar watches on supported desktop hosts
+//
+// Excluded: Calendar watches are an integration outside v0.1 (section 10 places it at v0.3).
 
 /// ts: onboarding creates the canonical LM Studio provider and survives relaunch
 #[test]

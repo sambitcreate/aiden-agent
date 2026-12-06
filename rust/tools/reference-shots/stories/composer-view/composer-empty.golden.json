@@ -1,0 +1,41 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_empty).",
+  "story": "composer-empty",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-empty",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "context-bar": {
+      "selector": ".composer-context-collapse",
+      "rune": "composer-context-bar"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "input": {
+      "selector": ".composer-shell textarea",
+      "rune": "composer-input",
+      "text": true
+    },
+    "headline": {
+      "selector": "[data-new-chat-headline]",
+      "rune": "new-chat-headline",
+      "text": true
+    },
+    "workspace-chip": {
+      "selector": ".composer-workspace-trigger span",
+      "rune": "workspace-chip-label",
+      "text": true
+    }
+  }
+}

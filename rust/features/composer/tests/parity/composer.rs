@@ -3,10 +3,13 @@
 use aiden_composer_core::draft_store::{DraftDelivery, DraftStorage, DraftStorageFull, DraftStore, MemoryDraftStorage};
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_composer::fake::FakeComposerHost;
-use aiden_feature_composer::{COMPOSER_INPUT_KEY, SendMode, WorkspaceEntry};
+use aiden_feature_composer::{
+    APPROVALS_OPTIONS_KEY, APPROVALS_TRIGGER_KEY, APPROVALS_WORKSPACE_SETTINGS_KEY, ApprovalMode, COMPOSER_INPUT_KEY,
+    ComposerApprovalsPatch, SendMode, WorkspaceApprovals, WorkspaceEntry, approval_choice_key,
+};
 use pretty_assertions::assert_eq;
 
-use super::{focused_on, mount, states};
+use super::{focused_on, mount, states, subtree_texts};
 
 /// ts: uncertain composer submission restores text without automatically resending
 #[test]
@@ -105,7 +108,7 @@ fn return_sends_and_a_busy_reply_queues_or_steers() {
     h.press("Enter");
     h.settle();
     assert_eq!(h.state().sent[1].1, SendMode::Queue);
-    assert!(h.by_role("list", "Queued messages").is_some());
+    assert!(h.by_role("region", "Queued messages").is_some());
 
     assert!(h.click("composer-busy-mode"));
     h.settle();
@@ -139,11 +142,15 @@ fn the_slash_palette_lists_v0_1_commands_and_runs_one() {
     let names: Vec<String> = h
         .all_by_role("option")
         .iter()
-        .filter_map(|n| n.name().and_then(|s| s.split(' ').next()).map(str::to_owned))
+        .filter_map(|n| n.name().and_then(|s| s.split(" ").next()).map(str::to_owned))
         .collect();
     let mut sorted = names.clone();
     sorted.sort();
-    assert_eq!(sorted, ["/compact", "/copy", "/delete", "/hotkeys", "/model", "/name", "/new", "/settings"]);
+    assert_eq!(
+        sorted,
+        ["Choose", "Compact", "Copy", "Delete", "Keyboard", "New", "Open", "Rename"],
+        "each option is named by its title (then description), as React renders it"
+    );
     h.type_text("sett");
     h.press("Enter");
     h.settle();
@@ -283,7 +290,7 @@ fn an_empty_draft_dims_the_busy_label_but_its_menu_still_opens() {
 fn the_workspace_chip_lives_in_the_context_bar_of_a_draft_only() {
     let mut h = mount(FakeComposerHost::new().with_workspaces(vec![WorkspaceEntry::new("api", "api", 1)], Some("api")));
     let bar = h.by_role("group", "Composer workspace bar").expect("a draft shows the bar");
-    let chip = h.by_role("button", "Choose a workspace").expect("the workspace chip");
+    let chip = h.by_role("button", "api. Choose a workspace.").expect("the workspace chip");
     let (bar, chip) = (bar.info.rect, chip.info.rect);
     assert!(chip[1] >= bar[1] && chip[1] + chip[3] <= bar[1] + bar[3], "the chip is inside the bar");
     let card = h.by_key(aiden_feature_composer::COMPOSER_KEY).expect("the card").info.rect;
@@ -292,7 +299,7 @@ fn the_workspace_chip_lives_in_the_context_bar_of_a_draft_only() {
     h.update(|s, _| s.snap.has_messages = true);
     h.settle();
     assert!(h.by_role("group", "Composer workspace bar").is_none(), "a started chat hides the bar");
-    assert!(h.by_role("button", "Choose a workspace").is_none());
+    assert!(h.by_role("button", "api. Choose a workspace.").is_none());
 }
 
 /// rust-only (`.composer-shell:focus-within`, the TS source-grep case "composer focus tints the
@@ -317,4 +324,310 @@ fn focus_anywhere_in_the_composer_tints_the_whole_shell() {
     h.focus(aiden_feature_composer::PICKER_TRIGGER_KEY);
     h.settle();
     assert_eq!(card(&h), rest, "the tint goes when focus leaves the shell");
+}
+
+fn mount_approvals(
+    no_workspace: bool,
+    approvals: WorkspaceApprovals,
+    global_mode: ApprovalMode,
+    usable_model: bool,
+) -> aiden_rune_test::Harness<FakeComposerHost> {
+    let mut ws = WorkspaceEntry::new("site", "Site", 1);
+    ws.folder_path = if no_workspace { None } else { Some("/tmp/site".to_owned()) };
+    ws.no_workspace = no_workspace;
+    let mut host = FakeComposerHost::new().with_workspaces(vec![ws], Some("site"));
+    host.workspace_approvals = Some(approvals);
+    host.global_approval_mode = global_mode;
+    host.approvals_usable_model = usable_model;
+    mount(host)
+}
+
+fn approval_options(h: &aiden_rune_test::Harness<FakeComposerHost>) -> Vec<String> {
+    assert!(h.by_role("radiogroup", "Approvals").is_some(), "Approvals radiogroup must exist");
+    h.all_by_role("radio")
+        .into_iter()
+        .map(|node| {
+            let name = node.name().unwrap_or_default().to_owned();
+            let on = states(h, "radio", &name).contains(&"checked".to_owned());
+            if on { format!("{name} (on)") } else { name }
+        })
+        .collect()
+}
+
+fn description_of(h: &aiden_rune_test::Harness<FakeComposerHost>, role: &str, name: &str) -> Option<String> {
+    fn walk(v: &serde_json::Value, role: &str, name: &str) -> Option<String> {
+        let node_name = v.get("label").or_else(|| v.get("name")).and_then(|n| n.as_str());
+        if v.get("role").and_then(|r| r.as_str()) == Some(role) && node_name == Some(name) {
+            return v.get("description").and_then(|d| d.as_str()).map(str::to_owned);
+        }
+        v.get("children").and_then(|c| c.as_array()).and_then(|c| c.iter().find_map(|child| walk(child, role, name)))
+    }
+    walk(&h.a11y(), role, name)
+}
+
+/// ts: a workspace that follows Settings → Approvals shows no approvals chip
+#[test]
+fn a_workspace_that_follows_settings_approvals_shows_no_approvals_chip() {
+    let h = mount_approvals(false, WorkspaceApprovals::default(), ApprovalMode::Ask, true);
+    assert!(h.by_key(APPROVALS_TRIGGER_KEY).is_none());
+    assert!(h.by_role("radiogroup", "Approvals").is_none());
+}
+
+/// ts: a customized workspace shows its mode, and Use Settings hands it back to the global mode
+#[test]
+fn a_customized_workspace_shows_its_mode_and_use_settings_hands_it_back_to_the_global_mode() {
+    let mut ws = WorkspaceEntry::new("site", "Site", 1);
+    ws.folder_path = Some("/tmp/site".to_owned());
+    let mut host = FakeComposerHost::new().with_workspaces(vec![ws], Some("site"));
+    host.workspace_approvals =
+        Some(WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: Some(ApprovalMode::Never) });
+    host.global_approval_mode = ApprovalMode::Ask;
+    host.apply_approval_patches = false;
+    let mut h = mount(host);
+
+    let chip = h.by_role("button", "Approvals: Never ask. Show options.").expect("approvals chip");
+    h.click_node(&chip);
+    h.settle();
+    assert_eq!(
+        approval_options(&h),
+        ["Approvals: Use Settings (Ask)", "Approvals: Auto", "Approvals: Ask", "Approvals: Never ask (on)"]
+    );
+    assert_eq!(
+        description_of(&h, "radio-button", "Approvals: Never ask").as_deref(),
+        Some("Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.")
+    );
+    let ask_btn = h.by_role("radio", "Approvals: Ask").expect("Ask option");
+    h.click_node(&ask_btn);
+    h.settle();
+    assert_eq!(subtree_texts(&h, APPROVALS_TRIGGER_KEY), ["Never ask"]);
+
+    // Re-open after pointer click dismissed the menu, then choose Use Settings.
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
+    h.settle();
+    let use_settings = h.by_role("radio", "Approvals: Use Settings (Ask)").expect("Use Settings option");
+    h.click_node(&use_settings);
+    h.settle();
+    assert_eq!(
+        h.state().approval_patches,
+        [
+            ComposerApprovalsPatch { approval_mode: Some(Some(ApprovalMode::Ask)), permission: None },
+            ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
+        ]
+    );
+}
+
+/// ts: choosing an approvals option from the keyboard keeps the menu open for the next choice
+#[test]
+fn choosing_an_approvals_option_from_the_keyboard_keeps_the_menu_open_for_the_next_choice() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: Some(ApprovalMode::Never) },
+        ApprovalMode::Ask,
+        true,
+    );
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
+    h.settle();
+    h.focus(&approval_choice_key(Some(ApprovalMode::Ask), false));
+    h.press("Enter");
+    h.settle();
+    assert!(
+        states(&h, "button", "Approvals: Ask. Show options.").contains(&"expanded".to_owned()),
+        "menu stays open after keyboard selection"
+    );
+    assert_eq!(
+        h.state().approval_patches,
+        [ComposerApprovalsPatch { approval_mode: Some(Some(ApprovalMode::Ask)), permission: None }]
+    );
+}
+
+/// ts: a workspace stored as Full access reads as Never ask, and Auto needs a usable model
+#[test]
+fn a_workspace_stored_as_full_access_reads_as_never_ask_and_auto_needs_a_usable_model() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("full".to_owned()), approval_mode: None },
+        ApprovalMode::Ask,
+        false,
+    );
+    let chip = h.by_role("button", "Approvals: Never ask. Show options.").expect("Never ask chip");
+    h.click_node(&chip);
+    h.settle();
+    assert_eq!(approval_options(&h), ["Approvals: Use Settings (Ask)", "Approvals: Ask", "Approvals: Never ask (on)"]);
+}
+
+/// ts: a Chat only workspace keeps its chip and points to Workspace settings instead of changing it here
+#[test]
+fn a_chat_only_workspace_keeps_its_chip_and_points_to_workspace_settings() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("none".to_owned()), approval_mode: None },
+        ApprovalMode::Auto,
+        true,
+    );
+    let chip = h.by_role("button", "Approvals: Chat only. Show options.").expect("Chat only chip");
+    h.click_node(&chip);
+    h.settle();
+    assert!(h.by_role("radiogroup", "Approvals").is_none());
+    let settings_btn = h.by_role("button", "Workspace settings…").expect("Workspace settings button");
+    assert_eq!(settings_btn.key().rsplit('/').next(), Some(APPROVALS_WORKSPACE_SETTINGS_KEY));
+    h.click_node(&settings_btn);
+    h.settle();
+    assert!(h.state().approval_patches.is_empty());
+    assert_eq!(h.state().opened_workspace_settings, ["site"]);
+}
+
+/// ts: a No workspace chat always shows the chip and can switch to Chat only and back
+#[test]
+fn a_no_workspace_chat_always_shows_the_chip_and_can_switch_to_chat_only_and_back() {
+    let mut h = mount_approvals(
+        true,
+        WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: None },
+        ApprovalMode::Auto,
+        true,
+    );
+    let chip = h.by_role("button", "Approvals: Auto. Show options.").expect("Auto chip");
+    h.click_node(&chip);
+    h.settle();
+    assert_eq!(
+        approval_options(&h),
+        [
+            "Approvals: Use Settings (Auto) (on)",
+            "Approvals: Auto",
+            "Approvals: Ask",
+            "Approvals: Never ask",
+            "Approvals: Chat only",
+        ]
+    );
+    let chat_only = h.by_role("radio", "Approvals: Chat only").expect("Chat only option");
+    h.click_node(&chat_only);
+    h.settle();
+    assert_eq!(
+        h.state().approval_patches,
+        [ComposerApprovalsPatch { approval_mode: None, permission: Some("none".to_owned()) }]
+    );
+
+    let mut from_chat_only = mount_approvals(
+        true,
+        WorkspaceApprovals { permission: Some("none".to_owned()), approval_mode: None },
+        ApprovalMode::Auto,
+        true,
+    );
+    let chip = from_chat_only.by_role("button", "Approvals: Chat only. Show options.").expect("Chat only chip");
+    from_chat_only.click_node(&chip);
+    from_chat_only.settle();
+    let ask = from_chat_only.by_role("radio", "Approvals: Ask").expect("Ask option");
+    from_chat_only.click_node(&ask);
+    from_chat_only.settle();
+    assert_eq!(
+        from_chat_only.state().approval_patches,
+        [ComposerApprovalsPatch { approval_mode: Some(Some(ApprovalMode::Ask)), permission: Some("ask".to_owned()) }]
+    );
+}
+
+/// ts: arrow keys move between approval choices without changing them; Enter chooses
+#[test]
+fn arrow_keys_move_between_approval_choices_without_changing_them_enter_chooses() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: Some(ApprovalMode::Ask) },
+        ApprovalMode::Auto,
+        true,
+    );
+    let chip = h.by_role("button", "Approvals: Ask. Show options.").expect("Ask chip");
+    h.click_node(&chip);
+    h.settle();
+    h.focus(&approval_choice_key(Some(ApprovalMode::Ask), false));
+    h.press("ArrowDown");
+    h.settle();
+    assert!(focused_on(&h, &approval_choice_key(Some(ApprovalMode::Never), false)));
+    h.press("Home");
+    h.settle();
+    assert!(focused_on(&h, &approval_choice_key(None, false)));
+    assert!(h.state().approval_patches.is_empty());
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().approval_patches, [ComposerApprovalsPatch { approval_mode: Some(None), permission: None }]);
+}
+
+/// ts: approvals menu ignores stationary post-mount pointer events and opens only on real hover movement
+#[test]
+fn approvals_menu_ignores_stationary_post_mount_pointer_events_and_opens_only_on_real_hover_movement() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: Some(ApprovalMode::Ask) },
+        ApprovalMode::Auto,
+        true,
+    );
+    let expanded = |h: &aiden_rune_test::Harness<FakeComposerHost>| {
+        states(h, "button", "Approvals: Ask. Show options.").contains(&"expanded".to_owned())
+            && h.by_key(APPROVALS_OPTIONS_KEY).is_some()
+    };
+    assert!(!expanded(&h));
+
+    // Stationary synthetic pointer events at one coordinate must not open the menu.
+    let (x, y) = h.rt.find(APPROVALS_TRIGGER_KEY).expect("trigger coords");
+    h.rt.pointer_move(x, y);
+    h.rt.frame(0.0);
+    h.rt.pointer_move(x, y);
+    h.rt.frame(0.0);
+    assert!(!expanded(&h));
+
+    // Moving the pointer to a new coordinate opens the menu, and leaving closes it.
+    h.rt.pointer_move(x + 4.0, y);
+    h.settle();
+    assert!(expanded(&h));
+
+    h.rt.pointer_move(10.0, 10.0);
+    h.settle();
+    assert!(!expanded(&h));
+
+    // Keyboard focus -> Escape while the pointer is outside must not block a subsequent hover.
+    h.focus(APPROVALS_TRIGGER_KEY);
+    h.settle();
+    assert!(expanded(&h));
+    h.press("Escape");
+    h.settle();
+    assert!(!expanded(&h));
+
+    h.rt.pointer_move(x + 6.0, y);
+    h.settle();
+    assert!(expanded(&h));
+}
+
+/// rust-only (the React menu is a child of `.composer-permission-control`, so moving from the chip
+/// into the menu never leaves the control): a hover-opened approvals menu stays open while the
+/// pointer travels from the chip into it, and a pointer pick there works.
+#[test]
+fn a_hover_opened_approvals_menu_stays_open_while_the_pointer_moves_into_it() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: Some(ApprovalMode::Ask) },
+        ApprovalMode::Auto,
+        true,
+    );
+    let (x, y) = h.rt.find(APPROVALS_TRIGGER_KEY).expect("trigger");
+    h.rt.pointer_move(x, y);
+    h.rt.frame(0.0);
+    h.rt.pointer_move(x + 4.0, y);
+    h.settle();
+    assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_some(), "real movement opens the menu");
+
+    // Walk up from the chip to the Never ask row in small steps, as a hand does.
+    let (tx, ty) = h.by_key(&approval_choice_key(Some(ApprovalMode::Never), false)).expect("Never ask row").center();
+    let steps = 12;
+    for i in 1..=steps {
+        let f = i as f32 / steps as f32;
+        h.rt.pointer_move(x + 4.0 + (tx - x - 4.0) * f, y + (ty - y) * f);
+        h.rt.frame(0.0);
+        assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_some(), "menu stays open at step {i}");
+    }
+    h.rt.pointer_down(tx, ty);
+    h.rt.frame(0.0);
+    h.rt.pointer_up(tx, ty);
+    h.settle();
+    assert_eq!(
+        h.state().approval_patches,
+        [ComposerApprovalsPatch { approval_mode: Some(Some(ApprovalMode::Never)), permission: None }]
+    );
+    assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_none(), "a pointer choice closes the menu");
 }

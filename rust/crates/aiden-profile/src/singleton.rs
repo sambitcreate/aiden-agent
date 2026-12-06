@@ -526,7 +526,8 @@ mod tests {
     #[test]
     fn a_second_launch_reaches_the_holder_which_acks_and_comes_forward() {
         let user_data = tempfile::tempdir().unwrap();
-        let temp = tempfile::tempdir().unwrap();
+        // macOS `TMPDIR` can push Unix socket paths over `SUN_LEN` (104 bytes).
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
         let holder = host(100, &[100]);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
@@ -568,7 +569,7 @@ mod tests {
     #[test]
     fn a_dead_holders_lock_is_taken_over_and_another_hosts_is_refused() {
         let user_data = tempfile::tempdir().unwrap();
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
         std::os::unix::fs::symlink("Studio-2.local-99", user_data.path().join(LOCK_NAME)).unwrap();
         std::os::unix::fs::symlink("123", user_data.path().join(COOKIE_NAME)).unwrap();
         let me = host(300, &[300]);

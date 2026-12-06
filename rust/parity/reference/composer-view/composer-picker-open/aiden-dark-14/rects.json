@@ -1,0 +1,32 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 720,
+    "height": 640
+  },
+  "composer": {
+    "x": 40,
+    "y": 481,
+    "width": 640,
+    "height": 123
+  },
+  "picker": {
+    "x": 58,
+    "y": 85,
+    "width": 384,
+    "height": 356
+  },
+  "headline": {
+    "x": 266.140625,
+    "y": 396,
+    "width": 187.71875,
+    "height": 21
+  },
+  "workspace-chip": {
+    "x": 187.359375,
+    "y": 452.5,
+    "width": 19.28125,
+    "height": 21
+  }
+}

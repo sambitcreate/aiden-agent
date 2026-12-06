@@ -65,3 +65,31 @@ fn moving_the_mouse_over_a_menu_hides_rings_a_still_or_outside_pointer_does_not(
     key(&mut t, "ArrowDown");
     assert_eq!(t.current(), Some(InputModality::Keyboard));
 }
+
+/// The overlay primitives feed the tracker themselves, so every app surface that uses them
+/// reaches the modality rule: a pointer over a menu row is pointer navigation, a nav key is
+/// keyboard navigation, and Escape from a dialog restores the keyboard ring.
+#[test]
+fn the_overlay_primitives_drive_input_modality() {
+    use aiden_ui::components::overlay::{DialogState, EscapeOutcome, MenuNav, MenuState};
+    use aiden_ui::layers::{EscapeKey, LayerStack};
+    use rune::Key;
+
+    let mut layers = LayerStack::new();
+    let mut menu = MenuState::new();
+    menu.set_open(&mut layers, true, true);
+    assert!(menu.rings_visible(), "rings stay on until an input");
+    menu.hover(Some(0));
+    assert!(!menu.rings_visible(), "a moving pointer over a row is pointer navigation");
+    menu.key(&mut layers, &Key::Down, &[MenuNav::new("Rename", false)]);
+    assert!(menu.rings_visible(), "a nav key is keyboard navigation");
+    menu.hover(Some(1));
+    assert!(!menu.rings_visible());
+
+    let mut dialog = DialogState::new();
+    dialog.open(&mut layers, Some("rename-chat"));
+    dialog.modality.pointer_down();
+    assert!(!dialog.rings_visible(), "a pointer dismissal draws no ring");
+    assert_eq!(dialog.escape(&mut layers, EscapeKey::ESCAPE), EscapeOutcome::Closed);
+    assert!(dialog.rings_visible(), "Escape restores the keyboard ring");
+}

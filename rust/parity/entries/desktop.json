@@ -20,7 +20,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/transcript_images.rs"
     ],
@@ -28,7 +28,7 @@
       "commit": "bdb4b26c6",
       "sha256": "d5a68478b303a3997f75d237032a7c40abb02e39c206894d4919e4e95bd5c205"
     },
-    "reason": "The pure core (rust/apps/aiden-desktop/src/core/transcript_images.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: the transcript image path does not call it. Wiring it lands with tests/e2e/transcript-image-consent.spec.ts (pending), which tracks the user-visible consent flow."
+    "reason": "Wired: the transcript's Load image effect calls App::load_transcript_image, which runs TranscriptImageHandler (per-document limits, abort on document invalidation) around aiden_web::image::fetch_transcript_image_bytes (public addresses only) and hands the decoded image back through AppEvent::TranscriptImageLoaded. Covered by tests/e2e/transcript_image_consent.rs."
   },
   {
     "ts": "main/native-ipc-core.test.ts",
@@ -36,7 +36,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/native_ipc_core.rs"
     ],
@@ -44,7 +44,7 @@
       "commit": "bdb4b26c6",
       "sha256": "c94b53d29ac007745e65c463559cd74ef1e135d96e6e074b95486db747ef2d96"
     },
-    "reason": "The pure core (rust/apps/aiden-desktop/src/core/native_ipc.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: UI broadcasts do not route through BroadcastReceivers. Status returns to ported once the app wires it."
+    "reason": "Wired: ShellCores owns BroadcastReceivers with the main window's receiver; SettingsHost save_settings/save_appearance and the system light/dark switch in poll broadcast settings:changed and settings:appearance-changed, and window controls broadcast app:window-state. Covered by tests/e2e/desktop_flows.rs e2e_native_ipc_broadcast_receivers_route_settings_and_appearance."
   },
   {
     "ts": "main/services/shortcut-registration-core.test.ts",
@@ -52,7 +52,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/shortcut_registration_core.rs"
     ],
@@ -60,7 +60,7 @@
       "commit": "bdb4b26c6",
       "sha256": "dd259c74849a8f841cd0e5786a75f75318bb2218ba54f3e82ff9eb804f54501b"
     },
-    "reason": "The pure core (rust/apps/aiden-desktop/src/core/shortcut_registration.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: there is no OS global-shortcut registration, so reconcile_global_shortcuts never runs on settings changes. Status returns to ported once the app wires it."
+    "reason": "Ported against the v0.1 app surface: App::start runs the TS applyShortcutFromSettings path (menu::apply_shortcuts), and runs it again once menu::install attaches the native AppHandle, migrating legacy keys, persisting the canonical document and reconciling the global registrations through a Rune AppHandle port (reconcile_global_shortcuts). Its only Electron consumers that claim a chord are global Quick Chat, dictation and the assistant hotkey, all hidden in v0.1 (D10/8.2), so the desired set is empty and no chord is claimed. Covered by tests/e2e/menu_and_window.rs (e2e_global_shortcuts_apply_from_settings_with_none_claimed_in_v0_1) plus the 6 parity cases."
   },
   {
     "ts": "main/services/shortcut-transaction-core.test.ts",
@@ -68,7 +68,7 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/shortcut_transaction_core.rs"
     ],
@@ -76,7 +76,7 @@
       "commit": "bdb4b26c6",
       "sha256": "7b19b989ee251b9326da44799b0d2d2949027b40c7fe5cf8def62f18a0990550"
     },
-    "reason": "The pure core (rust/apps/aiden-desktop/src/core/shortcut_transaction.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: settings changes do not run the shortcut transaction queue. Status returns to ported once the app wires global shortcuts."
+    "reason": "Ported and wired: menu::save_keybinding_override (the `shortcut:set` persistence path) runs read/apply/persist/rollback through ShortcutTransactionQueue::transact over the real settings store, and the startup canonical-keybinding persist runs in the same queue. Its only Electron product consumer is the Settings → Shortcuts Change/Disable editing controls; v0.1 makes that page read-only (8.1(5)), so no v0.1 surface calls the mutation yet. AppHarness coverage in tests/e2e/menu_and_window.rs (e2e_keybinding_overrides_persist_through_the_shortcut_transaction) plus the parity cases."
   },
   {
     "ts": "main/windows/main-window-options.test.ts",
@@ -99,11 +99,11 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/chat_transition.rs"
     ],
-    "reason": "The visible chat-switching cases are ported against the real app; React internals, Remote, Agent Slider, side questions, compaction and race-guard cases are excluded with milestones.",
+    "reason": "all v0.1 chat-transition cases ported and passing against the real desktop App (switching, drafts, composer keying, Agent Slider stop model/effort, per-chat model picking, revisited live generation Stop/queue/steer); Remote/side-question/Resume/image/subagent/race-guard/React-cache/failure-card-compaction cases keep their v0.2/v0.3/later exclusions.",
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "31e6af13a8238e137cf245b43c0b77b8824d5d3b19f03df6afdf26213475c73e"
@@ -150,21 +150,6 @@
         "reason": "Side questions are not in v0.1."
       },
       {
-        "title": "an Agent Slider stop moves this chat to its model and effort, and a stop without one clears it",
-        "milestone": "v0.2",
-        "reason": "The Agent Slider is not in v0.1."
-      },
-      {
-        "title": "a failure-card compaction that settles (${compacted ? \"compacted\" : \"not compacted\"}) after leaving the chat leaves the next chat alone",
-        "milestone": "v0.2",
-        "reason": "Compaction from the failure card is not in v0.1 (the card's Compact action explains that)."
-      },
-      {
-        "title": "a pending failure-card compaction keeps its chat busy while another chat starts one",
-        "milestone": "v0.2",
-        "reason": "Compaction from the failure card is not in v0.1."
-      },
-      {
         "title": "an unpersisted image response blocks sends, copies, and the composer until deletion",
         "milestone": "v0.2",
         "reason": "Image generation responses are not in v0.1."
@@ -175,19 +160,9 @@
         "reason": "Subagent Environment owners are not in v0.1."
       },
       {
-        "title": "revisited generations expose Stop and queue/steer without admitting a second turn early",
-        "milestone": "v0.2",
-        "reason": "Queue and Steer are not in v0.1."
-      },
-      {
         "title": "a pending Resume in one chat leaves another interrupted chat's Resume usable",
         "milestone": "v0.2",
         "reason": "Interrupted-turn Resume is not in v0.1."
-      },
-      {
-        "title": "picking a model in one chat leaves other chats and the new-chat model alone",
-        "milestone": "v0.2",
-        "reason": "Per-chat model selection lands with the composer model menu port."
       },
       {
         "title": "a persisted provider failure replaces the transient stream error",
@@ -288,6 +263,16 @@
         "title": "upsertCreatedWorkspaceInCache patches hydrated idle lists and falls back to invalidation when unhydrated or fetching",
         "milestone": "later",
         "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "a pending failure-card compaction keeps its chat busy while another chat starts one",
+        "milestone": "v0.2",
+        "reason": "Manual failure-card compaction is not wired in the desktop yet (Compact shows a toast) and the harness cannot hold a compaction while another chat starts one; it lands with w2-desktop-turns manual compaction."
+      },
+      {
+        "title": "a failure-card compaction that settles (${compacted ? \"compacted\" : \"not compacted\"}) after leaving the chat leaves the next chat alone",
+        "milestone": "v0.2",
+        "reason": "Manual failure-card compaction is not wired in the desktop yet (Compact shows a toast) and the harness cannot hold a compaction to settle it after leaving the chat; it lands with w2-desktop-turns manual compaction."
       }
     ]
   },
@@ -297,8 +282,8 @@
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "partial",
-    "reason": "The one TS test is ported step by step against the real app: the chat window (main, the \"Conversation\" region, the composer controls), Settings Providers and Appearance, and the confirm dialog (reached through the kernel's chat.delete command, since the command palette is not in v0.1), each with its golden tree. Step-level gaps: the model picker popover (Agent Slider, Other models) and command palette steps are v0.2 surfaces; the browser grab chip step needs the v0.3 browser; an empty draft shows \"Send message\" where TS shows \"Set up Aiden Live\" (Live is v0.5); the composer's \"Composer workspace bar\" group and the chip's \"<name>. Choose a workspace.\" label are not yet emitted by features/composer, so the chat-window step asserts the controls without them.",
+    "status": "ported",
+    "reason": "The one TS test runs against the real app step by step and passes: chat window (main, Conversation, Composer workspace bar and chip, textbox, Attach, Selected model, Send), model picker popover (Agent Slider focused on open, Reset/slider/stops list/separator/Other models…/Customize slider…, Other models view with Back to slider, heading, region \"Other models\", expanded Chat model combobox, Suggestions listbox with a selected option, Escape back to the slider then closed), confirm dialog through chat.delete, and Settings Providers and Appearance (region \"Theme\", System and Aiden checked). The axe gate reads the AccessKit tree (hidden elements left out, labelled_by names resolved), and the chat window, Providers, Appearance and delete dialog trees match the React tree.json through aiden_rune_test::golden::assert_tree (the React references hide the M2 composer branch chip and reasoning switch through v01-hidden and seed crypto.randomUUID so the placeholder is stable). Steps with no v0.1 surface are not run: the command palette (8.2), the browser grab chip (8.2 browser) and the Settings Agent Slider editor (not an 8.1(5) page); an empty draft shows \"Send message\" where TS shows \"Set up Aiden Live\" (Live is v0.5).",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
     ],
@@ -313,7 +298,15 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chat_follow_bottom.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "6e926f13218a90165d6d21b8e13623e245b23b1e9794cb4ec5975e4ff8789720"
+    },
+    "reason": "all 3 TS cases pass 1:1 in rust/apps/aiden-desktop/tests/e2e/chat_follow_bottom.rs against the real desktop: follow-bottom + jump-to-bottom, reduced-motion long history, and the live edge (Thinking while text deltas idle past TEXT_STREAMING_IDLE_MS, \"Preparing Write file\" from the late tool-call id carried on aiden-pi-ai ToolcallStart/ToolcallDelta partial, activity hidden while the timeline tool row is live, fixture written under the seeded legacy full workspace without approval as TS legacyAccessOf)."
   },
   {
     "ts": "tests/e2e/chat-message-queue.spec.ts",
@@ -321,7 +314,14 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chat_message_queue.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "3fd3713574fae114d4fb79c2cbeb017a80699e1427090b2a8a8cb3ad4209f1e4"
+    }
   },
   {
     "ts": "tests/e2e/chat-shell-interactions.spec.ts",
@@ -329,7 +329,78 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/chat_shell_interactions.rs",
+      "rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "54f5f0efa",
+      "sha256": "a88d69ac1f039de1714fa6e101ed7dce9d4820bdce6c77e9eaff52977d6276ad"
+    },
+    "excludedCases": [
+      {
+        "title": "Inbox view orders chats by what is waiting on the user",
+        "milestone": "v0.2",
+        "reason": "Inbox sidebar view is M2 (not shipped in v0.1)."
+      },
+      {
+        "title": "compaction commands keep cancellation available for every engine",
+        "milestone": "later",
+        "reason": "Custom compaction engines and slash-command cancellation UI ship after v0.1."
+      },
+      {
+        "title": "Find in chat brings each match into view, even far apart in one tall code block",
+        "milestone": "later",
+        "reason": "Find-in-chat bar (chat-find-bar) ships after v0.1."
+      },
+      {
+        "title": "command palette selects each chat with identical labels independently",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2)."
+      },
+      {
+        "title": "command palette selects same-named models from distinct provider identities",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2)."
+      },
+      {
+        "title": "command palette shows each model's and provider's own logo",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2)."
+      },
+      {
+        "title": "command palette preserves selected chat on live ${field} change",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2); covers both title and timestamp loops."
+      },
+      {
+        "title": "command palette direct ${mode.label} entry discards stale root selection",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2); covers chats, models, providers and settings modes."
+      },
+      {
+        "title": "command palette clears hidden and disabled selection and reselects across back navigation",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2)."
+      },
+      {
+        "title": "command palette loads model results when settings resolve after providers",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2)."
+      },
+      {
+        "title": "command palette prefers matching provider actions over forced retries",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2)."
+      },
+      {
+        "title": "command palette ${mode.label} retry fallback follows errors and recovery",
+        "milestone": "v0.2",
+        "reason": "Command+K command palette is D10 (v0.2); covers chats and models modes."
+      }
+    ],
+    "reason": "All 19 v0.1 interactive chat-shell cases are ported through AppHarness in tests/e2e/chat_shell_interactions.rs (plus two rust-only tests covering TitleReveal feed/expiry, live-run delete rejection and composer scrollport overlay); within the F6/arrows test the Command+F find-in-chat half stays deferred to later with chat-find-bar, and the 17 Inbox, Find-in-chat, compaction-engine and Command+K command-palette cases stay excluded to v0.2/later."
   },
   {
     "ts": "tests/e2e/cut-off-reply.spec.ts",
@@ -352,11 +423,11 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/draft_agent_chats.rs"
     ],
-    "reason": "Draft persistence and Back-from-Settings are ported; legacy migration, unreadable history, late receipts and the New chat in… flows are excluded with milestones.",
+    "reason": "all 3 v0.1 cases ported and passing on AppHarness (abandoned drafts never persist, Back from Settings reopens empty draft, sidebar + starts draft in workspace and reuses only empty draft); palette New chat in…, legacy migration and store-fault cases keep their v0.2 exclusions.",
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "fba65bca206be98fbe82bc5f0cd2f87d31ff915c13bade2eeef2879021fce951"
@@ -383,24 +454,19 @@
         "reason": "Needs the harness to hold a first-send receipt; lands with the chat-orchestration race fixtures."
       },
       {
-        "title": "the sidebar + starts a draft in its workspace and reuses only an empty draft",
-        "milestone": "v0.2",
-        "reason": "The per-workspace sidebar + button is not in the v0.1 sidebar."
-      },
-      {
         "title": "New chat in… opens a draft in the chosen workspace from the chevron, the shortcut and the menu",
         "milestone": "v0.2",
-        "reason": "The New chat in… workspace picker flows are not in v0.1."
+        "reason": "The TS case drives New chat in… through the command palette workspace page (Search workspaces, Escape back to Search commands, palette options); the command palette is 8.2. The v0.1 New chat in… (D26, w2-shell-view) has no palette, so these assertions have no v0.1 target."
       },
       {
         "title": "New chat in… opens a typed path as a workspace and offers Clone",
         "milestone": "v0.2",
-        "reason": "The New chat in… workspace picker flows are not in v0.1."
+        "reason": "The TS case drives New chat in… through the command palette workspace page (Search workspaces, Escape back to Search commands, palette options); the command palette is 8.2. The v0.1 New chat in… (D26, w2-shell-view) has no palette, so these assertions have no v0.1 target."
       },
       {
         "title": "New chat in… Open folder… lets the picker make a new folder and starts the chat there",
         "milestone": "v0.2",
-        "reason": "The New chat in… workspace picker flows are not in v0.1."
+        "reason": "The TS case drives New chat in… through the command palette workspace page (Search workspaces, Escape back to Search commands, palette options); the command palette is 8.2. The v0.1 New chat in… (D26, w2-shell-view) has no palette, so these assertions have no v0.1 target."
       }
     ]
   },
@@ -425,7 +491,22 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a selected skill reaches the first turn after allocating a fresh private folder",
+        "milestone": "v0.2",
+        "reason": "Skills ($ picker and skills:save) are 8.2 (v0.2)."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/no_workspace_chat.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "8e13298489261b66893a5b79310220a407ada19bf407e991ea9887b4d9cfe60f"
+    },
+    "reason": "All 3 v0.1 cases ported 1:1 on AppHarness against real ChatStore, PortableConfigStores, and <userData>/chat-folders; the Skills ($ picker / skills:save) case is excluded to v0.2 per plan section 8.2."
   },
   {
     "ts": "tests/e2e/onboarding-lmstudio.spec.ts",
@@ -433,11 +514,11 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/onboarding_lmstudio.rs"
     ],
-    "reason": "The LM Studio onboarding and relaunch cases are ported; the Calendar tour step and keyed-provider setup are excluded with milestones.",
+    "reason": "All three v0.1 cases ported (the keyed-provider case now runs through the real chooser -> Google -> API key dialog; the Gemini API key label comes from the built-in record). The Calendar tour case stays excluded at v0.3.",
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "a7fb985b39bc8a521e00272a4d70030fdee2483223b17b4d3b1451b0bb69e7ef"
@@ -447,11 +528,6 @@
         "title": "the feature tour explains Calendar watches on supported desktop hosts",
         "milestone": "v0.3",
         "reason": "Calendar watches are an integration outside v0.1."
-      },
-      {
-        "title": "onboarding opens API-key setup for an additional provider",
-        "milestone": "v0.2",
-        "reason": "Keyed providers (API-key setup) are not in v0.1."
       }
     ]
   },
@@ -461,22 +537,14 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/provider_failure_actions.rs"
     ],
-    "reason": "Try again is ported; the Open Providers card needs a classified terminal outcome.",
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "0cea9367271a47fa4b881b43ac2b2043c892068f0c8fddbbe8d6cce31f979bfb"
-    },
-    "excludedCases": [
-      {
-        "title": "a rejected sign-in's card opens Providers",
-        "milestone": "v0.2",
-        "reason": "aiden-agent-runtime's harness does not classify providerFailure before closing the provider message (TS pi-agent-runtime-harness.ts does), so a 401 always reads as Unknown/Try again."
-      }
-    ]
+    }
   },
   {
     "ts": "tests/e2e/providers-settings.spec.ts",
@@ -484,7 +552,22 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/providers_settings.rs"
+    ],
+    "reason": "Ports all five TS cases on AppHarness (4 ported; the Antigravity install-focus case is excluded because agent harness runtimes are v0.2, plan 8.2/section 10). The Advanced step wheels the Settings content to bring the disclosure into view, as Playwright scrolls before clicking; the assertions are the TS ones. Plus three rust-only behaviours: a custom connection key is stored encrypted in provider-keys.json and removed with its provider; a built-in key is Pi credential in pi-provider-credentials.json driving hasKey/canLogout and the turn key; the Agent Slider steps are registered and agentSlider persists.",
+    "excludedCases": [
+      {
+        "title": "agent runtime focus follows its actions when install finishes or fails in the background",
+        "milestone": "v0.2",
+        "reason": "Agent harness runtimes (Google Antigravity) ship after v0.1: the desktop does not install or supervise Pi harness agents yet, so there is no runtime to focus."
+      }
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "ecc21778e0737182cc9508414ed2aa53b10feae4e975571a6ad6484965248f61"
+    }
   },
   {
     "ts": "tests/e2e/settings-unification.spec.ts",
@@ -492,7 +575,63 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. Nine v0.2 cases are excluded (Live audio, Skills, Voice & Speech text field, Context & Limits budgets and cache warming, Inline visuals, Bot messaging, Voice & Speech merged tabs, and settings search whose targets are all v0.2).",
+    "rust": [
+      "rust/features/settings/tests/parity/settings_unification.rs",
+      "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Live audio selectors keep long labels and chevrons inside their bounds",
+        "milestone": "v0.2",
+        "reason": "Live audio is 8.2 (Live/voice)."
+      },
+      {
+        "title": "disabling Skills removes hidden instructions from the next provider request",
+        "milestone": "v0.2",
+        "reason": "Skills are 8.2."
+      },
+      {
+        "title": "text fields rest on a fill and deepen it on focus without an accent edge",
+        "milestone": "v0.2",
+        "reason": "The only v0.1 settings text field is the search box; the case drives the Voice & Speech \"Heard as\" field, and Voice & Speech is 8.2 (voice)."
+      },
+      {
+        "title": "model compaction budgets validate, survive relaunch and reset to defaults",
+        "milestone": "v0.2",
+        "reason": "Context & Limits is not one of the 8.1(5) pages; the budget editor is later."
+      },
+      {
+        "title": "paid cache warming stays off until explicitly enabled and can be disabled after relaunch",
+        "milestone": "v0.2",
+        "reason": "Context & Limits is not one of the 8.1(5) pages; paid cache warming is later."
+      },
+      {
+        "title": "inline visuals preference is chosen in Appearance and survives relaunch",
+        "milestone": "v0.2",
+        "reason": "Inline visuals are 8.2 (and hidden from the Appearance page)."
+      },
+      {
+        "title": "the Bot messaging switch persists through the real settings handler",
+        "milestone": "v0.2",
+        "reason": "Bots and Bot messaging are 8.2."
+      },
+      {
+        "title": "settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals",
+        "milestone": "v0.2",
+        "reason": "Every target of the case is a v0.2 row (the Voice & Speech tab, the Appearance \"Open chat links in\" row, Approvals Bot messaging); the v0.1 search mechanism is covered by the settings-page and search parity tests."
+      },
+      {
+        "title": "a merged Settings page switches tabs in place and Back to app leaves in one step",
+        "milestone": "v0.2",
+        "reason": "Voice & Speech is the only merged tabbed page and is 8.2 (v0.2); v0.1 Settings has no multi-tabbed page."
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "5cd519aec654a2c1902ad48a29f4c9186f0c7cb131e4be68d1e99ab91be53f17"
+    }
   },
   {
     "ts": "tests/e2e/transcript-image-consent.spec.ts",
@@ -500,7 +639,15 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/transcript_image_consent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "433e1b3eb22c9c1793155ae6fc63017a9b1c42e5ec8263816dbe8ac1b5428534"
+    },
+    "reason": "AppHarness port: the real transcript and fetch path against a loopback counting server (Options::with_loopback_transcript_images allows only 127.0.0.1, as the TS fixture's allowAddress does); zero requests before consent through streaming, a changed URL, a second message and relaunch, and no cookie/referer/authorization headers."
   },
   {
     "ts": "tests/e2e/usage-data.spec.ts",
@@ -508,6 +655,14 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/usage_data.rs"
+    ],
+    "reason": "Both cases ported 1:1 (file polling; onboarding on, Settings About off, relaunch). Deviation: the M2 What’s sent sheet steps are omitted (settings.md milestone M2 places the sheet after v0.1; v0.1 ships the row and switch); the consent stays NoopTransport, so nothing is sent.",
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "3666e46cdbfe66b6495c952536918b1fd89ff461ae93e27bf2a34bb33ab61bb6"
+    }
   }
 ]

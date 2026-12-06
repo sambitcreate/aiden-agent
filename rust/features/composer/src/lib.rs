@@ -23,6 +23,8 @@ use std::path::PathBuf;
 
 use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
 use aiden_composer_core::context_pressure::ChatContextPressure;
+use aiden_composer_core::history::HistoryEntry;
+use aiden_composer_core::mentions::MentionCandidate;
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_composer_core::todo::TodoSnapshotView;
@@ -31,8 +33,19 @@ use aiden_protocol::Attachment;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx};
 
+pub use aiden_approvals::approval_mode::ApprovalMode;
 pub use state::{ComposerState, PickerState, QuestionState, SlashUi};
+pub use views::approvals::{
+    APPROVALS_CONTROL_KEY, APPROVALS_OPTIONS_KEY, APPROVALS_TRIGGER_KEY, APPROVALS_WORKSPACE_SETTINGS_KEY,
+    approval_choice_key,
+};
 pub use views::headline::new_chat_headline;
+pub use views::history::{
+    HISTORY_KEY, HISTORY_LIST_KEY, HISTORY_REPLY_KEY, history_option_key, reply_status_label, unwind_blocked_history,
+};
+pub use views::mentions::{
+    MENTION_CHIPS_KEY, MENTION_LIST_KEY, MENTION_PICKER_KEY, mention_chip_key, mention_option_key,
+};
 pub use views::meter::METER_KEY;
 pub use views::meter::context_meter;
 pub use views::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
@@ -41,7 +54,11 @@ pub use views::picker::{PICKER_TRIGGER_KEY, open_picker, workspace_picker};
 pub use views::question::{
     CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, focus_answers, option_key, present_question,
 };
-pub use views::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY, STAGED_TEXT_NOTICE, composer, deliver_draft, submit, view};
+pub use views::shell::{
+    COMPOSER_INPUT_KEY, COMPOSER_KEY, STAGED_TEXT_NOTICE, accept_attachments, attachment_intake_blocked, composer,
+    deliver_composer_images, deliver_draft, receive_dropped_paths, request_attach, settle_send, settle_steer_outcome,
+    submit, view,
+};
 pub use views::todo::todo_panel;
 
 /// A workspace as the composer lists it (`Workspace`, the fields the picker reads).
@@ -178,6 +195,24 @@ pub struct ComposerSnapshot {
     pub send_blocked_reason: Option<String>,
 }
 
+/// The active workspace's approval fields (`ApprovalWorkspaceFields`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceApprovals {
+    /// Legacy permission (`"ask"`, `"full"`, or `"none"` for Chat only).
+    pub permission: Option<String>,
+    /// Workspace-specific approval mode override; `None` follows Settings → Approvals.
+    pub approval_mode: Option<ApprovalMode>,
+}
+
+/// A workspace patch from the footer approvals chip (`ComposerApprovalsPatch`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComposerApprovalsPatch {
+    /// `Some(Some(mode))` sets `approvalMode`; `Some(None)` clears to follow Settings; `None` leaves unchanged.
+    pub approval_mode: Option<Option<ApprovalMode>>,
+    /// `"ask"` or `"none"` when switching Chat only on a No workspace chat.
+    pub permission: Option<String>,
+}
+
 /// A message the person sends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubmittedDraft {
@@ -234,6 +269,15 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn snapshot(&self) -> &ComposerSnapshot;
     /// Sends, queues or steers a message. `Err` keeps the draft and says why.
     fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String>;
+    /// Sends, queues or steers a message, returning `None` when settlement is deferred until
+    /// [`settle_send`]. Default delegates synchronously to [`ComposerHost::send`].
+    fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
+        Some(self.send(draft, mode))
+    }
+    /// Handles a raster image pasted into the message box (`png_bytes`).
+    fn paste_image(&mut self, png_bytes: &[u8]) {
+        let _ = png_bytes;
+    }
     /// Stops the running reply.
     fn stop(&mut self);
     /// Asks for files to attach (Rune file dialog).
@@ -277,5 +321,79 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
         let _ = (slot, p, t);
         None
+    }
+    /// The active workspace's approval fields (`None` hides the footer approvals chip).
+    fn workspace_approvals(&self) -> Option<WorkspaceApprovals> {
+        None
+    }
+    /// The effective global approval mode (Settings → Approvals).
+    fn global_approval_mode(&self) -> ApprovalMode {
+        ApprovalMode::Ask
+    }
+    /// Whether a usable model exists for Auto approvals.
+    fn approvals_usable_model(&self) -> bool {
+        false
+    }
+    /// Whether an approval change is currently saving.
+    fn approvals_saving(&self) -> bool {
+        false
+    }
+    /// Applies an approval choice from the footer approvals chip.
+    fn change_workspace_approvals(&mut self, patch: ComposerApprovalsPatch) -> Result<(), String> {
+        let _ = patch;
+        Ok(())
+    }
+    /// Opens Workspace settings for `workspace_id` (from a Chat only workspace's approvals chip).
+    fn open_workspace_settings(&mut self, workspace_id: &str) {
+        let _ = workspace_id;
+    }
+    /// Prompt history entries for ↑/↓ live-fill (`composerHistoryFromMessages` / `FromBotEntries`).
+    fn history_entries(&self) -> Vec<HistoryEntry> {
+        Vec::new()
+    }
+    /// Persists the live draft when a prompt edit/commit/detach settles outside transient browsing.
+    fn persist_draft(&mut self, text: &str) {
+        let _ = text;
+    }
+    /// Whether an external overlay layer is open (`hasOpenLayer`), leaving ↑ untouched.
+    fn overlay_open(&self) -> bool {
+        false
+    }
+    /// Whether prompt history browsing is blocked (`slashPaletteBlocked` / approval card).
+    fn composer_history_blocked(&self) -> bool {
+        false
+    }
+    /// Workspace file and folder candidates for `@` mention autocomplete.
+    fn workspace_files(&self) -> Vec<MentionCandidate> {
+        Vec::new()
+    }
+    /// Whether queued messages are paused (stopped while queue has items).
+    fn queue_paused(&self) -> bool {
+        false
+    }
+    /// Pauses or resumes sending queued messages.
+    fn set_queue_paused(&mut self, paused: bool) {
+        let _ = paused;
+    }
+    /// The queued-message editor opened on `id` (`queue.edit`): the host holds that row back from
+    /// automatic delivery until [`ComposerHost::end_queued_edit`]. `false` refuses (the row is
+    /// already sending). Default: allow.
+    fn begin_queued_edit(&mut self, id: &str) -> bool {
+        let _ = id;
+        true
+    }
+    /// The queued-message editor closed, saved or not (`queue.closeEditor`).
+    fn end_queued_edit(&mut self) {}
+    /// Replaces the text of a queued message by `id`.
+    fn edit_queued(&mut self, id: &str, text: &str) {
+        let _ = (id, text);
+    }
+    /// Reorders a queued message by `delta` (`-1` up, `+1` down).
+    fn reorder_queued(&mut self, id: &str, delta: isize) {
+        let _ = (id, delta);
+    }
+    /// Sends a queued message immediately as Steer guidance.
+    fn steer_queued(&mut self, id: &str) {
+        let _ = id;
     }
 }

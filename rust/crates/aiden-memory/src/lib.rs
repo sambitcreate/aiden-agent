@@ -10,6 +10,7 @@ pub mod store;
 
 pub use policy::{MemoryPolicyReader, memory_enabled_for_chat, memory_globally_enabled, memory_workspace_enabled};
 pub use store::{
-    DEFAULT_BUSY_TIMEOUT_MS, MAIN_MEMORY_BUSY_TIMEOUT_MS, MEMORY_DATABASE_FILENAME, MemoryError, MemoryFact,
-    MemoryProvenance, MemoryReader, MemoryRecallResult, MemorySearchResult, fts_query,
+    DEFAULT_BUSY_TIMEOUT_MS, MAIN_MEMORY_BUSY_TIMEOUT_MS, MEMORY_DATABASE_FILENAME, MemoryConnectionPragmas,
+    MemoryError, MemoryFact, MemoryProvenance, MemoryReader, MemoryRecallResult, MemorySearchResult, fts_query,
+    normalize_memory_text,
 };

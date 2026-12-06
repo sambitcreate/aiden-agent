@@ -9,7 +9,9 @@ use aiden_theme::generated::{RADII, Z};
 use rune::{Align, El, HasPopup, Icon, Key, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
 
 use crate::components::button::{Button, Variant as ButtonVariant};
+use crate::focus_return::{ClosingFocus, return_closing_focus};
 use crate::layers::{EscapeKey, LayerId, LayerKind, LayerSlot, LayerStack};
+use crate::modality::{ModalityKey, ModalityTracker};
 use crate::motion::Motion;
 use crate::pal::{Pal, to_shadow};
 use crate::typo::Type;
@@ -95,6 +97,10 @@ pub struct DialogState {
     pub allow_cancel_while_busy: bool,
     /// The opener's key, for focus return.
     pub opener: Option<String>,
+    /// Where focus goes instead of the opener (`renderer/lib/focus-return.ts`'s fallbacks).
+    pub closing: ClosingFocus,
+    /// Keyboard or pointer input, so the returned focus draws a ring only for the keyboard.
+    pub modality: ModalityTracker,
     slot: LayerSlot,
 }
 
@@ -102,6 +108,11 @@ impl DialogState {
     /// A closed dialog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether a returned focus draws the keyboard ring: the person was using the keyboard.
+    pub fn rings_visible(&self) -> bool {
+        self.modality.rings_visible()
     }
 
     /// Opens over `layers`, remembering the opener.
@@ -135,6 +146,9 @@ impl DialogState {
     /// Radix's Escape: closes unless composing or dismissal is blocked; a refusing dialog still
     /// keeps the key from the layers under it.
     pub fn escape(&mut self, layers: &mut LayerStack, key: EscapeKey) -> EscapeOutcome {
+        if key.is_escape && !key.composing {
+            self.modality.key(ModalityKey { key: "Escape", ..ModalityKey::default() });
+        }
         if !self.open || !key.is_escape || key.composing || !self.slot.is_top(layers) {
             return EscapeOutcome::Ignored;
         }
@@ -156,6 +170,11 @@ pub struct MenuState {
     pub loop_: bool,
     /// Each open change, in order (`onOpenChange`).
     pub changes: Vec<bool>,
+    /// Keyboard or pointer input inside the menu; a moving pointer over a row is pointer
+    /// navigation, and nav keys are keyboard navigation (`renderer/lib/input-modality.ts`).
+    pub modality: ModalityTracker,
+    /// Where focus goes when the menu closes without an item moving it.
+    pub closing: ClosingFocus,
     slot: LayerSlot,
 }
 
@@ -196,6 +215,24 @@ impl MenuState {
         Self::default()
     }
 
+    /// The key's name as `modalityFromKeydown` reads it (bare modifiers never arrive as keys).
+    fn modality_key(key: &Key) -> Option<ModalityKey<'_>> {
+        let name = match key {
+            Key::Text(text) => Some(text.as_str()),
+            Key::Enter => Some("Enter"),
+            Key::Left => Some("ArrowLeft"),
+            Key::Right => Some("ArrowRight"),
+            Key::Up => Some("ArrowUp"),
+            Key::Down => Some("ArrowDown"),
+            Key::Home => Some("Home"),
+            Key::End => Some("End"),
+            Key::Escape => Some("Escape"),
+            Key::Tab => Some("Tab"),
+            _ => None,
+        }?;
+        Some(ModalityKey { key: name, ..ModalityKey::default() })
+    }
+
     /// Opens (keyboard opens highlight the first item).
     pub fn set_open(&mut self, layers: &mut LayerStack, open: bool, highlight_first: bool) {
         if self.open != open {
@@ -207,8 +244,18 @@ impl MenuState {
     }
 
     /// The pointer entered (`Some`) or left (`None`) a row: pointer and keys share one highlight.
+    /// A pointer moving over a row is pointer navigation, so focus rings stand down until the
+    /// next navigation key (`pointerMoveSteersFocus`).
     pub fn hover(&mut self, row: Option<usize>) {
+        if row.is_some() {
+            self.modality.pointer_move(1.0, 0.0, true);
+        }
         self.highlighted = row;
+    }
+
+    /// Whether a focus returned by this menu draws the keyboard ring.
+    pub fn rings_visible(&self) -> bool {
+        self.modality.rings_visible()
     }
 
     /// The menu was unmounted while open.
@@ -228,6 +275,9 @@ impl MenuState {
     pub fn key(&mut self, layers: &mut LayerStack, key: &Key, rows: &[MenuNav<'_>]) -> MenuKey {
         if !self.open {
             return MenuKey::Ignored;
+        }
+        if let Some(event) = Self::modality_key(key) {
+            self.modality.key(event);
         }
         let count = rows.len();
         let enabled = |i: usize| rows.get(i).is_some_and(|r| !r.disabled);
@@ -315,6 +365,10 @@ impl MenuState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverState {
     pub open: bool,
+    /// Keyboard or pointer input, for the focus ring a close draws.
+    pub modality: ModalityTracker,
+    /// Where focus goes when it closes.
+    pub closing: ClosingFocus,
     slot: LayerSlot,
 }
 
@@ -331,8 +385,16 @@ impl PopoverState {
         self.slot.sync(layers, open, LayerKind::Popover, None, false);
     }
 
+    /// Whether a returned focus draws the keyboard ring.
+    pub fn rings_visible(&self) -> bool {
+        self.modality.rings_visible()
+    }
+
     /// Escape closes it when it is on top.
     pub fn escape(&mut self, layers: &mut LayerStack, key: EscapeKey) -> EscapeOutcome {
+        if key.is_escape && !key.composing {
+            self.modality.key(ModalityKey { key: "Escape", ..ModalityKey::default() });
+        }
         if !self.open || !key.is_escape || key.composing || !self.slot.is_top(layers) {
             return EscapeOutcome::Ignored;
         }
@@ -435,6 +497,11 @@ pub fn dialog<S: 'static>(
 ) -> El {
     let DialogFrame { key, title, description, size, layer, viewport } = frame;
     let blocked = state.dismiss_blocked();
+    let opener = state.opener.clone();
+    let closing = state.closing.clone();
+    // `returnFocus`: the opener, else the message box, else the app root, the ring only for the
+    // keyboard. Rune's `return_focus` keeps a focus the app moved on purpose.
+    let modality = state.modality;
     let mut content = col()
         .key(key.to_owned())
         .role("dialog")
@@ -447,7 +514,9 @@ pub fn dialog<S: 'static>(
         .modal_tx(!blocked, move |s: &mut S, tx: &mut Tx| {
             // Radix's `onEscapeKeyDown`/`onPointerDownOutside` preventDefault while blocked.
             if !blocked {
+                let ring = dismissal_rings(modality, tx);
                 dismiss(s, tx);
+                dialog_return_focus(opener.as_deref(), &closing, ring, tx);
             }
         })
         .child(
@@ -462,7 +531,14 @@ pub fn dialog<S: 'static>(
     if let Some(d) = description {
         content = content.child(text(d.to_owned()).font(t.regular).color(p.text2).mt(6.0).wrap());
     }
-    let mut scroller = col().key(format!("{key}-body")).mt(16.0).min_h(0.0).px(2.0).scroll(ScrollSpec::default());
+    // `overflow-y-auto` reserves the scrollbar gutter (`scrollbar-gutter: stable`).
+    let mut scroller = col()
+        .key(format!("{key}-body"))
+        .mt(16.0)
+        .min_h(0.0)
+        .pl(2.0)
+        .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
+        .scroll(ScrollSpec::default());
     if size == DialogSize::Full {
         scroller = scroller.grow(1.0);
     }
@@ -519,8 +595,44 @@ pub fn alert_dialog<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    alert_dialog_with(frame, t.regular, state, body, footer, dismiss, m, p, t)
+}
+
+/// [`alert_dialog`] whose description is a `<Text variant="small" color="secondary">` (the
+/// chat sidebar's delete confirmations): the inline `text-small` span sits in the wrapper's
+/// `mt-2 text-regular` block, so its glyphs are 12 pt on the wrapper's 20 pt lines.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn alert_dialog_small_description<S: 'static>(
+    frame: AlertFrame<'_>,
+    state: &DialogState,
+    body: Option<El>,
+    footer: El,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let description = rune::TextStyle { line_height: t.regular.line_height, ..t.small };
+    alert_dialog_with(frame, description, state, body, footer, dismiss, m, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+fn alert_dialog_with<S: 'static>(
+    frame: AlertFrame<'_>,
+    description_font: rune::TextStyle,
+    state: &DialogState,
+    body: Option<El>,
+    footer: El,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let AlertFrame { key, title, description, layer, viewport } = frame;
     let busy = state.busy;
+    let opener = state.opener.clone();
+    let closing = state.closing.clone();
+    let modality = state.modality;
     let mut content = col()
         .key(key.to_owned())
         .role("alertdialog")
@@ -534,7 +646,9 @@ pub fn alert_dialog<S: 'static>(
         .modal_tx(false, move |s: &mut S, tx: &mut Tx| {
             // `onEscapeKeyDown`: `busy && event.preventDefault()`.
             if !busy {
+                let ring = dismissal_rings(modality, tx);
                 dismiss(s, tx);
+                dialog_return_focus(opener.as_deref(), &closing, ring, tx);
             }
         })
         .child(
@@ -542,7 +656,7 @@ pub fn alert_dialog<S: 'static>(
         );
     content = shadows(content, layer.elevation(p));
     if let Some(d) = description {
-        content = content.child(text(d.to_owned()).font(t.regular).color(p.text2).mt(8.0).wrap());
+        content = content.child(text(d.to_owned()).font(description_font).color(p.text2).mt(8.0).wrap());
     }
     if let Some(body) = body {
         content = content.child(
@@ -551,6 +665,7 @@ pub fn alert_dialog<S: 'static>(
                 .mt(12.0)
                 .min_h(0.0)
                 .max_h(viewport.1 * 0.46)
+                .pr(crate::components::shell::SCROLLBAR_GUTTER)
                 .scroll(ScrollSpec::default())
                 .child(body),
         );
@@ -731,6 +846,45 @@ pub struct MenuHandlers<S> {
     pub dismiss: super::Handler<S>,
 }
 
+/// Whether the focus a dismissal returns draws the keyboard ring: the dismissal itself is the
+/// latest input (`installInputModality`'s capture listeners), so Escape is keyboard modality and
+/// an outside press is pointer modality.
+fn dismissal_rings(mut modality: ModalityTracker, tx: &Tx) -> bool {
+    if tx.by_keys() {
+        modality.key(ModalityKey { key: "Escape", ..ModalityKey::default() });
+    } else {
+        modality.pointer_down();
+    }
+    modality.rings_visible()
+}
+
+/// A dismissed dialog's focus return. With a recorded opener (or one reported gone) it runs
+/// `returnFocus` over it and the fallbacks. Without one, Rune's modal close already hands focus
+/// back to what had it when the dialog opened, as Radix's Dialog records `activeElement`, so
+/// asking for the message box here would pull focus away from that element.
+fn dialog_return_focus(opener: Option<&str>, closing: &ClosingFocus, ring: bool, tx: &mut Tx) {
+    if opener.is_some() || !closing.opener_present {
+        return_closing_focus(opener, closing, ring, tx);
+    }
+}
+
+/// An overlay's dismiss handler, wrapped so the primitive hands focus back to its trigger after
+/// the app closes it (`renderer/lib/focus-return.ts`): the trigger, else the message box's entry,
+/// else the app's focus root. The ring follows what Rune saw at the moment of dismissal, so an
+/// outside click returns without a ring and Escape returns with one.
+fn returning_dismiss<S: 'static>(
+    anchor: &str,
+    closing: ClosingFocus,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+) -> super::Handler<S> {
+    let opener = anchor.to_owned();
+    Box::new(move |s: &mut S, tx: &mut Tx| {
+        let ring = tx.focus_visible();
+        dismiss(s, tx);
+        return_closing_focus(Some(&opener), &closing, ring, tx);
+    })
+}
+
 /// Menu content: `min-w 192 radius popover popover fill p 4 shadow-popover`; items `min-h 28
 /// radius 8 px 8 py 4 gap 8`. One highlight, from keys and the pointer alike: `fill-accent`
 /// with its foreground ink (red rows: `fill-danger`). `color="red"` rows draw `--support-red`,
@@ -747,6 +901,7 @@ pub fn menu<S: 'static>(
     t: &Type,
 ) -> El {
     let MenuHandlers { select, highlight, dismiss } = handlers;
+    let dismiss = returning_dismiss(anchor, ClosingFocus::default(), dismiss);
     let mut content = col()
         .key(key.to_owned())
         .role("menu")
@@ -755,6 +910,7 @@ pub fn menu<S: 'static>(
         .fill(p.popover)
         .padding(4.0)
         .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 6.0)
+        .raise()
         .modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
     content = shadows(content, p.elevation.popover);
     for (i, entry) in entries.iter().enumerate() {
@@ -880,7 +1036,7 @@ pub fn popover<S: 'static>(
             .fill(p.popover)
             .padding(padding)
             .anchored(anchor.to_owned(), Side::Bottom, Align::Center, 6.0)
-            .modal_tx(true, dismiss)
+            .modal_tx(true, returning_dismiss(anchor, ClosingFocus::default(), dismiss))
             .child(body),
         p.elevation.popover,
     );

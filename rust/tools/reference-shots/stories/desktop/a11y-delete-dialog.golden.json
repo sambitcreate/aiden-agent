@@ -1,0 +1,36 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/e2e/accessibility.rs (confirm dialog).",
+  "story": "a11y-delete-dialog",
+  "path": "/chat/a11y-chat",
+  "rune": {
+    "story": "a11y-delete-dialog",
+    "test": "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root",
+    "tree": "[role=alertdialog]"
+  },
+  "steps": [
+    {
+      "hover": "button:has-text('Accessibility chat')"
+    },
+    {
+      "click": "button[aria-label='More for Accessibility chat']",
+      "options": {
+        "force": true
+      }
+    },
+    {
+      "click": "[role=menuitem]:has-text('Delete')"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

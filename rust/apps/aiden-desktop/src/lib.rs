@@ -6,20 +6,24 @@
 pub mod app;
 pub mod commands;
 pub mod core;
-pub mod generation;
 pub mod hosts;
 pub mod launch;
-pub mod limits;
 pub mod links;
-pub mod onboarding;
+pub mod menu;
 pub mod providers;
+pub use providers::onboarding;
 pub mod scenes;
+pub mod shell_wiring;
+pub mod turns;
+pub use turns::generation;
+pub use turns::limits;
 pub mod ui_state;
 pub mod view;
+pub mod window_state;
 pub mod workspaces;
 pub mod write_guard;
 
-pub use app::{App, AppPaths, LaunchEnv, poll};
+pub use app::{App, AppPaths, LaunchEnv, UiEvent, poll};
 
 use aiden_shell_core::window_state::{DEFAULT_MAIN_WINDOW_SIZE, MIN_MAIN_WINDOW_SIZE, MainWindowState};
 
@@ -30,9 +34,30 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.start(waker);
 }
 
-/// `AppSpec::on_key`: the keymap.
+/// `AppSpec::on_key`: modifier holds reveal chat shortcuts, then keymap and type-to-focus.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    commands::dispatch_key(s, ev, tx)
+    if matches!(ev.key, rune::Key::Modifier { .. }) {
+        aiden_shell::sidebar::modifiers_changed(s, ev.mods, tx);
+        return false;
+    }
+    menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || shell_wiring::handle_type_focus(s, ev, tx)
+}
+
+/// `AppSpec::on_modifiers`: arm or cancel the held-modifier shortcut reveal (`⌘1–9`).
+pub fn on_modifiers(s: &mut App, mods: rune::Mods, tx: &mut rune::Tx) {
+    aiden_shell::sidebar::modifiers_changed(s, mods, tx);
+}
+
+/// `AppSpec::on_focus`: cancel any pending or visible shortcut hints on blur.
+pub fn on_focus(s: &mut App, focused: bool, _tx: &mut rune::Tx) {
+    if !focused {
+        aiden_shell::sidebar::cancel_shortcut_reveal(s);
+    }
+}
+
+/// `App::on_popup_menu`: stores the fallback popup menu request for Linux/in-window rendering.
+pub fn on_popup_menu(s: &mut App, req: rune::PopupMenuRequest, _tx: &mut rune::Tx) {
+    s.popup_menu = Some(req);
 }
 
 fn placeholder_init() -> App {
@@ -93,6 +118,17 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     if let Some((titlebar, chrome)) = window_chrome(&options) {
         app = app.titlebar(titlebar).chrome(chrome);
     }
-    let app = if cfg!(target_os = "macos") { app.keep_running().on_reopen(|_, _, _| true) } else { app };
-    app.on_close_request(|_, _| rune::CloseResponse::Close)
+    let platform = aiden_core::Platform::current();
+    let app = if !aiden_shell_core::lifecycle::should_quit_after_all_windows_close(platform, false) {
+        app.keep_running().on_reopen(|_, _, _| true)
+    } else {
+        app
+    };
+    let app = menu::install(app);
+    let app = window_state::install(app);
+    app.on_close_request(|s, tx| s.handle_close_request(tx))
+        .on_popup_menu(on_popup_menu)
+        .modifier_keys()
+        .on_modifiers(on_modifiers)
+        .on_focus(on_focus)
 }

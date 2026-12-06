@@ -43,7 +43,8 @@ pub fn workspace_chip(chip: &ChipData, look: &Look) -> El {
     };
     let mut c = row()
         .key(CHIP_KEY)
-        .role("group")
+        // React's `Button` trigger: a button named `Workspace <name>` (its menu is v0.2).
+        .role("button")
         .label(format!("Workspace {}", chip.name))
         .h(28.0)
         .min_w(0.0)
@@ -54,7 +55,7 @@ pub fn workspace_chip(chip: &ChipData, look: &Look) -> El {
         .radius(RADII.button)
         .fill(p.control.alpha(p.control.a * 0.5))
         .child(icon(glyph, 14.0).color(p.text2).a11y_hidden())
-        .child(text(chip.name.clone()).font(look.t.small).color(p.text2).truncate().min_w(0.0));
+        .child(text(chip.name.clone()).font(look.t.strong_plain).color(p.text2).truncate().min_w(0.0));
     let help = match (&chip.folder_path, chip.status_line()) {
         (None, _) => format!("{} has no folder", chip.name),
         (Some(path), Some(status)) => format!("{path}\n{status}"),
@@ -71,10 +72,15 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     let data = h.top_bar();
     let p = &look.p;
     let open = h.ui().menu_open(&OpenMenu::Title);
+    // The generated-title reveal plays in the chat's sidebar row, not here (TS
+    // `GeneratedTitleReveal` lives in `chat-sidebar.tsx`): the header shows the new title whole.
     let title = if data.persisted {
         Button::<H>::new(TITLE_KEY, data.title.clone())
             .variant(Variant::Bar)
             .size(Size::Small)
+            // React's trigger: `px-1.5 gap-1 text-strong`.
+            .padding(6.0)
+            .gap(4.0)
             .expanded(open)
             .on_press(|s: &mut H, tx| {
                 let keyboard = tx.focus_visible();
@@ -98,18 +104,34 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     if let Some(chip) = &data.workspace {
         middle = middle.child(workspace_chip(chip, look));
     }
-    row()
+    let mut bar = row()
         .key(TOP_BAR_KEY)
         .role("banner")
         .w_full()
         .min_h(HEADER_BAND)
         .items_center()
         .gap(12.0)
-        .pl(inset.unwrap_or(16.0))
+        // `px-4` plus the header's `gap-3` before the title container (the leading slot is
+        // empty: the toggle cluster is portaled to the window's corner).
+        .pl(inset.unwrap_or(16.0) + 12.0)
         .pr(16.0)
         .frame_motion(look.m.sidebar())
         .window_drag()
-        .child(middle)
+        .child(middle);
+    // The `Open` control rides after the title, with its own divider; absent (divider and all)
+    // until there is a folder and an editor to open it in.
+    let editors = h.top_bar_editors();
+    if let Some(group) = crate::top_bar_presence::open_in_editor_with_motion::<H>(
+        &editors,
+        |s: &mut H, tx| ChatTopBarHost::open_preferred_editor(s, tx),
+        |s: &mut H, tx| ChatTopBarHost::open_editor_menu(s, tx),
+        &look.m,
+        p,
+        &look.t,
+    ) {
+        bar = bar.child(group);
+    }
+    bar
 }
 
 /// The title menu while open.
@@ -129,5 +151,5 @@ pub fn title_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Option<El> {
         }
         _ => {}
     });
-    Some(shell_menu(h, TITLE_MENU, TITLE_KEY, title_menu_entries(), None, select, look))
+    Some(shell_menu(h, TITLE_MENU, TITLE_KEY, &h.top_bar().title, title_menu_entries(), None, select, look))
 }

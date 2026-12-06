@@ -1,0 +1,316 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Show the server entry point.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "The server starts here:",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "TS",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Copy code",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "code",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "import",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " { serve } ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "from",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "\"./serve.js\"",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": ";\n\n",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "const",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " port = ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Number",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "(process.",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "env",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": ".",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "PORT",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " ?? ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "8080",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": ");\n",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "await",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "serve",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "({ port });",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "And the Rust side:",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "RUST",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Copy code",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "code",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "fn",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "main",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "() {\n    ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "println!",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "(",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "\"aiden\"",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": ");\n}",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

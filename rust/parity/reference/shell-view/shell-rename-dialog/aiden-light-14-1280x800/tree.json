@@ -1,0 +1,88 @@
+{
+  "role": "dialog",
+  "name": "Rename chat",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Rename chat",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Rename chat",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Choose the name shown for this conversation in the sidebar.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "textbox",
+          "name": "Chat name",
+          "states": [
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Fix the build",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Cancel",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Cancel",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

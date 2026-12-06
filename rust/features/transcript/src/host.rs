@@ -50,6 +50,10 @@ pub enum AttachmentImage {
 /// keeps the footer and the jump button clear of).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChromeInsets {
+    /// Overlaid top toolbar height, when not supplied via [`crate::TranscriptChrome::toolbar`].
+    pub toolbar_height: f32,
+    /// Overlaid bottom composer dock height, when not supplied via [`crate::TranscriptChrome::footer`].
+    pub composer_height: f32,
     /// Chrome floating above the composer (the composer's floating row): the last row clears it
     /// (`composerFloatingRowOffsets`' `scrollContentBottomOffset`).
     pub content_bottom_offset: f32,
@@ -103,6 +107,10 @@ pub struct TranscriptSnapshot {
 /// What the transcript reads.
 pub trait TranscriptSource {
     fn transcript(&self) -> &TranscriptSnapshot;
+    /// The running turn's live timeline (`chat:timeline`); `None` by default.
+    fn live_timeline(&self) -> Option<&GenerationTimeline> {
+        None
+    }
 }
 
 /// What the transcript asks its host to do.
@@ -151,5 +159,19 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// Chrome floating over the scrollport (see [`ChromeInsets`]); none by default.
     fn chrome_insets(&self) -> ChromeInsets {
         ChromeInsets::default()
+    }
+    /// Whether the host reports consent to load the external Markdown image `src` in `scope`.
+    /// Defaults to `false` so the view never requests image bytes before consent.
+    fn transcript_image_consented(&self, _scope: &str, _src: &str) -> bool {
+        false
+    }
+    /// An external Markdown image the host resolved for `(scope, src)` after consent.
+    /// Defaults to [`aiden_markdown::ImageView::default()`] (the unconsented placeholder).
+    fn transcript_image(&self, _scope: &str, _src: &str) -> aiden_markdown::ImageView {
+        aiden_markdown::ImageView::default()
+    }
+    /// Maximum width for the centered transcript column (`None` fills the pane).
+    fn chat_max_width(&self) -> Option<f32> {
+        Some(crate::list::CHAT_COLUMN_MAX_W)
     }
 }

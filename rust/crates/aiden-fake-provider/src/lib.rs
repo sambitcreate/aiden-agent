@@ -148,6 +148,7 @@ struct Inner {
     release_generation: u64,
     streamed: Vec<StreamedReply>,
     tool_free: Vec<ToolFreeAnswer>,
+    tool_free_failures: Vec<Limited>,
     rate_limits: Vec<Limited>,
     failures: Vec<Limited>,
     cut_offs: Vec<(String, Vec<CutOffPart>)>,
@@ -361,6 +362,22 @@ impl FakeProvider {
             return misuse("A failure needs a prompt, a positive count and a 4xx (not 429) or 5xx status.");
         }
         self.shared.lock().failures.push(Limited {
+            prompt: prompt.to_owned(),
+            remaining: count,
+            headers: Vec::new(),
+            status,
+        });
+        Ok(())
+    }
+
+    /// Fails matching tool-free completions (for example, compaction summary requests) with
+    /// `status`, honouring [`FakeProvider::hold_completions`] so callers can observe the held
+    /// request before releasing it into failure.
+    pub fn fail_tool_free_completions(&self, prompt: &str, count: u32, status: u16) -> Result<(), FakeProviderError> {
+        if prompt.trim().is_empty() || count < 1 || status < 400 || status == 429 || status > 599 {
+            return misuse("A failure needs a prompt, a positive count and a 4xx (not 429) or 5xx status.");
+        }
+        self.shared.lock().tool_free_failures.push(Limited {
             prompt: prompt.to_owned(),
             remaining: count,
             headers: Vec::new(),
@@ -599,6 +616,29 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
     let user_text = content_text(latest_user.and_then(|m| m.get("content")));
 
     let mut inner = shared.lock();
+
+    if !has_tools
+        && let Some(limit) =
+            inner.tool_free_failures.iter_mut().find(|l| l.remaining > 0 && user_text.contains(&l.prompt))
+    {
+        limit.remaining -= 1;
+        let status = limit.status;
+        let holding = inner.holding.then_some(inner.release_generation);
+        drop(inner);
+        if let Some(generation) = holding {
+            let mut inner = shared.lock();
+            while inner.release_generation == generation && !inner.shutting_down {
+                inner = shared.wait(inner);
+            }
+        }
+        let headers = vec![("content-type".to_owned(), "application/json; charset=utf-8".to_owned())];
+        return http::write_response(
+            stream,
+            status,
+            &headers,
+            &error_body("The fixture turned this request away", Some("fixture_error")),
+        );
+    }
 
     if !has_tools && let Some(index) = inner.tool_free.iter().position(|a| user_text.contains(&a.prompt)) {
         let answer = &mut inner.tool_free[index];

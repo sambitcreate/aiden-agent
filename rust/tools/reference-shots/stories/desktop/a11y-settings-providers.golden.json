@@ -1,0 +1,21 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/e2e/accessibility.rs (settings-providers).",
+  "story": "a11y-settings-providers",
+  "path": "/settings?section=providers",
+  "rune": {
+    "story": "a11y-settings-providers",
+    "test": "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

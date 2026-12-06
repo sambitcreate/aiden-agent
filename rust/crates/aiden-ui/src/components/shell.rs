@@ -16,8 +16,9 @@ use crate::shape::ShapeExt;
 
 /// Below this window width the sidebar overlays the page.
 pub const COMPACT_BREAKPOINT: f32 = aiden_shell_core::split::COMPACT_VIEWPORT_WIDTH;
-/// The scrollbar gutter `ScrollArea` always reserves (`scrollbar-gutter: stable`).
-pub const SCROLLBAR_GUTTER: f32 = 10.0;
+/// The scrollbar gutter `ScrollArea` always reserves (`scrollbar-gutter: stable` with
+/// `scrollbar-width: thin`): Chromium on macOS reserves 11 CSS px for it.
+pub const SCROLLBAR_GUTTER: f32 = 11.0;
 /// The divider's hit width (`w-[7px]`); `-mx-[3px]` leaves it 1 pt of layout.
 pub const DIVIDER_HIT_WIDTH: f32 = 7.0;
 
@@ -133,12 +134,15 @@ impl SplitView {
             .w(rendered)
             .h_full()
             .fill(p.sidebar)
-            .clip_rounded(0.0)
             .opacity(if st.collapsed { 0.0 } else { 1.0 })
             .frame_motion(ease)
             .opacity_motion(ease)
             .paint_order(if compact && !st.collapsed { 30 } else { 10 })
-            .child(col().w(st.rendered_width()).h_full().child(sidebar));
+            // `overflow-hidden` clips the content only: a Rune clip on the aside itself would
+            // also clip the compact sheet's `shadow-dialog`, which CSS paints outside the box.
+            .child(
+                col().w_full().h_full().clip_rounded(0.0).child(col().w(st.rendered_width()).h_full().child(sidebar)),
+            );
         if compact && !st.collapsed {
             for sh in p.elevation.dialog {
                 aside = aside.box_shadow(crate::pal::to_shadow(sh));
@@ -200,7 +204,9 @@ fn divider<S: 'static>(key: &str, st: &SplitState, on_event: SplitHandler<S>, p:
         .no_focus_ring()
         .child(line);
     if !enabled {
-        return d.opacity(0.0).inert();
+        // `pointer-events-none opacity-0`: invisible and out of the tab order, but still in the
+        // accessibility tree (the web keeps the separator mounted when the sidebar closes).
+        return d.opacity(0.0);
     }
     let keys = on_event.clone();
     d = d.focusable(true).cursor(Cursor::ResizeColumn).on_key(move |s: &mut S, ev, tx| match SplitView::divider_event(

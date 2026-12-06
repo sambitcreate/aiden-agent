@@ -1,0 +1,70 @@
+{
+  "about": "desktop/workspace-picker: composer workspace picker open.",
+  "localStorage": {
+    "aiden-agent.providerId": "custom:lmstudio",
+    "aiden-agent.model": "aiden-e2e-vision",
+    "aiden-agent.workspaceId": "aiden-e2e-workspace"
+  },
+  "channels": {
+    "providers:list": [
+      {
+        "id": "custom:lmstudio",
+        "kind": "openai",
+        "label": "LM Studio (local)",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "deployment": "local",
+        "models": [
+          "aiden-e2e-vision"
+        ],
+        "defaultModel": "aiden-e2e-vision",
+        "needsKey": false,
+        "hasKey": false
+      }
+    ],
+    "providers:refreshIfStale": {
+      "providers": [
+        {
+          "id": "custom:lmstudio",
+          "kind": "openai",
+          "label": "LM Studio (local)",
+          "baseUrl": "http://127.0.0.1:1234/v1",
+          "deployment": "local",
+          "models": [
+            "aiden-e2e-vision"
+          ],
+          "defaultModel": "aiden-e2e-vision",
+          "needsKey": false,
+          "hasKey": false
+        }
+      ],
+      "errors": []
+    },
+    "workspaces:list": [
+      {
+        "id": "aiden-e2e-workspace",
+        "name": "Aiden E2E workspace",
+        "folderPath": "/Users/me/Aiden",
+        "permission": "ask",
+        "createdAt": 1,
+        "updatedAt": 1
+      }
+    ],
+    "workspaces:gitInfo": {
+      "isRepo": true,
+      "branch": "main",
+      "detached": false
+    },
+    "profile:get": {
+      "name": "E2E Local User"
+    },
+    "settings:get": {
+      "sidebar": {
+        "view": "projects",
+        "expandedWorkspaceIds": [
+          "aiden-e2e-workspace"
+        ]
+      }
+    },
+    "chats:list": []
+  }
+}

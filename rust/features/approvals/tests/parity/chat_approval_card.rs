@@ -12,7 +12,7 @@ use aiden_theme::Scheme;
 use aiden_ui::{Pal, Type};
 use pretty_assertions::assert_eq;
 
-use super::{button_names, card_named, subtree_texts};
+use super::{button_names, card_named, subtree_names, subtree_texts};
 
 fn command_preview(command: &str) -> Option<aiden_shared::tool_approval_preview::ToolApprovalPreview> {
     tool_approval_preview("run_command", &aiden_json::json!({ "command": command }))
@@ -92,7 +92,11 @@ fn a_command_with_a_description_opens_on_what_it_will_do_and_flips_to_the_exact_
     assert!(texts.iter().any(|t| t == "Clears the app cache and installs the helper"));
     assert!(!texts.iter().any(|t| t.contains("curl -fsSL")), "the command stays one flip away");
     assert!(h.by_role("button", "Copy command").is_none());
-    let tags: Vec<String> = h.all_by_role("listitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    // React's list items are unnamed `<li>`s; their Badge text is the accessible content.
+    let tags: Vec<String> = subtree_names(&h, "approval-tags")
+        .into_iter()
+        .filter(|t| !t.is_empty() && t != "What Aiden sees in this command")
+        .collect();
     assert!(h.by_role("list", "What Aiden sees in this command").is_some());
     assert_eq!(tags, ["Runs a script from the internet", "Deletes files", "Makes folder out"]);
 
@@ -125,7 +129,10 @@ fn a_command_with_no_description_shows_the_command_as_before_with_aidens_tags_un
     assert!(h.by_role("button", "Show what it will do").is_none());
     assert!(h.by_role("button", "Show the command").is_none());
     assert!(!subtree_texts(&h, CARD_KEY).iter().any(|t| t == "What it will do"));
-    let tags: Vec<String> = h.all_by_role("listitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    let tags: Vec<String> = subtree_names(&h, "approval-tags")
+        .into_iter()
+        .filter(|t| !t.is_empty() && t != "What Aiden sees in this command")
+        .collect();
     assert_eq!(tags, ["Stops programs"]);
 }
 
@@ -170,7 +177,7 @@ fn a_first_use_command_card_explains_the_workspace_permission_and_offers_it_alon
 
     // The answered line says where it was allowed.
     h.update(|s, _| s.settle_all());
-    assert_eq!(h.by_role("status", "Allowed in this workspace").map(|n| n.key().to_owned()).is_some(), true);
+    assert!(subtree_names(&h, "approval-status").iter().any(|t| t == "Allowed in this workspace"));
 }
 
 /// ts: a first-use file card explains why it asks and offers future file changes for the workspace
@@ -246,7 +253,12 @@ fn a_file_edit_shows_the_lines_it_removes_and_adds_labelled_for_screen_readers()
             let key = e.key.clone()?;
             let tail = key.rsplit('/').next()?.strip_prefix("approval-line-")?.to_owned();
             let kind = tail.split_once('-')?.1.to_owned();
-            Some((kind, e.label.clone().unwrap_or_default()))
+            let parts: Vec<String> = subtree_names(&h, &key)
+                .into_iter()
+                .filter(|t| !t.is_empty() && !matches!(t.as_str(), "  " | "- " | "+ "))
+                .map(|t| t.trim().to_owned())
+                .collect();
+            Some((kind, parts.join(" ")))
         })
         .collect();
     assert_eq!(
@@ -320,13 +332,15 @@ fn an_answered_or_stale_card_collapses_to_one_status_line() {
         );
         let line = h.all_by_role("status");
         assert_eq!(line.len(), 1);
-        assert_eq!(line[0].name(), Some(label));
+        // React's status span is unnamed; the label is its StaticText child.
+        assert_eq!(line[0].name(), None);
+        assert_eq!(subtree_names(&h, "approval-status"), [label]);
     }
     // A card the run withdrew collapses the same way.
     let mut h = mount(pending("run_command", "Run command: ls"));
     h.update(|s, _| s.state.withdraw("approval-1"));
     assert!(h.by_key(CARD_KEY).is_none());
-    assert!(h.by_role("status", "No longer active").is_some());
+    assert!(subtree_names(&h, "approval-status").iter().any(|t| t == "No longer active"));
 }
 
 /// ts: an approval that cannot be allowed here offers only Deny
@@ -507,8 +521,9 @@ fn the_next_approval_updates_the_same_status_line_and_starts_with_fresh_choices(
         p
     };
     let mut h = mount_with(card("approval-a"), 2, false);
-    let status = h.by_key("approval-live-status").expect("live status");
-    assert!(status.info.text.as_deref().unwrap_or("").ends_with(", 1 of 2"));
+    assert!(h.by_key("approval-live-status").is_some(), "live status");
+    let live = subtree_texts(&h, "approval-live-status").concat();
+    assert!(live.ends_with(", 1 of 2"), "{live}");
     h.click("approval-flip");
     assert!(h.by_role("button", "Show what it will do").is_some());
     h.click("approval-more");
@@ -517,8 +532,8 @@ fn the_next_approval_updates_the_same_status_line_and_starts_with_fresh_choices(
     h.update(|s, _| s.state.present(card("approval-b"), 1));
     h.settle();
     let next = h.by_key("approval-live-status").expect("live status");
-    assert_eq!(next.key(), status.key(), "the same status line changes its text");
-    assert!(!next.info.text.as_deref().unwrap_or("").contains("1 of"));
+    assert_eq!(next.key(), "approval-live-status", "the same status line changes its text");
+    assert!(!subtree_texts(&h, "approval-live-status").concat().contains("1 of"));
     assert!(h.by_role("button", "Show the command").is_some(), "the flip starts over");
     assert!(h.all_by_role("menuitem").is_empty(), "the menu starts closed");
 }

@@ -133,11 +133,16 @@ pub struct SettingsUi {
 impl SettingsUi {
     /// Settings opened at `section` in a window `viewport_w` wide.
     pub fn new(section: SettingsSection, viewport_w: f32) -> Self {
+        Self::with_sidebar(section, viewport_w, false, f32::NAN)
+    }
+
+    /// Settings opened at `section` reusing the chat sidebar's `collapsed` flag and `width`.
+    pub fn with_sidebar(section: SettingsSection, viewport_w: f32, collapsed: bool, width: f32) -> Self {
         Self {
             section,
             search: TextEdit::new(""),
             search_focused: false,
-            split: SplitView::with_limits(SidebarLimits::APP, false, f32::NAN, viewport_w),
+            split: SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport_w),
             layers: LayerStack::default(),
             anchor: None,
             appearance: AppearanceUi::default(),
@@ -170,8 +175,23 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     }
     /// Back to app: leave Settings in one step (`router.history.back()`).
     fn leave_settings(&mut self, tx: &mut rune::Tx);
+    /// Whether there is history behind and ahead (`HistoryNavButtons`' disabled state).
+    fn history(&self) -> (bool, bool) {
+        (false, false)
+    }
+    /// Go back (`-1`) or forward (`1`) in the app's history.
+    fn traverse(&mut self, _direction: i32, _tx: &mut rune::Tx) {}
+    /// The app icon image (`resources/app-icon.png`, About's `<img className="size-16">`),
+    /// decoded by the app. `None` draws the monochrome Aiden mark instead.
+    fn app_icon(&self) -> Option<rune::Pixels> {
+        None
+    }
     /// Settings moved to a section (`navigate(settingsLocation(..))`).
     fn settings_navigated(&mut self, _location: SettingsLocation) {}
+    /// Persists a sidebar split preference (`aiden-agent.sidebar-width`,
+    /// `aiden-agent.sidebar-collapsed`), sharing the chat shell's storage keys so resizing
+    /// either route updates both.
+    fn persist_sidebar(&mut self, _key: &str, _value: String) {}
     /// Pages other features draw (Providers), mounted by the app.
     fn page_registry(&self) -> Option<&PageRegistry<Self>>
     where
@@ -260,4 +280,17 @@ pub fn computer_noun<H: AppEnv + ?Sized>(host: &H) -> &'static str {
 /// The platform a host runs on, for copy that names it.
 pub fn platform<H: AppEnv + ?Sized>(host: &H) -> Platform {
     host.platform()
+}
+
+/// Effective content width outside the Settings sidebar (0 when compact `<700` or collapsed).
+pub fn content_width<H: SettingsHost + ?Sized>(host: &H) -> f32 {
+    let vw = host.viewport_width();
+    let ui = host.settings_ui();
+    let reserved = if vw < 700.0 || ui.split.state().collapsed { 0.0 } else { ui.split.state().rendered_width() };
+    (vw - reserved).max(0.0)
+}
+
+/// Whether Settings content sits at or below the `540px` responsive stack/reflow breakpoint.
+pub fn is_narrow_content<H: SettingsHost + ?Sized>(host: &H) -> bool {
+    content_width(host) <= 540.0
 }

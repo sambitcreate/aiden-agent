@@ -5,29 +5,43 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use aiden_core::{Clock, IdSource};
+use aiden_generation_core::context::{GenerationEmergencyProjection, NextContextUsageProjection};
 use aiden_generation_core::contracts::{ResponseSpend, SpendingPort, TurnUsageRecord, UsageOwner, UsagePort};
 use aiden_generation_core::managed_run::{
     PiManagedRunEvent, PiManagedRunState, QueueBlock, StopState, pi_managed_queue_block, transition_pi_managed_run,
 };
+use aiden_generation_core::runtime_events::{
+    PiRuntimeAgentEvent, PiRuntimeEventChannel, PiRuntimeEventObserver, PiRuntimeEventPayload, PiRuntimeEventState,
+    PiRuntimeIdentity, PiRuntimeLane, RetryReason as RuntimeRetryReason, RunEnd as RuntimeRunEnd,
+    RunInput as RuntimeRunInput, RunOutcome as RuntimeRunOutcome, Spawn as RuntimeEventSpawn,
+};
 use aiden_json::Value;
+use aiden_pi_ai::transcript::{current_system_message, system_message_text};
 use aiden_pi_ai::{AssistantMessage, Content, Message, Model, StopReason};
+use aiden_shared::provider_failure::ProviderFailureDiagnosticFields;
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use tokio::sync::watch;
 
 use aiden_agent_core::{
-    AfterToolCallContext, AfterToolCallResult, Agent, AgentError, AgentEvent, AgentHooks, AgentListener, AgentMessage,
-    AgentOptions, AgentState, AgentTool, BeforeToolCallContext, BeforeToolCallResult, CancelSignal, CompletedTurn,
-    QueueMode, RequestSnapshot, StreamFn, ToolExecution, TurnAction, TurnUpdate, convert_to_llm,
+    AfterToolCallContext, AfterToolCallResult, Agent, AgentContext, AgentError, AgentEvent, AgentHooks, AgentListener,
+    AgentMessage, AgentOptions, AgentState, AgentTool, BeforeToolCallContext, BeforeToolCallResult, CancelSignal,
+    CompletedTurn, QueueMode, RequestSnapshot, StreamFn, ToolExecution, TurnAction, TurnUpdate, convert_to_llm,
 };
 
 use crate::cut_off::{CutOffReason, cut_off_continuation_message, kept_cut_off_reply};
 use crate::effects::{
     EffectOwner, EffectState, EffectStore, Lane, OperationState, PrepareEffect, Replay, StartOperation, terminal_digest,
 };
+use crate::harness_context::{
+    GenerationContextOptions, GenerationContextTransform, pi_runtime_private_failure, project_next_context_usage,
+};
+use crate::harness_contributions::new_durable_section_messages;
 use crate::ports::{CompactionFailure, CompactionPort, RuntimeExtension};
 use crate::retry::PI_RUNTIME_MAX_ATTEMPTS;
 use crate::session::SessionPort;
@@ -131,6 +145,14 @@ pub enum FaultSource {
     ExtensionToolCall,
     /// `host_tool_call`.
     HostToolCall,
+    /// `host_context`.
+    HostContext,
+    /// `host_provider_hook`.
+    HostProviderHook,
+    /// `host_prepare_turn`.
+    HostPrepareTurn,
+    /// `inference`.
+    Inference,
     /// `session`.
     Session,
     /// `compaction`.
@@ -146,6 +168,10 @@ impl FaultSource {
             Self::ExtensionFinishTurn => "extension_finish_turn",
             Self::ExtensionToolCall => "extension_tool_call",
             Self::HostToolCall => "host_tool_call",
+            Self::HostContext => "host_context",
+            Self::HostProviderHook => "host_provider_hook",
+            Self::HostPrepareTurn => "host_prepare_turn",
+            Self::Inference => "inference",
             Self::Session => "session",
             Self::Compaction => "compaction",
             Self::LifecycleSubscriber => "lifecycle_subscriber",
@@ -293,6 +319,23 @@ impl Default for RunOptions {
 pub trait AppendMessages: Send + Sync {
     /// Journal `messages` in order.
     async fn append(&self, session: &dyn SessionPort, messages: &[AgentMessage]) -> Result<(), AgentError>;
+
+    /// Journal `messages` and optionally record `aiden.chat-message.v1` for `visible_chat_message_id`.
+    async fn append_with_visible_id(
+        &self,
+        session: &dyn SessionPort,
+        messages: &[AgentMessage],
+        visible_chat_message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
+        self.append(session, messages).await?;
+        if let Some(id) = visible_chat_message_id {
+            session
+                .append_custom_entry("aiden.chat-message.v1", aiden_json::json!({ "chatMessageId": id }))
+                .await
+                .map_err(|e| AgentError::new(e.0))?;
+        }
+        Ok(())
+    }
 }
 
 /// `appendPiMessages`: one entry per message.
@@ -378,25 +421,179 @@ pub struct HarnessOptions {
     pub ids: Arc<dyn IdSource>,
 }
 
+/// Options when admitting queued input (`PiRuntimeQueueOptions`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueOptions {
+    /// Visible chat message id already committed by the host before admission.
+    pub visible_chat_message_id: Option<String>,
+}
+
+/// Result of `take_undelivered_queued()`.
+pub struct UndeliveredQueuedMessages {
+    /// Accepted input that never became visible chat.
+    pub messages: Vec<AgentMessage>,
+    /// Host-committed message ids (in queue order) that the run ended before reading.
+    pub committed: Vec<String>,
+    /// Late settlement of queued projections interrupted by cancellation.
+    pub late: Option<Pin<Box<dyn Future<Output = Vec<AgentMessage>> + Send>>>,
+}
+
+/// Foreground projection for queued user guidance (`beforeQueuedUser`).
+#[async_trait]
+pub trait BeforeQueuedUser: Send + Sync {
+    /// Persist queued user message into visible chat and return its committed id.
+    async fn project(&self, message: &AgentMessage, signal: &CancelSignal) -> Result<String, AgentError>;
+}
+
+/// Host transaction opening before durable input (`beforeDurableTurn`).
+#[async_trait]
+pub trait BeforeDurableTurn: Send + Sync {
+    /// Prepare the host's visible-turn transaction after prior-tail repair.
+    async fn prepare(&self, signal: &CancelSignal) -> Result<(), AgentError>;
+}
+
+/// `onJournalError(message, is_cancellation)`.
+pub type JournalErrorCallback = Arc<dyn Fn(&str, bool) + Send + Sync>;
+
+/// `onContextProjection(projection, options)`.
+pub type ContextProjectionObserver = Arc<dyn Fn(&NextContextUsageProjection, &GenerationContextOptions) + Send + Sync>;
+
+/// Receipt event emitted whenever steering or follow-up input is admitted or rejected (for UI
+/// feedback).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteeringReceiptEvent {
+    /// The queue receipt.
+    pub receipt: QueueReceipt,
+    /// Optional committed chat message id when host already persisted the message.
+    pub committed_message_id: Option<String>,
+}
+
+/// Why a compaction check or run was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompactionTriggerKind {
+    /// `preflight` before provider I/O.
+    Preflight,
+    /// `between_turns` before the next provider step.
+    BetweenTurns,
+    /// `overflow` recovery after a context-overflow response.
+    Overflow,
+    /// `terminal` threshold check after a completed response.
+    Terminal,
+    /// `emergency` durable checkpoint after history removal in context projection.
+    Emergency,
+}
+
+/// Compaction trigger event the UI can show alongside progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionTriggerEvent {
+    /// Which trigger ran.
+    pub kind: CompactionTriggerKind,
+    /// Whether a compaction checkpoint was written.
+    pub compacted: bool,
+    /// User-facing failure text if compaction failed.
+    pub error_message: Option<String>,
+}
+
+/// Listener for steering/queue receipts.
+pub type SteeringReceiptObserver = Arc<dyn Fn(&SteeringReceiptEvent) + Send + Sync>;
+/// Listener for compaction triggers.
+pub type CompactionTriggerObserver = Arc<dyn Fn(&CompactionTriggerEvent) + Send + Sync>;
+/// Listener for redacted provider failure diagnostic fields.
+pub type DiagnosticObserver = Arc<dyn Fn(&ProviderFailureDiagnosticFields) + Send + Sync>;
+
+/// Optional extensions and callbacks for [`RuntimeHarness::with_extras`].
+#[derive(Clone, Default)]
+pub struct HarnessExtras {
+    /// Foreground projection for queued user input (`beforeQueuedUser`).
+    pub before_queued_user: Option<Arc<dyn BeforeQueuedUser>>,
+    /// Parent cancellation signal (`durability.signal`).
+    pub parent_signal: Option<CancelSignal>,
+    /// Initial seed messages written once per managed session (`durability.initialMessages`).
+    pub initial_messages: Vec<AgentMessage>,
+    /// System section keys that `prepareNextTurn` persists to the journal (`durableSections`).
+    pub durable_sections: Vec<String>,
+    /// Journal error/cancellation callback (`onJournalError`).
+    pub on_journal_error: Option<JournalErrorCallback>,
+    /// Context transform (`GenerationContextTransform`) for emergency projection tracking.
+    pub context_transform: Option<GenerationContextTransform>,
+    /// Context projection options (`contextProjectionOptions`).
+    pub context_projection_options: Option<GenerationContextOptions>,
+    /// Advisory context projection meter callback (`onContextProjection`).
+    pub on_context_projection: Option<ContextProjectionObserver>,
+    /// Steering/queue receipt observer for UI status.
+    pub on_steering_receipt: Option<SteeringReceiptObserver>,
+    /// Compaction trigger observer (automatic + preflight) for UI status.
+    pub on_compaction_trigger: Option<CompactionTriggerObserver>,
+    /// Redacted provider diagnostic observer (invoked before outcome redaction).
+    pub on_provider_diagnostic: Option<DiagnosticObserver>,
+    /// Canonical runtime event identity (`PiRuntimeIdentity`).
+    pub runtime_identity: Option<PiRuntimeIdentity>,
+}
+
+/// Extra per-run options for [`RuntimeHarness::run_managed_with_extras`].
+#[derive(Clone, Default)]
+pub struct RunExtras {
+    /// Opens the host's visible-turn transaction after prior-tail repair.
+    pub before_durable_turn: Option<Arc<dyn BeforeDurableTurn>>,
+}
+
+const EXPLICIT_HOST_FAULT_PREFIX: &str = "\x00aiden-host-fault:";
+
+/// Marks an [`AgentError`] from a host hook as an explicit host fault (`PiAgentRuntimeHostError`)
+/// so it stays closed even when concurrent with Stop.
+pub fn explicit_host_fault_error(kind: HostFaultKind, message: impl AsRef<str>) -> AgentError {
+    let tag = match kind {
+        HostFaultKind::Session => "session",
+        HostFaultKind::Compaction => "compaction",
+        HostFaultKind::Inference => "inference",
+        HostFaultKind::Lifecycle => "lifecycle",
+        HostFaultKind::Policy => "policy",
+        HostFaultKind::Invariant => "invariant",
+    };
+    AgentError::new(format!("{EXPLICIT_HOST_FAULT_PREFIX}{tag}:{}", message.as_ref()))
+}
+
+fn parse_explicit_host_fault(error: &AgentError) -> Option<(HostFaultKind, &str)> {
+    let rest = error.0.strip_prefix(EXPLICIT_HOST_FAULT_PREFIX)?;
+    let (tag, msg) = rest.split_once(':')?;
+    let kind = match tag {
+        "session" => HostFaultKind::Session,
+        "compaction" => HostFaultKind::Compaction,
+        "inference" => HostFaultKind::Inference,
+        "lifecycle" => HostFaultKind::Lifecycle,
+        "policy" => HostFaultKind::Policy,
+        "invariant" => HostFaultKind::Invariant,
+        _ => return None,
+    };
+    Some((kind, msg))
+}
+
 #[derive(Debug, Clone)]
 struct Queued {
     fingerprint: String,
     message: AgentMessage,
-    delivered: bool,
+    kind: QueueKind,
+    visible_chat_message_id: Option<String>,
 }
+
+type LateProjectionRx = watch::Receiver<Option<Result<String, AgentError>>>;
 
 #[derive(Default)]
 struct RunScratch {
     pending_durable: Vec<AgentMessage>,
+    captured_turn_messages: Vec<AgentMessage>,
+    turn_had_tool_execution: bool,
     last_assistant: Option<AssistantMessage>,
     run_assistants: Vec<AssistantMessage>,
     host_fault: Option<HostFaultKind>,
     policy_fault: bool,
     stopped_at_spending_limit: bool,
+    pending_emergency_checkpoint: bool,
     turn_index: u32,
+    next_effect_ordinal: u32,
     run_id: String,
     operation_id: Option<String>,
-    effects: BTreeMap<String, EffectOwner>,
+    effects: BTreeMap<String, (EffectOwner, Replay, bool)>,
 }
 
 struct Inner {
@@ -409,6 +606,7 @@ struct Inner {
     accounting: Option<Accounting>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
+    extras: HarnessExtras,
     run_state: Mutex<PiManagedRunState>,
     app_cancel_requested: Mutex<bool>,
     managed_signal: Mutex<Option<CancelSignal>>,
@@ -417,6 +615,16 @@ struct Inner {
     faults: Mutex<Vec<HarnessFault>>,
     disposed: Mutex<bool>,
     last_outcome: Mutex<Option<TerminalOutcome>>,
+    last_host_fault: Mutex<Option<HostFaultKind>>,
+    last_emergency_projection: Mutex<GenerationEmergencyProjection>,
+    critical_fault: Mutex<Option<String>>,
+    policy_fault_msg: Mutex<Option<String>>,
+    session_seeded: Mutex<bool>,
+    context_projection_options: Mutex<Option<GenerationContextOptions>>,
+    runtime_events: Mutex<Option<PiRuntimeEventChannel>>,
+    detached_durability: Mutex<Vec<watch::Receiver<bool>>>,
+    uncertain_projections: Mutex<Vec<(String, LateProjectionRx)>>,
+    cancelled_projection_settlements: Mutex<Vec<LateProjectionRx>>,
     settled: Mutex<Option<watch::Receiver<bool>>>,
     /// `running || managedRunning`: one run at a time.
     busy: AtomicBool,
@@ -469,9 +677,89 @@ fn closed_failure_message(message: &AssistantMessage, text: &str) -> AssistantMe
 #[derive(Clone)]
 pub struct RuntimeHarness(Arc<Inner>);
 
+/// Wrapper for `harness.subscribe(...)` that turns subscriber errors into critical lifecycle faults.
+struct SubscriberGuard {
+    harness: Weak<Inner>,
+    inner: Arc<dyn AgentListener>,
+}
+
+#[async_trait]
+impl AgentListener for SubscriberGuard {
+    async fn on_event(&self, event: &AgentEvent, signal: &CancelSignal) -> Result<(), AgentError> {
+        if let Err(error) = self.inner.on_event(event, signal).await
+            && let Some(inner) = self.harness.upgrade()
+        {
+            let h = RuntimeHarness(inner);
+            let mut critical = lock(&h.0.critical_fault);
+            if critical.is_none() {
+                *critical = Some(error.0.clone());
+            }
+            drop(critical);
+            if lock(&h.0.run_state).running {
+                lock(&h.0.scratch).host_fault.get_or_insert(HostFaultKind::Lifecycle);
+            }
+            h.report_fault(HarnessFault {
+                source: FaultSource::LifecycleSubscriber,
+                extension_id: None,
+                message: error.0,
+            });
+            h.0.agent.abort();
+        }
+        Ok(())
+    }
+}
+
+struct TokioRuntimeEventSpawner;
+
+impl RuntimeEventSpawn for TokioRuntimeEventSpawner {
+    fn spawn(&self, task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>) {
+        tokio::spawn(task);
+    }
+}
+
+fn new_runtime_event_channel(identity: &PiRuntimeIdentity, clock: &Arc<dyn Clock>) -> PiRuntimeEventChannel {
+    let clock = clock.clone();
+    PiRuntimeEventChannel::new(
+        identity,
+        Arc::new(|_| {}),
+        Box::new(move || clock.now_ms() as f64),
+        Arc::new(TokioRuntimeEventSpawner),
+    )
+}
+
 impl RuntimeHarness {
     /// `new PiAgentRuntimeHarness(options)`.
     pub fn new(options: HarnessOptions) -> Self {
+        Self::with_extras(options, HarnessExtras::default())
+    }
+
+    /// `new PiAgentRuntimeHarness(options)` with optional extras (queue projection, parent
+    /// signal, durable sections, context transform/meter, steering/compaction observers).
+    pub fn with_extras(options: HarnessOptions, extras: HarnessExtras) -> Self {
+        let initial_sys_prompt = {
+            let sys: Vec<Message> = options
+                .messages
+                .iter()
+                .filter_map(|m| match m {
+                    AgentMessage::System(s) => Some(Message::System(s.clone())),
+                    _ => None,
+                })
+                .collect();
+            current_system_message(&sys).as_ref().map(system_message_text).unwrap_or_default()
+        };
+        let initial_projection_opts = extras.context_projection_options.clone().or_else(|| {
+            if options.model.context_window > 0.0 {
+                Some(GenerationContextOptions::for_model(&options.model, initial_sys_prompt, options.tools.clone()))
+            } else {
+                None
+            }
+        });
+        let runtime_events = extras.runtime_identity.as_ref().map(|id| new_runtime_event_channel(id, &options.clock));
+        let session_id = extras
+            .runtime_identity
+            .as_ref()
+            .map(|id| id.session_id.clone())
+            .or_else(|| options.durability.as_ref().map(|d| d.session.session_id()));
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
             let hooks = Arc::new(HarnessHooks(weak.clone()));
             let agent = Agent::new(AgentOptions {
@@ -485,7 +773,7 @@ impl RuntimeHarness {
                 tool_execution: options.tool_execution,
                 steering_mode: QueueMode::OneAtATime,
                 follow_up_mode: QueueMode::OneAtATime,
-                session_id: None,
+                session_id,
             });
             agent.subscribe(Arc::new(HarnessListener(weak.clone())));
             Inner {
@@ -498,6 +786,7 @@ impl RuntimeHarness {
                 accounting: options.accounting,
                 clock: options.clock,
                 ids: options.ids,
+                extras,
                 run_state: Mutex::new(PiManagedRunState::default()),
                 app_cancel_requested: Mutex::new(false),
                 managed_signal: Mutex::new(None),
@@ -506,12 +795,78 @@ impl RuntimeHarness {
                 faults: Mutex::new(Vec::new()),
                 disposed: Mutex::new(false),
                 last_outcome: Mutex::new(None),
+                last_host_fault: Mutex::new(None),
+                last_emergency_projection: Mutex::new(GenerationEmergencyProjection::None),
+                critical_fault: Mutex::new(None),
+                policy_fault_msg: Mutex::new(None),
+                session_seeded: Mutex::new(false),
+                context_projection_options: Mutex::new(initial_projection_opts),
+                runtime_events: Mutex::new(runtime_events),
+                detached_durability: Mutex::new(Vec::new()),
+                uncertain_projections: Mutex::new(Vec::new()),
+                cancelled_projection_settlements: Mutex::new(Vec::new()),
                 settled: Mutex::new(None),
                 busy: AtomicBool::new(false),
                 side_by_side: SideBySideTools::default(),
             }
         });
         Self(inner)
+    }
+
+    /// Subscribes an external listener through the harness's critical-fault boundary.
+    pub fn subscribe(&self, listener: Arc<dyn AgentListener>) -> u64 {
+        let guarded = Arc::new(SubscriberGuard { harness: Arc::downgrade(&self.0), inner: listener });
+        self.0.agent.subscribe(guarded)
+    }
+
+    /// Unsubscribes a listener registered via [`Self::subscribe`].
+    pub fn unsubscribe(&self, id: u64) {
+        self.0.agent.unsubscribe(id);
+    }
+
+    /// Observes canonical runtime events (`observeRuntime`).
+    pub fn observe_runtime(&self, observer: PiRuntimeEventObserver) -> Result<(), AgentError> {
+        let mut channel = lock(&self.0.runtime_events);
+        let ch = channel.get_or_insert_with(|| {
+            let identity = self.0.extras.runtime_identity.clone().unwrap_or(PiRuntimeIdentity {
+                run_id: "pi-runtime".to_owned(),
+                session_id: "pi-runtime".to_owned(),
+                lane: PiRuntimeLane::Foreground,
+                parent_run_id: None,
+            });
+            new_runtime_event_channel(&identity, &self.0.clock)
+        });
+        ch.observe(observer);
+        Ok(())
+    }
+
+    /// Snapshot of canonical runtime event state.
+    pub fn runtime_event_state(&self) -> Option<PiRuntimeEventState> {
+        lock(&self.0.runtime_events).as_ref().map(PiRuntimeEventChannel::snapshot)
+    }
+
+    /// Waits for active canonical runtime event observers to settle.
+    pub async fn settle_runtime_observers(&self) {
+        let fut = lock(&self.0.runtime_events).as_ref().map(PiRuntimeEventChannel::settle_observers);
+        if let Some(fut) = fut {
+            fut.await;
+        }
+    }
+
+    fn emit_runtime_event(&self, payload: PiRuntimeEventPayload) {
+        if let Some(channel) = lock(&self.0.runtime_events).as_mut() {
+            channel.emit(payload).ok();
+        }
+    }
+
+    /// The last emergency context projection recorded during a managed run.
+    pub fn last_emergency_projection(&self) -> GenerationEmergencyProjection {
+        lock(&self.0.last_emergency_projection).clone()
+    }
+
+    /// The last host fault kind if a `prompt` or `run_managed` failed at a host boundary.
+    pub fn last_host_fault(&self) -> Option<HostFaultKind> {
+        *lock(&self.0.last_host_fault)
     }
 
     /// The agent's state.
@@ -550,6 +905,56 @@ impl RuntimeHarness {
         lock(&self.0.faults).push(fault);
     }
 
+    fn emit_steering_receipt(&self, receipt: QueueReceipt, committed_message_id: Option<String>) {
+        if let Some(observer) = &self.0.extras.on_steering_receipt {
+            observer(&SteeringReceiptEvent { receipt, committed_message_id });
+        }
+    }
+
+    fn emit_compaction_trigger(&self, kind: CompactionTriggerKind, compacted: bool, error_message: Option<String>) {
+        if let Some(observer) = &self.0.extras.on_compaction_trigger {
+            observer(&CompactionTriggerEvent { kind, compacted, error_message });
+        }
+    }
+
+    fn emit_context_projection(&self, projection: &NextContextUsageProjection) {
+        let Some(observer) = &self.0.extras.on_context_projection else { return };
+        let Some(opts) = lock(&self.0.context_projection_options).clone() else { return };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(projection, &opts))).ok();
+    }
+
+    fn track_detached_durability(&self, rx: watch::Receiver<bool>) {
+        let mut list = lock(&self.0.detached_durability);
+        list.retain(|r| !*r.borrow());
+        if !*rx.borrow() {
+            list.push(rx);
+        }
+    }
+
+    /// Returns a future awaiting any in-flight detached durability writes or cancelled queued
+    /// projections, or `None` when nothing is pending.
+    pub fn pending_durability_settlement(&self) -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> {
+        let detached: Vec<watch::Receiver<bool>> = {
+            let mut list = lock(&self.0.detached_durability);
+            list.retain(|r| !*r.borrow());
+            list.clone()
+        };
+        let cancelled: Vec<LateProjectionRx> = lock(&self.0.cancelled_projection_settlements).clone();
+        if detached.is_empty() && cancelled.is_empty() {
+            return None;
+        }
+        Some(Box::pin(async move {
+            let futs_a = detached.into_iter().map(|mut rx| async move {
+                rx.wait_for(|done| *done).await.ok();
+            });
+            let futs_b = cancelled.into_iter().map(|mut rx| async move {
+                rx.wait_for(|val| val.is_some()).await.ok();
+            });
+            join_all(futs_a).await;
+            join_all(futs_b).await;
+        }))
+    }
+
     /// Claims the one-run slot, or reports the harness busy.
     fn claim(&self) -> Result<BusyGuard<'_>, AgentError> {
         self.0
@@ -575,16 +980,32 @@ impl RuntimeHarness {
         }
         let busy = self.claim()?;
         let settlement = self.begin_settlement();
+        *lock(&self.0.critical_fault) = None;
+        *lock(&self.0.policy_fault_msg) = None;
+        *lock(&self.0.last_host_fault) = None;
         let before = lock(&self.0.faults).len();
         lock(&self.0.scratch).host_fault = None;
         let ran = self.0.agent.prompt_text(text).await;
         self.0.agent.wait_for_idle().await;
+        let critical = lock(&self.0.critical_fault).take();
+        let policy = lock(&self.0.policy_fault_msg).take();
         drop(busy);
         self.end_settlement(settlement);
         ran?;
+        if critical.is_some() {
+            *lock(&self.0.last_host_fault) = Some(HostFaultKind::Lifecycle);
+            return Err(AgentError::new("A critical Pi harness lifecycle subscriber failed."));
+        }
+        if policy.is_some() {
+            *lock(&self.0.last_host_fault) = Some(HostFaultKind::Policy);
+            return Err(AgentError::new("An active Pi runtime extension policy failed."));
+        }
         let faults = lock(&self.0.faults);
         match faults.get(before..).and_then(|f| f.first()) {
-            Some(fault) => Err(AgentError::new(fault.message.clone())),
+            Some(fault) => {
+                *lock(&self.0.last_host_fault) = Some(HostFaultKind::Policy);
+                Err(AgentError::new(fault.message.clone()))
+            }
             None => Ok(()),
         }
     }
@@ -611,6 +1032,9 @@ impl RuntimeHarness {
         *lock(&self.0.app_cancel_requested) = true;
         if let Some(signal) = lock(&self.0.managed_signal).as_ref() {
             signal.cancel();
+        }
+        if let Some(durability) = &self.0.durability {
+            durability.compaction.abort();
         }
         self.0.agent.abort();
     }
@@ -639,7 +1063,11 @@ impl RuntimeHarness {
         self.advance(PiManagedRunEvent::Reset);
         *lock(&self.0.app_cancel_requested) = false;
         *lock(&self.0.last_outcome) = None;
+        *lock(&self.0.last_host_fault) = None;
+        *lock(&self.0.last_emergency_projection) = GenerationEmergencyProjection::None;
         lock(&self.0.queue).clear();
+        lock(&self.0.uncertain_projections).clear();
+        lock(&self.0.cancelled_projection_settlements).clear();
         self.0.agent.reset()
     }
 
@@ -656,10 +1084,13 @@ impl RuntimeHarness {
                 QueueBlock::Cancelled => QueueRejection::Cancelled,
             });
         }
+        if self.0.extras.parent_signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+            return Some(QueueRejection::Cancelled);
+        }
         if !matches!(message, AgentMessage::User(_)) {
             return Some(QueueRejection::InvalidMessage);
         }
-        if lock(&self.0.queue).iter().filter(|q| !q.delivered).count() >= MAX_ACCEPTED_QUEUE_MESSAGES {
+        if lock(&self.0.queue).len() >= MAX_ACCEPTED_QUEUE_MESSAGES {
             return Some(QueueRejection::Capacity);
         }
         None
@@ -674,55 +1105,149 @@ impl RuntimeHarness {
                 QueueBlock::Cancelled => QueueRejection::Cancelled,
             });
         }
-        (lock(&self.0.queue).iter().filter(|q| !q.delivered).count() >= MAX_ACCEPTED_QUEUE_MESSAGES)
-            .then_some(QueueRejection::Capacity)
+        if self.0.extras.parent_signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+            return Some(QueueRejection::Cancelled);
+        }
+        (lock(&self.0.queue).len() >= MAX_ACCEPTED_QUEUE_MESSAGES).then_some(QueueRejection::Capacity)
     }
 
-    fn accept(&self, message: AgentMessage, kind: QueueKind) -> QueueReceipt {
+    fn accept(&self, message: AgentMessage, kind: QueueKind, options: QueueOptions) -> QueueReceipt {
         if let Some(reason) = self.rejected(&message) {
-            return QueueReceipt::Rejected(reason);
+            let receipt = QueueReceipt::Rejected(reason);
+            self.emit_steering_receipt(receipt, options.visible_chat_message_id);
+            return receipt;
         }
+        let committed_id = options.visible_chat_message_id.clone();
         lock(&self.0.queue).push(Queued {
             fingerprint: fingerprint(&message),
             message: message.clone(),
-            delivered: false,
+            kind,
+            visible_chat_message_id: options.visible_chat_message_id,
         });
         match kind {
             QueueKind::Steer => self.0.agent.steer(message),
             QueueKind::FollowUp => self.0.agent.follow_up(message),
         }
-        QueueReceipt::Accepted(kind)
+        let receipt = QueueReceipt::Accepted(kind);
+        self.emit_steering_receipt(receipt, committed_id);
+        receipt
     }
 
     /// `queueSteer(message)`.
     pub fn queue_steer(&self, message: AgentMessage) -> QueueReceipt {
-        self.accept(message, QueueKind::Steer)
+        self.accept(message, QueueKind::Steer, QueueOptions::default())
+    }
+
+    /// `queueSteer(message, options)`.
+    pub fn queue_steer_with_options(&self, message: AgentMessage, options: QueueOptions) -> QueueReceipt {
+        self.accept(message, QueueKind::Steer, options)
     }
 
     /// `queueFollowUp(message)`.
     pub fn queue_follow_up(&self, message: AgentMessage) -> QueueReceipt {
-        self.accept(message, QueueKind::FollowUp)
+        self.accept(message, QueueKind::FollowUp, QueueOptions::default())
+    }
+
+    /// `queueFollowUp(message, options)`.
+    pub fn queue_follow_up_with_options(&self, message: AgentMessage, options: QueueOptions) -> QueueReceipt {
+        self.accept(message, QueueKind::FollowUp, options)
     }
 
     /// `takeUndeliveredQueuedMessages()`: accepted input that never reached the model. Fails
     /// while a run is active.
     pub fn take_undelivered_queued_messages(&self) -> Result<Vec<AgentMessage>, AgentError> {
+        Ok(self.take_undelivered_queued()?.messages)
+    }
+
+    /// `takeUndeliveredQueuedMessages()` returning `messages`, `committed` ids, and `late`
+    /// settlement for projections interrupted by cancellation.
+    pub fn take_undelivered_queued(&self) -> Result<UndeliveredQueuedMessages, AgentError> {
         self.ensure_idle()?;
         let mut queue = lock(&self.0.queue);
-        let undelivered = queue.iter().filter(|q| !q.delivered).map(|q| q.message.clone()).collect();
-        queue.clear();
+        let committed: Vec<String> = queue.iter().filter_map(|q| q.visible_chat_message_id.clone()).collect();
+        let mut accepted: Vec<Queued> = queue.drain(..).filter(|q| q.visible_chat_message_id.is_none()).collect();
+        drop(queue);
         self.0.agent.clear_all_queues();
-        Ok(undelivered)
+
+        let uncertain: Vec<(String, LateProjectionRx)> = lock(&self.0.uncertain_projections).drain(..).collect();
+        let mut pending: Vec<(AgentMessage, LateProjectionRx)> = Vec::new();
+        for (fp, rx) in uncertain {
+            if let Some(pos) = accepted.iter().position(|q| q.fingerprint == fp) {
+                let item = accepted.remove(pos);
+                pending.push((item.message, rx));
+            }
+        }
+        let messages: Vec<AgentMessage> = accepted.into_iter().map(|q| q.message).collect();
+        let late = if pending.is_empty() {
+            None
+        } else {
+            Some(Box::pin(async move {
+                let mut failed = Vec::new();
+                for (message, mut rx) in pending {
+                    let outcome = rx.wait_for(|v| v.is_some()).await.ok().and_then(|v| v.clone());
+                    let saved = matches!(outcome, Some(Ok(ref id)) if !id.is_empty());
+                    if !saved {
+                        failed.push(message);
+                    }
+                }
+                failed
+            }) as Pin<Box<dyn Future<Output = Vec<AgentMessage>> + Send>>)
+        };
+        Ok(UndeliveredQueuedMessages { messages, committed, late })
     }
 
     /// `hasUndeliveredSteer()`.
+    pub fn has_undelivered_steer(&self) -> bool {
+        lock(&self.0.queue).iter().any(|q| q.kind == QueueKind::Steer)
+    }
+
+    /// Whether any accepted steer or follow-up input is still waiting to be emitted.
     pub fn has_undelivered_queued(&self) -> bool {
-        lock(&self.0.queue).iter().any(|q| !q.delivered)
+        !lock(&self.0.queue).is_empty()
+    }
+
+    /// `reconcileDurableEvidenceAfterRollback()`: rebuilds effect evidence after the visible-turn
+    /// lease rolls back a failed generated-message transaction.
+    pub async fn reconcile_durable_evidence_after_rollback(&self) -> Result<bool, AgentError> {
+        self.ensure_idle()?;
+        let Some(durability) = &self.0.durability else { return Ok(false) };
+        let (had_tools, captured) = {
+            let scratch = lock(&self.0.scratch);
+            (
+                scratch.turn_had_tool_execution,
+                scratch
+                    .captured_turn_messages
+                    .iter()
+                    .filter(|m| !matches!(m, AgentMessage::User(_)))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if !had_tools || captured.is_empty() {
+            return Ok(false);
+        }
+        let mut batch = captured;
+        batch.push(AgentMessage::user_text(
+            "A prior tool effect crossed the execution boundary before its turn could be finalized. Treat the preceding tool evidence as authoritative and do not repeat that effect unless the user explicitly asks.",
+            self.now(),
+        ));
+        durability.append_messages.append(durability.session.as_ref(), &batch).await?;
+        Ok(true)
+    }
+
+    fn report_journal_error(&self, message: &str, is_cancellation: bool) {
+        if let Some(cb) = &self.0.extras.on_journal_error {
+            cb(message, is_cancellation);
+        }
     }
 
     /// `flushDurableMessages`: journals pending messages, racing the write against Stop in a
     /// managed run. A failed or cancelled batch stays pending ahead of newer messages.
     async fn flush_durable(&self) -> Result<(), FlushError> {
+        self.flush_durable_with_visible_id(None).await
+    }
+
+    async fn flush_durable_with_visible_id(&self, visible_chat_message_id: Option<&str>) -> Result<(), FlushError> {
         let Some(durability) = &self.0.durability else {
             lock(&self.0.scratch).pending_durable.clear();
             return Ok(());
@@ -732,10 +1257,29 @@ impl RuntimeHarness {
             return Ok(());
         }
         let signal = lock(&self.0.managed_signal).clone();
-        let write = durability.append_messages.append(durability.session.as_ref(), &pending);
+        let (done_tx, mut done_rx) = watch::channel(false);
+        let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+        let append_messages = durability.append_messages.clone();
+        let session = durability.session.clone();
+        let batch_for_task = pending.clone();
+        let vis = visible_chat_message_id.map(ToOwned::to_owned);
+        tokio::spawn(async move {
+            let res = append_messages.append_with_visible_id(session.as_ref(), &batch_for_task, vis.as_deref()).await;
+            res_tx.send(res).ok();
+            done_tx.send(true).ok();
+        });
         let appended = match &signal {
-            Some(signal) => managed(signal, write).await,
-            None => Some(write.await),
+            Some(signal) => {
+                if signal.is_cancelled() {
+                    None
+                } else {
+                    tokio::select! {
+                        res = res_rx => res.ok(),
+                        () = signal.cancelled() => None,
+                    }
+                }
+            }
+            None => res_rx.await.ok(),
         };
         let restore = |batch: Vec<AgentMessage>| {
             let mut scratch = lock(&self.0.scratch);
@@ -744,15 +1288,21 @@ impl RuntimeHarness {
             scratch.pending_durable.extend(newer);
         };
         match appended {
-            Some(Ok(())) => Ok(()),
+            Some(Ok(())) => {
+                done_rx.changed().await.ok();
+                Ok(())
+            }
             None => {
+                self.track_detached_durability(done_rx);
                 restore(pending);
+                self.report_journal_error("The app cancelled the managed Pi runtime operation.", true);
                 self.0.agent.abort();
                 Err(FlushError::Cancelled)
             }
             Some(Err(error)) => {
                 restore(pending);
                 lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+                self.report_journal_error(&error.0, false);
                 self.report_fault(HarnessFault {
                     source: FaultSource::Session,
                     extension_id: None,
@@ -786,9 +1336,15 @@ impl RuntimeHarness {
 
     fn install_messages(&self, messages: Vec<AgentMessage>) {
         let state = self.0.agent.state();
-        let mut next: Vec<AgentMessage> =
+        let leading: Vec<AgentMessage> =
             state.messages.iter().take_while(|m| matches!(m, AgentMessage::System(_))).cloned().collect();
-        next.extend(messages.into_iter().filter(|m| !matches!(m, AgentMessage::System(_))));
+        let next = if leading.is_empty() {
+            messages
+        } else {
+            let mut out = leading;
+            out.extend(messages.into_iter().skip_while(|m| matches!(m, AgentMessage::System(_))));
+            out
+        };
         self.0.agent.set_messages(next);
     }
 
@@ -815,7 +1371,7 @@ impl RuntimeHarness {
         let provider_failure = match kind {
             OutcomeKind::ProviderFailed(reason) => {
                 use aiden_shared::provider_failure as pf;
-                Some(pf::provider_failure_from_terminal_outcome(&pf::ProviderFailedTerminalOutcome {
+                let pf_outcome = pf::ProviderFailedTerminalOutcome {
                     reason: match reason {
                         FailureReason::RequestFailed => pf::ProviderFailureReason::RequestFailed,
                         FailureReason::ContextOverflow => pf::ProviderFailureReason::ContextOverflow,
@@ -828,7 +1384,12 @@ impl RuntimeHarness {
                         stop_reason: Some(m.stop_reason.as_str().to_owned()),
                         error_message: m.error_message.clone(),
                     }),
-                }))
+                };
+                if let Some(observer) = &self.0.extras.on_provider_diagnostic {
+                    let fields = pf::provider_failure_diagnostic_fields(&pf_outcome);
+                    observer(&fields);
+                }
+                Some(pf::provider_failure_from_terminal_outcome(&pf_outcome))
             }
             _ => None,
         };
@@ -845,10 +1406,34 @@ impl RuntimeHarness {
                 Some(closed_failure_message(&m, "The provider did not complete the model operation."))
             }
         };
+        if let OutcomeKind::HostFailed(fault) = kind {
+            *lock(&self.0.last_host_fault) = Some(fault);
+        }
         self.record_turn_usage();
         let outcome =
             TerminalOutcome { kind, final_message, final_message_was_abandoned: abandoned, attempts, provider_failure };
         *lock(&self.0.last_outcome) = Some(outcome.clone());
+        let (run_outcome, reason_str) = match outcome.kind {
+            OutcomeKind::Completed => (RuntimeRunOutcome::Completed, None),
+            OutcomeKind::AppCancelled => (RuntimeRunOutcome::AppCancelled, None),
+            OutcomeKind::ProviderFailed(r) => (RuntimeRunOutcome::ProviderFailed, Some(r.as_str().to_owned())),
+            OutcomeKind::HostFailed(f) => {
+                let s = match f {
+                    HostFaultKind::Session => "session",
+                    HostFaultKind::Compaction => "compaction",
+                    HostFaultKind::Inference => "inference",
+                    HostFaultKind::Lifecycle => "lifecycle",
+                    HostFaultKind::Policy => "policy",
+                    HostFaultKind::Invariant => "invariant",
+                };
+                (RuntimeRunOutcome::HostFailed, Some(s.to_owned()))
+            }
+        };
+        self.emit_runtime_event(PiRuntimeEventPayload::RunEnd(RuntimeRunEnd {
+            outcome: run_outcome,
+            attempts: outcome.attempts,
+            reason: reason_str,
+        }));
         outcome
     }
 
@@ -902,18 +1487,55 @@ impl RuntimeHarness {
     fn finish_effect_operation(&self, state: OperationState) -> Result<(), String> {
         let Some(binding) = self.0.durability.as_ref().and_then(|d| d.effects.as_ref()) else { return Ok(()) };
         let Some(operation_id) = lock(&self.0.scratch).operation_id.take() else { return Ok(()) };
-        binding.store.finish_operation_closing(&operation_id, state).map(drop).map_err(|e| e.to_string())
+        let pending = std::mem::take(&mut lock(&self.0.scratch).effects);
+        let mut failure: Option<String> = None;
+        for (_, (owner, replay, dispatch_started)) in pending {
+            let res = if !dispatch_started {
+                binding.store.cancel_before_dispatch(&owner).map(drop)
+            } else {
+                let (term_state, label) = match replay {
+                    Replay::Safe => (EffectState::Interrupted, "interrupted"),
+                    Replay::Never => (EffectState::Unknown, "unknown"),
+                };
+                binding.store.finish_effect(&owner, term_state, &terminal_digest(label)).map(drop)
+            };
+            if let Err(err) = res
+                && failure.is_none()
+            {
+                failure = Some(err.to_string());
+            }
+        }
+        let op_state = if failure.is_some() { OperationState::HostFailed } else { state };
+        if let Err(err) = binding.store.finish_operation_closing(&operation_id, op_state)
+            && failure.is_none()
+        {
+            failure = Some(err.to_string());
+        }
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     /// `runManaged(input, options)`. Fails without touching the active run when another run
     /// is in progress, and when the harness has no durability.
     pub async fn run_managed(&self, input: RunInput, options: RunOptions) -> Result<TerminalOutcome, AgentError> {
+        self.run_managed_with_extras(input, options, RunExtras::default()).await
+    }
+
+    /// `runManaged(input, options)` with extra per-run host callbacks.
+    pub async fn run_managed_with_extras(
+        &self,
+        input: RunInput,
+        options: RunOptions,
+        extras: RunExtras,
+    ) -> Result<TerminalOutcome, AgentError> {
         if self.0.durability.is_none() {
             return Err(AgentError::new("Pi runtime durability is not configured."));
         }
         let busy = self.claim()?;
         let settlement = self.begin_settlement();
-        let outcome = self.run_managed_inner(input, &options).await;
+        let outcome = self.run_managed_inner(input, &options, &extras).await;
         if lock(&self.0.scratch).operation_id.is_some()
             && let Err(error) = self.finish_effect_operation(OperationState::HostFailed)
         {
@@ -926,7 +1548,7 @@ impl RuntimeHarness {
         Ok(outcome)
     }
 
-    async fn run_managed_inner(&self, input: RunInput, options: &RunOptions) -> TerminalOutcome {
+    async fn run_managed_inner(&self, input: RunInput, options: &RunOptions, extras: &RunExtras) -> TerminalOutcome {
         self.advance(PiManagedRunEvent::RunStarted);
         let signal = CancelSignal::new();
         *lock(&self.0.managed_signal) = Some(signal.clone());
@@ -935,8 +1557,54 @@ impl RuntimeHarness {
         if stop_before_run {
             signal.cancel();
         }
+        let parent_bridge = self.0.extras.parent_signal.as_ref().map(|parent| {
+            let parent = parent.clone();
+            let weak = Arc::downgrade(&self.0);
+            let sig = signal.clone();
+            if parent.is_cancelled() {
+                self.advance(PiManagedRunEvent::ParentAborted);
+                sig.cancel();
+                self.0.agent.abort();
+            }
+            tokio::spawn(async move {
+                parent.cancelled().await;
+                if let Some(inner) = weak.upgrade() {
+                    let h = RuntimeHarness(inner);
+                    h.advance(PiManagedRunEvent::ParentAborted);
+                    sig.cancel();
+                    h.0.agent.abort();
+                }
+            })
+        });
         let run_id = self.0.ids.uuid();
         *lock(&self.0.scratch) = RunScratch { run_id: run_id.clone(), ..RunScratch::default() };
+        *lock(&self.0.critical_fault) = None;
+        *lock(&self.0.policy_fault_msg) = None;
+        *lock(&self.0.last_host_fault) = None;
+        *lock(&self.0.last_emergency_projection) = GenerationEmergencyProjection::None;
+        lock(&self.0.uncertain_projections).clear();
+        lock(&self.0.cancelled_projection_settlements).clear();
+        self.emit_runtime_event(PiRuntimeEventPayload::RunStart {
+            input: match &input {
+                RunInput::ContinueDurableTail => RuntimeRunInput::ContinueDurableTail,
+                RunInput::AppendAndRun { .. } => RuntimeRunInput::AppendAndRun,
+            },
+        });
+        let outcome = self.run_managed_body(input, options, extras, &signal, &run_id).await;
+        if let Some(bridge) = parent_bridge {
+            bridge.abort();
+        }
+        outcome
+    }
+
+    async fn run_managed_body(
+        &self,
+        input: RunInput,
+        options: &RunOptions,
+        extras: &RunExtras,
+        signal: &CancelSignal,
+        run_id: &str,
+    ) -> TerminalOutcome {
         let mut attempts = 0u32;
         let mut continuations = 0u32;
         let mut stop_continuations = 0u32;
@@ -947,12 +1615,55 @@ impl RuntimeHarness {
         let Some(durability) = self.0.durability.clone() else {
             return self.finish(OutcomeKind::HostFailed(HostFaultKind::Invariant), None, false, attempts).await;
         };
-        if let Err(error) = self.start_effect_operation(&run_id) {
+        if let Err(error) = self.start_effect_operation(run_id) {
             self.report_fault(HarnessFault { source: FaultSource::Session, extension_id: None, message: error });
             return self.finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts).await;
         }
+        if self.cancelled() {
+            return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+        }
+        let already_seeded = *lock(&self.0.session_seeded);
+        if !self.0.extras.initial_messages.is_empty() && !already_seeded {
+            let seed = self.0.extras.initial_messages.clone();
+            let (done_tx, done_rx) = watch::channel(false);
+            let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+            let append = durability.append_messages.clone();
+            let session = durability.session.clone();
+            tokio::spawn(async move {
+                let res = append.append(session.as_ref(), &seed).await;
+                res_tx.send(res).ok();
+                done_tx.send(true).ok();
+            });
+            let seeded = if signal.is_cancelled() {
+                None
+            } else {
+                tokio::select! {
+                    res = res_rx => res.ok(),
+                    () = signal.cancelled() => None,
+                }
+            };
+            match seeded {
+                None => {
+                    self.track_detached_durability(done_rx);
+                    return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+                }
+                Some(Ok(())) => *lock(&self.0.session_seeded) = true,
+                Some(Err(error)) => {
+                    self.report_journal_error(&error.0, false);
+                    self.report_fault(HarnessFault {
+                        source: FaultSource::Session,
+                        extension_id: None,
+                        message: error.0,
+                    });
+                    return self.finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts).await;
+                }
+            }
+        }
+        if self.cancelled() {
+            return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+        }
         // Seed the agent with the journal's context. Every host wait below races Stop.
-        match managed(&signal, durability.session.build_context()).await {
+        match managed(signal, durability.session.build_context()).await {
             None => return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await,
             Some(Ok(context)) => self.install_messages(context.messages),
             Some(Err(error)) => {
@@ -961,11 +1672,37 @@ impl RuntimeHarness {
             }
         }
         let live = self.live_messages();
-        match managed(&signal, durability.compaction.prepare_for_prompt(&live)).await {
+        match managed(signal, durability.compaction.prepare_for_prompt(&live)).await {
             None => return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await,
             Some(Ok(check)) => {
-                if let Some(messages) = check.messages {
+                if let Some(messages) = check.messages.clone() {
                     self.install_messages(messages);
+                }
+                match check.failure_code {
+                    Some(CompactionFailure::SessionFailed | CompactionFailure::UnsafeRollback) => {
+                        let kind = if lock(&self.0.scratch).policy_fault {
+                            HostFaultKind::Policy
+                        } else {
+                            HostFaultKind::Session
+                        };
+                        return self.finish(OutcomeKind::HostFailed(kind), None, false, attempts).await;
+                    }
+                    Some(CompactionFailure::HostInference) => {
+                        return self
+                            .finish(OutcomeKind::HostFailed(HostFaultKind::Inference), None, false, attempts)
+                            .await;
+                    }
+                    Some(CompactionFailure::HostPolicy) => {
+                        return self
+                            .finish(OutcomeKind::HostFailed(HostFaultKind::Policy), None, false, attempts)
+                            .await;
+                    }
+                    Some(_) if check.error_message.is_some() => {
+                        return self
+                            .finish(OutcomeKind::ProviderFailed(FailureReason::CompactionFailed), None, false, attempts)
+                            .await;
+                    }
+                    _ => {}
                 }
             }
             Some(Err(error)) => {
@@ -977,13 +1714,76 @@ impl RuntimeHarness {
                 return self.finish(OutcomeKind::HostFailed(HostFaultKind::Compaction), None, false, attempts).await;
             }
         }
+        if self.cancelled() {
+            return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+        }
+        if let Some(before_turn) = &extras.before_durable_turn {
+            let (done_tx, done_rx) = watch::channel(false);
+            let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+            let before_turn = before_turn.clone();
+            let sig = signal.clone();
+            tokio::spawn(async move {
+                let res = before_turn.prepare(&sig).await;
+                res_tx.send(res).ok();
+                done_tx.send(true).ok();
+            });
+            let res = if signal.is_cancelled() {
+                None
+            } else {
+                tokio::select! {
+                    r = res_rx => r.ok(),
+                    () = signal.cancelled() => None,
+                }
+            };
+            match res {
+                None => {
+                    self.track_detached_durability(done_rx);
+                    return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+                }
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    self.report_fault(HarnessFault {
+                        source: FaultSource::Session,
+                        extension_id: None,
+                        message: error.0,
+                    });
+                    return self.finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts).await;
+                }
+            }
+        }
+        if self.cancelled() {
+            return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+        }
         if let RunInput::AppendAndRun { message, following } = input {
             let mut journal = vec![message];
             journal.extend(following);
-            match managed(&signal, durability.append_messages.append(durability.session.as_ref(), &journal)).await {
-                None => return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await,
+            let (done_tx, done_rx) = watch::channel(false);
+            let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+            let append = durability.append_messages.clone();
+            let session = durability.session.clone();
+            let batch = journal.clone();
+            tokio::spawn(async move {
+                let res = append.append(session.as_ref(), &batch).await;
+                res_tx.send(res).ok();
+                done_tx.send(true).ok();
+            });
+            let appended = if signal.is_cancelled() {
+                None
+            } else {
+                tokio::select! {
+                    res = res_rx => res.ok(),
+                    () = signal.cancelled() => None,
+                }
+            };
+            match appended {
+                None => {
+                    self.track_detached_durability(done_rx);
+                    self.report_journal_error("The app cancelled the managed Pi runtime operation.", true);
+                    return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+                }
                 Some(Ok(())) => {}
                 Some(Err(error)) => {
+                    self.report_journal_error(&error.0, false);
                     self.report_fault(HarnessFault {
                         source: FaultSource::Session,
                         extension_id: None,
@@ -997,6 +1797,94 @@ impl RuntimeHarness {
             self.0.agent.set_messages(messages);
         }
         durability.compaction.begin_prompt();
+        if self.cancelled() {
+            return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+        }
+        let proj_opts_opt = lock(&self.0.context_projection_options).clone();
+        if let Some(proj_opts) = proj_opts_opt {
+            let live = self.live_messages();
+            let projection = project_next_context_usage(&live, &proj_opts);
+            self.emit_context_projection(&projection);
+            let (done_tx, done_rx) = watch::channel(false);
+            let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+            let compaction = durability.compaction.clone();
+            let live_clone = live.clone();
+            let ctx_tokens = projection.context_tokens;
+            let comp_hist = projection.compressible_history_messages;
+            let should_c = projection.should_compact;
+            tokio::spawn(async move {
+                let res = compaction
+                    .check_projected_pressure(&live_clone, Some(ctx_tokens), Some(comp_hist), Some(should_c))
+                    .await;
+                res_tx.send(res).ok();
+                done_tx.send(true).ok();
+            });
+            let preflight = if signal.is_cancelled() {
+                None
+            } else {
+                tokio::select! {
+                    r = res_rx => r.ok(),
+                    () = signal.cancelled() => None,
+                }
+            };
+            match preflight {
+                None => {
+                    self.track_detached_durability(done_rx);
+                    return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+                }
+                Some(Ok(check)) => {
+                    self.emit_compaction_trigger(
+                        CompactionTriggerKind::Preflight,
+                        check.compacted,
+                        check.error_message.clone(),
+                    );
+                    match check.failure_code {
+                        Some(CompactionFailure::HostInference) => {
+                            return self
+                                .finish(OutcomeKind::HostFailed(HostFaultKind::Inference), None, false, attempts)
+                                .await;
+                        }
+                        Some(CompactionFailure::HostPolicy) => {
+                            return self
+                                .finish(OutcomeKind::HostFailed(HostFaultKind::Policy), None, false, attempts)
+                                .await;
+                        }
+                        Some(CompactionFailure::SessionFailed) => {
+                            return self
+                                .finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts)
+                                .await;
+                        }
+                        _ if check.error_message.is_some() => {
+                            return self
+                                .finish(
+                                    OutcomeKind::ProviderFailed(FailureReason::CompactionFailed),
+                                    None,
+                                    false,
+                                    attempts,
+                                )
+                                .await;
+                        }
+                        _ => {}
+                    }
+                    if let Some(messages) = check.messages {
+                        self.install_messages(messages);
+                        let refreshed = project_next_context_usage(&self.live_messages(), &proj_opts);
+                        self.emit_context_projection(&refreshed);
+                    }
+                }
+                Some(Err(error)) => {
+                    self.emit_compaction_trigger(CompactionTriggerKind::Preflight, false, Some(error.0.clone()));
+                    self.report_fault(HarnessFault {
+                        source: FaultSource::Compaction,
+                        extension_id: None,
+                        message: error.0,
+                    });
+                    return self
+                        .finish(OutcomeKind::HostFailed(HostFaultKind::Compaction), None, false, attempts)
+                        .await;
+                }
+            }
+        }
         loop {
             attempts += 1;
             if self.cancelled() {
@@ -1004,13 +1892,14 @@ impl RuntimeHarness {
                 return self.finish(OutcomeKind::AppCancelled, last, false, attempts - 1).await;
             }
             lock(&self.0.scratch).last_assistant = None;
-            if let Err(error) = self.0.agent.continue_run().await {
-                self.report_fault(HarnessFault {
-                    source: FaultSource::LifecycleSubscriber,
-                    extension_id: None,
-                    message: error.0,
-                });
-                return self.finish(OutcomeKind::HostFailed(HostFaultKind::Lifecycle), None, false, attempts).await;
+            lock(&self.0.scratch).stopped_at_spending_limit = false;
+            let attempt_res = self.0.agent.continue_run().await;
+            let critical = lock(&self.0.critical_fault).take();
+            let policy_msg = lock(&self.0.policy_fault_msg).take();
+            if critical.is_some() {
+                lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Lifecycle);
+            } else if policy_msg.is_some() {
+                lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
             }
             let host_fault = lock(&self.0.scratch).host_fault;
             if let Some(fault) = host_fault {
@@ -1020,12 +1909,31 @@ impl RuntimeHarness {
                 }
                 return self.finish(OutcomeKind::HostFailed(fault), last, false, attempts).await;
             }
+            if let Err(error) = attempt_res {
+                if let Err(FlushError::Failed(_)) = self.flush_durable().await {
+                    return self.finish(OutcomeKind::HostFailed(HostFaultKind::Session), None, false, attempts).await;
+                }
+                if let Some((kind, _)) = parse_explicit_host_fault(&error) {
+                    return self.finish(OutcomeKind::HostFailed(kind), None, false, attempts).await;
+                }
+                if self.cancelled() {
+                    let last = lock(&self.0.scratch).last_assistant.clone();
+                    return self.finish(OutcomeKind::AppCancelled, last, false, attempts).await;
+                }
+                self.report_fault(HarnessFault {
+                    source: FaultSource::LifecycleSubscriber,
+                    extension_id: None,
+                    message: error.0,
+                });
+                return self.finish(OutcomeKind::HostFailed(HostFaultKind::Lifecycle), None, false, attempts).await;
+            }
             if let Err(error) = self.flush_durable().await {
                 let last = lock(&self.0.scratch).last_assistant.clone();
                 let last = if matches!(error, FlushError::Cancelled) { last } else { None };
                 return self.finish_flush_failure(error, last, attempts).await;
             }
-            let Some(assistant) = lock(&self.0.scratch).last_assistant.clone() else {
+            let last_assistant = lock(&self.0.scratch).last_assistant.clone();
+            let Some(assistant) = last_assistant else {
                 let kind = if self.cancelled() {
                     OutcomeKind::AppCancelled
                 } else {
@@ -1033,7 +1941,10 @@ impl RuntimeHarness {
                 };
                 return self.finish(kind, None, false, attempts).await;
             };
-            if lock(&self.0.scratch).stopped_at_spending_limit {
+            let at_spending_limit = lock(&self.0.scratch).stopped_at_spending_limit
+                || self.0.spending_limit_reached.as_ref().is_some_and(|hit| hit());
+            if at_spending_limit {
+                lock(&self.0.scratch).stopped_at_spending_limit = true;
                 if self.cancelled() {
                     return self.finish(OutcomeKind::AppCancelled, Some(assistant), false, attempts).await;
                 }
@@ -1045,10 +1956,16 @@ impl RuntimeHarness {
                     }
                     _ => OutcomeKind::Completed,
                 };
+                if kind == OutcomeKind::Completed
+                    && let Some(stopped) =
+                        self.recover_emergency_checkpoint(signal, &durability, &assistant, false, attempts).await
+                {
+                    return stopped;
+                }
                 return self.finish(kind, Some(assistant), false, attempts).await;
             }
             let live = self.live_messages();
-            let check = match managed(&signal, durability.compaction.check(&assistant, &live)).await {
+            let check = match managed(signal, durability.compaction.check(&assistant, &live)).await {
                 None => return self.finish(OutcomeKind::AppCancelled, Some(assistant), false, attempts).await,
                 Some(Ok(check)) => check,
                 Some(Err(error)) => {
@@ -1062,6 +1979,14 @@ impl RuntimeHarness {
                         .await;
                 }
             };
+            if check.compacted {
+                let trig = if matches!(assistant.stop_reason, StopReason::Error) {
+                    CompactionTriggerKind::Overflow
+                } else {
+                    CompactionTriggerKind::Terminal
+                };
+                self.emit_compaction_trigger(trig, true, check.error_message.clone());
+            }
             if let Some(messages) = check.messages.clone() {
                 self.install_messages(messages);
             }
@@ -1093,6 +2018,16 @@ impl RuntimeHarness {
                     keeps_partial: kept.is_some(),
                 };
                 if retry.attempt > PI_RUNTIME_MAX_ATTEMPTS {
+                    if !self.cancelled()
+                        && !matches!(
+                            check.failure_code,
+                            Some(CompactionFailure::SessionFailed | CompactionFailure::UnsafeRollback)
+                        )
+                        && self.requeue_after_terminal().await
+                    {
+                        attempts = 0;
+                        continue;
+                    }
                     let reason = if check.failure_code == Some(CompactionFailure::ContextOverflow) {
                         FailureReason::ContextOverflow
                     } else {
@@ -1108,7 +2043,13 @@ impl RuntimeHarness {
                 {
                     return stopped;
                 }
-                match managed(&signal, options.callbacks.on_retry(retry)).await {
+                self.emit_runtime_event(PiRuntimeEventPayload::Retry {
+                    attempt: retry.attempt,
+                    max_attempts: retry.max_attempts,
+                    reason: if retry.overflow { RuntimeRetryReason::Overflow } else { RuntimeRetryReason::Provider },
+                    delay_ms: retry.delay_ms,
+                });
+                match managed(signal, options.callbacks.on_retry(retry)).await {
                     None => return self.finish(OutcomeKind::AppCancelled, Some(assistant), abandoned, attempts).await,
                     Some(Ok(())) => {}
                     Some(Err(error)) => {
@@ -1144,7 +2085,7 @@ impl RuntimeHarness {
                     continuations += 1;
                     if let Some(stopped) = self
                         .continue_cut_off(
-                            &signal,
+                            signal,
                             continuations,
                             max_continuations,
                             CutOffReason::Dropped,
@@ -1210,7 +2151,7 @@ impl RuntimeHarness {
                         continuations += 1;
                         if let Some(stopped) = self
                             .continue_cut_off(
-                                &signal,
+                                signal,
                                 continuations,
                                 max_continuations,
                                 CutOffReason::OutputLimit,
@@ -1234,12 +2175,18 @@ impl RuntimeHarness {
                         .await;
                 }
                 StopReason::Stop if stop_continuations < options.max_stop_continuations && !self.cancelled() => {
+                    if let Some(stopped) = self
+                        .recover_emergency_checkpoint(signal, &durability, &assistant, check.compacted, attempts)
+                        .await
+                    {
+                        return stopped;
+                    }
                     let event = StopEvent {
                         final_message: assistant.clone(),
                         continuations: stop_continuations,
                         max_continuations: options.max_stop_continuations,
                     };
-                    let Some(decision) = managed(&signal, options.callbacks.on_stop(event)).await else {
+                    let Some(decision) = managed(signal, options.callbacks.on_stop(event)).await else {
                         return self.finish(OutcomeKind::AppCancelled, Some(assistant), false, attempts).await;
                     };
                     if let Ok(Some(text)) = decision
@@ -1256,7 +2203,81 @@ impl RuntimeHarness {
                 }
                 _ => {}
             }
+            if let Some(stopped) =
+                self.recover_emergency_checkpoint(signal, &durability, &assistant, check.compacted, attempts).await
+            {
+                return stopped;
+            }
             return self.finish(OutcomeKind::Completed, Some(assistant), false, attempts).await;
+        }
+    }
+
+    async fn recover_emergency_checkpoint(
+        &self,
+        signal: &CancelSignal,
+        durability: &Durability,
+        assistant: &AssistantMessage,
+        already_compacted: bool,
+        attempts: u32,
+    ) -> Option<TerminalOutcome> {
+        let pending = lock(&self.0.scratch).pending_emergency_checkpoint;
+        if !pending || already_compacted {
+            return None;
+        }
+        let local_only = lock(&self.0.scratch).stopped_at_spending_limit;
+        let (done_tx, done_rx) = watch::channel(false);
+        let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+        let compaction = durability.compaction.clone();
+        tokio::spawn(async move {
+            let res = compaction.compact_emergency(local_only).await;
+            res_tx.send(res).ok();
+            done_tx.send(true).ok();
+        });
+        let recovery = if signal.is_cancelled() {
+            None
+        } else {
+            tokio::select! {
+                r = res_rx => r.ok(),
+                () = signal.cancelled() => None,
+            }
+        };
+        match recovery {
+            None => {
+                self.track_detached_durability(done_rx);
+                Some(self.finish(OutcomeKind::AppCancelled, Some(assistant.clone()), false, attempts).await)
+            }
+            Some(Ok(check)) if check.error_message.is_none() && check.compacted => {
+                self.emit_compaction_trigger(CompactionTriggerKind::Emergency, true, None);
+                if let Some(messages) = check.messages {
+                    self.install_messages(messages);
+                }
+                lock(&self.0.scratch).pending_emergency_checkpoint = false;
+                None
+            }
+            Some(Ok(check)) => {
+                self.emit_compaction_trigger(CompactionTriggerKind::Emergency, false, check.error_message.clone());
+                Some(
+                    self.finish(
+                        OutcomeKind::HostFailed(HostFaultKind::Compaction),
+                        Some(assistant.clone()),
+                        false,
+                        attempts,
+                    )
+                    .await,
+                )
+            }
+            Some(Err(err)) => {
+                self.emit_compaction_trigger(CompactionTriggerKind::Emergency, false, Some(err.0));
+                Some(
+                    self.finish(
+                        OutcomeKind::HostFailed(HostFaultKind::Compaction),
+                        Some(assistant.clone()),
+                        false,
+                        attempts,
+                    )
+                    .await,
+                )
+            }
         }
     }
 
@@ -1269,7 +2290,8 @@ impl RuntimeHarness {
         let mut live = self.live_messages();
         live.extend(messages.iter().cloned());
         self.0.agent.set_messages(live);
-        lock(&self.0.scratch).pending_durable.extend(messages);
+        lock(&self.0.scratch).pending_durable.extend(messages.clone());
+        lock(&self.0.scratch).captured_turn_messages.extend(messages);
         if self.flush_durable().await.is_err() {
             let kind = if self.cancelled() {
                 OutcomeKind::AppCancelled
@@ -1326,54 +2348,183 @@ impl RuntimeHarness {
     /// `requeueAcceptedMessagesAfterTerminal`: accepted input survives a terminal provider
     /// error and runs next.
     async fn requeue_after_terminal(&self) -> bool {
-        let undelivered: Vec<AgentMessage> = {
-            let mut queue = lock(&self.0.queue);
-            let out = queue.iter().filter(|q| !q.delivered).map(|q| q.message.clone()).collect::<Vec<_>>();
-            for q in queue.iter_mut() {
-                q.delivered = true;
-            }
-            out
-        };
-        if undelivered.is_empty() || self.cancelled() {
+        let queued: Vec<AgentMessage> = lock(&self.0.queue).iter().map(|q| q.message.clone()).collect();
+        if queued.is_empty() || !self.0.agent.has_queued_messages() || self.cancelled() {
             return false;
         }
         self.0.agent.clear_all_queues();
-        let mut live = self.live_messages();
-        live.extend(undelivered.iter().cloned());
-        self.0.agent.set_messages(live);
-        lock(&self.0.scratch).pending_durable.extend(undelivered);
+        for message in queued {
+            self.0.agent.steer(message);
+        }
         lock(&self.0.scratch).last_assistant = None;
-        self.flush_durable().await.is_ok()
+        true
     }
 
-    fn on_event(&self, event: &AgentEvent) {
+    async fn project_queued_user(
+        &self,
+        projector: &Arc<dyn BeforeQueuedUser>,
+        message: &AgentMessage,
+    ) -> Result<String, FlushError> {
+        let signal = lock(&self.0.managed_signal).clone().unwrap_or_default();
+        let (tx, rx) = watch::channel(None);
+        let projector = projector.clone();
+        let msg = message.clone();
+        let sig = signal.clone();
+        tokio::spawn(async move {
+            let res = projector.project(&msg, &sig).await;
+            tx.send(Some(res)).ok();
+        });
+        let settled = if signal.is_cancelled() {
+            None
+        } else {
+            let mut rx_wait = rx.clone();
+            tokio::select! {
+                res = rx_wait.wait_for(|v| v.is_some()) => res.ok().and_then(|v| v.clone()),
+                () = signal.cancelled() => None,
+            }
+        };
+        let Some(result) = settled else {
+            let fp = fingerprint(message);
+            lock(&self.0.uncertain_projections).push((fp, rx.clone()));
+            lock(&self.0.cancelled_projection_settlements).push(rx);
+            self.0.agent.abort();
+            return Err(FlushError::Cancelled);
+        };
+        match result {
+            Ok(id) if !id.is_empty() => Ok(id),
+            Ok(_) => {
+                let err = AgentError::new("Queued user input was not saved in the visible chat.");
+                lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+                self.report_journal_error(&err.0, false);
+                self.report_fault(HarnessFault {
+                    source: FaultSource::Session,
+                    extension_id: None,
+                    message: err.0.clone(),
+                });
+                self.0.agent.abort();
+                Err(FlushError::Failed(err))
+            }
+            Err(error) => {
+                lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+                self.report_journal_error(&error.0, false);
+                self.report_fault(HarnessFault {
+                    source: FaultSource::Session,
+                    extension_id: None,
+                    message: error.0.clone(),
+                });
+                self.0.agent.abort();
+                Err(FlushError::Failed(error))
+            }
+        }
+    }
+
+    async fn on_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
+        let mut durable_flag = false;
+        let mut private_failure = false;
         match event {
             AgentEvent::AgentStart => self.advance(PiManagedRunEvent::AgentStarted),
             AgentEvent::TurnStart => lock(&self.0.scratch).turn_index += 1,
+            AgentEvent::ToolExecutionStart { .. } => {
+                lock(&self.0.scratch).turn_had_tool_execution = true;
+            }
             AgentEvent::AgentEnd { .. } => self.advance(PiManagedRunEvent::QueueClosed),
             AgentEvent::MessageEnd { message } => {
-                if let AgentMessage::User(_) = message {
-                    let print = fingerprint(message);
-                    if let Some(q) = lock(&self.0.queue).iter_mut().find(|q| !q.delivered && q.fingerprint == print) {
-                        q.delivered = true;
-                    }
-                }
                 if let AgentMessage::Assistant(assistant) = message {
-                    if !matches!(assistant.stop_reason, StopReason::Stop | StopReason::ToolUse) {
-                        self.advance(PiManagedRunEvent::QueueClosed);
+                    if let Some(pf) = pi_runtime_private_failure(assistant) {
+                        private_failure = true;
+                        let (fault_kind, fault_source, msg) = match pf {
+                            aiden_generation_core::private_failure::PiRuntimePrivateFailure::Policy => (
+                                HostFaultKind::Policy,
+                                FaultSource::HostProviderHook,
+                                "The main-owned provider hook failed.",
+                            ),
+                            _ => (
+                                HostFaultKind::Inference,
+                                FaultSource::Inference,
+                                "The isolated inference process failed.",
+                            ),
+                        };
+                        lock(&self.0.scratch).host_fault.get_or_insert(fault_kind);
+                        lock(&self.0.scratch).last_assistant = Some(assistant.clone());
+                        self.report_fault(HarnessFault {
+                            source: fault_source,
+                            extension_id: None,
+                            message: msg.to_owned(),
+                        });
+                        self.0.agent.abort();
+                    } else if lock(&self.0.scratch).host_fault.is_some() {
+                        // Do not overwrite host-fault state or journal synthetic run-failure replies.
+                    } else {
+                        if !matches!(assistant.stop_reason, StopReason::Stop | StopReason::ToolUse) {
+                            self.advance(PiManagedRunEvent::QueueClosed);
+                        }
+                        let mut scratch = lock(&self.0.scratch);
+                        scratch.last_assistant = Some(assistant.clone());
+                        scratch.run_assistants.push(assistant.clone());
+                        drop(scratch);
+                        self.record_response_spend(assistant);
                     }
-                    let mut scratch = lock(&self.0.scratch);
-                    scratch.last_assistant = Some(assistant.clone());
-                    scratch.run_assistants.push(assistant.clone());
-                    drop(scratch);
-                    self.record_response_spend(assistant);
                 }
-                if self.0.durability.is_some() && !matches!(message, AgentMessage::System(_)) {
-                    lock(&self.0.scratch).pending_durable.push(message.clone());
+                let suppress_for_fault =
+                    lock(&self.0.scratch).host_fault.is_some() && matches!(message, AgentMessage::Assistant(_));
+                if !private_failure
+                    && !suppress_for_fault
+                    && self.0.durability.is_some()
+                    && !matches!(message, AgentMessage::System(_))
+                {
+                    durable_flag = true;
+                    let mut visible_id: Option<String> = None;
+                    if let AgentMessage::User(_) = message {
+                        let print = fingerprint(message);
+                        let committed_id = {
+                            let queue = lock(&self.0.queue);
+                            queue
+                                .iter()
+                                .find(|q| q.fingerprint == print)
+                                .and_then(|q| q.visible_chat_message_id.clone())
+                        };
+                        visible_id = if let Some(id) = committed_id {
+                            Some(id)
+                        } else if let Some(projector) = &self.0.extras.before_queued_user {
+                            match self.project_queued_user(projector, message).await {
+                                Ok(id) => Some(id),
+                                Err(FlushError::Cancelled) => {
+                                    return Err(AgentError::new("The app cancelled the managed Pi runtime operation."));
+                                }
+                                Err(FlushError::Failed(err)) => return Err(err),
+                            }
+                        } else {
+                            None
+                        };
+                        let mut queue = lock(&self.0.queue);
+                        if let Some(pos) = queue.iter().position(|q| q.fingerprint == print) {
+                            queue.remove(pos);
+                        }
+                    }
+                    {
+                        let mut scratch = lock(&self.0.scratch);
+                        scratch.pending_durable.push(message.clone());
+                        scratch.captured_turn_messages.push(message.clone());
+                    }
+                    if let Err(err) = self.flush_durable_with_visible_id(visible_id.as_deref()).await {
+                        return Err(match err {
+                            FlushError::Cancelled => {
+                                AgentError::new("The app cancelled the managed Pi runtime operation.")
+                            }
+                            FlushError::Failed(e) => e,
+                        });
+                    }
                 }
             }
             _ => {}
         }
+        if let Some(projected) = project_agent_event(event) {
+            self.emit_runtime_event(PiRuntimeEventPayload::AgentEvent {
+                event: projected,
+                durable: self.0.durability.is_some() && durable_flag && !private_failure,
+            });
+        }
+        Ok(())
     }
 
     fn record_response_spend(&self, assistant: &AssistantMessage) {
@@ -1391,16 +2542,18 @@ impl RuntimeHarness {
         }
     }
 
-    async fn prepare_effect(&self, call: &BeforeToolCallContext<'_>) -> Result<(), String> {
+    async fn prepare_effect(&self, call: &BeforeToolCallContext<'_>, signal: &CancelSignal) -> Result<(), String> {
         self.flush_durable().await.map_err(|e| match e {
             FlushError::Cancelled => "The app cancelled the model operation.".to_owned(),
             FlushError::Failed(error) => error.0,
         })?;
         let Some(binding) = self.0.durability.as_ref().and_then(|d| d.effects.as_ref()) else { return Ok(()) };
         let Some(durability) = &self.0.durability else { return Ok(()) };
-        let (operation_id, run_id, turn_index) = {
-            let scratch = lock(&self.0.scratch);
-            (scratch.operation_id.clone(), scratch.run_id.clone(), scratch.turn_index)
+        let (operation_id, run_id, ordinal) = {
+            let mut scratch = lock(&self.0.scratch);
+            let ord = scratch.next_effect_ordinal;
+            scratch.next_effect_ordinal += 1;
+            (scratch.operation_id.clone(), scratch.run_id.clone(), ord)
         };
         let Some(operation_id) = operation_id else { return Ok(()) };
         let replay = match call.context.tool(&call.tool_call.name).and_then(|t| t.replay()) {
@@ -1421,7 +2574,7 @@ impl RuntimeHarness {
             .prepare_effect(&PrepareEffect {
                 operation,
                 effect_id: effect_id.clone(),
-                turn_id: format!("{run_id}:turn:{turn_index}"),
+                turn_id: format!("turn-{ordinal}"),
                 tool_call_id: call.tool_call.id.clone(),
                 tool_name: call.tool_call.name.clone(),
                 replay,
@@ -1429,14 +2582,20 @@ impl RuntimeHarness {
             })
             .map_err(|e| e.to_string())?;
         let owner = EffectOwner { effect_id, operation_id, run_id, chat_id: binding.chat_id.clone() };
+        if signal.is_cancelled() || self.cancelled() {
+            binding.store.cancel_before_dispatch(&owner).ok();
+            return Err("The tool operation was cancelled.".to_owned());
+        }
         binding.store.mark_dispatch_started(&owner).map_err(|e| e.to_string())?;
-        lock(&self.0.scratch).effects.insert(call.tool_call.id.clone(), owner);
+        lock(&self.0.scratch).effects.insert(call.tool_call.id.clone(), (owner, replay, true));
         Ok(())
     }
 
     fn finish_effect(&self, call: &AfterToolCallContext<'_>) -> Result<(), String> {
         let Some(binding) = self.0.durability.as_ref().and_then(|d| d.effects.as_ref()) else { return Ok(()) };
-        let Some(owner) = lock(&self.0.scratch).effects.remove(&call.tool_call.id) else { return Ok(()) };
+        let Some((owner, _replay, _started)) = lock(&self.0.scratch).effects.remove(&call.tool_call.id) else {
+            return Ok(());
+        };
         let (state, label) = if call.is_error {
             (EffectState::RemoteError, "remote_error")
         } else {
@@ -1446,13 +2605,74 @@ impl RuntimeHarness {
     }
 }
 
+fn project_agent_event(event: &AgentEvent) -> Option<PiRuntimeAgentEvent> {
+    match event {
+        AgentEvent::AgentStart => Some(PiRuntimeAgentEvent::AgentStart),
+        AgentEvent::AgentEnd { .. } => Some(PiRuntimeAgentEvent::AgentEnd),
+        AgentEvent::TurnStart => Some(PiRuntimeAgentEvent::TurnStart),
+        AgentEvent::TurnEnd { message, tool_results } => Some(PiRuntimeAgentEvent::TurnEnd {
+            message_role: message.role().to_owned(),
+            tool_result_count: tool_results.len(),
+        }),
+        AgentEvent::MessageStart { message } => Some(PiRuntimeAgentEvent::MessageStart {
+            message_role: message.role().to_owned(),
+            stop_reason: message.as_assistant().map(|a| a.stop_reason.as_str().to_owned()),
+        }),
+        AgentEvent::MessageUpdate { assistant_message_event, .. } => {
+            use aiden_pi_ai::AssistantMessageEvent as Ame;
+            let (content_index, delta, reason) = match assistant_message_event {
+                Ame::TextStart { content_index }
+                | Ame::ThinkingStart { content_index }
+                | Ame::ToolcallStart { content_index, .. }
+                | Ame::TextEnd { content_index, .. }
+                | Ame::ThinkingEnd { content_index, .. }
+                | Ame::ThinkingDelta { content_index, .. }
+                | Ame::ToolcallDelta { content_index, .. }
+                | Ame::ToolcallEnd { content_index, .. } => (Some(*content_index as f64), None, None),
+                Ame::TextDelta { content_index, delta } => (Some(*content_index as f64), Some(delta.clone()), None),
+                Ame::Done { reason, .. } | Ame::Error { reason, .. } => (None, None, Some(reason.as_str().to_owned())),
+                Ame::Start => (None, None, None),
+            };
+            Some(PiRuntimeAgentEvent::MessageUpdate {
+                update: assistant_message_event.kind().to_owned(),
+                content_index,
+                delta,
+                reason,
+            })
+        }
+        AgentEvent::MessageEnd { message } => Some(PiRuntimeAgentEvent::MessageEnd {
+            message_role: message.role().to_owned(),
+            stop_reason: message.as_assistant().map(|a| a.stop_reason.as_str().to_owned()),
+        }),
+        AgentEvent::ToolExecutionStart { tool_call_id, tool_name, .. } => {
+            Some(PiRuntimeAgentEvent::ToolExecutionStart {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+            })
+        }
+        AgentEvent::ToolExecutionUpdate { tool_call_id, tool_name, .. } => {
+            Some(PiRuntimeAgentEvent::ToolExecutionUpdate {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+            })
+        }
+        AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, is_error, .. } => {
+            Some(PiRuntimeAgentEvent::ToolExecutionEnd {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+                is_error: *is_error,
+            })
+        }
+    }
+}
+
 struct HarnessListener(Weak<Inner>);
 
 #[async_trait]
 impl AgentListener for HarnessListener {
     async fn on_event(&self, event: &AgentEvent, _signal: &CancelSignal) -> Result<(), AgentError> {
         if let Some(inner) = self.0.upgrade() {
-            RuntimeHarness(inner).on_event(event);
+            RuntimeHarness(inner).on_event(event).await?;
         }
         Ok(())
     }
@@ -1477,7 +2697,42 @@ impl AgentHooks for HarnessHooks {
         messages: Vec<AgentMessage>,
         signal: &CancelSignal,
     ) -> Result<Vec<AgentMessage>, AgentError> {
-        self.harness()?.0.host.transform_context(messages, signal).await
+        let harness = self.harness()?;
+        let leading_system = messages.first().filter(|m| matches!(m, AgentMessage::System(_))).cloned();
+        let preserve_system = |mut next: Vec<AgentMessage>| {
+            if let Some(sys) = &leading_system
+                && !matches!(next.first(), Some(AgentMessage::System(_)))
+            {
+                next.insert(0, sys.clone());
+            }
+            next
+        };
+        let transformed = match harness.0.host.transform_context(messages, signal).await {
+            Ok(msgs) => preserve_system(msgs),
+            Err(error) => {
+                *lock(&harness.0.policy_fault_msg) = Some(error.0.clone());
+                lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                lock(&harness.0.scratch).policy_fault = true;
+                harness.report_fault(HarnessFault {
+                    source: FaultSource::HostContext,
+                    extension_id: None,
+                    message: error.0,
+                });
+                return Err(AgentError::new("The host context policy failed."));
+            }
+        };
+        if let Some(transform) = &harness.0.extras.context_transform {
+            let result = transform.transform(&transformed);
+            let emergency = transform.take_last_emergency_projection();
+            if !emergency.is_none() {
+                *lock(&harness.0.last_emergency_projection) = emergency.clone();
+                if emergency.requires_durable_checkpoint() {
+                    lock(&harness.0.scratch).pending_emergency_checkpoint = true;
+                }
+            }
+            return Ok(preserve_system(result));
+        }
+        Ok(transformed)
     }
 
     async fn before_tool_call(
@@ -1498,7 +2753,11 @@ impl AgentHooks for HarnessHooks {
                 lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
                 lock(&harness.0.scratch).policy_fault = true;
                 harness.0.agent.abort();
-                return Ok(Some(BeforeToolCallResult::block(HOST_PREPARE_FAILED)));
+                return Ok(Some(BeforeToolCallResult {
+                    block: true,
+                    reason: Some(HOST_PREPARE_FAILED.to_owned()),
+                    terminate: true,
+                }));
             }
         }
         for extension in &harness.0.extensions {
@@ -1513,14 +2772,19 @@ impl AgentHooks for HarnessHooks {
                     });
                     lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
                     harness.0.agent.abort();
-                    return Ok(Some(BeforeToolCallResult::block(HOST_PREPARE_FAILED)));
+                    return Ok(Some(BeforeToolCallResult {
+                        block: true,
+                        reason: Some(HOST_PREPARE_FAILED.to_owned()),
+                        terminate: true,
+                    }));
                 }
             }
         }
-        if harness.prepare_effect(&call).await.is_err() {
+        if let Err(err) = harness.prepare_effect(&call, signal).await {
             // A Stop that won the journal race is a cancellation, not a session fault.
             if !harness.cancelled() {
                 lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+                harness.report_fault(HarnessFault { source: FaultSource::Session, extension_id: None, message: err });
             }
             harness.0.agent.abort();
             return Ok(Some(BeforeToolCallResult {
@@ -1538,10 +2802,13 @@ impl AgentHooks for HarnessHooks {
         signal: &CancelSignal,
     ) -> Result<Option<AfterToolCallResult>, AgentError> {
         let harness = self.harness()?;
-        if harness.finish_effect(&call).is_err() {
+        if let Err(err) = harness.finish_effect(&call) {
             lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+            harness.report_fault(HarnessFault { source: FaultSource::Session, extension_id: None, message: err });
+            harness.0.agent.abort();
             return Ok(Some(AfterToolCallResult {
                 content: Some(vec![Content::text(EFFECT_FINISH_FAILED)]),
+                details: Some(aiden_json::json!({})),
                 is_error: Some(true),
                 terminate: Some(true),
                 ..AfterToolCallResult::default()
@@ -1607,13 +2874,193 @@ impl AgentHooks for HarnessHooks {
     ) -> Result<Option<TurnUpdate>, AgentError> {
         let harness = self.harness()?;
         if let Some(fault) = lock(&harness.0.scratch).host_fault {
+            harness.0.agent.abort();
             return Err(AgentError::new(format!("host fault: {fault:?}")));
         }
-        let update = harness.0.host.prepare_next_turn(turn, signal).await?;
-        match harness.flush_durable().await {
-            Ok(()) => Ok(update),
-            Err(FlushError::Cancelled) => Err(AgentError::new("The app cancelled the model operation.")),
-            Err(FlushError::Failed(error)) => Err(error),
+        if lock(&harness.0.scratch).policy_fault {
+            harness.0.agent.abort();
+            return Err(AgentError::new("The active Pi runtime policy failed before the next model turn."));
         }
+        let mut update = match harness.0.host.prepare_next_turn(turn, signal).await {
+            Ok(update) => update,
+            Err(error) => {
+                if let Some((explicit_kind, msg)) = parse_explicit_host_fault(&error) {
+                    lock(&harness.0.scratch).host_fault.get_or_insert(explicit_kind);
+                    harness.report_fault(HarnessFault {
+                        source: FaultSource::HostPrepareTurn,
+                        extension_id: None,
+                        message: msg.to_owned(),
+                    });
+                    harness.0.agent.abort();
+                    return Err(explicit_host_fault_error(
+                        explicit_kind,
+                        "The host could not safely prepare the next model turn.",
+                    ));
+                }
+                if harness.cancelled() {
+                    harness.0.agent.abort();
+                    return Err(AgentError::new("The app cancelled the managed Pi runtime operation."));
+                }
+                lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                harness.report_fault(HarnessFault {
+                    source: FaultSource::HostPrepareTurn,
+                    extension_id: None,
+                    message: error.0,
+                });
+                harness.0.agent.abort();
+                return Err(AgentError::new("The host could not safely prepare the next model turn."));
+            }
+        };
+        if let Some(next_ctx) = update.as_ref().and_then(|u| u.context.as_ref()) {
+            harness.0.agent.set_messages(next_ctx.messages.clone());
+            harness.0.agent.set_tools(next_ctx.tools.clone());
+            if let Some(opts) = lock(&harness.0.context_projection_options).as_mut() {
+                let sys: Vec<Message> = next_ctx
+                    .messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        AgentMessage::System(s) => Some(Message::System(s.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                opts.system_prompt = current_system_message(&sys).as_ref().map(system_message_text).unwrap_or_default();
+                opts.tools = next_ctx.tools.clone();
+            }
+            if !harness.0.extras.durable_sections.is_empty() {
+                let added = new_durable_section_messages(
+                    &turn.context.messages,
+                    &next_ctx.messages,
+                    &harness.0.extras.durable_sections,
+                );
+                if !added.is_empty() {
+                    let mut scratch = lock(&harness.0.scratch);
+                    scratch.pending_durable.extend(added.clone());
+                    scratch.captured_turn_messages.extend(added);
+                }
+            }
+        }
+        match harness.flush_durable().await {
+            Ok(()) => {}
+            Err(FlushError::Cancelled) => return Err(AgentError::new("The app cancelled the model operation.")),
+            Err(FlushError::Failed(error)) => return Err(error),
+        }
+        let proj_opts_opt = lock(&harness.0.context_projection_options).clone();
+        if let Some(durability) = &harness.0.durability
+            && let Some(proj_opts) = proj_opts_opt
+        {
+            let mut projected_messages = update
+                .as_ref()
+                .and_then(|u| u.context.as_ref())
+                .map_or_else(|| turn.context.messages.clone(), |c| c.messages.clone());
+            let queued_msgs: Vec<AgentMessage> = lock(&harness.0.queue).iter().map(|q| q.message.clone()).collect();
+            projected_messages.extend(queued_msgs);
+            let projection = project_next_context_usage(&projected_messages, &proj_opts);
+            harness.emit_context_projection(&projection);
+            let managed_sig = lock(&harness.0.managed_signal).clone();
+            let (done_tx, done_rx) = watch::channel(false);
+            let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+            let compaction = durability.compaction.clone();
+            let live_clone = projected_messages.clone();
+            let ctx_tokens = projection.context_tokens;
+            let comp_hist = projection.compressible_history_messages;
+            let should_c = projection.should_compact;
+            tokio::spawn(async move {
+                let res = compaction
+                    .check_projected_pressure(&live_clone, Some(ctx_tokens), Some(comp_hist), Some(should_c))
+                    .await;
+                res_tx.send(res).ok();
+                done_tx.send(true).ok();
+            });
+            let checked = match &managed_sig {
+                Some(sig) if sig.is_cancelled() => None,
+                Some(sig) => tokio::select! {
+                    r = res_rx => r.ok(),
+                    () = sig.cancelled() => None,
+                },
+                None => res_rx.await.ok(),
+            };
+            match checked {
+                None => {
+                    harness.track_detached_durability(done_rx);
+                    harness.0.agent.abort();
+                    return Err(AgentError::new("The app cancelled the managed Pi runtime operation."));
+                }
+                Some(Ok(check)) => {
+                    harness.emit_compaction_trigger(
+                        CompactionTriggerKind::BetweenTurns,
+                        check.compacted,
+                        check.error_message.clone(),
+                    );
+                    if harness.cancelled() {
+                        harness.0.agent.abort();
+                        return Ok(update);
+                    }
+                    match check.failure_code {
+                        Some(CompactionFailure::SessionFailed) => {
+                            let policy = lock(&harness.0.scratch).policy_fault;
+                            lock(&harness.0.scratch).host_fault.get_or_insert(if policy {
+                                HostFaultKind::Policy
+                            } else {
+                                HostFaultKind::Session
+                            });
+                            harness.0.agent.abort();
+                            return Ok(update);
+                        }
+                        Some(CompactionFailure::HostInference) => {
+                            lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Inference);
+                            harness.0.agent.abort();
+                            return Ok(update);
+                        }
+                        Some(CompactionFailure::HostPolicy) => {
+                            lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                            harness.0.agent.abort();
+                            return Ok(update);
+                        }
+                        _ => {}
+                    }
+                    if check.compacted
+                        && let Some(messages) = check.messages
+                    {
+                        let base_msgs = update
+                            .as_ref()
+                            .and_then(|u| u.context.as_ref())
+                            .map_or_else(|| turn.context.messages.clone(), |c| c.messages.clone());
+                        let leading: Vec<AgentMessage> =
+                            base_msgs.iter().take_while(|m| matches!(m, AgentMessage::System(_))).cloned().collect();
+                        let next_msgs = if leading.is_empty() {
+                            messages
+                        } else {
+                            let mut out = leading;
+                            out.extend(messages.into_iter().skip_while(|m| matches!(m, AgentMessage::System(_))));
+                            out
+                        };
+                        harness.0.agent.set_messages(next_msgs.clone());
+                        lock(&harness.0.scratch).pending_emergency_checkpoint = false;
+                        let refreshed = project_next_context_usage(&next_msgs, &proj_opts);
+                        harness.emit_context_projection(&refreshed);
+                        let tools = update
+                            .as_ref()
+                            .and_then(|u| u.context.as_ref())
+                            .map_or_else(|| turn.context.tools.clone(), |c| c.tools.clone());
+                        let next_ctx = AgentContext { messages: next_msgs, tools };
+                        let mut next_update = update.take().unwrap_or_default();
+                        next_update.context = Some(next_ctx);
+                        update = Some(next_update);
+                    }
+                }
+                Some(Err(error)) => {
+                    harness.emit_compaction_trigger(CompactionTriggerKind::BetweenTurns, false, Some(error.0.clone()));
+                    lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Compaction);
+                    harness.report_fault(HarnessFault {
+                        source: FaultSource::Compaction,
+                        extension_id: None,
+                        message: error.0,
+                    });
+                    harness.0.agent.abort();
+                    return Err(AgentError::new("The durable Pi turn could not be prepared."));
+                }
+            }
+        }
+        Ok(update)
     }
 }

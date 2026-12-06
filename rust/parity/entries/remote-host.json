@@ -329,15 +329,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_revocation.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "2366579edc2ffb5b3697a2ca448a254f826de8397471d6f38b92350503de4216"
-    },
-    "reason": "The pure core (aiden_remote_host::revocation) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    }
   },
   {
     "ts": "main/services/aiden-remote-state.test.ts",

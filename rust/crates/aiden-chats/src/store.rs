@@ -19,7 +19,7 @@
 //! - **No pixel sizes.** Stored image references carry `sha256` but not `width`/`height`
 //!   (`imagePixelSize` arrives with the transcript port); both are optional in every reader.
 //!
-//! Not in v0.1: remove, clear, fork, copy, export, the image sweep, Computer Use access, design
+//! Not in v0.1: clear, fork, copy, export, the image sweep, Computer Use access, design
 //! mode, hook-blocked prompts, visual snapshots and workspace moves.
 
 use std::collections::HashSet;
@@ -1820,7 +1820,41 @@ impl ChatStore {
             Ok(chat)
         })
     }
+
+    /// `remove(id)`: deletes `id`'s payload and index entry durably, telling index listeners after
+    /// the write commits. Missing chats succeed idempotently; invalid ids fail before touching disk.
+    pub fn remove(&self, id: &str) -> Result<()> {
+        self.remove_if(id, None)
+    }
+
+    /// `remove(id, assertCurrent)`: [`Self::remove`] gated by a concurrency fence over the stored chat.
+    pub fn remove_if(&self, id: &str, assert_current: Option<RemoveGuard<'_>>) -> Result<()> {
+        let payload = self.chat_path(id)?;
+        self.shared(true, |inner| {
+            let chat = self.read_chat(inner, id, Policy::Owner)?;
+            if let Some(fence) = assert_current {
+                fence(chat.as_ref())?;
+            }
+            let removed_payload = match fs::remove_file(&payload) {
+                Ok(()) => true,
+                Err(e) if is_not_found(&e) => false,
+                Err(e) => return Err(e.into()),
+            };
+            if removed_payload {
+                self.sync_directory_durably(inner, &self.dir)?;
+            }
+            let index = self.load_index(inner)?;
+            let next: Vec<Object> = index.iter().filter(|e| as_str(e, "id") != Some(id)).cloned().collect();
+            if next.len() != index.len() {
+                self.write_index_durably(inner, next, "chat-delete")?;
+            }
+            Ok(())
+        })
+    }
 }
+
+/// Optional concurrency guard passed to [`ChatStore::remove_if`].
+pub type RemoveGuard<'a> = &'a dyn Fn(Option<&Object>) -> Result<()>;
 
 #[cfg(test)]
 mod tests {

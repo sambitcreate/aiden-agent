@@ -15,59 +15,8 @@ pub const OPENAI_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api";
 pub const CODEX_PROVIDER_STATUS_CHANGED_CHANNEL: &str = "providers:auth:status-changed";
 
 /// `PI_DEFAULT_MODEL_PER_PROVIDER` (Pi 1.6.0 `defaultModelPerProvider`). Never routes by price.
-pub const PI_DEFAULT_MODEL_PER_PROVIDER: [(&str, &str); 42] = [
-    ("amazon-bedrock", "us.anthropic.claude-opus-5-5"),
-    ("ant-ling", "Ring-2.6-1T"),
-    ("anthropic", "claude-opus-5-5"),
-    ("openai", "gpt-6.2-sol"),
-    ("azure", "gpt-6.2-sol"),
-    ("openai-codex", "gpt-6.2-sol"),
-    ("radius", "balanced"),
-    ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
-    ("deepseek", "deepseek-v4-pro"),
-    ("google", "gemini-4-argon"),
-    ("google-vertex", "gemini-4-argon"),
-    ("github-copilot", "gpt-6.1-sol"),
-    ("openrouter", "moonshotai/kimi-k2.7-code"),
-    ("vercel-ai-gateway", "zai/glm-5.3"),
-    ("xai", "grok-4.7"),
-    ("groq", "openai/gpt-oss-120b"),
-    ("cerebras", "gpt-oss-120b"),
-    ("zai", "glm-5.3"),
-    ("zai-coding-cn", "glm-5.3"),
-    ("mistral", "devstral-medium-latest"),
-    ("minimax", "MiniMax-M3"),
-    ("minimax-cn", "MiniMax-M3"),
-    ("moonshotai", "kimi-k2.7-code"),
-    ("moonshotai-cn", "kimi-k2.7-code"),
-    ("huggingface", "moonshotai/Kimi-K2.7-Code"),
-    ("fireworks", "accounts/fireworks/models/kimi-k3"),
-    ("together", "moonshotai/Kimi-K3"),
-    ("baseten", "zai-org/GLM-5.3"),
-    ("opencode", "kimi-k2.7-code"),
-    ("opencode-go", "kimi-k3.1-pro"),
-    ("kimi-coding", "kimi-for-coding"),
-    ("meta", "muse-spark-1.3"),
-    ("cloudflare-workers-ai", "@cf/moonshotai/kimi-k2.7-code"),
-    ("cloudflare-ai-gateway", "workers-ai/@cf/moonshotai/kimi-k2.7-code"),
-    ("qwen-token-plan", "qwen3.8-max"),
-    ("qwen-token-plan-cn", "qwen3.8-max"),
-    ("qwen-token-plan-individual", "qwen3.8-max"),
-    ("qwen-token-plan-individual-cn", "qwen3.8-max"),
-    ("xiaomi", "mimo-v2.6-pro"),
-    ("xiaomi-token-plan-cn", "mimo-v2.6-pro"),
-    ("xiaomi-token-plan-ams", "mimo-v2.6-pro"),
-    ("xiaomi-token-plan-sgp", "mimo-v2.6-pro"),
-];
-
-/// `piDefaultModelFor`: Pi's default when the provider still serves it, else its first model.
-pub fn pi_default_model_for(provider_id: &str, model_ids: &[String]) -> Option<String> {
-    let pi_default = PI_DEFAULT_MODEL_PER_PROVIDER.iter().find(|(p, _)| *p == provider_id).map(|(_, m)| *m);
-    match pi_default {
-        Some(model) if model_ids.iter().any(|id| id == model) => Some(model.to_owned()),
-        _ => model_ids.first().cloned(),
-    }
-}
+/// One table, kept in aiden-pi-ai next to the pinned catalog it must agree with.
+pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
 
 /// `providerDisplayLabel`: stable product copy for unclear upstream names.
 pub fn provider_display_label(provider_id: &str, upstream_label: &str) -> String {
@@ -186,5 +135,87 @@ pub fn merge_codex_provider(providers: &[Provider], snapshot: Option<&CodexProvi
         can_logout: Some(true),
         ..Provider::default()
     });
+    list
+}
+
+/// `piModelMetadataFor` as the renderer's `ProviderModelMetadata`.
+pub fn pi_provider_model_metadata(provider_id: &str, model: &aiden_pi_ai::types::Model) -> ProviderModelMetadata {
+    let metadata = crate::pi_metadata::pi_model_metadata_for(provider_id, model);
+    ProviderModelMetadata {
+        source: metadata.source.to_owned(),
+        name: Some(metadata.name),
+        model_type: Some(metadata.model_type.to_owned()),
+        vision: Some(metadata.vision),
+        reasoning: Some(metadata.reasoning),
+        thinking_levels: metadata.thinking_levels.map(|levels| levels.into_iter().map(str::to_owned).collect()),
+        thinking_can_disable: metadata.thinking_can_disable,
+        context_length: Some(metadata.context_length),
+        tool_call: Some(true),
+        ..ProviderModelMetadata::default()
+    }
+}
+
+/// `builtinProviderRecord`: one Pi built-in as the renderer's `Provider`, with every model the
+/// pinned catalog ships. `has_key` is whether this machine already has a usable credential.
+pub fn builtin_provider_record(provider: &aiden_pi_ai::catalog_generated::BuiltinProvider, has_key: bool) -> Provider {
+    let id = provider.id;
+    let models = aiden_pi_ai::catalog::pinned_models(id);
+    let model_ids: Vec<String> = models.iter().map(|model| model.id.clone()).collect();
+    let metadata: BTreeMap<String, ProviderModelMetadata> =
+        models.iter().map(|model| (model.id.clone(), pi_provider_model_metadata(id, model))).collect();
+    // `listBuiltinProviders`' `authMethods`: Pi's `auth.apiKey.name` labels the API-key method
+    // (the setup dialog's method button, e.g. "Gemini API key").
+    let mut auth_methods = Vec::new();
+    if let Some(name) = provider.api_key_name {
+        auth_methods.push(aiden_json::json!({
+            "type": "api_key",
+            "label": name,
+            "canLogin": provider.api_key_login,
+        }));
+    }
+    if provider.oauth_login {
+        auth_methods.push(aiden_json::json!({
+            "type": "oauth",
+            "label": provider.oauth_name.unwrap_or("Sign in"),
+            "canLogin": true,
+        }));
+    }
+    Provider {
+        id: id.to_owned(),
+        // `kind` survives the renderer's legacy DTO; Pi owns the transport of built-in providers.
+        kind: "openai".to_owned(),
+        label: provider_display_label(id, provider.name),
+        base_url: provider.base_url.to_owned(),
+        default_model: pi_default_model_for(id, &model_ids),
+        models: model_ids,
+        model_metadata: (!metadata.is_empty()).then_some(metadata),
+        needs_key: true,
+        deployment: Some("hosted".to_owned()),
+        is_builtin: Some(true),
+        has_key,
+        can_logout: has_key.then_some(true),
+        auth_methods: Some(aiden_json::Value::Array(auth_methods)),
+        ..Provider::default()
+    }
+}
+
+/// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI)
+/// as renderer records. `has_key` answers whether that provider's credential is available.
+pub fn builtin_provider_records(has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
+    aiden_pi_ai::catalog::builtin_provider_ids()
+        .into_iter()
+        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID)
+        .filter_map(|id| aiden_pi_ai::catalog::provider(id))
+        .map(|provider| builtin_provider_record(provider, has_key(provider.id)))
+        .collect()
+}
+
+/// The merged list `providers:list` answers: every built-in provider, then the configured custom
+/// providers (a stored record with a built-in id never shadows the built-in one).
+pub fn list_providers_with_builtins(custom: Vec<Provider>, has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
+    let builtin_ids: std::collections::BTreeSet<&str> =
+        aiden_pi_ai::catalog::builtin_provider_ids().into_iter().collect();
+    let mut list = builtin_provider_records(has_key);
+    list.extend(custom.into_iter().filter(|provider| !builtin_ids.contains(provider.id.as_str())));
     list
 }

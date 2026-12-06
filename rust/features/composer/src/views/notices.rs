@@ -23,35 +23,48 @@ pub fn spending_notice<H: ComposerHost + 'static>(status: &SpendingStatus, allow
             .px(4.0)
             .child(icon(&lucide::CIRCLE_DOLLAR_SIGN, 14.0).color(p.status(Tone::Warning).ink))
             .child(text(line).font(t.small).color(p.text2).wrap()),
+        // `BotNoticeCard` (`bot-notice-card.tsx`): `rounded-card p-3 bg-well`, a `size-8` round
+        // warning tile, the `small-strong` title over `mt-0.5 text-small text-secondary`, then the
+        // actions `mt-2.5 flex flex-wrap justify-end gap-2`.
         Some(SpendingCopy::Reached { title, body, allow }) => col()
             .key("spending-notice")
             .role("alert")
             .label("Spending limit reached")
-            .gap(4.0)
+            .w_full()
+            .min_w(0.0)
             .padding(12.0)
             .radius(aiden_theme::generated::RADII.card)
-            .fill(p.popover)
+            .fill(p.well)
             .child(
                 row()
-                    .items_center()
-                    .gap(8.0)
+                    .items_start()
+                    .gap(10.0)
+                    .min_w(0.0)
                     .child(
                         row()
-                            .w(28.0)
-                            .h(28.0)
+                            .w(32.0)
+                            .h(32.0)
                             .items_center()
                             .justify_center()
                             .circle_fill(p.status(Tone::Warning).surface)
                             .child(icon(&lucide::CIRCLE_DOLLAR_SIGN, 16.0).color(p.status(Tone::Warning).ink)),
                     )
-                    .child(text(title).font(t.strong).color(p.text).wrap()),
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .pt(4.0)
+                            .child(text(title).font(t.small_strong).color(p.text).wrap())
+                            .child(text(body).font(t.small).color(p.text2).wrap().mt(2.0)),
+                    ),
             )
-            .child(text(body).font(t.small).color(p.text2).wrap())
             .child(
                 row()
+                    .flex_wrap()
+                    .items_center()
                     .justify_end()
-                    .gap(6.0)
-                    .mt(4.0)
+                    .gap(8.0)
+                    .mt(10.0)
                     .child(
                         Button::<H>::new("spending-change-limits", "Change limits")
                             .variant(Variant::Transparent)

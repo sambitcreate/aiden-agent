@@ -25,8 +25,8 @@ pub mod strings;
 pub mod ui;
 
 pub use host::{
-    AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock, TranscriptHost,
-    TranscriptSnapshot, TranscriptSource,
+    AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock,
+    TranscriptHost, TranscriptSnapshot, TranscriptSource,
 };
 pub use list::{TranscriptChrome, sync};
 pub use ui::TranscriptUi;

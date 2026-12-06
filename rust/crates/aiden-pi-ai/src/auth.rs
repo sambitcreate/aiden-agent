@@ -112,3 +112,12 @@ pub fn refresh_anthropic_token_at(
         .map_err(|e| format!("Anthropic token refresh request failed. url={url}; details=Error: {e}"))?;
     parse_refresh_response(url, status, &body, clock.now_ms() as f64)
 }
+
+/// pi's `oauth.toAuth` for a stored OAuth credential: the access token is the API key, and no
+/// headers are added (Codex and the other subscription providers).
+pub fn oauth_to_auth(credential: &aiden_json::Value) -> Option<aiden_json::Object> {
+    let access = credential.get("access").and_then(aiden_json::Value::as_str).filter(|a| !a.is_empty())?;
+    let mut auth = aiden_json::Object::new();
+    auth.insert("apiKey", aiden_json::Value::from(access));
+    Some(auth)
+}

@@ -362,6 +362,34 @@ impl ProviderKeyStore {
         self.set_provider_key_guarded(provider_id, key, binding, &always_current)
     }
 
+    /// The keyed-provider "save": store `key` bound to `connection`. The desktop's provider dialog
+    /// and onboarding call this; the stored key is released only for the same connection
+    /// ([`Self::load`]).
+    pub fn save(&self, connection: &ProviderConnection, key: &str) -> Result<(), SecretsError> {
+        self.set_provider_key(&connection.id, key, &connection.binding())
+    }
+
+    /// [`Self::save`] with a mutation guard.
+    pub fn save_guarded(
+        &self,
+        connection: &ProviderConnection,
+        key: &str,
+        is_current: &dyn Fn() -> bool,
+    ) -> Result<(), SecretsError> {
+        self.set_provider_key_guarded(&connection.id, key, &connection.binding(), is_current)
+    }
+
+    /// The keyed-provider "load": the key only when its stored binding is this exact connection.
+    pub fn load(&self, connection: &ProviderConnection) -> Option<Zeroizing<String>> {
+        self.get_provider_key(&connection.id, &connection.binding())
+    }
+
+    /// The keyed-provider "remove": drop the active key, its binding and every recovery quarantine
+    /// so re-adding the same id starts keyless.
+    pub fn remove(&self, provider_id: &str) -> Result<(), SecretsError> {
+        self.delete_provider_key_with_quarantine(provider_id)
+    }
+
     /// `setProviderKey` with a mutation guard.
     pub fn set_provider_key_guarded(
         &self,

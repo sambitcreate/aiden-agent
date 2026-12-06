@@ -1,0 +1,554 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "complementary",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "button",
+              "name": "Back to app",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Back to app",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "All settings",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "LabelText",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "searchbox",
+                  "name": "Search settings",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "navigation",
+              "name": "Settings",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Models & Context",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Providers",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Providers",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Autonomy & Devices",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Approvals",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Approvals",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "App",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Appearance",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Appearance",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Keyboard shortcuts",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Keyboard shortcuts",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "About",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "About",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "separator",
+      "name": "Resize sidebar",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "main",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "sectionheader",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "heading",
+                      "name": "Settings",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Settings",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "sectionheader",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "heading",
+                      "name": "Approvals",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Approvals",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "paragraph",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Choose when Aiden asks before acting, and review what it may repeat without asking.",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "role": "tabpanel",
+                  "name": "Approvals",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "note",
+                      "name": "What changed",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "What changed",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "list",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "listitem",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "ListMarker",
+                                  "name": "• ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Approvals now follow one mode for this ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Mac",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": ". You're on ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Ask",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": ", so Aiden asks as before.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "listitem",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "ListMarker",
+                                  "name": "• ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Auto lets a model approve routine actions and ask you about the rest. It's your choice and never turns on by itself.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "listitem",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "ListMarker",
+                                  "name": "• ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Workspaces with Full access now use Never ask, with commands and file changes still allowed there.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "listitem",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "ListMarker",
+                                  "name": "• ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "A routine no longer waits for your OK. A step that needs it is skipped and the Bot tells you.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "button",
+                              "name": "Got it",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Got it",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "When Aiden asks",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "When Aiden asks",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "About approval modes",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "radiogroup",
+                          "name": "Approval mode",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "LabelText",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "radio",
+                                  "name": "Ask",
+                                  "states": [
+                                    "checked"
+                                  ],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Ask",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Asks before sending, spending or changing anything.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "LabelText",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "radio",
+                                  "name": "Never ask",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Never ask",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "paragraph",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Auto appears once a model is connected in Providers.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "note",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "paragraph",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Hide sidebar",
+          "states": [
+            "pressed"
+          ],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Go back",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Go forward",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

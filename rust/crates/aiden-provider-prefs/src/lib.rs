@@ -22,6 +22,7 @@
 pub mod agent_slider_view;
 pub mod catalog_revalidation;
 pub mod composer_thinking_levels;
+pub mod custom_model_options;
 mod error;
 pub mod helpers;
 pub mod model_display;

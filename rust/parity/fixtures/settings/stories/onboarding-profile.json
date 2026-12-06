@@ -1,0 +1,12 @@
+{
+  "about": "settings/onboarding-profile: Onboarding flow (onboarding-profile).",
+  "channels": {
+    "app:getOnboardingState": {
+      "version": 2,
+      "outcome": "incomplete",
+      "lastSatisfiedStep": "none",
+      "profileReady": false,
+      "providerReady": false
+    }
+  }
+}

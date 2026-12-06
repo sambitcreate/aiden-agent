@@ -1,0 +1,21 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/e2e/accessibility.rs (settings-appearance).",
+  "story": "a11y-settings-appearance",
+  "path": "/settings?section=appearance",
+  "rune": {
+    "story": "a11y-settings-appearance",
+    "test": "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

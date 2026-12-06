@@ -1037,7 +1037,10 @@ impl Parser {
                 if let Some(id) = id {
                     self.by_id.insert(id.to_owned(), i);
                 }
-                events.push(AssistantMessageEvent::ToolcallStart { content_index: i });
+                events.push(AssistantMessageEvent::ToolcallStart {
+                    content_index: i,
+                    partial: crate::event::tool_call_block(&self.output.content, i),
+                });
                 i
             }
         };
@@ -1148,7 +1151,11 @@ impl Parser {
                         block.arguments = args;
                     }
                 }
-                events.push(AssistantMessageEvent::ToolcallDelta { content_index: i, delta: piece });
+                events.push(AssistantMessageEvent::ToolcallDelta {
+                    content_index: i,
+                    delta: piece,
+                    partial: crate::event::tool_call_block(&self.output.content, i),
+                });
             }
         }
     }
@@ -1297,5 +1304,63 @@ impl ProtocolStream for Parser {
                 self.apply_reasoning_details(index);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod late_tool_call_identity {
+    use super::*;
+
+    fn frame(data: Value) -> SseFrame {
+        SseFrame { event: None, data: aiden_json::to_string(&data), raw: Vec::new() }
+    }
+
+    fn delta(tool_call: Value) -> Value {
+        aiden_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [tool_call] } }] })
+    }
+
+    /// pi's `partial.content[contentIndex]` on tool-call events: a call named on its first chunk
+    /// and identified on a later one shows its id from that later chunk on, before `toolcall_end`.
+    #[test]
+    fn tool_call_events_carry_the_identity_known_so_far() {
+        let model = Model { api: crate::types::API_OPENAI_COMPLETIONS.to_owned(), ..Model::default() };
+        let mut parser = Parser::new(&model, 0.0);
+        let mut events = Vec::new();
+        parser
+            .frame(
+                &frame(delta(aiden_json::json!({
+                    "index": 0, "type": "function", "function": { "name": "write_file", "arguments": "" }
+                }))),
+                &mut events,
+            )
+            .unwrap();
+        parser
+            .frame(
+                &frame(delta(aiden_json::json!({
+                    "index": 0, "id": "write-proof", "function": { "arguments": "{\"path\":\"fixture.txt\"" }
+                }))),
+                &mut events,
+            )
+            .unwrap();
+        let seen: Vec<(&str, String, String)> = events
+            .iter()
+            .filter_map(|event| match event {
+                AssistantMessageEvent::ToolcallStart { partial, .. }
+                | AssistantMessageEvent::ToolcallDelta { partial, .. } => {
+                    Some((event.kind(), partial.id.clone(), partial.name.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("toolcall_start", String::new(), "write_file".to_owned()),
+                ("toolcall_delta", String::new(), "write_file".to_owned()),
+                ("toolcall_delta", "write-proof".to_owned(), "write_file".to_owned()),
+            ]
+        );
+        let Some(AssistantMessageEvent::ToolcallDelta { partial, .. }) = events.last() else { panic!("{events:?}") };
+        assert_eq!(partial.arguments.get("path").and_then(Value::as_str), Some("fixture.txt"));
     }
 }

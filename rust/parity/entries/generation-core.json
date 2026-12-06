@@ -20,7 +20,7 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-generation-core/tests/parity/generation_delta_coalescer.rs"
     ],
@@ -28,7 +28,7 @@
       "commit": "bdb4b26c6",
       "sha256": "ba17e6b663a108546cc1bec608a756c3fda87dba7e737e19ca38f9418a6885f3"
     },
-    "reason": "The pure core (aiden_generation_core::coalescer) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    "reason": "Wired: App::start gives the generation service turns::generation::CoalescingSink, which batches chat:delta and chat:reasoning-delta through GenerationDeltaCoalescer (TS defaults 16 ms / 16 KiB, timers on the injected app clock) and flushes before every other event. Covered by tests/e2e/desktop_flows.rs e2e_generation_delta_coalescer_batches_streamed_deltas (deltas held while the clock stands still, one batch after the window)."
   },
   {
     "ts": "main/services/generation-messages.test.ts",

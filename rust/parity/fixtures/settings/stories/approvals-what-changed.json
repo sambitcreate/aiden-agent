@@ -1,0 +1,11 @@
+{
+  "about": "settings/approvals-what-changed: Settings view (approvals).",
+  "channels": {
+    "settings:get": {
+      "approvalMode": "ask",
+      "approvalModeOrigin": "upgrade"
+    },
+    "bots:list": [],
+    "browser:link-preference": "ask"
+  }
+}

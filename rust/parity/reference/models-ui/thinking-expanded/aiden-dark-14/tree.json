@@ -1,0 +1,69 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "radiogroup",
+      "name": "Acme Cloud thinking level",
+      "states": [],
+      "children": [
+        {
+          "role": "radio",
+          "name": "Thinking: off",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Off",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radio",
+          "name": "Thinking: low effort",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Low",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radio",
+          "name": "Thinking: medium effort",
+          "states": [
+            "checked",
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Med",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radio",
+          "name": "Thinking: high effort",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "High",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

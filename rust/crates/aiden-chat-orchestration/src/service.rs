@@ -13,30 +13,53 @@ use aiden_agent_core::{
     BeforeToolCallResult, CancelSignal, ToolExecution, tool_declaration,
 };
 use aiden_agent_runtime::cut_off::MAX_CUT_OFF_CONTINUATIONS;
+use aiden_agent_runtime::effects::EffectStore;
 use aiden_agent_runtime::{
-    Accounting, AppendEach, ContinueEvent, Durability, HarnessOptions, HostFaultKind, ModelRuntimePort, OutcomeKind,
-    QueueReceipt, RetryEvent, RunCallbacks, RunInput, RunOptions, RuntimeHarness, SessionPort, TerminalOutcome,
+    Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
+    HarnessExtras, HarnessOptions, HostFaultKind, ModelRuntimePort, OutcomeKind, QueueOptions,
+    QueueReceipt as RuntimeQueueReceipt, QueueRejection, RetryEvent, RunCallbacks, RunInput, RunOptions,
+    RuntimeHarness, SessionPort, TerminalOutcome,
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
 use aiden_approvals::rules::{RuleMatch, ToolApprovalRuleBook, ToolApprovalRuleTarget};
-use aiden_compaction::{Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
+use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreError};
+use aiden_compaction::{
+    AccountedSummaryRuntime, CompactionEvent, CompactionListener, Coordinator, CoordinatorOptions,
+    DEFAULT_COMPACTION_SETTINGS, ProviderRetry, SummaryAccounting, SummaryRequestMeta, SummaryRuntimePort,
+};
 use aiden_core::{Clock, IdSource};
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, ApprovalPrompt, CancelOrigin, GenerationEnd,
-    GenerationEvent, GenerationEventBody, GenerationOwner, LimitsPort, RunInputMode, SpendingPort, StartReceipt,
-    StartTurnParams, StatusPhase, ToolPhase, UsageOwner, UsagePort,
+    GenerationEvent, GenerationEventBody, GenerationOwner, LimitsPort, MemoryFactsPort, ResponseSpend, RunInputMode,
+    SpendingPort, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageOwner, UsagePort,
 };
+use aiden_generation_core::runtime_events::{PiRuntimeIdentity, PiRuntimeLane};
 use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
-use aiden_pi_ai::{AssistantMessageEvent, MessageContent, Model, SystemMessage};
+use aiden_pi_ai::{AssistantMessage, AssistantMessageEvent, MessageContent, Model, SystemMessage};
 use aiden_protocol::GenerationCancellationOrigin;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::admission::run_input::PersonWroteHook;
+use crate::admission::{
+    ActiveGenerations, AppendUserMessageError, AppendUserMessageMeta, ChatRunInputAdmission, ChatRunInputAdmissionDeps,
+    ChatRunInputAdmissionRequest, ChatRunInputAdmissionResult, ChatRunInputMode, OwedChatInput, OwedInputHold,
+    QueueBlocked, QueueDispatchError, QueueReceipt, RunInputAdmissionError, RunInputGeneration, RunInputMessage,
+    RunInputQueue, RunInputRejectionReason, RunInputStore,
+};
+use crate::generation::{
+    ContextPromptSectionId, ContextTool, GenerationContextOptions, GenerationContextTransform,
+    assert_generation_context_capacity, create_generation_context_transform, generation_emergency_user_error,
+    model_retains_system_updates,
+};
+use crate::owed_turns::{ChatOwedTurns, OwedTurnContext, OwedTurnHost, OwedTurnRun, RunSettlement};
+use crate::parse::ThinkingLevel;
 use crate::projection::{
     Accumulated, Deployment, TurnStart, reconcile_terminal_assistant_projection, should_expose_reasoning, utf16_len,
 };
+use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -61,6 +84,31 @@ pub trait ToolCatalog: Send + Sync {
 pub trait PromptSource: Send + Sync {
     /// The assembled prompt for `chat_id`.
     fn system_prompt(&self, chat_id: &str, model: &Model) -> String;
+
+    /// Optional head `SystemMessage.sections` (reserved strictly for
+    /// [`crate::prompt::AgentsInstructionRefresher`] / [`crate::prompt::ChatMcpServersSection`]
+    /// output; never [`crate::prompt::ChatPromptAssembly::prompt_sections`]).
+    fn system_sections(&self, _chat_id: &str, _model: &Model) -> Option<Object> {
+        None
+    }
+
+    /// Context-meter breakdown ([`crate::prompt::ChatPromptAssembly::prompt_sections`]: `skills`,
+    /// `memory`, `bot-instructions`). Feeds [`GenerationContextOptions::prompt_sections`] only,
+    /// never the wire `SystemMessage.sections`.
+    fn context_prompt_sections(&self, _chat_id: &str, _model: &Model) -> Option<Object> {
+        None
+    }
+
+    /// Assembles the system prompt and optional context-meter `prompt_sections` with an optional
+    /// [`MemoryFactsPort`] for wave-2 memory-backed prompt assembly (`plan_chat_turn_state`).
+    fn assemble_prompt_with_memory(
+        &self,
+        chat_id: &str,
+        model: &Model,
+        _memory: Option<&dyn MemoryFactsPort>,
+    ) -> (String, Option<Object>) {
+        (self.system_prompt(chat_id, model), self.context_prompt_sections(chat_id, model))
+    }
 }
 
 /// Opens a chat's journal.
@@ -95,6 +143,8 @@ pub enum ApprovalNeed {
     Allow,
     /// Ask the person.
     Ask(Box<ApprovalAsk>),
+    /// Refuse without asking; the model hears `reason` (a rules-page Block in TS `llm-client.ts`).
+    Refuse(String),
 }
 
 /// Decides which calls need the person (the gate's Ask and Never-ask modes).
@@ -138,10 +188,195 @@ pub struct ServiceDeps {
 }
 
 struct Live {
+    stream_id: String,
     chat_id: String,
     owner: GenerationOwner,
     harness: RuntimeHarness,
-    cancellation: Option<GenerationCancellationOrigin>,
+    cancellation: Mutex<Option<GenerationCancellationOrigin>>,
+    owed_turns: Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>,
+}
+
+fn queue_blocked_from_rejection(rejection: QueueRejection) -> QueueBlocked {
+    match rejection {
+        QueueRejection::NotActive => QueueBlocked::NotActive,
+        QueueRejection::Cancelled => QueueBlocked::Cancelled,
+        QueueRejection::InvalidMessage => QueueBlocked::InvalidMessage,
+        QueueRejection::Capacity => QueueBlocked::Capacity,
+    }
+}
+
+fn map_runtime_receipt(receipt: RuntimeQueueReceipt) -> QueueReceipt {
+    match receipt {
+        RuntimeQueueReceipt::Accepted(kind) => QueueReceipt::accepted(match kind {
+            aiden_agent_runtime::QueueKind::Steer => RunInputQueue::Steer,
+            aiden_agent_runtime::QueueKind::FollowUp => RunInputQueue::FollowUp,
+        }),
+        RuntimeQueueReceipt::Rejected(rejection) => QueueReceipt::rejected(queue_blocked_from_rejection(rejection)),
+    }
+}
+
+#[async_trait]
+impl RunInputGeneration for Live {
+    fn chat_id(&self) -> &str {
+        &self.chat_id
+    }
+
+    fn owner_document_id(&self) -> &str {
+        &self.owner.id
+    }
+
+    fn cancel_requested(&self) -> bool {
+        lock(&self.cancellation).is_some()
+    }
+
+    fn queue_admission_blocked(&self) -> Option<QueueBlocked> {
+        self.harness.queue_admission_blocked().map(queue_blocked_from_rejection)
+    }
+
+    fn queue_steer(
+        &self,
+        message: &AgentMessage,
+        visible_chat_message_id: &str,
+    ) -> Result<QueueReceipt, QueueDispatchError> {
+        let receipt = self.harness.queue_steer_with_options(
+            message.clone(),
+            QueueOptions { visible_chat_message_id: Some(visible_chat_message_id.to_owned()) },
+        );
+        Ok(map_runtime_receipt(receipt))
+    }
+
+    fn queue_follow_up(
+        &self,
+        message: &AgentMessage,
+        visible_chat_message_id: &str,
+    ) -> Result<QueueReceipt, QueueDispatchError> {
+        let receipt = self.harness.queue_follow_up_with_options(
+            message.clone(),
+            QueueOptions { visible_chat_message_id: Some(visible_chat_message_id.to_owned()) },
+        );
+        Ok(map_runtime_receipt(receipt))
+    }
+
+    fn hold_owed_turn(&self) -> Option<Box<dyn OwedInputHold>> {
+        self.owed_turns.as_ref()?.hold(&self.stream_id).map(|hold| Box::new(hold) as Box<dyn OwedInputHold>)
+    }
+}
+
+struct ServiceActiveGenerations(Weak<Inner>);
+
+impl ActiveGenerations for ServiceActiveGenerations {
+    fn get(&self, stream_id: &str) -> Option<Arc<dyn RunInputGeneration>> {
+        let inner = self.0.upgrade()?;
+        let live = lock(&inner.live).get(stream_id)?.clone();
+        Some(live as Arc<dyn RunInputGeneration>)
+    }
+}
+
+struct ChatStoreRunInputStore {
+    store: Arc<ChatStore>,
+}
+
+#[async_trait]
+impl RunInputStore for ChatStoreRunInputStore {
+    async fn append_user_message(
+        &self,
+        chat_id: &str,
+        message: &RunInputMessage,
+        meta: AppendUserMessageMeta<'_>,
+    ) -> Result<(), AppendUserMessageError> {
+        let mut obj = Object::new();
+        obj.insert("id", Value::from(message.id.clone()));
+        obj.insert("role", Value::from("user"));
+        obj.insert("content", Value::from(message.content.clone()));
+        if let Some(notice) = &message.notice {
+            obj.insert("notice", notice.clone());
+        }
+        if let Some(crate::admission::ChatInputSource::Voice) = message.input_source {
+            obj.insert("inputSource", Value::from("voice"));
+        }
+        if message.from_lead_chat {
+            obj.insert("fromLeadChat", Value::from(true));
+        }
+        self.store
+            .append_message(
+                chat_id,
+                &Value::Object(obj),
+                AppendMeta { is_current: Some(meta.is_current), reject_feature_owned: false, ..AppendMeta::default() },
+            )
+            .map(|_| ())
+            .map_err(|err| match err {
+                ChatStoreError::ReconciliationRequired { .. } => AppendUserMessageError::ReconciliationRequired,
+                other => AppendUserMessageError::Failed(other.to_string()),
+            })
+    }
+
+    async fn read_chat_message_ids(&self, chat_id: &str) -> Result<Option<Vec<String>>, String> {
+        let chat = self.store.get(chat_id).map_err(|e| e.to_string())?;
+        Ok(chat.map(|obj| {
+            obj.get("messages")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned)).collect())
+                .unwrap_or_default()
+        }))
+    }
+}
+
+/// `durability.beforeQueuedUser` (llm-client.ts): queued guidance the harness reads without a
+/// host-committed visible message is saved to the visible chat first, and its id returned.
+struct ChatStoreQueuedUser {
+    store: Arc<ChatStore>,
+    chat_id: String,
+    provider_id: String,
+    model: String,
+}
+
+#[async_trait]
+impl BeforeQueuedUser for ChatStoreQueuedUser {
+    async fn project(&self, message: &AgentMessage, signal: &CancelSignal) -> Result<String, AgentError> {
+        // TS accepts only string content; a Rust run input is text-only blocks.
+        let text = match message {
+            AgentMessage::User(user) => match &user.content {
+                MessageContent::Text(text) => Some(text.clone()),
+                MessageContent::Blocks(blocks) if blocks.iter().all(|b| matches!(b, aiden_pi_ai::Content::Text(_))) => {
+                    Some(aiden_agent_core::message::user_text(user))
+                }
+                MessageContent::Blocks(_) => None,
+            },
+            _ => None,
+        };
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            return Err(AgentError::new("Queued guidance must contain text."));
+        };
+        // ChatStore writes are not abortable; never start one after Stop.
+        if signal.is_cancelled() {
+            return Err(AgentError::new("The response stopped before guidance was saved."));
+        }
+        let mut obj = Object::new();
+        obj.insert("role", Value::from("user"));
+        obj.insert("content", Value::from(text));
+        obj.insert("model", Value::from(self.model.clone()));
+        let chat = self
+            .store
+            .append_message(
+                &self.chat_id,
+                &Value::Object(obj),
+                AppendMeta {
+                    provider_id: Some(self.provider_id.clone()),
+                    model: Some(self.model.clone()),
+                    ..AppendMeta::default()
+                },
+            )
+            .map_err(|err| AgentError::new(err.to_string()))?;
+        let visible = chat.get("messages").and_then(Value::as_array).and_then(|messages| messages.last());
+        match visible {
+            Some(visible) if visible.get("role").and_then(Value::as_str) == Some("user") => visible
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| AgentError::new("Queued guidance was not saved in the visible chat.")),
+            _ => Err(AgentError::new("Queued guidance was not saved in the visible chat.")),
+        }
+    }
 }
 
 struct PendingApproval {
@@ -151,9 +386,19 @@ struct PendingApproval {
     reply: oneshot::Sender<ApprovalDecision>,
 }
 
+type ChatDeletingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 struct Inner {
     deps: ServiceDeps,
-    live: Mutex<HashMap<String, Live>>,
+    usage_recorder: Mutex<Arc<dyn UsageRecorder>>,
+    memory_facts: Mutex<Option<Arc<dyn MemoryFactsPort>>>,
+    effect_store: Mutex<Option<Arc<EffectStore>>>,
+    chat_store: Mutex<Option<Arc<ChatStore>>>,
+    owed_turns: Mutex<Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>>,
+    is_chat_deleting: Mutex<Option<ChatDeletingProbe>>,
+    on_person_wrote: Mutex<Option<PersonWroteHook>>,
+    admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
+    live: Mutex<HashMap<String, Arc<Live>>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
     thinking: Mutex<HashMap<String, Option<String>>>,
 }
@@ -182,10 +427,138 @@ impl GenerationService {
     pub fn new(deps: ServiceDeps) -> Self {
         Self(Arc::new(Inner {
             deps,
+            usage_recorder: Mutex::new(Arc::new(NoopUsageRecorder)),
+            memory_facts: Mutex::new(None),
+            effect_store: Mutex::new(None),
+            chat_store: Mutex::new(None),
+            owed_turns: Mutex::new(None),
+            is_chat_deleting: Mutex::new(None),
+            on_person_wrote: Mutex::new(None),
+            admission: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             thinking: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Attaches a per-response [`UsageRecorder`] (replacing the default [`NoopUsageRecorder`]).
+    /// Desktop and `aiden serve` plug `aiden-limits`' `UsageStore` into this port.
+    pub fn with_usage_recorder(self, recorder: Arc<dyn UsageRecorder>) -> Self {
+        *lock(&self.0.usage_recorder) = recorder;
+        self
+    }
+
+    /// Replaces the per-response [`UsageRecorder`] at runtime.
+    pub fn set_usage_recorder(&self, recorder: Arc<dyn UsageRecorder>) {
+        *lock(&self.0.usage_recorder) = recorder;
+    }
+
+    /// Attaches a [`MemoryFactsPort`] for wave-2 memory-backed prompt assembly.
+    pub fn with_memory_facts(self, memory: Arc<dyn MemoryFactsPort>) -> Self {
+        *lock(&self.0.memory_facts) = Some(memory);
+        self
+    }
+
+    /// Replaces the [`MemoryFactsPort`] at runtime.
+    pub fn set_memory_facts(&self, memory: Option<Arc<dyn MemoryFactsPort>>) {
+        *lock(&self.0.memory_facts) = memory;
+    }
+
+    /// The configured [`ModelRuntimePort`].
+    pub fn runtime_port(&self) -> Arc<dyn ModelRuntimePort> {
+        self.0.deps.runtime.clone()
+    }
+
+    /// Attaches a durable tool-effect store (`EffectStore`) for wave-2 crash-safe dispatch.
+    pub fn with_effect_store(self, store: Arc<EffectStore>) -> Self {
+        *lock(&self.0.effect_store) = Some(store);
+        self
+    }
+
+    /// Attaches the chat transcript store and wires [`ChatRunInputAdmission`] around live runs.
+    pub fn with_chat_store(self, store: Arc<ChatStore>) -> Self {
+        *lock(&self.0.chat_store) = Some(store.clone());
+        if lock(&self.0.admission).is_none() {
+            let weak = Arc::downgrade(&self.0);
+            let is_chat_deleting = {
+                let weak = weak.clone();
+                Arc::new(move |chat_id: &str| {
+                    weak.upgrade()
+                        .and_then(|inner| lock(&inner.is_chat_deleting).clone())
+                        .is_some_and(|probe| probe(chat_id))
+                })
+            };
+            let on_person_wrote: PersonWroteHook = {
+                let weak = weak.clone();
+                Arc::new(move |chat_id: &str| {
+                    let Some(inner) = weak.upgrade() else { return Ok(()) };
+                    let Some(hook) = lock(&inner.on_person_wrote).clone() else { return Ok(()) };
+                    hook(chat_id)
+                })
+            };
+            let clock = self.0.deps.clock.clone();
+            let ids = self.0.deps.ids.clone();
+            let admission = ChatRunInputAdmission::new(ChatRunInputAdmissionDeps {
+                active: Arc::new(ServiceActiveGenerations(weak)),
+                is_chat_deleting,
+                store: Arc::new(ChatStoreRunInputStore { store }),
+                on_person_wrote: Some(on_person_wrote),
+                now: Arc::new(move || clock.now_ms() as f64),
+                new_message_id: Arc::new(move || format!("message_{}", ids.uuid())),
+            });
+            *lock(&self.0.admission) = Some(Arc::new(admission));
+        }
+        self
+    }
+
+    /// Attaches an [`OwedTurnHost`] to start queued input that a settled run ended without reading.
+    pub fn with_owed_turn_host(
+        self,
+        host: Arc<dyn OwedTurnHost<OwedTurnContext, GenerationCancellationOrigin>>,
+    ) -> Self {
+        *lock(&self.0.owed_turns) = Some(Arc::new(ChatOwedTurns::new(host)));
+        self
+    }
+
+    /// Registers a probe identifying chats currently being deleted (blocks run-input admission).
+    pub fn with_is_chat_deleting(self, probe: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
+        *lock(&self.0.is_chat_deleting) = Some(probe);
+        self
+    }
+
+    /// Registers an `onPersonWrote` callback fired once run-input admission commits user text.
+    pub fn with_on_person_wrote(self, hook: PersonWroteHook) -> Self {
+        *lock(&self.0.on_person_wrote) = Some(hook);
+        self
+    }
+
+    /// Attaches a custom [`ChatRunInputAdmission`] directly.
+    pub fn with_run_input_admission(self, admission: Arc<ChatRunInputAdmission>) -> Self {
+        *lock(&self.0.admission) = Some(admission);
+        self
+    }
+
+    /// Shuts down pending owed turns on app quit.
+    pub fn shut_down_owed_turns(&self) {
+        if let Some(owed) = lock(&self.0.owed_turns).as_ref() {
+            owed.shut_down();
+        }
+    }
+
+    /// The live `stream_id` currently running for `chat_id`, if any.
+    pub fn stream_id_for_chat(&self, chat_id: &str) -> Option<String> {
+        lock(&self.0.live).values().find(|live| live.chat_id == chat_id).map(|live| live.stream_id.clone())
+    }
+
+    /// Admits a steer or follow-up input through [`ChatRunInputAdmission`] when configured.
+    pub async fn admit_run_input(
+        &self,
+        request: ChatRunInputAdmissionRequest,
+    ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
+        let Some(admission) = lock(&self.0.admission).clone() else {
+            return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
+        };
+        admission.admit(request).await
     }
 
     /// Starts the command loop on the current tokio runtime.
@@ -200,9 +573,10 @@ impl GenerationService {
         CommandSender(tx)
     }
 
-    /// Whether `chat_id` has a live turn.
+    /// Whether `chat_id` has a live turn or an owed turn waiting on an in-flight input save.
     pub fn is_busy(&self, chat_id: &str) -> bool {
         lock(&self.0.live).values().any(|live| live.chat_id == chat_id)
+            || lock(&self.0.owed_turns).as_ref().is_some_and(|owed| owed.is_holding(chat_id))
     }
 
     /// Handles one command. Turns run on the current tokio runtime.
@@ -212,7 +586,33 @@ impl GenerationService {
                 reply(self.start_turn(stream_id, owner, *params))
             }
             AgentCommand::RunInput { stream_id, owner, mode, text, reply } => {
-                reply(self.run_input(&stream_id, &owner, mode, text));
+                if let Some(admission) = lock(&self.0.admission).clone() {
+                    let live_owner = lock(&self.0.live).get(&stream_id).map(|entry| entry.owner.clone());
+                    if let Some(expected_owner) = live_owner
+                        && expected_owner != owner
+                    {
+                        reply(Err(AgentCommandError::NotOwner));
+                        return;
+                    }
+                    let req = ChatRunInputAdmissionRequest {
+                        mode: match mode {
+                            RunInputMode::Steer => ChatRunInputMode::Steer,
+                            RunInputMode::FollowUp => ChatRunInputMode::Queue,
+                        },
+                        owner_document_id: Some(owner.id),
+                        ..ChatRunInputAdmissionRequest::new(stream_id, ChatRunInputMode::Steer, String::from(text))
+                    };
+                    tokio::spawn(async move {
+                        let outcome = match admission.admit(req).await {
+                            Ok(res) if res.admitted => Ok(()),
+                            Ok(_) => Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned())),
+                            Err(err) => Err(AgentCommandError::Failed(err.to_string())),
+                        };
+                        reply(outcome);
+                    });
+                } else {
+                    reply(self.run_input(&stream_id, &owner, mode, text));
+                }
             }
             AgentCommand::Cancel { stream_id, owner, origin } => self.cancel(&stream_id, &owner, origin),
             AgentCommand::Approve { approval_id, owner, decision, reply } => {
@@ -249,6 +649,10 @@ impl GenerationService {
             .clone()
             .or_else(|| lock(&self.0.thinking).get(&params.chat_id).cloned().flatten())
             .unwrap_or_else(|| "off".to_owned());
+        // The projector exists only once the harness does; compaction events reach its timeline
+        // through this slot (`onCompactionEvent` -> `timeline.compactionStarted/Finished`).
+        let compaction_projector: Arc<Mutex<Option<Weak<Projector>>>> = Arc::default();
+        let usage_recorder = lock(&self.0.usage_recorder).clone();
         let coordinator = Coordinator::new(CoordinatorOptions {
             session: session.clone(),
             runtime: deps.runtime.clone(),
@@ -258,14 +662,68 @@ impl GenerationService {
             provider_retry: deps.provider_retry,
             clock: deps.clock.clone(),
             ids: deps.ids.clone(),
-            on_event: None,
+            on_event: Some(self.compaction_listener(&stream_id, &compaction_projector)),
         })
-        .map_err(AgentCommandError::Failed)?;
+        .map_err(AgentCommandError::Failed)?
+        .with_summary_runtime(Arc::new(AccountedSummaryRuntime::new(
+            Arc::new(RuntimeSummary(deps.runtime.clone())),
+            summary_accounting(SummaryAccountingTarget {
+                recorder: usage_recorder.clone(),
+                spending: deps.spending.clone(),
+                owner: usage_owner.clone(),
+                model: model.clone(),
+                local: deployment == Deployment::Local,
+                clock: deps.clock.clone(),
+                ids: deps.ids.clone(),
+            }),
+        )));
         let tools = deps.tools.tools(&params.chat_id);
         let now = deps.clock.now_ms() as f64;
+        let memory_facts = lock(&self.0.memory_facts).clone();
+        let (system_prompt_text, meter_sections) =
+            deps.prompts.assemble_prompt_with_memory(&params.chat_id, &model, memory_facts.as_deref());
+        let context_tools: Vec<ContextTool> = tools.iter().map(|t| ContextTool::from_agent_tool(t.as_ref())).collect();
+        let mut prompt_sections = indexmap::IndexMap::new();
+        if let Some(sections) = &meter_sections {
+            for (key, id) in [
+                ("skills", ContextPromptSectionId::Skills),
+                ("memory", ContextPromptSectionId::Memory),
+                ("bot-instructions", ContextPromptSectionId::BotInstructions),
+            ] {
+                if let Some(text) = sections.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    prompt_sections.insert(id, text.to_owned());
+                }
+            }
+        }
+        let system_sections = deps.prompts.system_sections(&params.chat_id, &model).and_then(|raw| {
+            let mut filtered = Object::new();
+            for (key, value) in raw {
+                if key == crate::prompt::MCP_SERVERS_SECTION || key.starts_with("agents-instructions-") {
+                    filtered.insert(key, value);
+                }
+            }
+            (!filtered.is_empty()).then_some(filtered)
+        });
+        let context_options = GenerationContextOptions {
+            context_window: model.context_window,
+            system_prompt: system_prompt_text.clone(),
+            tools: context_tools,
+            provider_id: Some(model.provider.clone()),
+            model_id: Some(model.id.clone()),
+            supports_images: Some(model.accepts_images()),
+            retains_system_updates: model_retains_system_updates(&model),
+            prompt_sections,
+            ..GenerationContextOptions::default()
+        };
+        if model.context_window > 0.0
+            && let Err(message) = assert_generation_context_capacity(&context_options)
+        {
+            return Err(AgentCommandError::Failed(message));
+        }
+        let context_transform = create_generation_context_transform(context_options, None);
         let system = AgentMessage::System(SystemMessage {
-            content: MessageContent::Text(deps.prompts.system_prompt(&params.chat_id, &model)),
-            sections: None,
+            content: MessageContent::Text(system_prompt_text),
+            sections: system_sections,
             tools_added: (!tools.is_empty()).then(|| tools.iter().map(|t| tool_declaration(t.as_ref())).collect()),
             tools_removed: None,
             timestamp: now,
@@ -276,33 +734,60 @@ impl GenerationService {
             stream_id: stream_id.clone(),
             chat_id: params.chat_id.clone(),
             owner: owner.clone(),
+            context_window: model.context_window,
+            context_transform: context_transform.clone(),
         });
-        let harness = RuntimeHarness::new(HarnessOptions {
-            model: model.clone(),
-            thinking_level,
-            tools,
-            messages: vec![system.clone()],
-            stream: deps.runtime.stream_fn(),
-            host: hooks,
-            extensions: Vec::new(),
-            spending_limit_reached: None,
-            on_fault: None,
-            durability: Some(Durability {
-                session,
-                compaction: Arc::new(coordinator),
-                append_messages: Arc::new(AppendEach),
-                effects: None,
+        let effect_store = lock(&self.0.effect_store).clone();
+        let owed_turns = lock(&self.0.owed_turns).clone();
+        let before_queued_user = lock(&self.0.chat_store).clone().map(|store| {
+            Arc::new(ChatStoreQueuedUser {
+                store,
+                chat_id: params.chat_id.clone(),
+                provider_id: params.provider_id.clone(),
+                model: params.model.clone(),
+            }) as Arc<dyn BeforeQueuedUser>
+        });
+        let extras = HarnessExtras {
+            before_queued_user,
+            runtime_identity: Some(PiRuntimeIdentity {
+                run_id: stream_id.clone(),
+                session_id: params.chat_id.clone(),
+                lane: PiRuntimeLane::Foreground,
+                parent_run_id: None,
             }),
-            accounting: match (&deps.usage, &deps.spending) {
-                (Some(usage), Some(spending)) => {
-                    Some(Accounting { usage: usage.clone(), spending: spending.clone(), owner: usage_owner })
-                }
-                _ => None,
+            ..HarnessExtras::default()
+        };
+        let harness = RuntimeHarness::with_extras(
+            HarnessOptions {
+                model: model.clone(),
+                thinking_level: thinking_level.clone(),
+                tools,
+                messages: vec![system.clone()],
+                stream: deps.runtime.stream_fn(),
+                host: hooks,
+                extensions: Vec::new(),
+                spending_limit_reached: None,
+                on_fault: None,
+                durability: Some(Durability {
+                    session,
+                    compaction: Arc::new(coordinator),
+                    append_messages: Arc::new(AppendEach),
+                    effects: effect_store.map(|store| EffectBinding { store, chat_id: params.chat_id.clone() }),
+                }),
+                accounting: match (&deps.usage, &deps.spending) {
+                    (Some(usage), Some(spending)) => Some(Accounting {
+                        usage: usage.clone(),
+                        spending: spending.clone(),
+                        owner: usage_owner.clone(),
+                    }),
+                    _ => None,
+                },
+                tool_execution: ToolExecution::Parallel,
+                clock: deps.clock.clone(),
+                ids: deps.ids.clone(),
             },
-            tool_execution: ToolExecution::Parallel,
-            clock: deps.clock.clone(),
-            ids: deps.ids.clone(),
-        });
+            extras,
+        );
         let expose = should_expose_reasoning(deployment, deps.show_local_model_reasoning);
         let projector = Arc::new(Projector::new(
             self.0.deps.sink.clone(),
@@ -310,17 +795,36 @@ impl GenerationService {
             stream_id.clone(),
             expose,
             deps.clock.clone(),
+            model,
+            deployment,
+            usage_recorder,
         ));
+        *lock(&compaction_projector) = Some(Arc::downgrade(&projector));
         harness.agent().subscribe(projector.clone());
-        lock(&self.0.live).insert(
-            stream_id.clone(),
-            Live {
-                chat_id: params.chat_id.clone(),
-                owner: owner.clone(),
-                harness: harness.clone(),
-                cancellation: None,
-            },
-        );
+        let live_entry = Arc::new(Live {
+            stream_id: stream_id.clone(),
+            chat_id: params.chat_id.clone(),
+            owner: owner.clone(),
+            harness: harness.clone(),
+            cancellation: Mutex::new(None),
+            owed_turns: owed_turns.clone(),
+        });
+        lock(&self.0.live).insert(stream_id.clone(), live_entry);
+        if let Some(owed) = &owed_turns {
+            owed.open(
+                &stream_id,
+                OwedTurnRun {
+                    chat_id: params.chat_id.clone(),
+                    owner_document_id: owner.id.clone(),
+                    context: OwedTurnContext {
+                        provider_id: params.provider_id.clone(),
+                        model: params.model.clone(),
+                        thinking_level: ThinkingLevel::parse(&thinking_level),
+                        ..OwedTurnContext::default()
+                    },
+                },
+            );
+        }
         let input = AgentMessage::user_text(String::from(params.content), now);
         let service = self.clone();
         let receipt_stream = stream_id.clone();
@@ -348,12 +852,41 @@ impl GenerationService {
                     attempts: 0,
                     provider_failure: None,
                 });
-            service.settle(&stream_id, &owner, &projector, &outcome);
+            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
         });
         Ok(StartReceipt { stream_id: receipt_stream })
     }
 
-    fn settle(&self, stream_id: &str, owner: &GenerationOwner, projector: &Projector, outcome: &TerminalOutcome) {
+    /// `onCompactionEvent`: a compaction shows as a `compact_context` step on the run's timeline,
+    /// finished `cancelled`, `completed` or `failed`.
+    fn compaction_listener(
+        &self,
+        stream_id: &str,
+        projector: &Arc<Mutex<Option<Weak<Projector>>>>,
+    ) -> CompactionListener {
+        let service = Arc::downgrade(&self.0);
+        let projector = projector.clone();
+        let stream_id = stream_id.to_owned();
+        Arc::new(move |event: &CompactionEvent| {
+            let Some(projector) = lock(&projector).as_ref().and_then(Weak::upgrade) else { return };
+            let stopped_by_user = || {
+                service.upgrade().is_some_and(|inner| {
+                    lock(&inner.live).get(&stream_id).and_then(|live| *lock(&live.cancellation))
+                        == Some(GenerationCancellationOrigin::UserStop)
+                })
+            };
+            projector.on_compaction(event, stopped_by_user);
+        })
+    }
+
+    fn settle(
+        &self,
+        stream_id: &str,
+        owner: &GenerationOwner,
+        projector: &Projector,
+        outcome: &TerminalOutcome,
+        context_transform: &GenerationContextTransform,
+    ) {
         let live = lock(&self.0.live).remove(stream_id);
         let pending: Vec<String> = lock(&self.0.approvals)
             .iter()
@@ -363,10 +896,35 @@ impl GenerationService {
         for id in pending {
             lock(&self.0.approvals).remove(&id);
         }
+        let undelivered = live.as_ref().and_then(|entry| entry.harness.take_undelivered_queued().ok());
+        let undelivered_guidance: Option<Vec<JsString>> = undelivered.as_ref().and_then(|u| {
+            let texts: Vec<JsString> = u
+                .messages
+                .iter()
+                .filter_map(|msg| match msg {
+                    AgentMessage::User(user) => match &user.content {
+                        MessageContent::Text(s) => Some(JsString::from(s.as_str())),
+                        MessageContent::Blocks(blocks) => {
+                            let joined: String = blocks
+                                .iter()
+                                .filter_map(|b| match b {
+                                    aiden_pi_ai::Content::Text(tb) => Some(tb.text.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>()
+                                .join("");
+                            (!joined.is_empty()).then(|| JsString::from(joined.as_str()))
+                        }
+                    },
+                    _ => None,
+                })
+                .collect();
+            (!texts.is_empty()).then_some(texts)
+        });
         let accumulated = projector.accumulated();
         let cancelled = outcome.kind == OutcomeKind::AppCancelled;
-        let origin =
-            cancelled.then(|| live.and_then(|l| l.cancellation).unwrap_or(GenerationCancellationOrigin::UserStop));
+        let recorded_origin = live.as_ref().and_then(|l| *lock(&l.cancellation));
+        let origin = cancelled.then(|| recorded_origin.unwrap_or(GenerationCancellationOrigin::UserStop));
         let origin_wire =
             origin.and_then(|o| aiden_json::to_value(&o).ok()).and_then(|v| v.as_str().map(str::to_owned));
         let status = match outcome.kind {
@@ -381,13 +939,20 @@ impl GenerationService {
             timeline,
             cancelled,
             cancellation_origin: origin,
+            undelivered_guidance,
             provider_failure: outcome.provider_failure.as_ref().map(|f| f.to_value()),
             timeline_snapshot: Some(snapshot),
             ..GenerationEnd::default()
         };
+        let emergency_error = (outcome.kind == OutcomeKind::Completed)
+            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
+            .flatten();
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that
         // stays in diagnostics); a completed run with nothing visible is an empty response.
         let body = match outcome.kind {
+            OutcomeKind::Completed if emergency_error.is_some() => {
+                GenerationEventBody::Error { message: emergency_error.unwrap_or_default().to_owned(), end }
+            }
             OutcomeKind::Completed if accumulated.full.trim().is_empty() && steps == 0 => {
                 GenerationEventBody::Error { message: EMPTY_RESPONSE.to_owned(), end }
             }
@@ -402,6 +967,14 @@ impl GenerationService {
             },
         };
         self.0.deps.sink.emit(GenerationEvent { owner: owner.clone(), stream_id: stream_id.to_owned(), body });
+        if let Some(owed) = lock(&self.0.owed_turns).clone() {
+            let committed = undelivered
+                .map(|u| {
+                    u.committed.into_iter().map(|id| OwedChatInput { message_id: id, hook_context: None }).collect()
+                })
+                .unwrap_or_default();
+            owed.settle(stream_id, RunSettlement { committed, recorded_stop: cancelled || recorded_origin.is_some() });
+        }
     }
 
     fn run_input(
@@ -427,26 +1000,38 @@ impl GenerationService {
             RunInputMode::FollowUp => harness.queue_follow_up(message),
         };
         match receipt {
-            QueueReceipt::Accepted(_) => Ok(()),
-            QueueReceipt::Rejected(_) => Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned())),
+            RuntimeQueueReceipt::Accepted(_) => Ok(()),
+            RuntimeQueueReceipt::Rejected(_) => Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned())),
         }
     }
 
     fn cancel(&self, stream_id: &str, owner: &GenerationOwner, origin: CancelOrigin) {
+        let resolved_origin = match origin {
+            CancelOrigin::UserStop => GenerationCancellationOrigin::UserStop,
+            CancelOrigin::Lifecycle(origin) => origin,
+        };
         let harness = {
-            let mut live = lock(&self.0.live);
-            let Some(entry) = live.get_mut(stream_id) else { return };
+            let live = lock(&self.0.live);
+            let Some(entry) = live.get(stream_id) else {
+                drop(live);
+                if let Some(owed) = lock(&self.0.owed_turns).clone() {
+                    let owner_filter = matches!(origin, CancelOrigin::UserStop).then_some(owner.id.as_str());
+                    owed.stop(stream_id, resolved_origin, owner_filter);
+                }
+                return;
+            };
             // A lifecycle Stop is owner-independent; a person's Stop must come from the owner.
             if matches!(origin, CancelOrigin::UserStop) && &entry.owner != owner {
                 return;
             }
             // First writer wins.
-            entry.cancellation.get_or_insert(match origin {
-                CancelOrigin::UserStop => GenerationCancellationOrigin::UserStop,
-                CancelOrigin::Lifecycle(origin) => origin,
-            });
+            lock(&entry.cancellation).get_or_insert(resolved_origin);
             entry.harness.clone()
         };
+        if let Some(owed) = lock(&self.0.owed_turns).clone() {
+            let owner_filter = matches!(origin, CancelOrigin::UserStop).then_some(owner.id.as_str());
+            owed.stop(stream_id, resolved_origin, owner_filter);
+        }
         harness.abort();
     }
 
@@ -473,16 +1058,26 @@ impl GenerationService {
     }
 }
 
-/// The turn's host hooks: the approval gate before each call.
+/// The turn's host hooks: context projection and the approval gate before each call.
 struct ServiceHooks {
     service: Weak<Inner>,
     stream_id: String,
     chat_id: String,
     owner: GenerationOwner,
+    context_window: f64,
+    context_transform: GenerationContextTransform,
 }
 
 #[async_trait]
 impl AgentHooks for ServiceHooks {
+    async fn transform_context(
+        &self,
+        messages: Vec<AgentMessage>,
+        _signal: &CancelSignal,
+    ) -> Result<Vec<AgentMessage>, AgentError> {
+        if self.context_window > 0.0 { Ok(self.context_transform.transform(&messages)) } else { Ok(messages) }
+    }
+
     async fn before_tool_call(
         &self,
         call: BeforeToolCallContext<'_>,
@@ -493,8 +1088,17 @@ impl AgentHooks for ServiceHooks {
         };
         let service = GenerationService(inner);
         let deps = &service.0.deps;
-        let ApprovalNeed::Ask(ask) = deps.approvals.review(&self.chat_id, &call.tool_call.name, call.args) else {
-            return Ok(None);
+        let ask = match deps.approvals.review(&self.chat_id, &call.tool_call.name, call.args) {
+            ApprovalNeed::Allow => return Ok(None),
+            ApprovalNeed::Refuse(reason) => {
+                service.emit(
+                    &self.owner,
+                    &self.stream_id,
+                    GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: call.tool_call.name.clone() },
+                );
+                return Ok(Some(BeforeToolCallResult::block(reason)));
+            }
+            ApprovalNeed::Ask(ask) => ask,
         };
         if let (Some(rules), Some(target)) = (&deps.rules, &ask.rule_target)
             && rules.match_rule(&self.chat_id, target).ok().flatten().is_some()
@@ -576,24 +1180,43 @@ struct Projector {
     stream_id: String,
     expose_reasoning: bool,
     clock: Arc<dyn Clock>,
+    model: Model,
+    deployment: Deployment,
+    usage_recorder: Arc<dyn UsageRecorder>,
     state: Mutex<ProjectorState>,
     /// The run's v3 timeline (tool and thinking steps), saved with the reply.
     timeline: Mutex<GenerationTimelineProjector>,
+    /// The open `compact_context` step (`activeCompactionStepId`).
+    compaction_step: Mutex<Option<String>>,
+    /// Tool calls already published from their streaming identity (`pendingToolCalls`).
+    pending_tool_calls: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Projector {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         sink: Arc<dyn GenerationSink>,
         owner: GenerationOwner,
         stream_id: String,
         expose_reasoning: bool,
         clock: Arc<dyn Clock>,
+        model: Model,
+        deployment: Deployment,
+        usage_recorder: Arc<dyn UsageRecorder>,
     ) -> Self {
         let now = clock.clone();
+        let emit_sink = sink.clone();
+        let emit_owner = owner.clone();
+        let emit_stream = stream_id.clone();
         let timeline = GenerationTimelineProjector::new(
             stream_id.clone(),
-            // The final snapshot is saved with the reply; live `chat:timeline` events are later.
-            Box::new(|_| {}),
+            Box::new(move |snapshot| {
+                emit_sink.emit(GenerationEvent {
+                    owner: emit_owner.clone(),
+                    stream_id: emit_stream.clone(),
+                    body: GenerationEventBody::Timeline { timeline: snapshot.clone() },
+                });
+            }),
             Box::new(move || now.now_ms() as f64),
         );
         Self {
@@ -602,8 +1225,36 @@ impl Projector {
             stream_id,
             expose_reasoning,
             clock,
+            model,
+            deployment,
+            usage_recorder,
             state: Mutex::new(ProjectorState::default()),
             timeline: Mutex::new(timeline),
+            compaction_step: Mutex::new(None),
+            pending_tool_calls: Mutex::default(),
+        }
+    }
+
+    /// `onCompactionEvent`'s timeline half. The coordinator's end event carries no result
+    /// metrics, so the finished step shows no token detail.
+    fn on_compaction(&self, event: &CompactionEvent, stopped_by_user: impl FnOnce() -> bool) {
+        match event {
+            CompactionEvent::Start { .. } => {
+                let id = lock(&self.timeline).compaction_started();
+                *lock(&self.compaction_step) = Some(id);
+            }
+            CompactionEvent::End { compacted, aborted, .. } => {
+                let Some(id) = lock(&self.compaction_step).take() else { return };
+                let status = if *aborted {
+                    "cancelled"
+                } else if *compacted {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                let stopped_by_user = *aborted && stopped_by_user();
+                lock(&self.timeline).compaction_finished(&id, status, None, stopped_by_user);
+            }
         }
     }
 
@@ -639,7 +1290,7 @@ impl AgentListener for Projector {
                 };
                 state.turn_has_text = false;
             }
-            AgentEvent::MessageUpdate { assistant_message_event, .. } => match assistant_message_event {
+            AgentEvent::MessageUpdate { message, assistant_message_event } => match assistant_message_event {
                 AssistantMessageEvent::TextDelta { delta, .. } => {
                     let streamed = {
                         let mut state = lock(&self.state);
@@ -660,12 +1311,53 @@ impl AgentListener for Projector {
                 AssistantMessageEvent::ThinkingStart { .. } => lock(&self.timeline).thinking_started(),
                 AssistantMessageEvent::ThinkingEnd { .. } => lock(&self.timeline).thinking_ended(),
                 AssistantMessageEvent::ThinkingDelta { delta, .. } if self.expose_reasoning => {
-                    lock(&self.state).accumulated.reasoning.push_str(delta);
+                    let (start, end) = {
+                        let mut state = lock(&self.state);
+                        let start = utf16_len(&state.accumulated.reasoning) as f64;
+                        state.accumulated.reasoning.push_str(delta);
+                        let end = utf16_len(&state.accumulated.reasoning) as f64;
+                        (start, end)
+                    };
+                    lock(&self.timeline).reasoning_delta(start, end);
                     self.emit(GenerationEventBody::ReasoningDelta { delta: JsString::from(delta.as_str()) });
+                }
+                AssistantMessageEvent::ToolcallStart { content_index, .. }
+                | AssistantMessageEvent::ToolcallDelta { content_index, .. }
+                | AssistantMessageEvent::ToolcallEnd { content_index, .. } => {
+                    // Compatible providers may supply the call identity after the first chunk:
+                    // publish it once while arguments are still arriving (`toolStarted(id, name, {})`).
+                    let block = match assistant_message_event {
+                        AssistantMessageEvent::ToolcallEnd { tool_call, .. } => Some(tool_call),
+                        _ => match message {
+                            AgentMessage::Assistant(assistant) => match assistant.content.get(*content_index) {
+                                Some(aiden_pi_ai::Content::ToolCall(tc)) => Some(tc),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                    };
+                    if let Some(tc) = block
+                        && !tc.id.is_empty()
+                        && !tc.name.is_empty()
+                        && lock(&self.pending_tool_calls).insert(tc.id.clone())
+                    {
+                        let offset = utf16_len(&lock(&self.state).accumulated.full) as f64;
+                        let mut timeline = lock(&self.timeline);
+                        timeline.set_content_offset(offset);
+                        timeline.tool_started(&tc.id, &tc.name, Some(&Value::Object(Object::new())));
+                    }
                 }
                 _ => {}
             },
             AgentEvent::MessageEnd { message: AgentMessage::Assistant(message) } => {
+                let usage = ResponseUsage::from_assistant(
+                    message,
+                    &self.model,
+                    self.deployment == Deployment::Local,
+                    "chat",
+                    self.clock.now_ms() as f64,
+                );
+                self.usage_recorder.record(&usage);
                 let projection = {
                     let mut state = lock(&self.state);
                     let projection = reconcile_terminal_assistant_projection(
@@ -725,5 +1417,115 @@ impl RunCallbacks for Projector {
     async fn on_continue(&self, _event: ContinueEvent) -> Result<(), AgentError> {
         lock(&self.state).continues_cut_off = true;
         Ok(())
+    }
+}
+
+/// The app's model runtime as the compaction summary transport (one standalone request per call,
+/// carrying its own `sessionId` and `cacheRetention`).
+struct RuntimeSummary(Arc<dyn ModelRuntimePort>);
+
+#[async_trait]
+impl SummaryRuntimePort for RuntimeSummary {
+    async fn complete_summary(
+        &self,
+        request: CompletionRequest,
+        meta: SummaryRequestMeta,
+    ) -> Result<AssistantMessage, AgentError> {
+        let retention = meta.cache_retention.map(aiden_compaction::CacheRetention::to_pi);
+        self.0.complete_with_identity(request, meta.session_id, retention).await
+    }
+}
+
+/// Where a summary request's usage and spend go.
+struct SummaryAccountingTarget {
+    recorder: Arc<dyn UsageRecorder>,
+    spending: Option<Arc<dyn SpendingPort>>,
+    owner: UsageOwner,
+    model: Model,
+    local: bool,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
+}
+
+/// `createPiCompactionModels(runtime, (message) => { spendingMeter.count(message); usageStore.record(
+/// assistantUsageRecord({ message, provider, model, source: "compaction" })) })`.
+fn summary_accounting(target: SummaryAccountingTarget) -> SummaryAccounting {
+    let target = Arc::new(target);
+    Arc::new(move |message: AssistantMessage| {
+        let target = target.clone();
+        Box::pin(async move {
+            let now = target.clock.now_ms() as f64;
+            if let Some(spending) = &target.spending {
+                let spend = ResponseSpend {
+                    owner: target.owner.clone(),
+                    provider_id: message.provider.clone(),
+                    model: message.model.clone(),
+                    cost_usd: message.usage.cost.total,
+                    dispatch_id: target.ids.uuid(),
+                    at: now,
+                };
+                // A failed spending write must not fail the summary (the turn's own responses
+                // report theirs as harness faults); the usage record below still lands.
+                if spending.record_response(&spend).is_err() {}
+            }
+            target.recorder.record(&ResponseUsage::from_assistant(
+                &message,
+                &target.model,
+                target.local,
+                "compaction",
+                now,
+            ));
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_chats::store::{ChatStoreOptions, NewChat};
+
+    use super::*;
+
+    fn queued_user(dir: &std::path::Path) -> (Arc<ChatStore>, ChatStoreQueuedUser) {
+        let chats_dir = dir.join("chats");
+        std::fs::create_dir_all(&chats_dir).unwrap();
+        let store = Arc::new(ChatStore::new(chats_dir, ChatStoreOptions::default()));
+        store.create(NewChat { id: Some("chat-q".to_owned()), ..NewChat::default() }).unwrap();
+        let projector = ChatStoreQueuedUser {
+            store: store.clone(),
+            chat_id: "chat-q".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux-model".to_owned(),
+        };
+        (store, projector)
+    }
+
+    #[tokio::test]
+    async fn queued_guidance_is_saved_to_the_visible_chat_and_its_id_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, projector) = queued_user(dir.path());
+        let id = projector
+            .project(&AgentMessage::user_text("steer this way".to_owned(), 1.0), &CancelSignal::default())
+            .await
+            .unwrap();
+        let chat = store.get("chat-q").unwrap().unwrap();
+        let last = chat.get("messages").and_then(Value::as_array).and_then(|m| m.last()).unwrap().clone();
+        assert_eq!(last.get("id").and_then(Value::as_str), Some(id.as_str()));
+        assert_eq!(last.get("role").and_then(Value::as_str), Some("user"));
+        assert_eq!(last.get("content").and_then(Value::as_str), Some("steer this way"));
+        assert_eq!(chat.get("model").and_then(Value::as_str), Some("faux-model"));
+    }
+
+    #[tokio::test]
+    async fn queued_guidance_without_text_or_after_stop_is_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, projector) = queued_user(dir.path());
+        let blank = projector.project(&AgentMessage::user_text("  ".to_owned(), 1.0), &CancelSignal::default()).await;
+        assert_eq!(blank.unwrap_err().0, "Queued guidance must contain text.");
+        let stopped = CancelSignal::default();
+        stopped.cancel();
+        let late = projector.project(&AgentMessage::user_text("too late".to_owned(), 1.0), &stopped).await;
+        assert_eq!(late.unwrap_err().0, "The response stopped before guidance was saved.");
+        let chat = store.get("chat-q").unwrap().unwrap();
+        assert!(chat.get("messages").and_then(Value::as_array).is_some_and(Vec::is_empty));
     }
 }

@@ -1,0 +1,35 @@
+{
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (custom_endpoint_editor).",
+  "story": "providers-editor",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-editor",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": "summary:has-text('Advanced')"
+    },
+    {
+      "click": "button:has-text('Add custom endpoint')"
+    },
+    {
+      "waitFor": "[role='dialog']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "dialog": {
+      "selector": "[role='dialog']",
+      "rune": "provider-editor",
+      "scope": "document"
+    }
+  }
+}

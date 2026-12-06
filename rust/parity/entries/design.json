@@ -118,15 +118,14 @@
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-ui/tests/parity/focus_return.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "b83e5a913e1bee954256010d60558d20bd7183bf23efb7cf51fa542bfacd33a0"
-    },
-    "reason": "The pure core (aiden_ui::focus_return) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    }
   },
   {
     "ts": "renderer/lib/input-modality.test.ts",
@@ -134,15 +133,14 @@
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-ui/tests/parity/input_modality.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "9f91e05281ba5952547933077eaec6c1125f24e31666a3293ea4e7352d0f9796"
-    },
-    "reason": "The pure core (aiden_ui::modality) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    }
   },
   {
     "ts": "renderer/lib/layer-stack.test.tsx",
@@ -225,9 +223,10 @@
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "source-contract",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/crates/aiden-theme/tests/parity/appearance.rs"
+      "rust/crates/aiden-theme/tests/parity/appearance.rs",
+      "rust/crates/aiden-ui/tests/parity/appearance.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -245,13 +244,7 @@
         "reason": "greps React component sources for token class names; aiden-ui components take tokens from aiden-theme by type",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
-      },
-      {
-        "title": "status primitives keep semantic fills and icons without decorative edges",
-        "reason": "narrowed: the Rust test checks the status tokens only; the Badge, Callout and RadioGroupItem fills and the absence of borders, rings and outlines are not asserted by any Rune test yet",
-        "milestone": "v0.1"
       }
-    ],
-    "reason": "Some view cases are narrowed to arithmetic or token checks and are excluded until they run against the real Rune views: status primitives keep semantic fills and icons without decorative edges"
+    ]
   }
 ]

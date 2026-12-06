@@ -6,8 +6,10 @@
 mod about_settings;
 mod appearance_settings;
 mod approval_mode_settings;
+mod chat_sidebar_settings;
 mod settings_design;
 mod settings_page;
+mod settings_unification;
 mod shortcut_settings;
 mod usage_data;
 

@@ -355,7 +355,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/transcript/tests/parity/scroll_area_follow.rs"
     ],
@@ -379,23 +379,12 @@
         "title": "a side panel floating over the conversation closes its open cards once, and the visible strip shows them again",
         "reason": "Floating side panels over the conversation land with the shell's covered-transcript wiring",
         "milestone": "v0.2"
-      },
-      {
-        "title": "the transcript reserves room for the overlaid toolbar, composer, and floating chrome",
-        "reason": "narrowed: the Rust test checks the padding arithmetic only; the TS case also checks that the composer and title sit outside the scrollport, and the Rune transcript is not laid out under the top bar and composer yet",
-        "milestone": "v0.1"
-      },
-      {
-        "title": "the jump button is centred on the chat column the composer uses, not on the scrollport box",
-        "reason": "narrowed: the Rust test checks the scrollbar gutter arithmetic only; the TS case also checks the button sits in the chat column wrapper outside the scrollport, shares the footer inset and is focusable",
-        "milestone": "v0.1"
       }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "ff2fac34bf6dca4f943748244c2f1eb631d8e1c130b4fe8b7cd48fb35903a1cb"
-    },
-    "reason": "Some view cases are narrowed to arithmetic or token checks and are excluded until they run against the real Rune views: the transcript reserves room for the overlaid toolbar, composer, and floating chrome; the jump button is centred on the chat column the composer uses, not on the scrollport box"
+    }
   },
   {
     "ts": "renderer/components/streaming-markdown-reveal.test.tsx",

@@ -1,7 +1,10 @@
 {
+  "comment": "Consumed by rust/features/models/tests/golden/main.rs (thinking_control_collapsed).",
   "story": "thinking-collapsed",
+  "viewport": "240x220",
   "rune": {
-    "story": "thinking-collapsed"
+    "story": "thinking-collapsed",
+    "test": "rust/features/models/tests/golden/main.rs"
   },
   "case": {
     "selector": "[data-reference-story]"
@@ -10,6 +13,10 @@
     "case": {
       "selector": ":scope",
       "rune": "case"
+    },
+    "control": {
+      "selector": "[class*='thinking']",
+      "rune": "thinking"
     }
   }
 }

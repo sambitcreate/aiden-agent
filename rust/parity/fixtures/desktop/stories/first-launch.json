@@ -1,0 +1,15 @@
+{
+  "about": "desktop/first-launch: full-window onboarding step 0 (Your name).",
+  "channels": {
+    "app:getOnboardingState": {
+      "version": 2,
+      "outcome": "incomplete",
+      "lastSatisfiedStep": "none",
+      "profileReady": false,
+      "providerReady": false
+    },
+    "providers:list": [],
+    "workspaces:list": [],
+    "chats:list": []
+  }
+}

@@ -4,6 +4,38 @@
 //! terminal outcomes and per-turn/per-response accounting (D18). Defines `ModelRuntimePort`
 //! (the apps implement it), `SessionPort` and `CompactionPort`.
 //!
+//! # Host wiring (what the app must pass)
+//!
+//! `RuntimeHarness::new` gives the bare managed run. Queued-input durability, steering receipts,
+//! compaction-trigger events, emergency checkpoints and effect evidence need
+//! [`RuntimeHarness::with_extras`] and a [`Durability`] with `effects: Some(EffectBinding)`;
+//! until the desktop and server pass them, those behaviours are unreachable from the app.
+//!
+//! - **Queued input** (D9 Steer and Queue): admit with `queue_steer_with_options` /
+//!   `queue_follow_up_with_options` and `QueueOptions::visible_chat_message_id` when the host
+//!   already saved the visible message; otherwise `HarnessExtras::before_queued_user` projects it
+//!   when Pi reads it. After the run, `take_undelivered_queued()` returns accepted-but-unread
+//!   input (`messages`), saved ids the run ended without reading (`committed`, owed as the next
+//!   turn) and `late` projections interrupted by Stop.
+//! - **Steering receipts**: every queue call returns a [`QueueReceipt`] and, with
+//!   `HarnessExtras::on_steering_receipt`, emits a [`SteeringReceiptEvent`]:
+//!   `Accepted(Steer | FollowUp)` or `Rejected(NotActive | Cancelled | InvalidMessage |
+//!   Capacity)`. `queue_admission_blocked()` predicts the rejection without using capacity. The
+//!   third UI receipt of `chat-message-queue.spec.ts`, *unknown* ("couldn't confirm the
+//!   guidance"), is not a harness receipt: the run-input admission in aiden-chat-orchestration
+//!   reports it (`RunInputAdmissionError::UnknownOutcome`) when a store or queue outcome is
+//!   ambiguous.
+//! - **Compaction triggers**: `HarnessExtras::on_compaction_trigger` receives a
+//!   [`CompactionTriggerEvent`] per check: `Preflight` (before provider I/O), `BetweenTurns`
+//!   (between tool steps), `Overflow` or `Terminal` (after a response) and `Emergency` (the
+//!   durable checkpoint after a context projection removed history), with `compacted` and a
+//!   user-facing `error_message`.
+//! - **Context**: `HarnessExtras::context_transform` (emergency projection, read back with
+//!   `last_emergency_projection()`), `context_projection_options` and `on_context_projection`
+//!   (the context meter).
+//! - **Faults**: `last_host_fault()` is the typed host fault of the last run or prompt;
+//!   `HarnessExtras::on_provider_diagnostic` receives classified, redacted provider diagnostics.
+//!
 //! Tier 3 headless crate.
 
 #![forbid(unsafe_code)]
@@ -11,19 +43,26 @@
 pub mod cut_off;
 pub mod effects;
 pub mod harness;
+pub mod harness_context;
+pub mod harness_contributions;
 pub mod ports;
 pub mod retry;
 pub mod session;
 pub mod side_by_side;
 
 pub use harness::{
-    Accounting, AppendEach, AppendMessages, ContinueEvent, Durability, EffectBinding, FailureReason, FaultReporter,
-    FaultSource, HarnessFault, HarnessOptions, HostFaultKind, NoCallbacks, OutcomeKind, QueueKind, QueueReceipt,
-    QueueRejection, RetryEvent, RunCallbacks, RunInput, RunOptions, RuntimeHarness, StopEvent, TerminalOutcome,
+    Accounting, AppendEach, AppendMessages, BeforeDurableTurn, BeforeQueuedUser, CompactionTriggerEvent,
+    CompactionTriggerKind, CompactionTriggerObserver, ContextProjectionObserver, ContinueEvent, DiagnosticObserver,
+    Durability, EffectBinding, FailureReason, FaultReporter, FaultSource, HarnessExtras, HarnessFault, HarnessOptions,
+    HostFaultKind, JournalErrorCallback, NoCallbacks, OutcomeKind, QueueKind, QueueOptions, QueueReceipt,
+    QueueRejection, RetryEvent, RunCallbacks, RunExtras, RunInput, RunOptions, RuntimeHarness, SteeringReceiptEvent,
+    SteeringReceiptObserver, StopEvent, TerminalOutcome, UndeliveredQueuedMessages, explicit_host_fault_error,
 };
 pub use ports::{
     CompactionCheck, CompactionFailure, CompactionPort, CompletionRequest, ModelRuntimePort, RuntimeExtension,
 };
 pub use session::{
-    CompactionAppend, EntryKind, MemorySession, SessionContext, SessionEntry, SessionError, SessionPort,
+    CompactionAppend, EFFECT_RECOVERY_MARKER, EffectRecoveryDescriber, EntryKind, MemorySession, SessionContext,
+    SessionEntry, SessionError, SessionPort, record_effect_recovery_boundary,
 };
+pub use session::{PI_TRANSACTION_MARKER, append_transaction, recover_uncommitted_transaction};

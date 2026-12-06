@@ -1,0 +1,26 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_queued).",
+  "story": "composer-queued",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-queued",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "queued": {
+      "selector": "section[aria-label='Queued messages']",
+      "rune": "queued-messages"
+    }
+  }
+}

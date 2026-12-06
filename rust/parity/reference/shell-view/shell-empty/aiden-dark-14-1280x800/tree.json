@@ -1,0 +1,205 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "complementary",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "LabelText",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "searchbox",
+                  "name": "Search chats…",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "navigation",
+                  "name": "Primary",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "button",
+                      "name": "New Agent",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "New Agent",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "New chat in…",
+                      "states": [
+                        "disabled"
+                      ],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Workspaces",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Organize sidebar",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Add workspace",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "No workspaces yet",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Add a folder or create an empty workspace to begin.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Settings",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Settings",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "separator",
+      "name": "Resize sidebar",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "main",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "sectionheader",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "heading",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "region",
+              "name": "Conversation",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Hide sidebar",
+          "states": [
+            "pressed"
+          ],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Go back",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Go forward",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

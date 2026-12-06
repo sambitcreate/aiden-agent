@@ -1,0 +1,8 @@
+{
+  "about": "settings/onboarding-checking: Onboarding flow (onboarding-checking).",
+  "channels": {
+    "app:getOnboardingState": {
+      "$pending": true
+    }
+  }
+}

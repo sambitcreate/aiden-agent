@@ -661,7 +661,10 @@ impl Parser {
                 let i = self.output.content.len() - 1;
                 self.unfinished.push(i);
                 self.slots.insert(output_index, Slot { kind: SlotKind::Tool(Box::new(args)), content_index: i });
-                events.push(AssistantMessageEvent::ToolcallStart { content_index: i });
+                events.push(AssistantMessageEvent::ToolcallStart {
+                    content_index: i,
+                    partial: crate::event::tool_call_block(&self.output.content, i),
+                });
             }
             _ => return false,
         }
@@ -769,7 +772,11 @@ impl Parser {
                 if let Content::ToolCall(b) = &mut self.output.content[i] {
                     b.arguments = partial;
                 }
-                events.push(AssistantMessageEvent::ToolcallDelta { content_index: i, delta });
+                events.push(AssistantMessageEvent::ToolcallDelta {
+                    content_index: i,
+                    delta,
+                    partial: crate::event::tool_call_block(&self.output.content, i),
+                });
             }
             "response.function_call_arguments.done" => {
                 let Some(slot) = self.slots.get_mut(&output_index) else { return Ok(()) };
@@ -781,7 +788,11 @@ impl Parser {
                     b.arguments = partial;
                 }
                 if let Some(piece) = piece.filter(|p| !p.is_empty()) {
-                    events.push(AssistantMessageEvent::ToolcallDelta { content_index: i, delta: piece });
+                    events.push(AssistantMessageEvent::ToolcallDelta {
+                        content_index: i,
+                        delta: piece,
+                        partial: crate::event::tool_call_block(&self.output.content, i),
+                    });
                 }
             }
             "response.output_item.done" => {

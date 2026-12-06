@@ -1,0 +1,30 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `providers-advanced-catalogs` to rust/features/providers/tests/golden/main.rs (900x720; behaviour is covered by rust/features/providers/tests/parity/providers_settings.rs).",
+  "story": "providers-advanced-catalogs",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-advanced-catalogs",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": "summary:has-text('Advanced')"
+    },
+    {
+      "click": "button:has-text('Update model catalogs')"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "page": {
+      "selector": ".providers-settings",
+      "rune": "providers-settings"
+    }
+  }
+}

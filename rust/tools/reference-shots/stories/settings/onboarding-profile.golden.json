@@ -1,0 +1,37 @@
+{
+  "comment": "Consumed by rust/features/onboarding/tests/golden/main.rs (onboarding_profile).",
+  "story": "onboarding-profile",
+  "viewport": "1280x800",
+  "rune": {
+    "story": "onboarding-profile",
+    "test": "rust/features/onboarding/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[data-onboarding-active='true']"
+  },
+  "steps": [
+    {
+      "fill": {
+        "selector": "input[placeholder='Your name']",
+        "text": "Ada"
+      }
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "panel": {
+      "selector": "[data-onboarding-active='true'] > section",
+      "scope": "document",
+      "rune": "onboarding-panel"
+    },
+    "footer": {
+      "selector": "[data-onboarding-footer]",
+      "scope": "document",
+      "rune": "onboarding-footer"
+    }
+  }
+}

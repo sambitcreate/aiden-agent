@@ -388,8 +388,8 @@ fn check_entry(
 }
 
 /// The milestone gate (master plan 8.1 item 7, 7.3): `parity check --milestone <m>` reports no
-/// error. `Err` holds every error, sorted, so `ci` can print them and fail. An unknown milestone
-/// is itself an error.
+/// error. `Err` holds every error in ledger order, so `ci` can print them and fail. An unknown
+/// milestone is itself an error.
 pub fn milestone_gate(ctx: &Context, milestone: &str) -> Result<(), Vec<Problem>> {
     if !MILESTONES.contains(&milestone) {
         return Err(vec![error("rust/parity/tests.json", "milestone", format!("unknown milestone `{milestone}`"))]);

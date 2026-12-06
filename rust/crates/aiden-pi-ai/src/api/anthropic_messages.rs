@@ -905,7 +905,10 @@ impl Parser {
                         }));
                         let i = self.output.content.len() - 1;
                         self.open.insert(index, (i, Some(ToolCallArgumentsStream::default())));
-                        events.push(AssistantMessageEvent::ToolcallStart { content_index: i });
+                        events.push(AssistantMessageEvent::ToolcallStart {
+                            content_index: i,
+                            partial: crate::event::tool_call_block(&self.output.content, i),
+                        });
                     }
                     _ => {}
                 }
@@ -931,7 +934,11 @@ impl Parser {
                         if let Some(args) = args {
                             let piece = text("partial_json");
                             block.arguments = args.append(&piece);
-                            events.push(AssistantMessageEvent::ToolcallDelta { content_index: i, delta: piece });
+                            events.push(AssistantMessageEvent::ToolcallDelta {
+                                content_index: i,
+                                delta: piece,
+                                partial: block.clone(),
+                            });
                         }
                     }
                     ("signature_delta", Content::Thinking(block)) => {

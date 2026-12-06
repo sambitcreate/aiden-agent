@@ -69,7 +69,7 @@ fn typing_on_the_slider_opens_the_model_list_filtered_by_that_key() {
     assert!(h.by_role("slider", "Agent Slider").is_some());
     assert!(h.focused().is_some_and(|k| k.ends_with("agent-slider-thumb")), "opening focuses the thumb");
     h.press("o");
-    assert!(h.by_role("combobox", "Filter chat models").is_some());
+    assert!(h.by_role("combobox", "Chat model").is_some());
     assert_eq!(h.state().ui.popover.list.search.text, "o");
     assert!(h.by_role("slider", "Agent Slider").is_none());
 }
@@ -81,7 +81,8 @@ fn other_models_opens_the_full_list_and_a_model_from_it_changes_the_model_only()
     let other = button(&h, "Other models");
     h.click_node(&other);
     assert!(h.by_role("heading", "Other models").is_some());
-    let option = h.all_by_role("option").into_iter().find(|o| o.name() == Some("Other Model")).unwrap();
+    let option =
+        h.all_by_role("option").into_iter().find(|o| o.name().is_some_and(|n| n.contains("Other Model"))).unwrap();
     h.click_node(&option);
     assert_eq!(h.state().picks, vec![("acme".to_owned(), "other-model".to_owned())]);
     assert!(h.state().stops.is_empty());
@@ -219,7 +220,7 @@ fn clicking_a_stop_that_can_run_moves_the_chat_one_that_can_t_asks_for_a_model_i
     assert_eq!(h.state().stops.len(), 1, "an unavailable stop never moves the chat");
     assert!(h.by_role("heading", "Choose a model for Locked").is_some());
     assert!(h.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Sign in to Locked Cloud"))));
-    let filter = h.by_role("combobox", "Filter chat models").expect("filter");
+    let filter = h.by_role("combobox", "Chat model").expect("filter");
     h.focus(filter.key());
     h.press("Escape");
     h.settle();
@@ -235,7 +236,8 @@ fn choosing_a_model_for_an_unavailable_stop_saves_it_on_the_stop_and_moves_the_c
     h.settle();
     assert!(h.by_role("heading", "Choose a model for Spare").is_some());
     assert!(h.elements().iter().any(|e| e.text.as_deref() == Some("Choose a model")));
-    let option = h.all_by_role("option").into_iter().find(|o| o.name() == Some("Other Model")).unwrap();
+    let option =
+        h.all_by_role("option").into_iter().find(|o| o.name().is_some_and(|n| n.contains("Other Model"))).unwrap();
     h.click_node(&option);
     h.settle();
     assert_eq!(h.state().stops, vec![stop_pick("acme", "other-model", None)]);

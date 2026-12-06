@@ -1,0 +1,21 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/golden/main.rs (settings_appearance).",
+  "story": "settings-appearance",
+  "path": "/settings?section=appearance",
+  "rune": {
+    "story": "settings-appearance",
+    "test": "rust/apps/aiden-desktop/tests/golden/main.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

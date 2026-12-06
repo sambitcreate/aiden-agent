@@ -44,6 +44,10 @@ pub struct FakeShell {
     pub extra_regions: Vec<RegionSpec>,
     /// Keys the command bridge takes (by their text), with the command each runs.
     pub commands: Vec<(KeyEvent, String)>,
+    /// The generated-title reveal the sidebar row draws.
+    pub reveal: Option<crate::top_bar_presence::TitleReveal>,
+    /// Workspace path formatting when showing workspace paths in the sidebar (`None` = hidden).
+    pub workspace_path_format: Option<aiden_theme::WorkspacePathFormat>,
 }
 
 impl FakeShell {
@@ -59,6 +63,8 @@ impl FakeShell {
             history: (false, false),
             extra_regions: Vec::new(),
             commands: Vec::new(),
+            reveal: None,
+            workspace_path_format: None,
         }
     }
 
@@ -91,6 +97,9 @@ impl ShellUiAccess for FakeShell {
 impl SidebarHost for FakeShell {
     fn sidebar(&self) -> &SidebarData {
         &self.data
+    }
+    fn sidebar_title_reveal(&self) -> Option<&crate::top_bar_presence::TitleReveal> {
+        self.reveal.as_ref()
     }
     fn open_chat(&mut self, id: &str, _tx: &mut Tx) {
         self.data.open_chat = Some(id.to_owned());
@@ -157,6 +166,9 @@ impl SidebarHost for FakeShell {
             }
             None => false,
         }
+    }
+    fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
+        self.workspace_path_format
     }
 }
 

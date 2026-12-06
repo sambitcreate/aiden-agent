@@ -30,12 +30,28 @@ fn every_settings_destination_uses_the_shared_page_and_grouped_row_system() {
         (SettingsSection::About, "About"),
     ] {
         let h = mount_shell(FakeSettingsHost::new(section));
-        assert!(a11y_node(&h, "settings-page").is_some(), "{title} sits in the shared page");
+        let page = a11y_node(&h, "settings-page").expect("the shared settings page");
+        // The scroll area's own "Settings" toolbar title (`ScrollArea title`) is chrome above
+        // the page; the TS test renders the page components without the shell, so the page
+        // subtree is the like-for-like comparison.
         let mut h1 = Vec::new();
-        h1_names(&h.a11y(), &mut h1);
+        h1_names(&page, &mut h1);
         assert_eq!(h1, [title], "{title} has one page heading");
-        let groups: Vec<_> = h.all_by_role("heading").into_iter().filter(|n| n.name() == Some(title)).collect();
-        assert_eq!(groups.len(), 1, "{title} is not repeated as a group title");
+        let mut headings = Vec::new();
+        fn heading_names(v: &serde_json::Value, out: &mut Vec<String>) {
+            if v.get("role").and_then(serde_json::Value::as_str) == Some("heading") {
+                out.push(v.get("name").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned());
+            }
+            for c in v.get("children").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                heading_names(c, out);
+            }
+        }
+        heading_names(&page, &mut headings);
+        assert_eq!(
+            headings.iter().filter(|name| *name == title).count(),
+            1,
+            "{title} is not repeated as a group title"
+        );
     }
 }
 

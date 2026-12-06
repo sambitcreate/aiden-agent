@@ -1,0 +1,36 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/provider-protocol/models-dev-cache-file.mjs",
+    "tsCommit": "9e47da2a0",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
+  },
+  "nowMs": 1792065600000,
+  "appVersion": "1.0.0",
+  "status": {
+    "source": "device-cache",
+    "fetchedAt": "2026-10-15T12:00:00.000Z"
+  },
+  "document": {
+    "schemaVersion": 1,
+    "appVersion": "1.0.0",
+    "fetchedAt": "2026-10-15T12:00:00.000Z",
+    "catalog": {
+      "openai": {
+        "id": "openai",
+        "models": {
+          "gpt-x": {
+            "id": "gpt-x",
+            "name": "GPT X (models.dev)",
+            "limit": {
+              "context": 9000,
+              "output": 900
+            }
+          }
+        }
+      }
+    }
+  },
+  "file": "{\n  \"schemaVersion\": 1,\n  \"appVersion\": \"1.0.0\",\n  \"fetchedAt\": \"2026-10-15T12:00:00.000Z\",\n  \"catalog\": {\n    \"openai\": {\n      \"id\": \"openai\",\n      \"models\": {\n        \"gpt-x\": {\n          \"id\": \"gpt-x\",\n          \"name\": \"GPT X (models.dev)\",\n          \"limit\": {\n            \"context\": 9000,\n            \"output\": 900\n          }\n        }\n      }\n    }\n  }\n}\n",
+  "mode": 384
+}

@@ -65,27 +65,42 @@ pub struct ChatMarkdown<S> {
     on_event: EventFn<S>,
 }
 
-/// The fences a Markdown run opens.
-fn count_fences(src: &str) -> usize {
+/// `(fences opened, ends_with_fence)`: rune-kit collapses away the trailing block's bottom
+/// margin, whereas React's `<CodeBlock className="my-2">` keeps its 8 px `mb-2`.
+fn scan_fences(src: &str) -> (usize, bool) {
     let mut open: Option<(char, usize)> = None;
     let mut n = 0;
+    let mut ends_in_fence = false;
     for line in src.lines() {
         let t = line.trim_start();
-        let Some(ch) = t.chars().next().filter(|c| *c == '`' || *c == '~') else { continue };
+        if t.is_empty() {
+            continue;
+        }
+        let Some(ch) = t.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            ends_in_fence = open.is_some();
+            continue;
+        };
         let run = t.chars().take_while(|c| *c == ch).count();
         if run < 3 {
+            ends_in_fence = open.is_some();
             continue;
         }
         match open {
-            Some((c, len)) if c == ch && run >= len && t[run..].trim().is_empty() => open = None,
-            Some(_) => {}
+            Some((c, len)) if c == ch && run >= len && t[run..].trim().is_empty() => {
+                open = None;
+                ends_in_fence = true;
+            }
+            Some(_) => {
+                ends_in_fence = true;
+            }
             None => {
                 open = Some((ch, run));
                 n += 1;
+                ends_in_fence = true;
             }
         }
     }
-    n
+    (n, ends_in_fence)
 }
 
 /// The Highlighter every Aiden code card paints with (hljs classes onto the six tokens).
@@ -162,7 +177,14 @@ impl<S: 'static> ChatMarkdown<S> {
     }
 
     fn markdown(&self, src: String, fence_offset: usize, theme: &MarkdownTheme, part: &str) -> El {
-        let mut style = theme.style().code_block_radius(0.0);
+        let mut style = theme
+            .style()
+            .code_block(aiden_ui::pal::CLEAR, aiden_ui::pal::CLEAR)
+            .code_block_padding(
+                crate::theme::CODE_PAD - crate::theme::CODE_FRAME_BORDER,
+                crate::theme::CODE_PAD - crate::theme::CODE_FRAME_BORDER,
+            )
+            .code_block_radius(0.0);
         if self.inline {
             style = style.paragraph_margin(0.0, 0.0);
         }
@@ -268,6 +290,7 @@ impl<S: 'static> ChatMarkdown<S> {
                             .reduced(theme.reduced_motion)
                             .on_press(move |s, tx| on_event(s, MarkdownEvent::LoadImage(src.clone()), tx))
                             .build(p, t)
+                            .press_on_return()
                             .described_by(description),
                     );
                 if let Some(title) = &image.title {
@@ -289,17 +312,18 @@ impl<S: 'static> ChatMarkdown<S> {
         for (i, seg) in segment(&self.source).into_iter().enumerate() {
             match seg {
                 Segment::Markdown(src) => {
-                    let n = count_fences(&src);
+                    let (n, ends_in_fence) = scan_fences(&src);
                     let part = if i == 0 { String::new() } else { format!("-part-{i}") };
-                    doc = doc.child(self.markdown(src, fences, theme, &part));
+                    let mut rendered = self.markdown(src, fences, theme, &part);
+                    if ends_in_fence && !self.inline {
+                        rendered = rendered.pb(crate::theme::CODE_BLOCK_MARGIN);
+                    }
+                    doc = doc.child(rendered);
                     fences += n;
                 }
                 Segment::Paragraph(parts) => {
                     let mut flow =
                         row().key(format!("{}-para-{i}", self.key)).flex_wrap().items_center().gap(4.0).w_full();
-                    if !self.inline {
-                        flow = flow.my(12.0);
-                    }
                     for (j, part) in parts.into_iter().enumerate() {
                         flow = flow.child(match part {
                             Inline::Text(t) => {

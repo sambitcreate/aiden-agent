@@ -621,23 +621,15 @@ pub fn fold_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent)
                 t.thinking = content.clone();
             }
         }
-        AssistantMessageEvent::ToolcallStart { content_index } => {
-            *slot(partial, *content_index, Content::text("")) = Content::ToolCall(ToolCall {
-                id: String::new(),
-                name: String::new(),
-                arguments: Object::new(),
-                thought_signature: None,
-                namespace: None,
-                arguments_error: None,
-            });
+        // pi's `partial` carries the call's id, name and arguments as known so far.
+        AssistantMessageEvent::ToolcallStart { content_index, partial: block }
+        | AssistantMessageEvent::ToolcallDelta { content_index, partial: block, .. } => {
+            *slot(partial, *content_index, Content::text("")) = Content::ToolCall(block.clone());
         }
         AssistantMessageEvent::ToolcallEnd { content_index, tool_call } => {
             *slot(partial, *content_index, Content::text("")) = Content::ToolCall(tool_call.clone());
         }
-        AssistantMessageEvent::ToolcallDelta { .. }
-        | AssistantMessageEvent::Start
-        | AssistantMessageEvent::Done { .. }
-        | AssistantMessageEvent::Error { .. } => {}
+        AssistantMessageEvent::Start | AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {}
     }
 }
 

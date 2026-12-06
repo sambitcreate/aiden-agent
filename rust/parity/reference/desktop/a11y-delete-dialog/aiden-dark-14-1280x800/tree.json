@@ -1,0 +1,73 @@
+{
+  "role": "alertdialog",
+  "name": "Delete this chat?",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Delete this chat?",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Delete this chat?",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "“",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": "Accessibility chat",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": "” and its messages will be permanently removed.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Cancel",
+      "states": [
+        "focused"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Cancel",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Delete",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Delete",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

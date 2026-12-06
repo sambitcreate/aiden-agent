@@ -97,7 +97,7 @@ impl ShortcutTransactionQueue {
         &self,
         read: impl FnOnce() -> Result<State, String>,
         prepare: impl FnOnce(&State) -> Result<Prepared<State, Value>, String>,
-        apply: impl Fn(&State) -> Result<Applied, String>,
+        mut apply: impl FnMut(&State) -> Result<Applied, String>,
     ) -> Result<(Applied, Value), TransactionError> {
         self.run(|| {
             let previous = read().map_err(TransactionError::Failed)?;

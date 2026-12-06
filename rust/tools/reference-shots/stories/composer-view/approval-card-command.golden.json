@@ -1,0 +1,27 @@
+{
+  "comment": "Consumed by rust/features/approvals/tests/golden/main.rs (approval_card_command).",
+  "story": "approval-card-command",
+  "viewport": "560x520",
+  "rune": {
+    "story": "approval-card-command",
+    "test": "rust/features/approvals/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "card": {
+      "selector": "section.approval-shell",
+      "rune": "approval-card"
+    },
+    "summary": {
+      "selector": "#approval-summary-a1",
+      "rune": "approval-summary",
+      "text": true
+    }
+  }
+}

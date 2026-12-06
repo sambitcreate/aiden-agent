@@ -1208,7 +1208,137 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/parity/memory_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "fa5c809d9be69e112837b5734f3567e4e594c80118bc6380ab787f5f6c1e702a"
+    },
+    "excludedCases": [
+      {
+        "title": "live SQLite database, directory, WAL, and SHM remain private",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "fact deletion is exact-scope and cannot delete a same-id foreign record",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "cross-source supersession stays valid when its source fact or chat is deleted",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "same-text replacement updates metadata while collisions fail atomically",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "a chat leaving a project drops its transcript index but keeps the facts it saved there",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "a workspace whose folder changes keeps its facts and index under the new folder's scope",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "a moved fact replaces an expired copy of the same text at the destination",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "clearing a chat's facts in one scope leaves the facts it saved in other scopes",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "unexpired duplicates remain idempotent and an expired fact can be renewed without expiry",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "expired text collisions permit explicit replacement and roll back on insertion failure",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "renewing expired text cannot bypass the always-on quota",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "renewal does not retire an expired ID reused by a competing writer in another scope",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "renewal deduplicates against a competing writer's fresh fact and releases the transaction",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "renewal rechecks capacity filled by a competing writer and preserves expired history",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "renewal samples time after admission when collisions and quota entries expire before BEGIN",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "requested expiry elapsed before BEGIN rejects without superseding the prior fact",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "legacy Bot-scope rows are purged when the store opens; workspace rows stay",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "metadata admits a sixth chat at capacity without evicting facts or another scope",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "metadata admission rollback restores evicted documents and replaced chat",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "passive refresh preserves first admission age for clock-skewed sources",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "incremental metadata refresh leaves 999 unchanged rows untouched, re-indexes edits, and skips chmod on no-op turns",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "incremental metadata refresh at workspace capacity evicts other chats rather than retained current-chat rows",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "deleteSourceChat uses indexed SEARCH plans without full-table SCANs",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      },
+      {
+        "title": "appending 1 message via memoryMetadataForChat over a 4,000-document workspace preserves all 999 retained row identities",
+        "milestone": "v0.2",
+        "reason": "plan 8.2: memory writes"
+      }
+    ],
+    "reason": "Read and projection cases are ported against aiden_memory::MemoryReader over a database seeded as memory-store.ts writes it. put-only assertions inside them (duplicate id, auto_vacuum, file modes, deleteSourceChat, lock contention) and every write or migration case are v0.2 (plan 8.2: memory writes). Desktop Prompt reaches MemoryReader::always_on via DesktopMemoryFacts."
   },
   {
     "ts": "main/services/portable-config-core.roundtrip.test.ts",

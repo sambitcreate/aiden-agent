@@ -1,18 +1,19 @@
 //! A fake host for tests, stories and goldens: a snapshot, the transcript's view state, a fake
 //! clock, and a record of everything the transcript asked for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use aiden_markdown::{MarkdownTheme, SvgDrawing};
-use aiden_protocol::{Attachment, ChatMessage};
+use aiden_markdown::{ImageView, MarkdownTheme, SvgDrawing};
+use aiden_protocol::{Attachment, ChatMessage, GenerationTimeline};
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_theme::Scheme;
 use aiden_transcript_core::effects::TranscriptEffect;
 use rune::Tx;
 
 use crate::host::{
-    AttachmentImage, ChromeInsets, TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource,
+    AttachmentImage, ChromeInsets, TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot,
+    TranscriptSource,
 };
 use crate::ui::TranscriptUi;
 
@@ -42,6 +43,14 @@ pub struct FakeHost {
     pub undrawable: Vec<String>,
     /// Chrome floating over the scrollport.
     pub insets: ChromeInsets,
+    /// Running turn's live timeline returned via [`TranscriptSource::live_timeline`].
+    pub live_timeline: Option<GenerationTimeline>,
+    /// `(scope, src)` pairs for which the host reports external-image consent.
+    pub host_image_consents: BTreeSet<(String, String)>,
+    /// Host-resolved external Markdown images by `(scope, src)`.
+    pub host_images: BTreeMap<(String, String), ImageView>,
+    /// Override for [`TranscriptHost::chat_max_width`] (`None` uses the trait default).
+    pub chat_max_width_override: Option<Option<f32>>,
 }
 
 impl FakeHost {
@@ -69,6 +78,9 @@ impl FakeHost {
 impl TranscriptSource for FakeHost {
     fn transcript(&self) -> &TranscriptSnapshot {
         &self.snapshot
+    }
+    fn live_timeline(&self) -> Option<&GenerationTimeline> {
+        self.live_timeline.as_ref().or(self.snapshot.timeline.as_ref())
     }
 }
 
@@ -131,6 +143,15 @@ impl TranscriptHost for FakeHost {
     fn chrome_insets(&self) -> ChromeInsets {
         self.insets
     }
+    fn transcript_image_consented(&self, scope: &str, src: &str) -> bool {
+        self.host_image_consents.contains(&(scope.to_owned(), src.to_owned()))
+    }
+    fn transcript_image(&self, scope: &str, src: &str) -> ImageView {
+        self.host_images.get(&(scope.to_owned(), src.to_owned())).cloned().unwrap_or_default()
+    }
+    fn chat_max_width(&self) -> Option<f32> {
+        self.chat_max_width_override.unwrap_or(Some(crate::list::CHAT_COLUMN_MAX_W))
+    }
 }
 
 /// Implements the transcript host traits for a test state by delegating to its [`FakeHost`]
@@ -141,6 +162,9 @@ macro_rules! delegate_transcript_host {
         impl $crate::host::TranscriptSource for $ty {
             fn transcript(&self) -> &$crate::host::TranscriptSnapshot {
                 $crate::host::TranscriptSource::transcript(&self.$field)
+            }
+            fn live_timeline(&self) -> Option<&aiden_protocol::GenerationTimeline> {
+                $crate::host::TranscriptSource::live_timeline(&self.$field)
             }
         }
         impl $crate::host::TranscriptActions for $ty {
@@ -198,6 +222,15 @@ macro_rules! delegate_transcript_host {
             }
             fn chrome_insets(&self) -> $crate::host::ChromeInsets {
                 $crate::host::TranscriptHost::chrome_insets(&self.$field)
+            }
+            fn transcript_image_consented(&self, scope: &str, src: &str) -> bool {
+                $crate::host::TranscriptHost::transcript_image_consented(&self.$field, scope, src)
+            }
+            fn transcript_image(&self, scope: &str, src: &str) -> aiden_markdown::ImageView {
+                $crate::host::TranscriptHost::transcript_image(&self.$field, scope, src)
+            }
+            fn chat_max_width(&self) -> Option<f32> {
+                $crate::host::TranscriptHost::chat_max_width(&self.$field)
             }
         }
     };

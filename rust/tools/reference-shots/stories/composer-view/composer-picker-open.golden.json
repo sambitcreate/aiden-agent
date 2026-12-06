@@ -1,0 +1,45 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_picker_open).",
+  "story": "composer-picker-open",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-picker-open",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": ".composer-context-collapse button"
+    },
+    {
+      "waitFor": "[data-workspace-menu='list']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "picker": {
+      "selector": "[data-workspace-menu='list']",
+      "rune": "workspace-options",
+      "scope": "document"
+    },
+    "headline": {
+      "selector": "[data-new-chat-headline]",
+      "rune": "new-chat-headline",
+      "text": true
+    },
+    "workspace-chip": {
+      "selector": ".composer-workspace-trigger span",
+      "rune": "workspace-chip-label",
+      "text": true
+    }
+  }
+}

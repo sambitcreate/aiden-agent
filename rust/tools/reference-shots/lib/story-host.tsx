@@ -57,7 +57,8 @@ async function mountApp(initialPath: string): Promise<void> {
   // The app router is a module singleton on a memory history: move it to the scene's route
   // before the entry module renders it, exactly as a restored window would open there.
   const { router } = await import("../../../../renderer/main/router");
-  router.history.replace(initialPath);
+  if (initialPath !== "/") router.history.push(initialPath);
+  else router.history.replace(initialPath);
   window.addEventListener("error", (event) => recordError("window-error", event.error ?? event.message));
   window.addEventListener("unhandledrejection", (event) => recordError("unhandled-rejection", event.reason));
   // Any route error renders `ErrorBoundaryView`; record it as the failure it is.
@@ -68,6 +69,14 @@ async function mountApp(initialPath: string): Promise<void> {
     return React.createElement(original, props);
   };
   await import("../../../../renderer/main/index");
+  const root = document.getElementById("root");
+  await new Promise<void>((resolve) => {
+    const check = () => {
+      if ((root && root.childElementCount > 0) || stub().errors.length > 0) resolve();
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
 }
 
 async function mountComponentStory(Story: React.ComponentType, initialPath: string): Promise<void> {
@@ -81,6 +90,7 @@ async function mountComponentStory(Story: React.ComponentType, initialPath: stri
     { EnvironmentPanelProvider },
     { RoutedBotPanelProvider },
     { CommandSystemProvider },
+    { NewChatActionsProvider },
     { useTheme },
     { applyCachedAppearance },
     { installInputModality },
@@ -95,6 +105,7 @@ async function mountComponentStory(Story: React.ComponentType, initialPath: stri
     import("../../../../renderer/components/environment-panel"),
     import("../../../../renderer/main/bots/bot-panel-context"),
     import("../../../../renderer/lib/command-system"),
+    import("../../../../renderer/lib/new-chat-actions"),
     import("../../../../renderer/lib/use-theme"),
     import("../../../../renderer/lib/appearance-runtime"),
     import("../../../../renderer/lib/input-modality"),
@@ -114,6 +125,12 @@ async function mountComponentStory(Story: React.ComponentType, initialPath: stri
   }
   const capabilities = parseAppCapabilities(info?.capabilities);
 
+  const newChatActions = {
+    openNewChatIn: async () => undefined,
+    openFolderForNewChat: async () => undefined,
+    cloneRepositoryForNewChat: async () => undefined,
+  };
+
   function StoryRoot() {
     useTheme();
     return (
@@ -123,8 +140,10 @@ async function mountComponentStory(Story: React.ComponentType, initialPath: stri
             <EnvironmentPanelProvider>
               <RoutedBotPanelProvider>
                 <CommandSystemProvider>
-                  <Story />
-                  <Outlet />
+                  <NewChatActionsProvider value={newChatActions}>
+                    <Story />
+                    <Outlet />
+                  </NewChatActionsProvider>
                 </CommandSystemProvider>
               </RoutedBotPanelProvider>
             </EnvironmentPanelProvider>

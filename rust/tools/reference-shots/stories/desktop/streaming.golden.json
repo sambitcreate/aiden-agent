@@ -1,0 +1,21 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/golden/main.rs (streaming).",
+  "story": "streaming",
+  "path": "/chat/scene-chat",
+  "rune": {
+    "story": "streaming",
+    "test": "rust/apps/aiden-desktop/tests/golden/main.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

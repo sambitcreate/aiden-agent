@@ -78,13 +78,13 @@ pub fn validate_models_dev_catalog(value: &Value) -> Result<ModelCatalog, String
     let catalog = parse_model_catalog(value)?;
     let mut count = 0usize;
     for (provider_id, provider) in &catalog {
-        if provider_id.is_empty() || provider_id.chars().count() > MAX_MODELS_DEV_ID_LENGTH {
+        if provider_id.is_empty() || provider_id.encode_utf16().count() > MAX_MODELS_DEV_ID_LENGTH {
             return Err("models.dev returned an invalid provider identity.".into());
         }
         let models = provider.get("models").and_then(Value::as_object);
         for (model_id, model) in models.into_iter().flatten() {
             count += 1;
-            if model_id.is_empty() || model_id.chars().count() > MAX_MODELS_DEV_ID_LENGTH {
+            if model_id.is_empty() || model_id.encode_utf16().count() > MAX_MODELS_DEV_ID_LENGTH {
                 return Err(format!("models.dev provider {provider_id} returned an invalid model identity."));
             }
             let limit = model.get("limit");
@@ -203,7 +203,8 @@ impl ModelsDevCacheStore for DataStoreModelsDevCacheStore {
 
     fn write(&self, document: &ModelsDevCacheDocument) -> Result<(), String> {
         let document = parse_models_dev_cache_document(&document.to_value())?;
-        self.0.save(document.to_value(), &|| true).map_err(|error| format!("Couldn't save the model catalog: {error}"))
+        // The store's own message is what the settings toast shows (`error.message`).
+        self.0.save(document.to_value(), &|| true).map_err(|error| error.to_string())
     }
 }
 
@@ -335,7 +336,10 @@ impl ModelsDevCacheRuntime {
 /// `fetchModelsDevCatalog(fetch, timeoutMs)` with the deadline enforced even when `fetch`
 /// ignores its own timeout: the request runs on a worker and the caller stops waiting at the
 /// deadline.
-pub fn fetch_models_dev_catalog_with_deadline(fetch: Arc<dyn HttpFetch>, timeout_ms: u64) -> Result<ModelCatalog, String> {
+pub fn fetch_models_dev_catalog_with_deadline(
+    fetch: Arc<dyn HttpFetch>,
+    timeout_ms: u64,
+) -> Result<ModelCatalog, String> {
     if timeout_ms == 0 {
         return Err("models.dev refresh timeout must be positive.".into());
     }
@@ -343,7 +347,8 @@ pub fn fetch_models_dev_catalog_with_deadline(fetch: Arc<dyn HttpFetch>, timeout
     std::thread::Builder::new()
         .name("models-dev-refresh".into())
         .spawn(move || {
-            let _ = tx.send(fetch_models_dev_catalog(fetch.as_ref(), timeout_ms));
+            // A caller that stopped at the deadline has already reported the timeout.
+            drop(tx.send(fetch_models_dev_catalog(fetch.as_ref(), timeout_ms)));
         })
         .map_err(|_| "Couldn't reach models.dev.".to_owned())?;
     match rx.recv_timeout(Duration::from_millis(timeout_ms)) {

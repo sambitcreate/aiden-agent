@@ -3,20 +3,20 @@
 //! and the remove confirmation, with the reply routing for each.
 
 use aiden_provider_prefs::types::Provider;
-use aiden_ui::components::button::{Button, Size};
+use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
 };
-use aiden_ui::components::settings::{Chrome, settings_disclosure};
+use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::components::text::callout;
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
 use crate::Look;
 use crate::host::{
-    BuiltinSetupUi, EditorUi, KeyDialogUi, LocalDialogUi, ProvidersHost, ProvidersLoad, ProvidersReply,
-    ProvidersRequest, RemoveUi, RequestId, Runtime,
+    BuiltinSetupUi, DiscoveredConnection, EditorUi, KeyDialogUi, LocalDialogUi, ProvidersHost, ProvidersLoad,
+    ProvidersReply, ProvidersRequest, RemoveUi, RequestId, Runtime,
 };
 
 /// Element keys.
@@ -71,7 +71,7 @@ pub fn choose_builtin<H: ProvidersHost>(s: &mut H, provider: &Provider, method: 
 }
 
 /// `openBuiltinSetup`: Pi's setup for one built-in provider.
-pub fn open_builtin_setup<H: ProvidersHost>(s: &mut H, provider: &Provider, method: Option<&str>, tx: &mut Tx) {
+pub fn open_builtin_setup<H: ProvidersHost>(s: &mut H, provider: &Provider, method: Option<&str>, _tx: &mut Tx) {
     let methods = provider
         .auth_methods
         .as_ref()
@@ -79,17 +79,15 @@ pub fn open_builtin_setup<H: ProvidersHost>(s: &mut H, provider: &Provider, meth
         .map(|a| a.iter().filter_map(|m| m.get("type").and_then(|t| t.as_str()).map(str::to_owned)).collect::<Vec<_>>())
         .unwrap_or_default();
     let method = method.map(str::to_owned).or_else(|| methods.first().cloned()).unwrap_or_else(|| "api_key".into());
-    let key_first = method == "api_key";
     s.providers_ui_mut().builtin = Some(BuiltinSetupUi {
         provider: provider.clone(),
         method,
+        started: false,
+        advanced_open: false,
         key: TextEdit::default().secure(),
         dialog: open_state(),
         ..BuiltinSetupUi::default()
     });
-    if key_first {
-        tx.focus(BUILTIN_KEY_INPUT, true);
-    }
 }
 
 /// `LocalProviderDialog` for a runtime. Opening checks nothing.
@@ -158,6 +156,11 @@ fn radix36(mut n: u64) -> String {
 
 /// The custom endpoint editor for `provider`; focus returns to `opener` when it closes.
 pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Option<&str>, tx: &mut Tx) {
+    let discovered = DiscoveredConnection {
+        base_url: provider.base_url.trim().to_owned(),
+        use_key: provider.needs_key,
+        api_key: String::new(),
+    };
     let ui = EditorUi {
         name: TextEdit::new(provider.label.clone()),
         base_url: TextEdit::new(provider.base_url.clone()),
@@ -166,6 +169,7 @@ pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Opti
         models: provider.models.clone(),
         model_metadata: provider.model_metadata.clone().unwrap_or_default(),
         provider,
+        discovered: Some(discovered),
         dialog: open_state(),
         return_focus: opener.map(str::to_owned),
         ..EditorUi::default()
@@ -175,8 +179,26 @@ pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Opti
 }
 
 /// The remove confirmation for a custom provider.
-pub fn open_remove<H: ProvidersHost>(s: &mut H, provider: Provider, _tx: &mut Tx) {
-    s.providers_ui_mut().remove = Some(RemoveUi { provider, dialog: open_state(), ..RemoveUi::default() });
+pub fn open_remove<H: ProvidersHost>(s: &mut H, provider: Provider, tx: &mut Tx) {
+    open_remove_at(s, provider, None, tx);
+}
+
+/// The remove confirmation for a custom provider; focus returns to `opener` when it closes.
+pub fn open_remove_at<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Option<&str>, _tx: &mut Tx) {
+    s.providers_ui_mut().remove = Some(RemoveUi {
+        provider,
+        dialog: open_state(),
+        return_focus: opener.map(str::to_owned),
+        ..RemoveUi::default()
+    });
+}
+
+/// Closes the confirmation and gives focus back to the control that opened it.
+fn close_remove<H: ProvidersHost>(s: &mut H, tx: &mut Tx) {
+    let focus = s.providers_ui_mut().remove.take().and_then(|r| r.return_focus);
+    if let Some(key) = focus {
+        tx.focus(key, true);
+    }
 }
 
 // --- Actions ---------------------------------------------------------------------------------
@@ -264,6 +286,7 @@ fn discover_models<H: ProvidersHost>(s: &mut H) {
     if let Some(e) = s.providers_ui_mut().editor.as_mut() {
         e.discover = Some(id);
         e.notice = None;
+        e.dialog.busy = true;
     }
 }
 
@@ -272,10 +295,12 @@ fn save_editor<H: ProvidersHost>(s: &mut H) {
     if e.discover.is_some() || e.save.is_some() {
         return;
     }
-    if e.stale {
+    if editor_stale(e) {
         if let Some(e) = s.providers_ui_mut().editor.as_mut() {
-            e.notice = Some(("Connection settings changed. Discover models again before saving.".into(), true));
+            e.stale = true;
+            e.notice = Some((STALE_MESSAGE.to_owned(), true));
         }
+        s.toast_error(STALE_MESSAGE, None);
         return;
     }
     let (provider, api_key) = (editor_draft(e), editor_key(e));
@@ -284,6 +309,51 @@ fn save_editor<H: ProvidersHost>(s: &mut H) {
         e.save = Some(id);
         e.dialog.busy = true;
     }
+}
+
+/// `markDiscoveryStale`: a connection setting changed, so a saved discovery is out of date.
+const STALE_MESSAGE: &str = "Connection settings changed. Discover models again before saving.";
+
+/// Whether the editor's connection no longer matches the one its models were discovered for.
+fn editor_differs(e: &EditorUi) -> bool {
+    e.discovered
+        .as_ref()
+        .is_some_and(|d| d.base_url != e.base_url.text.trim() || d.use_key != e.use_key || d.api_key != e.api_key.text)
+}
+
+fn editor_stale(e: &EditorUi) -> bool {
+    e.stale || editor_differs(e)
+}
+
+/// The connection a discovery just answered for.
+fn discovered_connection(e: &EditorUi) -> DiscoveredConnection {
+    DiscoveredConnection {
+        base_url: e.base_url.text.trim().to_owned(),
+        use_key: e.use_key,
+        api_key: e.api_key.text.clone(),
+    }
+}
+
+fn mark_editor_stale<H: ProvidersHost>(s: &mut H) {
+    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+        e.stale = true;
+        e.notice = Some((STALE_MESSAGE.to_owned(), true));
+    }
+}
+
+/// `submitOnEnter` (`shouldSubmitDialogOnEnter`): Cmd/Ctrl+Return saves from anywhere in the editor
+/// (plain Return from a text field reaches Save as the default button, see `editor_view`); Shift or
+/// Option+Return never does, and nothing happens while a discovery or save runs.
+fn editor_enter<H: ProvidersHost>(s: &mut H, ev: &rune::KeyEvent) -> bool {
+    if ev.key != rune::Key::Enter || ev.mods.shift || ev.mods.alt || !(ev.mods.cmd || ev.mods.ctrl) {
+        return false;
+    }
+    let Some(e) = s.providers_ui().editor.as_ref() else { return false };
+    if e.discover.is_some() || e.save.is_some() || e.dialog.busy {
+        return false;
+    }
+    save_editor(s);
+    true
 }
 
 fn close_editor<H: ProvidersHost>(s: &mut H, tx: &mut Tx) {
@@ -360,21 +430,27 @@ fn catalogs_done<H: ProvidersHost>(s: &mut H, reply: ProvidersReply) {
 }
 
 fn key_done<H: ProvidersHost>(s: &mut H, reply: ProvidersReply, tx: &mut Tx) {
-    match reply {
-        ProvidersReply::Provider(Ok(provider)) => {
-            s.providers_ui_mut().key_dialog = None;
-            saved_connection(s, &provider);
-            tx.focus(crate::page::CONNECT_KEY, false);
-        }
+    let (provider, catalog_warning) = match reply {
+        ProvidersReply::Provider(Ok(provider)) => (provider, None),
+        ProvidersReply::KeyStored { provider, catalog_warning } => (provider, catalog_warning),
         ProvidersReply::Provider(Err(e)) => {
             if let Some(d) = s.providers_ui_mut().key_dialog.as_mut() {
                 d.pending = None;
                 d.dialog.busy = false;
                 d.error = Some(if e.is_empty() { "Couldn’t validate the API key.".into() } else { e });
+                d.error_key = Some(d.key.text.clone());
             }
+            return;
         }
-        _ => {}
+        _ => return,
+    };
+    saved_connection(s, &provider);
+    // `toast.warning(result.catalogWarning)`; `AppFeedback` has no warning tone.
+    if let Some(warning) = catalog_warning.filter(|w| !w.is_empty()) {
+        s.toast(&warning, None);
     }
+    s.providers_ui_mut().key_dialog = None;
+    tx.focus(crate::page::CONNECT_KEY, false);
 }
 
 fn local_done<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply) {
@@ -453,33 +529,64 @@ fn editor_done<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply
         ProvidersReply::Discovered(found) => {
             let Some(e) = s.providers_ui_mut().editor.as_mut() else { return };
             e.discover = None;
+            e.dialog.busy = false;
             match found {
                 Ok(f) if f.models.is_empty() => {
-                    e.notice = Some(("Endpoint reached, but no models were found. Load one in the server, then discover models again.".into(), true));
+                    let message = "Endpoint reached, but no models were found. Load one in the server, then discover models again.";
+                    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+                        e.models.clear();
+                        e.model_metadata.clear();
+                        e.stale = false;
+                        e.discovered = Some(discovered_connection(e));
+                        e.notice = Some((message.to_owned(), false));
+                    }
+                    s.toast(message, None);
                 }
                 Ok(f) => {
                     let n = f.models.len();
-                    e.models = f.models;
-                    e.model_metadata = crate::merge_discovered_model_metadata(f.model_metadata, &e.model_metadata);
-                    e.stale = false;
-                    e.notice =
-                        Some((format!("{n} model{} found. Save to use them.", if n == 1 { "" } else { "s" }), false));
+                    let notice = format!("{n} model{} found. Save to use them.", if n == 1 { "" } else { "s" });
+                    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+                        e.models = f.models;
+                        e.model_metadata = crate::merge_discovered_model_metadata(f.model_metadata, &e.model_metadata);
+                        e.stale = false;
+                        e.discovered = Some(discovered_connection(e));
+                        e.notice = Some((notice, false));
+                    }
+                    s.toast_success(
+                        &format!(
+                            "Endpoint reached — {n} model{} loaded. Save to use them.",
+                            if n == 1 { "" } else { "s" }
+                        ),
+                        None,
+                    );
                 }
-                Err(err) => e.notice = Some((format!("Couldn't reach this endpoint: {err}"), true)),
+                Err(err) => {
+                    let message = format!("Couldn't reach this endpoint: {err}");
+                    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+                        e.notice = Some((message.clone(), true));
+                    }
+                    s.toast_error(&message, None);
+                }
             }
         }
         ProvidersReply::Provider(saved) if s.providers_ui().editor.as_ref().and_then(|e| e.save) == Some(id) => {
             match saved {
                 Ok(_) => {
+                    let empty = s.providers_ui().editor.as_ref().is_some_and(|e| e.models.is_empty());
                     s.refetch_providers();
+                    if empty {
+                        s.toast("Saved without models. Discover models before sending a chat.", None);
+                    }
                     close_editor(s, tx);
                 }
                 Err(err) => {
+                    let message = format!("Couldn't save provider: {err}");
                     if let Some(e) = s.providers_ui_mut().editor.as_mut() {
                         e.save = None;
                         e.dialog.busy = false;
-                        e.notice = Some((format!("Couldn't save provider: {err}"), true));
+                        e.notice = Some((message.clone(), true));
                     }
+                    s.toast_error(&message, None);
                 }
             }
         }
@@ -514,30 +621,50 @@ fn alert(key: &str, message: &str, look: &Look) -> El {
         .label(message.to_owned())
 }
 
+/// The key dialog's error while the key is the one it answered; typing clears it (`setError("")`).
+fn key_error(d: &KeyDialogUi) -> Option<&String> {
+    d.error.as_ref().filter(|_| d.error_key.as_ref().is_none_or(|k| *k == d.key.text))
+}
+
 fn key_dialog_view<H: ProvidersHost + 'static>(d: &KeyDialogUi, viewport: (f32, f32), look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let title = format!("Connect {}", if d.provider_id == "openai" { "OpenAI" } else { "Anthropic" });
     let busy = d.pending.is_some();
-    let mut body =
-        col().gap(12.0).child(col().gap(6.0).child(text("API key").font(t.strong_plain).color(p.text)).child(input(
-            KEY_INPUT,
-            "API key",
-            &d.key,
-            |s: &mut H| &mut s.providers_ui_mut().key_dialog.get_or_insert_with(KeyDialogUi::default).key,
-            "Paste your API key",
-            (d.error.is_some(), busy),
-            Focus {
-                focused: d.key_focused,
-                set: |s: &mut H, on| {
-                    if let Some(d) = s.providers_ui_mut().key_dialog.as_mut() {
-                        d.key_focused = on;
+    let error = key_error(d);
+    let key_input = input(
+        KEY_INPUT,
+        "Paste your API key",
+        &d.key,
+        |s: &mut H| &mut s.providers_ui_mut().key_dialog.get_or_insert_with(KeyDialogUi::default).key,
+        "Paste your API key",
+        (error.is_some(), busy),
+        Focus {
+            focused: d.key_focused,
+            set: |s: &mut H, on| {
+                if let Some(d) = s.providers_ui_mut().key_dialog.as_mut() {
+                    d.key_focused = on;
+                    // Leaving an edited key commits `setError("")`.
+                    if !on && key_error(d).is_none() {
+                        d.error = None;
+                        d.error_key = None;
                     }
-                },
+                }
             },
-            p,
-            t,
-        )));
-    if let Some(e) = &d.error {
+        },
+        p,
+        t,
+    );
+    let mut body = col().gap(12.0).child(field(
+        "provider-key-field",
+        "API key",
+        None,
+        key_input,
+        FieldLayout::Split,
+        Chrome::Default,
+        p,
+        t,
+    ));
+    if let Some(e) = error {
         body = body.child(alert("provider-key-error", e, look));
     }
     let footer = dialog_footer(
@@ -653,27 +780,61 @@ fn builtin_view<H: ProvidersHost + 'static>(d: &BuiltinSetupUi, viewport: (f32, 
     let (p, t) = (&look.p, &look.t);
     let busy = d.pending.is_some();
     let key_method = d.method == "api_key";
-    let mut body = col().gap(12.0);
-    if key_method {
-        body = body.child(text("Your provider bills API usage.").font(t.small).color(p.text2)).child(
-            col().gap(6.0).child(text("API key").font(t.strong_plain).color(p.text)).child(input(
-                BUILTIN_KEY_INPUT,
-                "API key",
-                &d.key,
-                |s: &mut H| &mut s.providers_ui_mut().builtin.get_or_insert_with(BuiltinSetupUi::default).key,
-                "Paste your API key",
-                (d.error.is_some(), busy),
-                Focus {
-                    focused: d.key_focused,
-                    set: |s: &mut H, on| {
-                        if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                            d.key_focused = on;
-                        }
-                    },
+    let mut body = col().gap(16.0);
+    if d.started && key_method {
+        let key_input = input(
+            BUILTIN_KEY_INPUT,
+            "Paste your API key",
+            &d.key,
+            |s: &mut H| &mut s.providers_ui_mut().builtin.get_or_insert_with(BuiltinSetupUi::default).key,
+            "Paste your API key",
+            (d.error.is_some(), busy),
+            Focus {
+                focused: d.key_focused,
+                set: |s: &mut H, on| {
+                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
+                        d.key_focused = on;
+                    }
                 },
-                p,
-                t,
-            )),
+            },
+            p,
+            t,
+        );
+        body = body.child(field(
+            "builtin-provider-key-field",
+            "API key",
+            None,
+            key_input,
+            FieldLayout::Split,
+            Chrome::Default,
+            p,
+            t,
+        ));
+    } else if !d.started {
+        let hint = if key_method { "Your provider bills API usage." } else { "Choose how to connect this provider." };
+        let auth_label = d
+            .provider
+            .auth_methods
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.iter().find(|m| m.get("type").and_then(|t| t.as_str()) == Some(d.method.as_str())))
+            .and_then(|m| m.get("label").and_then(|l| l.as_str()))
+            .filter(|l| !l.is_empty());
+        let method_label = auth_label.unwrap_or(if key_method { "API key" } else { "Continue" });
+        body = body.child(
+            col().gap(8.0).child(text(hint).font(t.small).color(p.text2)).child(
+                Button::new("builtin-provider-start", method_label)
+                    .variant(Variant::Muted)
+                    .disabled(busy)
+                    .on_press(|s: &mut H, tx| {
+                        if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
+                            d.started = true;
+                            tx.focus(BUILTIN_KEY_INPUT, false);
+                        }
+                    })
+                    .build(p, t)
+                    .w_full(),
+            ),
         );
     } else if busy {
         body = body.child(text("Starting native provider setup…").font(t.small).color(p.text2).role("status"));
@@ -681,12 +842,38 @@ fn builtin_view<H: ProvidersHost + 'static>(d: &BuiltinSetupUi, viewport: (f32, 
     if let Some(e) = &d.error {
         body = body.child(alert("builtin-provider-error", e, look));
     }
+    let count = d.provider.models.len();
+    body = body
+        .child(
+            settings_disclosure(
+                "builtin-provider-advanced",
+                "Advanced",
+                Some("Key sharing and model visibility"),
+                None,
+                d.advanced_open,
+                el().px(16.0).py(12.0),
+                |s: &mut H| {
+                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
+                        d.advanced_open = !d.advanced_open;
+                    }
+                },
+                Chrome::Default,
+                p,
+                t,
+            )
+            .mb(0.0),
+        )
+        .child(
+            text(format!("{count} model{} currently available.", if count == 1 { " is" } else { "s are" }))
+                .font(t.small)
+                .color(p.text3),
+        );
     let footer = dialog_footer(
         DialogActions {
             key: BUILTIN_DIALOG,
             cancel_label: None,
             confirm_label: Some(if key_method { "Save key" } else { "Continue" }),
-            confirm_hidden: false,
+            confirm_hidden: !d.started,
             confirm_disabled: key_method && d.key.text.trim().is_empty(),
             confirm_destructive: false,
             on_cancel: Box::new(|s: &mut H, _| s.providers_ui_mut().builtin = None),
@@ -728,13 +915,14 @@ fn editor_input<H: ProvidersHost + 'static>(
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let field = input(
+    let entry = input(
         key,
         label,
         edit,
         access,
         placeholder,
-        (false, e.save.is_some()),
+        // TS disables the connection fields (not the Name) while a discovery runs.
+        (false, e.save.is_some() || (key != EDITOR_NAME && e.discover.is_some())),
         Focus {
             focused: e.focused == Some(key),
             set: match key {
@@ -745,17 +933,8 @@ fn editor_input<H: ProvidersHost + 'static>(
         },
         p,
         t,
-    )
-    .on_input_change(|s: &mut H, _| {
-        if let Some(e) = s.providers_ui_mut().editor.as_mut() {
-            e.stale = !e.models.is_empty();
-        }
-    });
-    let mut c = col().gap(6.0).child(text(label).font(t.strong_plain).color(p.text)).child(field);
-    if let Some(d) = description {
-        c = c.child(text(d.to_owned()).font(t.small).color(p.text2).wrap());
-    }
-    c
+    );
+    field(&format!("{key}-field"), label, description, entry, FieldLayout::Split, Chrome::Default, p, t)
 }
 
 fn set_editor_focus<H: ProvidersHost>(s: &mut H, key: &'static str, on: bool) {
@@ -764,6 +943,11 @@ fn set_editor_focus<H: ProvidersHost>(s: &mut H, key: &'static str, on: bool) {
             e.focused = Some(key);
         } else if e.focused == Some(key) {
             e.focused = None;
+        }
+        // `markDiscoveryStale` runs on every connection edit in TS; leaving the edited field
+        // commits the change, so typing the old value back no longer clears it.
+        if !on && key != EDITOR_NAME && editor_differs(e) {
+            e.stale = true;
         }
     }
 }
@@ -781,7 +965,7 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
         "Authentication",
         auth_label,
         e.auth_open,
-        (aiden_ui::components::field::SelectSize::Default, false),
+        (aiden_ui::components::field::SelectSize::Small, e.save.is_some() || e.discover.is_some()),
         |s: &mut H| {
             let e = editor_access(s);
             e.auth_open = !e.auth_open;
@@ -789,7 +973,7 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
         p,
         t,
     );
-    let mut auth_col = col().gap(6.0).child(text("Authentication").font(t.strong_plain).color(p.text)).child(auth);
+    let mut auth_control = col().w_full().gap(6.0).child(auth);
     if e.auth_open {
         let mut options = col()
             .key("provider-editor-auth-options")
@@ -817,28 +1001,20 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
                         let e = editor_access(s);
                         e.use_key = value;
                         e.auth_open = false;
+                        mark_editor_stale(s);
                     }),
             );
         }
-        auth_col = auth_col.child(options);
+        auth_control = auth_control.child(options);
     }
-    auth_col = auth_col.child(
-        text(if e.use_key {
-            "Send an API key with each request."
-        } else {
-            "The server accepts requests without a key."
-        })
-        .font(t.small)
-        .color(p.text2),
-    );
-    let mut connection = col()
-        .key("provider-editor-connection")
-        .role("group")
-        .label("Connection")
-        .gap(16.0)
-        .child(text("Connection").font(t.settings_group).color(p.text))
-        .child(editor_input(EDITOR_NAME, "Name", &e.name, |s: &mut H| &mut editor_access(s).name, "", None, e, look))
-        .child(editor_input(
+    let auth_desc = if e.use_key {
+        "This endpoint requires an API key. It is encrypted on this device."
+    } else {
+        "No API key is requested or stored. Aiden sends no Authorization or API-key header."
+    };
+    let mut rows = vec![
+        editor_input(EDITOR_NAME, "Name", &e.name, |s: &mut H| &mut editor_access(s).name, "", None, e, look),
+        editor_input(
             EDITOR_URL,
             "Base URL",
             &e.base_url,
@@ -847,16 +1023,30 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
             Some("Base address of an OpenAI- or Anthropic-compatible API."),
             e,
             look,
-        ))
-        .child(auth_col);
+        ),
+        field(
+            "provider-editor-auth-field",
+            "Authentication",
+            Some(auth_desc),
+            auth_control,
+            FieldLayout::Split,
+            Chrome::Default,
+            p,
+            t,
+        ),
+    ];
     if e.use_key {
-        connection = connection.child(editor_input(
+        rows.push(editor_input(
             EDITOR_KEY,
             "API key",
             &e.api_key,
             |s: &mut H| &mut editor_access(s).api_key,
             "Paste your API key",
-            None,
+            Some(if e.provider.has_key {
+                "A key is saved. Enter it again to test a changed endpoint; it will not be sent to a different address."
+            } else {
+                "Stored encrypted on this device."
+            }),
             e,
             look,
         ));
@@ -869,47 +1059,79 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
     } else {
         e.models.join(", ")
     };
-    connection = connection.child(
-        row()
-            .items_center()
-            .gap(12.0)
-            .child(
-                Button::new("provider-editor-discover", if discovering { "Discovering…" } else { "Discover models" })
-                    .size(Size::Small)
-                    .icon(&aiden_icons::lucide::REFRESH_CW)
-                    .disabled(discovering)
-                    .on_press(|s: &mut H, _| discover_models(s))
-                    .build(p, t),
-            )
-            .child(text(models_line).font(t.small).color(p.text2).grow(1.0).min_w(0.0).wrap()),
+    let mut discover_col = col().w_full().gap(8.0).items_start().child(
+        Button::new("provider-editor-discover", if discovering { "Discovering…" } else { "Discover models" })
+            .size(Size::Small)
+            .icon(&aiden_icons::lucide::REFRESH_CW)
+            .disabled(discovering || e.save.is_some())
+            .on_press(|s: &mut H, _| discover_models(s))
+            .build(p, t),
     );
-    if let Some((notice, error)) = &e.notice {
+    let stale_notice = editor_stale(e).then(|| (STALE_MESSAGE.to_owned(), true));
+    if let Some((notice, error)) = stale_notice.as_ref().or(e.notice.as_ref()) {
         let n = text(notice.clone())
             .key("provider-editor-notice")
             .font(t.small)
             .color(if *error { p.status(Tone::Red).ink } else { p.text2 })
             .wrap();
-        connection = connection.child(if *error {
+        discover_col = discover_col.child(if *error {
             n.role("alert")
         } else {
             n.role("status").live_region(rune::LiveRegion::Polite)
         });
     }
-    let footer = dialog_footer(
-        DialogActions {
-            key: EDITOR_DIALOG,
-            cancel_label: None,
-            confirm_label: Some("Save"),
-            confirm_hidden: false,
-            confirm_disabled: e.name.text.trim().is_empty() || e.base_url.text.trim().is_empty(),
-            confirm_destructive: false,
-            on_cancel: Box::new(close_editor::<H>),
-            on_confirm: Box::new(|s: &mut H, _| save_editor(s)),
-        },
-        &e.dialog,
+    rows.push(field(
+        "provider-editor-discover-field",
+        "Connection",
+        None,
+        discover_col,
+        FieldLayout::Split,
+        Chrome::Default,
         p,
         t,
-    );
+    ));
+    rows.push(el().px(16.0).py(12.0).child(text(models_line).font(t.small).color(p.text2).wrap()));
+    let connection = field_set("provider-editor-connection", "Connection", None, rows, Chrome::Default, p, t);
+    let advanced = settings_disclosure(
+        "provider-editor-advanced",
+        "Advanced",
+        Some("Connection settings and model options"),
+        None,
+        e.advanced_open,
+        el().px(16.0).py(12.0),
+        |s: &mut H| {
+            let e = editor_access(s);
+            e.advanced_open = !e.advanced_open;
+        },
+        Chrome::Default,
+        p,
+        t,
+    )
+    .mb(0.0);
+    let body = col().child(connection).child(advanced).on_key(|s: &mut H, ev, _| editor_enter(s, ev));
+    // `dialog_footer`'s buttons, with Save as the window's default button while one of the
+    // editor's text fields has focus: `submitOnEnter` submits from a single-line input only, and
+    // Return on a focused button stays that button's.
+    let confirm_disabled =
+        e.name.text.trim().is_empty() || e.base_url.text.trim().is_empty() || e.discover.is_some() || e.dialog.busy;
+    let mut save = Button::new(format!("{EDITOR_DIALOG}-confirm"), "Save")
+        .variant(Variant::Accent)
+        .disabled(confirm_disabled)
+        .on_press(|s: &mut H, _| save_editor(s))
+        .build(p, t);
+    if e.focused.is_some() && !confirm_disabled {
+        save = save.default_button();
+    }
+    let footer = row()
+        .gap(8.0)
+        .child(
+            Button::new(format!("{EDITOR_DIALOG}-cancel"), "Cancel")
+                .variant(Variant::Filled)
+                .disabled(e.dialog.dismiss_blocked())
+                .on_press(close_editor::<H>)
+                .build(p, t),
+        )
+        .child(save);
     let title = format!("Configure {}", e.provider.label);
     dialog(
         DialogFrame {
@@ -921,7 +1143,7 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
             viewport,
         },
         &e.dialog,
-        connection,
+        body,
         Some(footer),
         close_editor::<H>,
         &look.m,
@@ -933,23 +1155,10 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
 fn remove_view<H: ProvidersHost + 'static>(r: &RemoveUi, viewport: (f32, f32), look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let busy = r.pending.is_some();
-    let mut body = col().child(
-        text(format!("“{}” and its saved key will be removed.", r.provider.label))
-            .font(t.regular)
-            .color(p.text2)
-            .wrap(),
-    );
-    if let Some(e) = &r.error {
-        body = body.child(
-            text(e.clone())
-                .key("provider-remove-error")
-                .role("alert")
-                .font(t.small)
-                .color(p.status(Tone::Red).ink)
-                .mt(8.0)
-                .wrap(),
-        );
-    }
+    let desc = format!("“{}” and its saved key will be removed.", r.provider.label);
+    let body = r.error.as_ref().map(|e| {
+        text(e.clone()).key("provider-remove-error").role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap()
+    });
     let mut state = r.dialog.clone();
     state.busy = busy;
     let footer = dialog_footer(
@@ -960,7 +1169,7 @@ fn remove_view<H: ProvidersHost + 'static>(r: &RemoveUi, viewport: (f32, f32), l
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
-            on_cancel: Box::new(|s: &mut H, _| s.providers_ui_mut().remove = None),
+            on_cancel: Box::new(close_remove::<H>),
             on_confirm: Box::new(|s: &mut H, _| confirm_remove(s)),
         },
         &state,
@@ -971,14 +1180,14 @@ fn remove_view<H: ProvidersHost + 'static>(r: &RemoveUi, viewport: (f32, f32), l
         AlertFrame {
             key: REMOVE_DIALOG,
             title: "Remove this provider?",
-            description: None,
+            description: Some(&desc),
             layer: DialogLayer::Modal,
             viewport,
         },
         &state,
-        Some(body),
+        body,
         footer,
-        |s: &mut H, _| s.providers_ui_mut().remove = None,
+        close_remove::<H>,
         &look.m,
         p,
         t,

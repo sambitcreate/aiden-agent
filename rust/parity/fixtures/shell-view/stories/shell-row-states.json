@@ -46,7 +46,8 @@
         "createdAt": 6400000,
         "updatedAt": 6400000,
         "lastActivityAt": 6400000,
-        "unread": true
+        "unread": true,
+        "lastAssistantAt": 6400000
       },
       {
         "id": "c5",
@@ -55,7 +56,9 @@
         "createdAt": 2800000,
         "updatedAt": 2800000,
         "lastActivityAt": 2800000,
-        "lastRunFailed": true
+        "lastRunFailed": true,
+        "lastAssistantAt": 2800000,
+        "lastAssistantFailed": true
       },
       {
         "id": "c6",
@@ -80,6 +83,43 @@
       "branch": "main",
       "detached": false
     },
-    "app:getPlatform": "darwin"
-  }
+    "app:getPlatform": "darwin",
+    "workspaces:gitInfo": {
+      "isRepo": true,
+      "branch": "main",
+      "detached": false
+    },
+    "chats:activitySnapshot": {
+      "revision": 1,
+      "activeChatIds": [
+        "c1"
+      ],
+      "approvalChatIds": [
+        "c2"
+      ],
+      "inputChatIds": [
+        "c3"
+      ]
+    },
+    "chats:readMarkers": {
+      "revision": 1,
+      "baselineAt": 0,
+      "readThrough": {
+        "c1": 9940000,
+        "c2": 9760000,
+        "c3": 9460000,
+        "c6": 10000000
+      }
+    }
+  },
+  "localStorage": {
+    "aiden-agent.sidebar.v1": {
+      "view": "projects",
+      "expandedWorkspaceIds": [
+        "w1",
+        "w3"
+      ]
+    }
+  },
+  "now": 10000000
 }

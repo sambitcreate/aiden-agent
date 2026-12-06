@@ -63,6 +63,9 @@ pub struct FakeSettingsHost {
     pub toasts: Vec<FakeToast>,
     pub navigations: Vec<SettingsLocation>,
     pub left: usize,
+    pub sidebar_persists: Vec<(String, String)>,
+    /// What `app_icon` answers.
+    pub app_icon: Option<rune::Pixels>,
 }
 
 impl FakeSettingsHost {
@@ -108,6 +111,8 @@ impl FakeSettingsHost {
             toasts: Vec::new(),
             navigations: Vec::new(),
             left: 0,
+            sidebar_persists: Vec::new(),
+            app_icon: None,
         };
         host.set_stored(Object::new());
         host
@@ -184,12 +189,24 @@ impl SettingsHost for FakeSettingsHost {
         self.capabilities
     }
 
+    fn viewport_width(&self) -> f32 {
+        self.ui.split.state().viewport_width
+    }
+
     fn leave_settings(&mut self, _tx: &mut rune::Tx) {
         self.left += 1;
     }
 
     fn settings_navigated(&mut self, location: SettingsLocation) {
         self.navigations.push(location);
+    }
+
+    fn app_icon(&self) -> Option<rune::Pixels> {
+        self.app_icon.clone()
+    }
+
+    fn persist_sidebar(&mut self, key: &str, value: String) {
+        self.sidebar_persists.push((key.to_owned(), value));
     }
 
     fn page_registry(&self) -> Option<&PageRegistry<Self>> {

@@ -1,0 +1,39 @@
+{
+  "comment": "Consumed by rust/features/settings/tests/golden/main.rs (settings_search_result).",
+  "story": "settings-search-result",
+  "viewport": "1280x900",
+  "path": "/settings?section=about",
+  "rune": {
+    "story": "settings-search-result",
+    "test": "rust/features/settings/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "fill": {
+        "selector": "input[placeholder='Search settings…']",
+        "text": "theme"
+      }
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "sidebar": {
+      "selector": "[data-sidebar]",
+      "rune": "settings-sidebar"
+    },
+    "nav": {
+      "selector": "nav[aria-label='Settings']",
+      "rune": "settings-nav"
+    },
+    "page": {
+      "selector": ".settings-page",
+      "rune": "settings-page"
+    }
+  }
+}

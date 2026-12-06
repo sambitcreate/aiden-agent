@@ -7,14 +7,14 @@ use std::sync::Arc;
 use aiden_approvals::approval_mode::{ApprovalMode, legacy_workspace_tier, parse_approval_mode};
 use aiden_config::PortableConfigStores;
 use aiden_json::{Object, Value};
-use aiden_remote_host::HostResult;
+use aiden_providers::remote_models::{REMOTE_MODEL_CATALOG_TOO_LARGE, RemoteModelService, RemoteModelSettings};
 use aiden_remote_host::ports::{ModelsPort, WorkspacesPort};
+use aiden_remote_host::{HostError, HostResult};
+use aiden_remote_proto::ErrorCode;
 use base64::Engine as _;
 use sha2::Digest as _;
 
 use crate::runtime::ProviderBook;
-
-const MAX_MODEL_ID: usize = 256;
 
 /// `GET /models` over the configured keyless providers.
 pub struct Models {
@@ -26,81 +26,35 @@ fn bounded(value: &str, maximum: usize) -> String {
     value.chars().take(maximum).collect()
 }
 
+fn remote_model_settings(settings: &Value) -> RemoteModelSettings {
+    RemoteModelSettings {
+        hidden_models_by_provider: settings.get("hiddenModelsByProvider").cloned(),
+        provider_thinking_by_model: settings.get("providerThinkingByModel").cloned(),
+        google_thinking_by_model: settings.get("googleThinkingByModel").cloned(),
+        codex_thinking_by_model: settings.get("codexThinkingByModel").cloned(),
+        anthropic_thinking_by_model: settings.get("anthropicThinkingByModel").cloned(),
+        last_provider_id: settings.get("lastProviderId").and_then(Value::as_str).map(str::to_owned),
+        last_model: settings.get("lastModel").and_then(Value::as_str).map(str::to_owned),
+        gemini_usage_scope: settings.get("geminiUsageScope").and_then(Value::as_str).map(str::to_owned),
+    }
+}
+
 impl ModelsPort for Models {
     fn list(&self) -> HostResult<Value> {
-        let settings = self.providers.settings();
-        let mut providers: Vec<Value> = Vec::new();
-        let configured = self.providers.all();
-        for provider in configured.iter().filter(|p| !p.needs_key || p.has_key) {
-            let mut models = Vec::new();
-            for id in &provider.models {
-                if id.is_empty() || id.chars().count() > MAX_MODEL_ID {
-                    continue;
-                }
-                let metadata = provider.model_metadata.as_ref().and_then(|m| m.get(id));
-                if metadata.and_then(|m| m.model_type.as_deref()) == Some("embedding") {
-                    continue;
-                }
-                let mut model = Object::new();
-                model.insert("id", id.as_str().into());
-                model.insert("label", bounded(metadata.and_then(|m| m.name.as_deref()).unwrap_or(id), 256).into());
-                model.insert("supportsImages", (metadata.and_then(|m| m.vision) == Some(true)).into());
-                let levels: Vec<String> = metadata
-                    .and_then(|m| m.thinking_levels.clone())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|l| ["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(&l.as_str()))
-                    .take(8)
-                    .collect();
-                if let Some(first) = levels.first().cloned() {
-                    let default = if levels.iter().any(|l| l == "medium") { "medium".to_owned() } else { first };
-                    model.insert(
-                        "thinkingLevels",
-                        Value::Array(levels.iter().map(|l| Value::from(l.as_str())).collect()),
-                    );
-                    model.insert("defaultThinkingLevel", default.into());
-                    model.insert(
-                        "thinkingCanDisable",
-                        (metadata.and_then(|m| m.thinking_can_disable) != Some(false)).into(),
-                    );
-                }
-                models.push(Value::Object(model));
+        let providers = self.providers.clone();
+        let settings_book = self.providers.clone();
+        let service = RemoteModelService::new(
+            Box::new(move || Ok(providers.all())),
+            Box::new(move || Ok(remote_model_settings(&settings_book.settings()))),
+        );
+        let projection = service.list().map_err(|message| {
+            if message == REMOTE_MODEL_CATALOG_TOO_LARGE {
+                HostError::service(ErrorCode::InternalError, message, 503)
+            } else {
+                HostError::msg(message)
             }
-            if models.is_empty() {
-                continue;
-            }
-            let mut entry = Object::new();
-            entry.insert("id", provider.id.as_str().into());
-            entry.insert("label", bounded(&provider.label, 256).into());
-            entry.insert("models", Value::Array(models));
-            providers.push(Value::Object(entry));
-        }
-        let last_provider = settings.get("lastProviderId").and_then(Value::as_str);
-        let last_model = settings.get("lastModel").and_then(Value::as_str);
-        let selected = providers
-            .iter()
-            .find(|p| p.get("id").and_then(Value::as_str) == last_provider)
-            .or_else(|| providers.first());
-        let mut defaults = Object::new();
-        if let Some(provider) = selected {
-            let provider_id = provider.get("id").and_then(Value::as_str).unwrap_or_default();
-            let models = provider.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
-            let has = |id: &str| models.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(id));
-            let own_default = configured.iter().find(|p| p.id == provider_id).and_then(|p| p.default_model.clone());
-            let model = last_model
-                .filter(|m| has(m))
-                .map(str::to_owned)
-                .or_else(|| own_default.filter(|m| has(m)))
-                .or_else(|| models.first().and_then(|m| m.get("id")).and_then(Value::as_str).map(str::to_owned));
-            if let Some(model) = model {
-                defaults.insert("providerId", provider_id.into());
-                defaults.insert("modelId", model.into());
-            }
-        }
-        let mut out = Object::new();
-        out.insert("providers", Value::Array(providers));
-        out.insert("defaults", Value::Object(defaults));
-        Ok(Value::Object(out))
+        })?;
+        Ok(projection.to_value())
     }
 }
 
@@ -192,6 +146,26 @@ impl Workspaces {
             .into_iter()
             .find(|w| w.get("id").and_then(Value::as_str) == Some(id))
             .and_then(|w| w.get("folderPath").and_then(Value::as_str).map(PathBuf::from))
+    }
+}
+
+impl Workspaces {
+    /// Whether workspace `id` is a "No workspace" private chat folder.
+    pub fn is_no_workspace(&self, id: &str) -> bool {
+        self.raw().into_iter().any(|w| {
+            w.get("id").and_then(Value::as_str) == Some(id) && w.get("noWorkspace") == Some(&Value::Bool(true))
+        })
+    }
+}
+
+/// `memoryEnabledForChat` reads the settings document and the chat's workspace.
+impl aiden_memory::MemoryPolicyReader for Workspaces {
+    fn settings(&self) -> Value {
+        self.stores.settings.load().unwrap_or(Value::Null)
+    }
+
+    fn workspace(&self, id: &str) -> Option<Value> {
+        self.raw().into_iter().find(|w| w.get("id").and_then(Value::as_str) == Some(id)).map(Value::Object)
     }
 }
 

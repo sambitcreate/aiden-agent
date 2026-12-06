@@ -1,0 +1,22 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/golden/main.rs (first_launch).",
+  "story": "first-launch",
+  "path": "/",
+  "rune": {
+    "story": "first-launch",
+    "test": "rust/apps/aiden-desktop/tests/golden/main.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root",
+    "tree": "[data-onboarding-active='true']"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "role": "menu",
+  "name": "Fix the build",
+  "states": [
+    "focused"
+  ],
+  "children": [
+    {
+      "role": "menuitem",
+      "name": "Rename…",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Rename…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "separator",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "menuitem",
+      "name": "Copy title",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Copy title",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

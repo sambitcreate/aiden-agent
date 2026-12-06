@@ -1,0 +1,40 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_slash_palette).",
+  "story": "composer-slash-palette",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-slash-palette",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "type": {
+        "selector": ".composer-shell textarea",
+        "text": "/"
+      }
+    },
+    {
+      "waitFor": "[data-composer-slash-palette]"
+    },
+    {
+      "hover": "#slash-option-command-compact"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "palette": {
+      "selector": "[data-composer-slash-palette]",
+      "rune": "slash-palette-overlay"
+    }
+  }
+}

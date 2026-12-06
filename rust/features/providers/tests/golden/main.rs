@@ -1,59 +1,66 @@
 //! Tree, rect and pixel goldens (nextest `binary(golden)`, `cargo xtask test --profile golden`).
 //!
-//! Each story renders light and dark. The accessibility tree is checked against the React
-//! `tree.json` under `rust/parity/reference/models-ui/<story>/<variant>/` once captured, and
-//! against the Rust-owned `rune-tree.json` beside it until then (`AIDEN_BLESS_GOLDENS=1` writes
-//! a missing one). Pixels would compare to a React `reference.png` on macOS, but none is captured
-//! for `models-ui` yet (the models golden suite's ignored `every_story_has_a_react_pixel_reference`
-//! lists the gap), so visual parity is unverified; `AIDEN_SNAP_DIR` writes each render there as
+//! Each story renders light and dark at 2x through `Harness::mount_golden` and is compared by
+//! `assert_story` with the React references captured from the real renderer under
+//! `rust/parity/reference/models-ui/<story>/<variant>/` (`tree.json`, `rects.json`,
+//! `reference.png`). `AIDEN_SNAP_DIR` writes each render there as
 //! `w2-models-ui-<story>-<variant>.png`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
-use aiden_feature_providers::Look;
-use aiden_feature_providers::fake::{FakeProvidersHost, builtin, provider};
-use aiden_feature_providers::page::{ADVANCED_KEY, CONNECT_KEY};
-use aiden_feature_providers::{Runtime, dialogs, providers_overlays, providers_page};
-use aiden_json::json;
+use aiden_feature_providers::fake::FakeProvidersHost;
+use aiden_feature_providers::page::{ADVANCED_KEY, UPDATE_CATALOGS_KEY};
+use aiden_feature_providers::{
+    CatalogUpdate, ChooserMethod, Look, ProvidersReply, Runtime, dialogs, providers_overlays, providers_page,
+};
 use aiden_rune_test::Harness;
-use aiden_rune_test::golden::{assert_pixels, assert_tree, reference_dir};
-use rune::{Cx, El};
+use aiden_rune_test::golden::{StoryManifest, assert_story, story_fixture, variant_name};
+use rune::{Cx, El, TextEdit};
 
 const SHARD: &str = "models-ui";
-const VIEWPORT: (f32, f32) = (900.0, 720.0);
 
-fn variant(dark: bool) -> &'static str {
-    if dark { "aiden-dark-14" } else { "aiden-light-14" }
+/// Checks one converted story against its React reference (`tree.json`, `rects.json`,
+/// `reference.png`) at 2x contract scale, and writes the PNG to `AIDEN_SNAP_DIR` when set.
+fn check_story<S: 'static>(h: &mut Harness<S>, story: &str, dark: bool) {
+    let env = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
+    let variant = variant_name(dark, 14, None);
+    if let (Some(out), Some(snap)) = (env.get("AIDEN_SNAP_DIR"), h.snap()) {
+        std::fs::create_dir_all(out).unwrap();
+        snap.write_png(&std::path::Path::new(out).join(format!("w2-models-ui-{story}-{variant}.png"))).unwrap();
+    }
+    assert_story(h, SHARD, story, &variant, false);
 }
 
-/// Checks one render against its references and writes the PNG when asked.
-fn check<S>(h: &mut Harness<S>, story: &str, dark: bool) {
-    let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
-    let dir = reference_dir(SHARD, story, variant(dark));
-    let tree = h.tree();
-    let stored = dir.join("rune-tree.json");
-    let expected = match std::fs::read_to_string(&stored).ok().and_then(|s| serde_json::from_str(&s).ok()) {
-        Some(v) => v,
-        None if env.get("AIDEN_BLESS_GOLDENS").is_some() => {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&stored, format!("{}\n", serde_json::to_string_pretty(&tree).unwrap())).unwrap();
-            tree.clone()
+fn host_from_fixture(story: &str) -> FakeProvidersHost {
+    let fixture = story_fixture(SHARD, story);
+    let channels = fixture.get("channels");
+    let providers: Vec<aiden_provider_prefs::types::Provider> = channels
+        .and_then(|c| c.get("providers:list"))
+        .map(|v| serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap())
+        .unwrap_or_default();
+    let mut host = FakeProvidersHost::with_providers(providers);
+    if let Some(cs) = channels.and_then(|c| c.get("providers:catalogStatus")) {
+        if let Some(source) = cs.get("source").and_then(|s| s.as_str()) {
+            host.catalog.source = source.to_owned();
         }
-        None => panic!("{} is missing; run with AIDEN_BLESS_GOLDENS=1 to write it", stored.display()),
-    };
-    assert_tree(&tree, &dir, &expected);
-    if let Some(snap) = h.snap() {
-        if let Some(out) = env.get("AIDEN_SNAP_DIR") {
-            snap.write_png(&std::path::Path::new(out).join(format!("w2-models-ui-{story}-{}.png", variant(dark))))
-                .unwrap();
-        }
-        assert_pixels(&snap, &dir, None);
+        host.catalog.fetched_at = cs.get("fetchedAt").and_then(|f| f.as_str()).map(str::to_owned);
     }
+    host
+}
+
+fn mount_story(story: &str, mut host: FakeProvidersHost, dark: bool) -> Harness<FakeProvidersHost> {
+    let manifest = StoryManifest::load(SHARD, story);
+    let viewport = manifest.windows()[0].viewport;
+    host.viewport = viewport;
+    let mut h = Harness::mount_golden(host, if dark { view::<true> } else { view::<false> }, viewport, dark);
+    h.update(|_, _| {});
+    h.settle();
+    h
 }
 
 fn view<const DARK: bool>(s: &FakeProvidersHost, _: &mut Cx<FakeProvidersHost>) -> El {
     let look = Look::fallback(DARK);
-    let mut root = rune::el().w_full().h_full().fill(look.p.window_base).child(
+    let mut root = rune::el().key("case").w_full().h_full().fill(look.p.window_base).child(
         rune::col().w_full().h_full().padding(32.0).scroll(rune::ScrollSpec::default()).child(providers_page(s, &look)),
     );
     for overlay in providers_overlays(s, &look) {
@@ -62,113 +69,152 @@ fn view<const DARK: bool>(s: &FakeProvidersHost, _: &mut Cx<FakeProvidersHost>) 
     root
 }
 
-fn anthropic() -> aiden_provider_prefs::types::Provider {
-    let mut p = builtin("anthropic", "Anthropic", &["claude-fixture"], false);
-    p.auth_methods = Some(json!([{ "type": "api_key", "canLogin": true, "label": "API key" }]));
-    p
-}
-
-fn connected() -> Vec<aiden_provider_prefs::types::Provider> {
-    let mut openai = builtin("openai", "OpenAI", &["gpt-fixture"], true);
-    openai.auth_methods = Some(json!([{ "type": "api_key", "canLogin": true, "label": "API key" }]));
-    let mut studio =
-        provider("custom:lmstudio", "LM Studio (local)", "http://127.0.0.1:1234/v1", &["qwen-coder"], false, false);
-    studio.deployment = Some("local".into());
-    vec![openai, anthropic(), studio]
-}
-
-fn mount(mut host: FakeProvidersHost, dark: bool) -> Harness<FakeProvidersHost> {
-    host.viewport = VIEWPORT;
-    let mut h = Harness::mount(host, if dark { view::<true> } else { view::<false> }, VIEWPORT, dark);
-    h.settle();
-    h
-}
-
-fn each(story: &str, run: impl Fn(bool) -> Harness<FakeProvidersHost>) {
-    for dark in [false, true] {
-        let mut h = run(dark);
-        check(&mut h, story, dark);
-    }
+fn golden(story: &str, dark: bool, setup: impl Fn(&mut Harness<FakeProvidersHost>)) {
+    let mut h = mount_story(story, host_from_fixture(story), dark);
+    setup(&mut h);
+    check_story(&mut h, story, dark);
 }
 
 #[test]
 fn page_empty() {
-    each("providers-empty", |dark| mount(FakeProvidersHost::with_providers(vec![anthropic()]), dark));
+    for dark in [false, true] {
+        let mut h = mount_story("providers-empty", host_from_fixture("providers-empty"), dark);
+        check_story(&mut h, "providers-empty", dark);
+    }
 }
 
 #[test]
 fn page_with_connections() {
-    each("providers-connections", |dark| mount(FakeProvidersHost::with_providers(connected()), dark));
+    for dark in [false, true] {
+        let mut h = mount_story("providers-connections", host_from_fixture("providers-connections"), dark);
+        check_story(&mut h, "providers-connections", dark);
+    }
 }
 
 #[test]
 fn page_advanced_open() {
-    each("providers-advanced", |dark| {
-        let mut h = mount(FakeProvidersHost::with_providers(connected()), dark);
-        assert!(h.click(ADVANCED_KEY));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-advanced", dark, |h| {
+            assert!(h.click(ADVANCED_KEY));
+            h.settle();
+        });
+    }
+}
+
+#[test]
+fn advanced_catalogs() {
+    for dark in [false, true] {
+        golden("providers-advanced-catalogs", dark, |h| {
+            assert!(h.click(ADVANCED_KEY));
+            h.settle();
+            let at = h.by_key(UPDATE_CATALOGS_KEY).map(|n| n.info.rect);
+            assert!(h.click(UPDATE_CATALOGS_KEY));
+            h.settle();
+            assert!(h.state().ui.catalog_pending.is_some(), "the click reached Update model catalogs at {at:?}");
+            h.update(|s, tx| {
+                s.catalog.source = "device-cache".into();
+                s.catalog.fetched_at = Some("1700000000000".into());
+                s.respond(ProvidersReply::Catalogs(Ok(CatalogUpdate { inventory_ok: true, models_dev_ok: true })), tx);
+            });
+            h.settle();
+        });
+    }
 }
 
 #[test]
 fn connection_chooser() {
-    each("providers-chooser", |dark| {
-        let mut h = mount(FakeProvidersHost::with_providers(vec![anthropic()]), dark);
-        assert!(h.click(CONNECT_KEY));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-chooser", dark, |h| {
+            h.update(|s, _| s.ui.chooser_open = true);
+            h.settle();
+        });
+    }
 }
 
 #[test]
 fn key_dialog() {
-    each("providers-key-dialog", |dark| {
-        let mut h = mount(FakeProvidersHost::with_providers(vec![anthropic()]), dark);
-        h.update(|s, tx| dialogs::choose_builtin(s, &anthropic(), Some("api_key"), tx));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-key-dialog", dark, |h| {
+            h.update(|s, tx| {
+                s.ui.chooser_open = true;
+                s.ui.chooser.method = Some(ChooserMethod::ApiKey);
+                let target = s.providers.as_ref().unwrap()[0].clone();
+                dialogs::choose_builtin(s, &target, Some("api_key"), tx);
+            });
+            h.settle();
+        });
+    }
+}
+
+#[test]
+fn key_dialog_filled() {
+    for dark in [false, true] {
+        golden("providers-key-dialog-filled", dark, |h| {
+            h.update(|s, tx| {
+                s.ui.chooser_open = true;
+                s.ui.chooser.method = Some(ChooserMethod::ApiKey);
+                let target = s.providers.as_ref().unwrap()[0].clone();
+                dialogs::choose_builtin(s, &target, Some("api_key"), tx);
+                if let Some(d) = s.ui.key_dialog.as_mut() {
+                    d.key = TextEdit::new("sk-ant-test-key-0123456789".to_owned()).secure();
+                }
+            });
+            h.settle();
+        });
+    }
 }
 
 #[test]
 fn local_dialog() {
-    each("providers-local-dialog", |dark| {
-        let mut h = mount(FakeProvidersHost::default(), dark);
-        h.update(|s, tx| dialogs::open_local(s, Runtime::LmStudio, tx));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-local-dialog", dark, |h| {
+            h.update(|s, tx| {
+                s.ui.chooser_open = true;
+                s.ui.chooser.method = Some(ChooserMethod::Local);
+                dialogs::open_local(s, Runtime::LmStudio, tx);
+            });
+            h.settle();
+        });
+    }
 }
 
 #[test]
 fn builtin_setup_dialog() {
-    each("providers-builtin-dialog", |dark| {
-        let mut h = mount(FakeProvidersHost::default(), dark);
-        let mistral = builtin("mistral", "Mistral", &["mistral-fixture"], false);
-        h.update(|s, tx| dialogs::open_builtin_setup(s, &mistral, Some("api_key"), tx));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-builtin-dialog", dark, |h| {
+            h.update(|s, tx| {
+                s.ui.chooser_open = true;
+                s.ui.chooser.method = Some(ChooserMethod::ApiKey);
+                let target = s.providers.as_ref().unwrap()[0].clone();
+                dialogs::open_builtin_setup(s, &target, Some("api_key"), tx);
+            });
+            h.settle();
+        });
+    }
 }
 
 #[test]
 fn custom_endpoint_editor() {
-    each("providers-editor", |dark| {
-        let mut h = mount(FakeProvidersHost::default(), dark);
-        h.update(|s, tx| dialogs::open_custom_editor(s, None, tx));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-editor", dark, |h| {
+            h.update(|s, tx| {
+                s.ui.advanced_open = true;
+                dialogs::open_custom_editor(s, None, tx);
+            });
+            h.settle();
+        });
+    }
 }
 
 #[test]
 fn remove_dialog() {
-    each("providers-remove-dialog", |dark| {
-        let list = connected();
-        let mut h = mount(FakeProvidersHost::with_providers(list.clone()), dark);
-        h.update(|s, tx| dialogs::open_remove(s, list[2].clone(), tx));
-        h.settle();
-        h
-    });
+    for dark in [false, true] {
+        golden("providers-remove-dialog", dark, |h| {
+            h.update(|s, tx| {
+                let target = s.providers.as_ref().unwrap()[2].clone();
+                dialogs::open_remove(s, target, tx);
+            });
+            h.settle();
+        });
+    }
 }

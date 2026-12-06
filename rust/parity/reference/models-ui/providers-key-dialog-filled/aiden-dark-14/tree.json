@@ -1,0 +1,108 @@
+{
+  "role": "dialog",
+  "name": "Connect Anthropic",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Connect Anthropic",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Connect Anthropic",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Your provider bills API usage. Aiden checks the key without sending a chat message and stores accepted keys encrypted on this device.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "API key",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "API key",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "textbox",
+              "name": "Paste your API key",
+              "states": [
+                "focused"
+              ],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "••••••••••••••••••••••••••",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Cancel",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Cancel",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Validate key",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Validate key",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

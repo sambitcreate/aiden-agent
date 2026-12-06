@@ -1,0 +1,26 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `image-consent` to rust/features/transcript/tests/golden/main.rs (900x900, same messages; behaviour is covered by rust/features/transcript/tests/view_capabilities.rs image_consent_gating_respects_host_consent_and_shows_ts_copy).",
+  "story": "image-consent",
+  "viewport": "900x900",
+  "rune": {
+    "story": "image-consent",
+    "test": "rust/features/transcript/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "transcript"
+    },
+    "stack": {
+      "selector": "[data-live-content='chat']",
+      "rune": "transcript-stack"
+    },
+    "reply": {
+      "selector": "[data-transcript-reply]",
+      "rune": "reply:user-1"
+    }
+  }
+}

@@ -107,6 +107,7 @@ struct FauxState {
     calls: usize,
     requests: Vec<Vec<Message>>,
     completions: Vec<CompletionRequest>,
+    completion_identities: Vec<(Option<String>, Option<aiden_pi_ai::CacheRetention>)>,
     summaries: VecDeque<AssistantMessage>,
 }
 
@@ -177,6 +178,12 @@ impl FauxModel {
     /// The summary requests.
     pub fn completions(&self) -> Vec<CompletionRequest> {
         lock(&self.state).completions.clone()
+    }
+
+    /// Each summary request's `sessionId` and `cacheRetention`, for requests sent through
+    /// [`ModelRuntimePort::complete_with_identity`] (`(None, None)` for a plain `complete`).
+    pub fn completion_identities(&self) -> Vec<(Option<String>, Option<aiden_pi_ai::CacheRetention>)> {
+        lock(&self.state).completion_identities.clone()
     }
 
     fn stamp(&self, mut message: AssistantMessage) -> AssistantMessage {
@@ -252,9 +259,19 @@ impl ModelRuntimePort for FauxModel {
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<AssistantMessage, AgentError> {
+        self.complete_with_identity(request, None, None).await
+    }
+
+    async fn complete_with_identity(
+        &self,
+        request: CompletionRequest,
+        session_id: Option<String>,
+        cache_retention: Option<aiden_pi_ai::CacheRetention>,
+    ) -> Result<AssistantMessage, AgentError> {
         let next = {
             let mut state = lock(&self.state);
             state.completions.push(request.clone());
+            state.completion_identities.push((session_id, cache_retention));
             state.summaries.pop_front()
         };
         Ok(match next {
@@ -277,6 +294,7 @@ pub struct FakeTool {
     name: String,
     parameters: Value,
     mode: Option<aiden_tools::seam::ExecutionMode>,
+    replay: Option<aiden_tools::seam::ReplayPolicy>,
     body: ToolBody,
     calls: Arc<Mutex<Vec<Object>>>,
     gate: Option<Arc<Notify>>,
@@ -297,6 +315,7 @@ impl FakeTool {
             name: name.to_owned(),
             parameters: aiden_json::json!({ "type": "object", "properties": {} }),
             mode: None,
+            replay: None,
             body,
             calls: Arc::new(Mutex::new(Vec::new())),
             gate: None,
@@ -314,6 +333,12 @@ impl FakeTool {
     /// Declares sequential execution.
     pub fn sequential(mut self) -> Self {
         self.mode = Some(aiden_tools::seam::ExecutionMode::Sequential);
+        self
+    }
+
+    /// Declares the tool's replay policy (`declarePiRuntimeReplay`).
+    pub fn with_replay(mut self, replay: aiden_tools::seam::ReplayPolicy) -> Self {
+        self.replay = Some(replay);
         self
     }
 
@@ -353,6 +378,9 @@ impl AgentTool for FakeTool {
     }
     fn execution_mode(&self) -> Option<aiden_tools::seam::ExecutionMode> {
         self.mode
+    }
+    fn replay(&self) -> Option<aiden_tools::seam::ReplayPolicy> {
+        self.replay
     }
     async fn execute(
         &self,

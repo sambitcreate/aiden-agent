@@ -1,0 +1,8 @@
+{
+  "about": "settings/shortcuts: Settings view (shortcut).",
+  "channels": {
+    "settings:get": {},
+    "bots:list": [],
+    "browser:link-preference": "ask"
+  }
+}

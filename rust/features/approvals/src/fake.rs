@@ -37,6 +37,8 @@ pub struct FakeApprovalsHost {
     pub layer_open: bool,
     /// Show the message box and other surfaces under the card.
     pub with_composer: bool,
+    /// The window height the host reports (`None`: unknown).
+    pub window_height: Option<f32>,
 }
 
 impl FakeApprovalsHost {
@@ -53,6 +55,7 @@ impl FakeApprovalsHost {
             other: TextEdit::new(""),
             layer_open: false,
             with_composer: false,
+            window_height: None,
         }
     }
 
@@ -109,6 +112,9 @@ impl ApprovalsHost for FakeApprovalsHost {
             message_box,
             overlay_open: self.layer_open,
         }
+    }
+    fn window_height(&self) -> Option<f32> {
+        self.window_height
     }
     fn message_drafts(&self) -> Vec<String> {
         let text = self.draft.text.as_str();

@@ -1,0 +1,39 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `composer-busy-menu` to rust/features/composer/tests/golden/main.rs (720x640; behaviour is covered by rust/features/composer/tests/parity/composer.rs holding_the_busy_label_opens_the_mode_menu_and_a_pick_sends_in_that_mode).",
+  "story": "composer-busy-menu",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-busy-menu",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": "button[aria-label='Choose message action']"
+    },
+    {
+      "waitFor": "[role='menu']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "busy-group": {
+      "selector": ".busy-send-button",
+      "rune": "composer-busy-group"
+    },
+    "busy-menu": {
+      "selector": "[role='menu']",
+      "rune": "composer-busy-menu",
+      "scope": "document"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 {
+  "comment": "Consumed by rust/crates/aiden-shell/tests/golden/main.rs (shell-rename-dialog).",
   "story": "shell-rename-dialog",
   "rune": {
     "story": "shell-rename-dialog",
@@ -9,8 +10,17 @@
     "600x800"
   ],
   "case": {
-    "selector": "[data-reference-story]"
+    "selector": "[data-reference-story]",
+    "tree": "[role=dialog]"
   },
+  "steps": [
+    {
+      "click": "[data-chat-title-menu]"
+    },
+    {
+      "click": "[role=menuitem]:has-text('Rename…')"
+    }
+  ],
   "rects": {
     "case": {
       "selector": ":scope",
@@ -18,12 +28,11 @@
     },
     "sidebar": {
       "selector": "[data-sidebar]",
-      "rune": "shell-sidebar"
+      "rune": "sidebar"
     },
     "top-bar": {
-      "selector": "[data-chat-top-bar]",
+      "selector": "main [data-toolbar]",
       "rune": "chat-top-bar"
     }
-  },
-  "actions": "open the title menu, choose Rename…"
+  }
 }

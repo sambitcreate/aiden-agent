@@ -74,9 +74,12 @@ fn renders_an_accessible_four_step_gemini_thinking_control() {
     for label in ["Off", "Low", "Med", "High"] {
         assert!(texts(&h).iter().any(|t| t == label), "{label}");
     }
-    // At rest the other levels are collapsed (max-h-0, transparent); hover raises them all.
+    // At rest the other levels carry `pointer-events-none max-h-0` with `opacity-0`; their
+    // `min-h-7` outranks `max-h-0` in CSS, so Chromium keeps each 28 px tall and transparent
+    // (the React reference shows "Med" a row above the box). Hover raises them all.
     let low = h.by_key(&radio_key("thinking", "low")).unwrap();
-    assert_eq!(low.info.rect[3], 0.0, "collapsed at rest");
+    assert_eq!(low.info.rect[3], 28.0, "min-h-7 outranks max-h-0 at rest");
+    assert_eq!(low.info.opacity, 0.0, "transparent at rest");
     assert!(h.by_key("thinking").is_some_and(|b| b.info.rect[2] == 72.0 && b.info.rect[3] == 32.0), "an h-8 w-18 box");
     h.hover(&medium);
     h.settle();

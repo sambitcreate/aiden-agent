@@ -1,0 +1,1417 @@
+//! port-of: main/services/prompt-prefix-stability.test.ts
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use aiden_agent_core::{
+    AgentError, AgentHooks, AgentMessage, AgentTool, AgentToolResult, AssistantEventStream, CancelSignal, StreamFn,
+    StreamRequest, ToolExecution, ToolFailure, ToolUpdates, tool_declaration,
+};
+use aiden_agent_runtime::{
+    AppendMessages, CompactionPort, Durability, HarnessOptions, NoCallbacks, OutcomeKind, RunInput, RunOptions,
+    RuntimeHarness, SessionPort,
+};
+use aiden_agent_testkit::{FauxModel, FauxStep, clock, ids, memory_session, text_reply, tool_reply};
+use aiden_approvals::approval_mode::{ApprovalMode, MacGrantClass};
+use aiden_approvals::gate::{GateAccess, GateAction, GateContext, GateDecision, GateSurface, decide};
+use aiden_chat_orchestration::prompt::{
+    AdmittedTool, AgentsInstructionRefresher, ChatPromptAssembly, ChatPromptAssemblyInput, ChatSystemPromptPermission,
+    ChatTurnState, DiscoverableTool, McpServersSectionOptions, McpServersSectionRefresher, PROMPT_SECTION_KEY_FILE,
+    PromptExtension, WithoutForgottenFactsSession, WorkspaceChatBasePromptInput, agents_instruction_nonce,
+    assemble_chat_prompt, build_workspace_chat_base_prompt, chat_head_journaling, chat_prompt_secret,
+    chat_state_request_messages, create_memory_extension_with, extension_chat_state, forget_prompt_section_device_keys,
+    journaled_chat_state, plan_chat_turn_state, prompt_section_device_key, render_mcp_servers_section,
+    with_approved_memory_facts, with_head_chat_state,
+};
+use aiden_compaction::{Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
+use aiden_core::Clock;
+use aiden_fs::sha256::sha256;
+use aiden_generation_core::contracts::{MemoryFact, MemoryFactsPort, MemoryScope, PortError};
+use aiden_generation_core::prompt_cache::{
+    MAX_ANTHROPIC_CACHE_BREAKPOINTS, StableHeadRegistry, anthropic_cache_breakpoints, with_stable_head_breakpoint,
+};
+use aiden_json::{JsString, Object, Value, json};
+use aiden_pi_ai::api::{anthropic_messages, openai_responses};
+use aiden_pi_ai::{
+    API_ANTHROPIC_MESSAGES, API_OPENAI_RESPONSES, CacheRetention, Context, Message, MessageContent, Model,
+    SimpleStreamOptions, SystemMessage,
+};
+use async_trait::async_trait;
+
+/// A message pass shared between the harness and its hooks.
+type SharedMessageStep = Arc<Mutex<Box<dyn FnMut(Vec<AgentMessage>) -> Vec<AgentMessage> + Send>>>;
+
+fn jget<'a>(mut val: &'a Value, path: &[&str]) -> &'a Value {
+    for &key in path {
+        val = val.get(key).unwrap_or_else(|| panic!("missing JSON key {key:?}"));
+    }
+    val
+}
+
+fn ts_fixture() -> Value {
+    let raw = include_str!("../../../../parity/fixtures/agent/orchestration/prefix-stability.json");
+    aiden_json::parse(raw).unwrap()
+}
+
+struct TestTool {
+    name: String,
+    description: String,
+    output: String,
+    parameters: Value,
+}
+
+impl TestTool {
+    fn admitted(name: &str, description: &str, output: &str) -> AdmittedTool {
+        let tool = Arc::new(Self {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            output: output.to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" }
+                }
+            }),
+        });
+        AdmittedTool::new(tool)
+    }
+}
+
+#[async_trait]
+impl AgentTool for TestTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn label(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+    async fn execute(
+        &self,
+        _tool_call_id: &str,
+        _arguments: Object,
+        _signal: CancelSignal,
+        _updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        Ok(AgentToolResult::text(&self.output))
+    }
+}
+
+fn read_file_tool() -> AdmittedTool {
+    TestTool::admitted("read_file", "Read a workspace file.", "file contents")
+}
+
+fn list_files_tool() -> AdmittedTool {
+    TestTool::admitted("list_files", "List workspace files.", "a.ts\nb.ts")
+}
+
+fn workspace_tools() -> Vec<AdmittedTool> {
+    vec![read_file_tool(), list_files_tool()]
+}
+
+fn workspace_chat(
+    branch: Option<&str>,
+    permission: ChatSystemPromptPermission,
+    tools: Vec<AdmittedTool>,
+    extensions: Vec<PromptExtension>,
+) -> ChatPromptAssembly {
+    let mut tool_names: Vec<String> = tools.iter().map(|t| t.name().to_owned()).collect();
+    for ext in &extensions {
+        for t in &ext.tools {
+            tool_names.push(t.name().to_owned());
+        }
+    }
+    let base = build_workspace_chat_base_prompt(&WorkspaceChatBasePromptInput {
+        folder_path: Some("/workspace/project".to_owned()),
+        branch: branch.map(str::to_owned),
+        permission: Some(permission),
+        skill_snapshot: None,
+        tool_names,
+        no_workspace: false,
+    });
+    assemble_chat_prompt(&ChatPromptAssemblyInput {
+        base_prompt: base.system_prompt,
+        base_skills: base.skills,
+        bot: None,
+        tools,
+        base_skill_resources: Vec::new(),
+        extensions,
+        extension_revision: 0,
+        model_options: None,
+        allow_on_demand_tools: true,
+    })
+    .unwrap()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WireSegment {
+    kind: &'static str,
+    hash: String,
+}
+
+#[derive(Debug, Clone)]
+struct RecordedRequest {
+    payload_json: String,
+    wire: Vec<WireSegment>,
+    messages: Vec<Message>,
+}
+
+impl RecordedRequest {
+    fn carries(&self, needle: &str) -> bool {
+        let escaped = aiden_json::to_string(&Value::from(needle));
+        let inner = &escaped[1..escaped.len() - 1];
+        self.payload_json.contains(inner)
+    }
+
+    fn user_texts(&self) -> Vec<String> {
+        self.messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User(u) => Some(u.content.text("")),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn short_hash(value: &Value) -> String {
+    let serialized = aiden_json::to_string(value);
+    let digest = sha256(serialized.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex
+}
+
+fn without_cache_markers(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(without_cache_markers).collect()),
+        Value::Object(obj) => {
+            let mut out = Object::new();
+            for (k, v) in obj.iter() {
+                if k.as_str() != "cache_control" {
+                    out.insert(k.as_str(), without_cache_markers(v));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn with_text_block_content(value: &Value) -> Value {
+    let Some(obj) = value.as_object() else {
+        return value.clone();
+    };
+    let role = obj.get("role").and_then(Value::as_str);
+    if matches!(role, Some("user" | "assistant"))
+        && let Some(content) = obj.get("content").and_then(Value::as_str)
+    {
+        let mut out = obj.clone();
+        out.insert("content", json!([{ "type": "text", "text": content }]));
+        return Value::Object(out);
+    }
+    value.clone()
+}
+
+fn wire_segment(kind: &'static str, value: &Value) -> WireSegment {
+    let cleaned = without_cache_markers(&with_text_block_content(value));
+    WireSegment { kind, hash: short_hash(&cleaned) }
+}
+
+fn prompt_wire_segments(payload: &Value) -> Vec<WireSegment> {
+    let mut segments = Vec::new();
+    let Some(obj) = payload.as_object() else {
+        return segments;
+    };
+    if let Some(tools) = obj.get("tools").and_then(Value::as_array)
+        && !tools.is_empty()
+    {
+        segments.push(wire_segment("tools", &Value::Array(tools.clone())));
+    }
+    if let Some(instructions) = obj.get("instructions")
+        && instructions.as_js_string().is_some()
+    {
+        segments.push(wire_segment("system", instructions));
+    }
+    if let Some(system) = obj.get("system") {
+        if let Some(arr) = system.as_array() {
+            for block in arr {
+                segments.push(wire_segment("system", block));
+            }
+        } else if system.as_js_string().is_some() {
+            segments.push(wire_segment("system", system));
+        }
+    }
+    let items = obj
+        .get("messages")
+        .and_then(Value::as_array)
+        .or_else(|| obj.get("input").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default();
+    for item in &items {
+        let item_obj = item.as_object();
+        if item_obj.and_then(|o| o.get("type")).and_then(Value::as_str) == Some("additional_tools") {
+            segments.push(wire_segment("tools", item));
+        } else if matches!(item_obj.and_then(|o| o.get("role")).and_then(Value::as_str), Some("system" | "developer")) {
+            segments.push(wire_segment("system", item));
+        } else {
+            segments.push(wire_segment("messages", item));
+        }
+    }
+    segments
+}
+
+fn first_wire_mismatch(previous: &RecordedRequest, current: &RecordedRequest) -> Option<(usize, &'static str)> {
+    for (idx, prev_seg) in previous.wire.iter().enumerate() {
+        let Some(curr_seg) = current.wire.get(idx) else {
+            break;
+        };
+        if curr_seg.hash != prev_seg.hash || curr_seg.kind != prev_seg.kind {
+            return Some((idx, curr_seg.kind));
+        }
+    }
+    None
+}
+
+struct RecordingStream {
+    wire_api: &'static str,
+    mid_conversation_system: bool,
+    stable_head: Option<String>,
+    inner: Arc<FauxModel>,
+    recorded: Arc<Mutex<Vec<RecordedRequest>>>,
+}
+
+#[async_trait]
+impl StreamFn for RecordingStream {
+    async fn stream(&self, request: StreamRequest) -> Result<AssistantEventStream, AgentError> {
+        let mut model = request.model.clone();
+        model.api = self.wire_api.to_owned();
+        model.reasoning = true;
+        let mut compat = Object::new();
+        compat.insert("supportsMidConvoSystemMessages", Value::Bool(self.mid_conversation_system));
+        if self.wire_api == API_OPENAI_RESPONSES {
+            compat.insert("supportsAdditionalTools", Value::Bool(self.mid_conversation_system));
+        } else {
+            compat.insert("supportsMidConvoToolChanges", Value::Bool(self.mid_conversation_system));
+        }
+        model.compat = Some(compat);
+
+        let ctx = Context { system_prompt: None, messages: request.messages.clone(), tools: None };
+        let opts = SimpleStreamOptions {
+            api_key: Some("offline-noncredential".to_owned()),
+            cache_retention: Some(CacheRetention::Short),
+            ..SimpleStreamOptions::default()
+        };
+        let http = match self.wire_api {
+            API_OPENAI_RESPONSES => openai_responses::build_request(&model, &ctx, &opts).unwrap(),
+            _ => anthropic_messages::build_request(&model, &ctx, &opts).unwrap(),
+        };
+        let mut payload: Value = aiden_json::parse(&http.body).unwrap();
+        if self.wire_api == API_ANTHROPIC_MESSAGES
+            && let Some(rewritten) = with_stable_head_breakpoint(&payload, self.stable_head.as_deref())
+        {
+            payload = rewritten;
+        }
+        let payload_json = aiden_json::to_string(&payload);
+        let wire = prompt_wire_segments(&payload);
+        self.recorded.lock().unwrap().push(RecordedRequest { payload_json, wire, messages: request.messages.clone() });
+        self.inner.stream(request).await
+    }
+}
+
+struct HarnessHooks {
+    prepare: SharedMessageStep,
+    transform: SharedMessageStep,
+}
+
+#[async_trait]
+impl AgentHooks for HarnessHooks {
+    async fn transform_context(
+        &self,
+        messages: Vec<AgentMessage>,
+        _signal: &CancelSignal,
+    ) -> Result<Vec<AgentMessage>, AgentError> {
+        let prepared = (self.prepare.lock().unwrap())(messages);
+        Ok((self.transform.lock().unwrap())(prepared))
+    }
+}
+
+struct SyncUserAndState {
+    prompt_id: String,
+    prompt_content: String,
+    prompt_ts: f64,
+    preceding_entries: Vec<(String, Value)>,
+    following_messages: Vec<AgentMessage>,
+}
+
+#[async_trait]
+impl AppendMessages for SyncUserAndState {
+    async fn append(&self, session: &dyn SessionPort, messages: &[AgentMessage]) -> Result<(), AgentError> {
+        let map_err = |e: aiden_agent_runtime::SessionError| AgentError::new(e.0);
+        // Mirror syncChatMessagesToPiSession: skip everything if marker already in branch (retry).
+        let branch = session.branch().await.map_err(map_err)?;
+        let already_held = branch.iter().any(|e| match &e.kind {
+            aiden_agent_runtime::EntryKind::Custom { custom_type, data } => {
+                custom_type == "aiden.chat-message-marker.v1"
+                    && data.get("chatMessageId").and_then(Value::as_str) == Some(self.prompt_id.as_str())
+            }
+            _ => false,
+        });
+        if !already_held {
+            for (custom_type, data) in &self.preceding_entries {
+                session.append_custom_entry(custom_type, data.clone()).await.map_err(map_err)?;
+            }
+            session
+                .append_custom_entry("aiden.chat-message-marker.v1", json!({ "chatMessageId": self.prompt_id }))
+                .await
+                .map_err(map_err)?;
+            session
+                .append_message(&AgentMessage::user_text(&self.prompt_content, self.prompt_ts))
+                .await
+                .map_err(map_err)?;
+            for f in &self.following_messages {
+                session.append_message(f).await.map_err(map_err)?;
+            }
+        }
+        for msg in messages {
+            if !matches!(msg, AgentMessage::User(_)) {
+                session.append_message(msg).await.map_err(map_err)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct PromptPrefixHarness {
+    wire_api: &'static str,
+    mid_conversation_system: bool,
+    session: Arc<aiden_agent_runtime::MemorySession>,
+    requests: Vec<RecordedRequest>,
+    turn_number: usize,
+    last_prompt: Option<(String, String, f64)>,
+    agents_roots: Option<(PathBuf, PathBuf, PathBuf)>,
+    mcp_section: Option<Box<dyn Fn() -> String + Send>>,
+    heads: StableHeadRegistry,
+}
+
+impl PromptPrefixHarness {
+    fn new(wire_api: &'static str, mid_conversation_system: bool) -> Self {
+        Self {
+            wire_api,
+            mid_conversation_system,
+            session: memory_session("prompt-prefix-harness"),
+            requests: Vec::new(),
+            turn_number: 0,
+            last_prompt: None,
+            agents_roots: None,
+            mcp_section: None,
+            heads: StableHeadRegistry::new(),
+        }
+    }
+
+    async fn turn_with_assembly(
+        &mut self,
+        prompt: &str,
+        assembly: &ChatPromptAssembly,
+        responses: Vec<FauxStep>,
+    ) -> Vec<RecordedRequest> {
+        self.turn_inner(prompt, false, Some(assembly), None, None, None, responses).await
+    }
+
+    async fn turn_with_system(
+        &mut self,
+        prompt: &str,
+        system_prompt: &str,
+        tools: Vec<AdmittedTool>,
+        responses: Vec<FauxStep>,
+    ) -> Vec<RecordedRequest> {
+        self.turn_inner(prompt, false, None, Some((system_prompt.to_owned(), tools)), None, None, responses).await
+    }
+
+    async fn turn_with_state(
+        &mut self,
+        prompt: &str,
+        retry: bool,
+        branch: Option<&str>,
+        permission: ChatSystemPromptPermission,
+        extensions: Vec<PromptExtension>,
+        responses: Vec<FauxStep>,
+    ) -> Vec<RecordedRequest> {
+        self.turn_inner(
+            prompt,
+            retry,
+            None,
+            None,
+            Some((branch.map(str::to_owned), permission, extensions)),
+            None,
+            responses,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn turn_inner(
+        &mut self,
+        prompt: &str,
+        retry: bool,
+        explicit_assembly: Option<&ChatPromptAssembly>,
+        raw_head: Option<(String, Vec<AdmittedTool>)>,
+        chat_state: Option<(Option<String>, ChatSystemPromptPermission, Vec<PromptExtension>)>,
+        extra_following: Option<Vec<AgentMessage>>,
+        responses: Vec<FauxStep>,
+    ) -> Vec<RecordedRequest> {
+        self.turn_number += 1;
+        let ts_clock = clock();
+        let now = ts_clock.now_ms() as f64 + self.turn_number as f64 * 100.0;
+        let (prompt_id, prompt_content, prompt_ts) = if retry {
+            self.last_prompt.clone().expect("earlier prompt required for retry")
+        } else {
+            let p = (format!("prompt-{}", self.turn_number), prompt.to_owned(), now);
+            self.last_prompt = Some(p.clone());
+            p
+        };
+        if retry {
+            let branch = self.session.branch().await.unwrap();
+            let marker_idx = branch
+                .iter()
+                .position(|e| match &e.kind {
+                    aiden_agent_runtime::EntryKind::Custom { custom_type, data } => {
+                        custom_type == "aiden.chat-message-marker.v1"
+                            && data.get("chatMessageId").and_then(Value::as_str) == Some(prompt_id.as_str())
+                    }
+                    _ => false,
+                })
+                .expect("prompt marker in branch");
+            // On retry, the prompt itself is already held in the journal right after its marker.
+            let target = branch.get(marker_idx + 1).unwrap_or(&branch[marker_idx]);
+            self.session.move_to(Some(&target.id)).await.unwrap();
+        }
+
+        let mut preceding_entries = Vec::new();
+        let mut following_messages = extra_following.unwrap_or_default();
+        let mut session_port: Arc<dyn SessionPort> = self.session.clone();
+        let mut transform_fn: Box<dyn FnMut(Vec<AgentMessage>) -> Vec<AgentMessage> + Send> = Box::new(|m| m);
+
+        let computed_assembly: Option<ChatPromptAssembly>;
+        let (system_prompt, tools, head_tools, stable_head) = if let Some((b, perm, exts)) = chat_state {
+            let branch_entries = self.session.branch().await.unwrap();
+            let (mem, canvas) = extension_chat_state(&exts);
+            let current = with_approved_memory_facts(
+                ChatTurnState { branch: b, permission: perm, memory: mem, approved: None, canvas },
+                &branch_entries,
+                &exts,
+            );
+            let journaled = journaled_chat_state(&branch_entries);
+            let plan = plan_chat_turn_state(Some(&journaled), &current, true);
+            let (with_prompt, _) = chat_head_journaling(&plan, true, true);
+            preceding_entries = with_prompt;
+            if let Some(update_msg) = plan.build_update(prompt_ts) {
+                following_messages.push(update_msg);
+            }
+            session_port = Arc::new(WithoutForgottenFactsSession::new(self.session.clone(), current.clone()));
+            let head_for_transform = plan.head.clone();
+            let current_for_transform = current.clone();
+            transform_fn = Box::new(move |msgs| {
+                chat_state_request_messages(&head_for_transform, &current_for_transform, None, &msgs)
+            });
+            let head_exts = with_head_chat_state(&exts, &plan.head.memory, &plan.head.canvas);
+            let asm = workspace_chat(plan.head.branch.as_deref(), plan.head.permission, workspace_tools(), head_exts);
+            computed_assembly = Some(asm);
+            let a = computed_assembly.as_ref().unwrap();
+            (a.system_prompt.clone(), a.tools_for(&[], &[], &[]), a.head_tools.clone(), a.stable_head.clone())
+        } else if let Some(asm) = explicit_assembly {
+            (asm.system_prompt.clone(), asm.tools_for(&[], &[], &[]), asm.head_tools.clone(), asm.stable_head.clone())
+        } else {
+            let (sys, t) = raw_head.unwrap();
+            (sys, t.clone(), t, None)
+        };
+
+        self.heads.remember("prompt-prefix-harness", stable_head.as_deref());
+
+        let history = session_port.build_context().await.unwrap().messages;
+        let head_sys = AgentMessage::System(SystemMessage {
+            content: MessageContent::Text(system_prompt),
+            sections: None,
+            tools_added: (!head_tools.is_empty()).then(|| head_tools.iter().map(|t| tool_declaration(t)).collect()),
+            tools_removed: None,
+            timestamp: prompt_ts,
+        });
+        let mut initial_messages = vec![head_sys];
+        let mut agents_refresher = self.agents_roots.as_ref().map(|(user_data, global_root, ws_root)| {
+            let clk = ts_clock.clone();
+            AgentsInstructionRefresher::new(
+                user_data,
+                "prompt-prefix-harness",
+                global_root,
+                Some(ws_root.as_path()),
+                Arc::new(move || clk.now_ms() as f64),
+            )
+            .unwrap()
+        });
+        let mut mcp_refresher = self.mcp_section.as_ref().map(|render| {
+            let text = render();
+            McpServersSectionRefresher::new(Box::new(move || text.clone()), Box::new(|| 0.0))
+        });
+
+        let apply_sections = move |mut msgs: Vec<AgentMessage>| -> Vec<AgentMessage> {
+            if let Some(ref mut ar) = agents_refresher {
+                msgs = ar.apply(msgs).unwrap();
+            }
+            if let Some(ref mut mr) = mcp_refresher {
+                msgs = mr.apply(msgs);
+            }
+            msgs
+        };
+
+        let prepare_box: SharedMessageStep = Arc::new(Mutex::new(Box::new(apply_sections)));
+        // Section patches sit at the prompt head right after head_sys, before persisted turn history.
+        initial_messages = (prepare_box.lock().unwrap())(initial_messages);
+        initial_messages.extend(history);
+
+        let faux = Arc::new(FauxModel::new(responses));
+        let recorded_this_turn = Arc::new(Mutex::new(Vec::new()));
+        let stream: Arc<dyn StreamFn> = Arc::new(RecordingStream {
+            wire_api: self.wire_api,
+            mid_conversation_system: self.mid_conversation_system,
+            stable_head: self.heads.head_for(Some("prompt-prefix-harness")).map(str::to_owned),
+            inner: faux.clone(),
+            recorded: recorded_this_turn.clone(),
+        });
+        let model = Model { api: self.wire_api.to_owned(), ..faux.model() };
+        let coordinator = Coordinator::new(CoordinatorOptions {
+            session: session_port.clone(),
+            runtime: faux.clone(),
+            model: model.clone(),
+            thinking_level: Some("off".to_owned()),
+            settings: DEFAULT_COMPACTION_SETTINGS,
+            provider_retry: ProviderRetry::default(),
+            clock: ts_clock.clone(),
+            ids: ids(),
+            on_event: None,
+        })
+        .unwrap();
+        let hooks = Arc::new(HarnessHooks { prepare: prepare_box, transform: Arc::new(Mutex::new(transform_fn)) });
+        let tool_arcs: Vec<Arc<dyn AgentTool>> = tools.into_iter().map(|t| Arc::new(t) as Arc<dyn AgentTool>).collect();
+
+        let faults: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let faults_sink = faults.clone();
+        let harness = RuntimeHarness::new(HarnessOptions {
+            model,
+            thinking_level: "off".to_owned(),
+            tools: tool_arcs,
+            messages: initial_messages,
+            stream,
+            host: hooks,
+            extensions: Vec::new(),
+            spending_limit_reached: None,
+            on_fault: Some(Arc::new(move |f| {
+                faults_sink.lock().unwrap().push(format!("{:?}: {}", f.source, f.message));
+            })),
+            durability: Some(Durability {
+                session: session_port,
+                compaction: Arc::new(coordinator) as Arc<dyn CompactionPort>,
+                append_messages: Arc::new(SyncUserAndState {
+                    prompt_id,
+                    prompt_content: prompt_content.clone(),
+                    prompt_ts,
+                    preceding_entries,
+                    following_messages,
+                }),
+                effects: None,
+            }),
+            accounting: None,
+            tool_execution: ToolExecution::Sequential,
+            clock: ts_clock,
+            ids: ids(),
+        });
+        let run_input = if retry {
+            RunInput::ContinueDurableTail
+        } else {
+            RunInput::AppendAndRun {
+                message: AgentMessage::user_text(&prompt_content, prompt_ts),
+                following: Vec::new(),
+            }
+        };
+        let outcome = harness
+            .run_managed(
+                run_input,
+                RunOptions {
+                    callbacks: Arc::new(NoCallbacks),
+                    max_cut_off_continuations: 0,
+                    max_stop_continuations: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.kind,
+            OutcomeKind::Completed,
+            "turn {} (retry={}) recorded={} outcome={:?} faults={:?}",
+            self.turn_number,
+            retry,
+            recorded_this_turn.lock().unwrap().len(),
+            outcome,
+            faults.lock().unwrap()
+        );
+        let out = recorded_this_turn.lock().unwrap().clone();
+        self.requests.extend(out.iter().cloned());
+        out
+    }
+
+    async fn journaled_state(&self) -> aiden_chat_orchestration::prompt::JournaledChatState {
+        journaled_chat_state(&self.session.branch().await.unwrap())
+    }
+}
+
+const WIRES: &[(&str, bool, &str)] = &[
+    (API_ANTHROPIC_MESSAGES, false, "Anthropic Messages"),
+    (API_ANTHROPIC_MESSAGES, true, "Anthropic Messages with in-place system messages"),
+    (API_OPENAI_RESPONSES, true, "OpenAI Responses with in-place system messages"),
+];
+
+fn mcp_section() -> String {
+    "<mcp_servers>\nlinear: issue tracker tools.\n</mcp_servers>".to_owned()
+}
+
+struct MemoryTestStore {
+    always_on: Arc<Mutex<Vec<MemoryFact>>>,
+    all_approved: Arc<Mutex<Result<Vec<MemoryFact>, String>>>,
+}
+
+struct AlwaysOnPort(Arc<Mutex<Vec<MemoryFact>>>);
+impl MemoryFactsPort for AlwaysOnPort {
+    fn facts(&self, _scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+struct AllApprovedPort(Arc<Mutex<Result<Vec<MemoryFact>, String>>>);
+impl MemoryFactsPort for AllApprovedPort {
+    fn facts(&self, _scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
+        self.0.lock().unwrap().clone().map_err(PortError)
+    }
+}
+
+fn memory_extension_from(always_on: Vec<MemoryFact>, all_approved: Result<Vec<MemoryFact>, String>) -> PromptExtension {
+    let scope = MemoryScope::Workspace("workspace-1".to_owned());
+    let store = MemoryTestStore {
+        always_on: Arc::new(Mutex::new(always_on)),
+        all_approved: Arc::new(Mutex::new(all_approved)),
+    };
+    create_memory_extension_with(
+        Arc::new(AlwaysOnPort(store.always_on)),
+        Arc::new(AllApprovedPort(store.all_approved)),
+        &scope,
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+fn mem_fact(id: &str, text: &str) -> MemoryFact {
+    MemoryFact { id: id.to_owned(), text: JsString::from(text), updated_at: 1.0 }
+}
+
+fn temp_agents_roots(contents: &str) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("global");
+    let workspace = dir.path().join("workspace");
+    let user_data = dir.path().join("user-data");
+    fs::create_dir_all(&global).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&user_data).unwrap();
+    if !contents.is_empty() {
+        fs::write(workspace.join("AGENTS.md"), contents).unwrap();
+    }
+    (dir, user_data, global, workspace)
+}
+
+fn tail_of(req: &RecordedRequest) -> String {
+    req.user_texts().into_iter().last().unwrap_or_default()
+}
+
+/// ts: a second turn extends the first turn's request (${label})
+#[tokio::test]
+async fn a_second_turn_extends_the_first_turns_request() {
+    let fixture = ts_fixture();
+    // Verify Rust's base prompt and wire serialization match the TS fixture byte for byte.
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    assert_eq!(assembly.system_prompt, jget(&fixture, &["workspaceBasePrompt", "askMain"]).as_str().unwrap());
+
+    for &(wire, mid, _label) in WIRES {
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        let one = h
+            .turn_with_assembly("Summarize the project.", &assembly, vec![text_reply("It is a small project.").into()])
+            .await;
+        let two =
+            h.turn_with_assembly("Now list the files.", &assembly, vec![text_reply("Here they are.").into()]).await;
+        let prev = one.last().unwrap();
+        let curr = &two[0];
+        assert_eq!(first_wire_mismatch(prev, curr), None);
+        assert!(curr.wire.len() > prev.wire.len(), "turn 2 appends to the prefix");
+        if wire == API_ANTHROPIC_MESSAGES && !mid {
+            let p1: Value = aiden_json::parse(&prev.payload_json).unwrap();
+            let p2: Value = aiden_json::parse(&curr.payload_json).unwrap();
+            assert_eq!(jget(&p1, &["system"]), jget(&fixture, &["wirePrefixes", "anthropicTurn1", "system"]));
+            assert_eq!(jget(&p2, &["system"]), jget(&fixture, &["wirePrefixes", "anthropicTurn2", "system"]));
+            assert_eq!(jget(&p1, &["tools"]), jget(&fixture, &["wirePrefixes", "anthropicTurn1", "tools"]));
+            assert_eq!(jget(&p2, &["tools"]), jget(&fixture, &["wirePrefixes", "anthropicTurn2", "tools"]));
+        } else if wire == API_OPENAI_RESPONSES {
+            let p1: Value = aiden_json::parse(&prev.payload_json).unwrap();
+            let p2: Value = aiden_json::parse(&curr.payload_json).unwrap();
+            assert_eq!(jget(&p1, &["input"]), jget(&fixture, &["wirePrefixes", "responsesTurn1", "input"]));
+            assert_eq!(jget(&p2, &["input"]), jget(&fixture, &["wirePrefixes", "responsesTurn2", "input"]));
+        }
+    }
+}
+
+/// ts: an unchanged MCP section keeps the prefix (${label})
+#[tokio::test]
+async fn an_unchanged_mcp_section_keeps_the_prefix() {
+    let fixture = ts_fixture();
+    let linear_tool = DiscoverableTool::mcp(
+        "linear_search",
+        "mcp:linear000000000000000000",
+        "Linear",
+        Some("linear".to_owned()),
+        Some("Issue tracker tools.".to_owned()),
+    );
+    let rendered = render_mcp_servers_section(
+        &[linear_tool],
+        &McpServersSectionOptions {
+            declared: HashSet::from(["read_file".into(), "list_files".into(), "codemode".into()]),
+            connecting: false,
+        },
+    );
+    assert_eq!(rendered, jget(&fixture, &["mcpSectionText"]).as_str().unwrap());
+
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    for &(wire, mid, _label) in WIRES {
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        h.mcp_section = Some(Box::new(mcp_section));
+        let one = h
+            .turn_with_assembly("Summarize the project.", &assembly, vec![text_reply("It is a small project.").into()])
+            .await;
+        let two =
+            h.turn_with_assembly("Now list the files.", &assembly, vec![text_reply("Here they are.").into()]).await;
+        assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+        assert!(two[0].carries("linear: issue tracker tools."), "the section still reaches turn 2");
+    }
+}
+
+/// ts: each step of a tool loop extends the step before it
+#[tokio::test]
+async fn each_step_of_a_tool_loop_extends_the_step_before_it() {
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let requests = h
+        .turn_with_assembly(
+            "Read both files.",
+            &assembly,
+            vec![
+                tool_reply(&[("c1", "list_files", json!({}))]).into(),
+                tool_reply(&[("c2", "read_file", json!({ "path": "a.ts" }))]).into(),
+                text_reply("Done.").into(),
+            ],
+        )
+        .await;
+    assert_eq!(requests.len(), 3);
+    for idx in 1..requests.len() {
+        assert_eq!(first_wire_mismatch(&requests[idx - 1], &requests[idx]), None, "step {}", idx + 1);
+    }
+}
+
+/// ts: a workspace without AGENTS.md adds no section, so turns stay stable
+#[tokio::test]
+async fn a_workspace_without_agents_md_adds_no_section_so_turns_stay_stable() {
+    let (_dir, user_data, global, workspace) = temp_agents_roots("");
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    h.agents_roots = Some((user_data, global, workspace));
+    let one = h
+        .turn_with_assembly("Summarize the project.", &assembly, vec![text_reply("It is a small project.").into()])
+        .await;
+    let two = h.turn_with_assembly("Now list the files.", &assembly, vec![text_reply("Here they are.").into()]).await;
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+}
+
+/// ts: no message is edited in place once a request has carried it
+#[tokio::test]
+async fn no_message_is_edited_in_place_once_a_request_has_carried_it() {
+    let (_dir, user_data, global, workspace) = temp_agents_roots("Use tabs for indentation.\n");
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    h.agents_roots = Some((user_data, global, workspace));
+    h.mcp_section = Some(Box::new(mcp_section));
+    let t1 = h
+        .turn_with_assembly(
+            "Read both files.",
+            &assembly,
+            vec![
+                tool_reply(&[("c1", "list_files", json!({}))]).into(),
+                tool_reply(&[("c2", "read_file", json!({ "path": "a.ts" }))]).into(),
+                text_reply("Done.").into(),
+            ],
+        )
+        .await;
+    let t2 = h.turn_with_assembly("Check it again.", &assembly, vec![text_reply("Still fine.").into()]).await;
+    let all: Vec<RecordedRequest> = t1.into_iter().chain(t2).collect();
+    for idx in 1..all.len() {
+        assert_eq!(first_wire_mismatch(&all[idx - 1], &all[idx]), None, "request {}", idx + 1);
+    }
+}
+
+/// ts: a restarted app frames a chat's AGENTS.md section with the same bytes
+#[tokio::test]
+async fn a_restarted_app_frames_a_chats_agents_md_section_with_the_same_bytes() {
+    let fixture = ts_fixture();
+    let (_dir, user_data, global, workspace) = temp_agents_roots("Use tabs for indentation.\n");
+    fs::write(
+        user_data.join(PROMPT_SECTION_KEY_FILE),
+        format!("{}\n", jget(&fixture, &["agentsSection", "fixedHexKey"]).as_str().unwrap()),
+    )
+    .unwrap();
+    forget_prompt_section_device_keys();
+
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    async fn run_once(
+        user_data: PathBuf,
+        global: PathBuf,
+        workspace: PathBuf,
+        asm: &ChatPromptAssembly,
+    ) -> RecordedRequest {
+        let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+        h.agents_roots = Some((user_data, global, workspace));
+        h.turn_with_assembly("Summarize the project.", asm, vec![text_reply("It is a small project.").into()])
+            .await
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+    let before = run_once(user_data.clone(), global.clone(), workspace.clone(), &assembly).await;
+    forget_prompt_section_device_keys();
+    let after = run_once(user_data.clone(), global, workspace, &assembly).await;
+    // The nonce is derived from the device key in the app data folder, as TS derives it.
+    let nonce = agents_instruction_nonce(&chat_prompt_secret(
+        &prompt_section_device_key(&user_data),
+        jget(&fixture, &["agentsSection", "chatId"]).as_str().unwrap(),
+    ));
+    assert_eq!(nonce, jget(&fixture, &["agentsSection", "nonce"]).as_str().unwrap());
+    assert!(after.carries("Use tabs for indentation."));
+    assert!(after.carries(jget(&fixture, &["agentsSection", "initial"]).as_str().unwrap()));
+    assert_eq!(first_wire_mismatch(&before, &after), None);
+}
+
+/// ts: AGENTS.md section is identical across turns (${label})
+#[tokio::test]
+async fn agents_md_section_is_identical_across_turns() {
+    let fixture = ts_fixture();
+    let (_dir, user_data, global, workspace) = temp_agents_roots("Use tabs for indentation.\n");
+    fs::write(
+        user_data.join(PROMPT_SECTION_KEY_FILE),
+        format!("{}\n", jget(&fixture, &["agentsSection", "fixedHexKey"]).as_str().unwrap()),
+    )
+    .unwrap();
+    forget_prompt_section_device_keys();
+
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    for &(wire, mid, _label) in WIRES {
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        h.agents_roots = Some((user_data.clone(), global.clone(), workspace.clone()));
+        let one = h
+            .turn_with_assembly("Summarize the project.", &assembly, vec![text_reply("It is a small project.").into()])
+            .await;
+        let two =
+            h.turn_with_assembly("Now list the files.", &assembly, vec![text_reply("Here they are.").into()]).await;
+        assert!(two[0].carries("Use tabs for indentation."));
+        assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+    }
+}
+
+/// ts: an edited AGENTS.md is the first difference on the next turn (${label})
+#[tokio::test]
+async fn an_edited_agents_md_is_the_first_difference_on_the_next_turn() {
+    let fixture = ts_fixture();
+    let (_dir, user_data, global, workspace) = temp_agents_roots("Use tabs for indentation.\n");
+    fs::write(
+        user_data.join(PROMPT_SECTION_KEY_FILE),
+        format!("{}\n", jget(&fixture, &["agentsSection", "fixedHexKey"]).as_str().unwrap()),
+    )
+    .unwrap();
+    forget_prompt_section_device_keys();
+
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    for &(wire, mid, _label) in WIRES {
+        fs::write(workspace.join("AGENTS.md"), "Use tabs for indentation.\n").unwrap();
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        h.agents_roots = Some((user_data.clone(), global.clone(), workspace.clone()));
+        let one = h
+            .turn_with_assembly("Summarize the project.", &assembly, vec![text_reply("It is a small project.").into()])
+            .await;
+        fs::write(workspace.join("AGENTS.md"), "Use spaces for indentation.\n").unwrap();
+        let two =
+            h.turn_with_assembly("Now list the files.", &assembly, vec![text_reply("Here they are.").into()]).await;
+        assert!(two[0].carries(jget(&fixture, &["agentsSection", "edited"]).as_str().unwrap()));
+        assert!(!two[0].carries("Use tabs for indentation."));
+        let diff = first_wire_mismatch(one.last().unwrap(), &two[0]);
+        assert_eq!(diff.map(|(_, kind)| kind), Some("system"));
+    }
+}
+
+/// ts: the harness names a changed base prompt as the first difference
+#[tokio::test]
+async fn the_harness_names_a_changed_base_prompt_as_the_first_difference() {
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h
+        .turn_with_system(
+            "Summarize the project.",
+            "Base prompt, version one.",
+            workspace_tools(),
+            vec![text_reply("It is a small project.").into()],
+        )
+        .await;
+    let two = h
+        .turn_with_system(
+            "Now list the files.",
+            "Base prompt, version two.",
+            workspace_tools(),
+            vec![text_reply("Here they are.").into()],
+        )
+        .await;
+    let diff = first_wire_mismatch(one.last().unwrap(), &two[0]);
+    assert_eq!(diff.map(|(_, kind)| kind), Some("system"));
+}
+
+/// ts: branch switch does not change system
+#[tokio::test]
+async fn branch_switch_does_not_change_system() {
+    let fixture = ts_fixture();
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h
+        .turn_with_state(
+            "Summarize the project.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            Vec::new(),
+            vec![text_reply("It is a small project.").into()],
+        )
+        .await;
+    let two = h
+        .turn_with_state(
+            "Now list the files.",
+            false,
+            Some("feature/login"),
+            ChatSystemPromptPermission::Ask,
+            Vec::new(),
+            vec![text_reply("Here they are.").into()],
+        )
+        .await;
+    assert_eq!(tail_of(&two[0]), jget(&fixture, &["stateUpdates", "branchSwitch"]).as_str().unwrap());
+    // The base prompt TS renders for another branch and permission differs, which is why a
+    // switch travels as a state update instead of a new system prompt.
+    let switched =
+        workspace_chat(Some("feature/login"), ChatSystemPromptPermission::Full, workspace_tools(), Vec::new());
+    assert_eq!(switched.system_prompt, jget(&fixture, &["workspaceBasePrompt", "fullFeature"]).as_str().unwrap());
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+}
+
+/// ts: permission mode change does not change system
+#[tokio::test]
+async fn permission_mode_change_does_not_change_system() {
+    let fixture = ts_fixture();
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h
+        .turn_with_state(
+            "Summarize the project.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            Vec::new(),
+            vec![text_reply("It is a small project.").into()],
+        )
+        .await;
+    let two = h
+        .turn_with_state(
+            "Now list the files.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Full,
+            Vec::new(),
+            vec![text_reply("Here they are.").into()],
+        )
+        .await;
+    assert_eq!(tail_of(&two[0]), jget(&fixture, &["stateUpdates", "permFull"]).as_str().unwrap());
+    assert!(two[0].carries("run commands directly"));
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+}
+
+/// ts: an added memory fact does not change system
+#[tokio::test]
+async fn an_added_memory_fact_does_not_change_system() {
+    let fixture = ts_fixture();
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let f1 = mem_fact("m1", "Prefers short answers.");
+    let f2 = mem_fact("m2", "Uses pnpm.");
+    let one = h
+        .turn_with_state(
+            "Summarize the project.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(vec![f1.clone()], Ok(vec![f1.clone()]))],
+            vec![text_reply("It is a small project.").into()],
+        )
+        .await;
+    let two = h
+        .turn_with_state(
+            "Now list the files.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(vec![f1.clone(), f2.clone()], Ok(vec![f1, f2]))],
+            vec![text_reply("Here they are.").into()],
+        )
+        .await;
+    let tail = tail_of(&two[0]);
+    assert_eq!(tail, jget(&fixture, &["stateUpdates", "memAdded"]).as_str().unwrap());
+    assert!(!tail.contains("memory:m1"), "an unchanged fact is not repeated");
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+}
+
+/// ts: a forgotten memory fact never reaches a later request
+#[tokio::test]
+async fn a_forgotten_memory_fact_never_reaches_a_later_request() {
+    let fixture = ts_fixture();
+    let m1 = mem_fact("m1", "Prefers short answers.");
+    let m2 = mem_fact("m2", "Uses pnpm.");
+    let m3 = mem_fact("m3", "Deploys on Fridays.");
+    let m4 = mem_fact("m4", "Deploys on Fridays.\nAsk before the release train.");
+
+    let cases: [(&str, Vec<MemoryFact>, Vec<MemoryFact>, &str); 4] = [
+        ("a head fact", vec![m1.clone(), m3.clone()], vec![m1.clone()], "Deploys on Fridays."),
+        ("a fact an update added", vec![m1.clone(), m2.clone()], vec![m1.clone()], "Uses pnpm."),
+        ("memory turned off", vec![m1.clone(), m3], Vec::new(), "Deploys on Fridays."),
+        ("a fact stored across lines", vec![m1.clone(), m4], vec![m1.clone()], "release train"),
+    ];
+
+    for (label, before, after, forgotten) in cases {
+        let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+        if label == "a fact an update added" {
+            h.turn_with_state(
+                "Start.",
+                false,
+                Some("main"),
+                ChatSystemPromptPermission::Ask,
+                vec![memory_extension_from(vec![m1.clone()], Ok(vec![m1.clone()]))],
+                vec![text_reply("Done.").into()],
+            )
+            .await;
+        }
+        let learned = h
+            .turn_with_state(
+                "Remember this.",
+                false,
+                Some("main"),
+                ChatSystemPromptPermission::Ask,
+                vec![memory_extension_from(before.clone(), Ok(before))],
+                vec![text_reply("Done.").into()],
+            )
+            .await;
+        assert!(learned[0].carries(forgotten), "{label}: the fact reaches the request before the forget");
+
+        let forgot = h
+            .turn_with_state(
+                "Forget it.",
+                false,
+                Some("main"),
+                ChatSystemPromptPermission::Ask,
+                vec![memory_extension_from(after.clone(), Ok(after.clone()))],
+                vec![text_reply("Done.").into()],
+            )
+            .await;
+        let later = h
+            .turn_with_state(
+                "And now?",
+                false,
+                Some("main"),
+                ChatSystemPromptPermission::Ask,
+                vec![memory_extension_from(after.clone(), Ok(after))],
+                vec![text_reply("Done.").into()],
+            )
+            .await;
+        assert!(!forgot[0].carries(forgotten), "{label}: the forget turn carries the forgotten fact");
+        assert!(!later[0].carries(forgotten), "{label}: the next turn carries the forgotten fact");
+        assert!(tail_of(&forgot[0]).contains("Removed facts, no longer approved, so do not rely on them:"));
+        if label == "a head fact" {
+            assert_eq!(tail_of(&forgot[0]), jget(&fixture, &["stateUpdates", "memRemoved"]).as_str().unwrap());
+        }
+        assert_eq!(
+            first_wire_mismatch(&forgot[0], &later[0]),
+            None,
+            "{label}: the rebuilt head holds on the next turn"
+        );
+    }
+}
+
+/// ts: a fact the always-on cap pushes out is not a removal and does not change system
+#[tokio::test]
+async fn a_fact_the_always_on_cap_pushes_out_is_not_a_removal_and_does_not_change_system() {
+    let fixture = ts_fixture();
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let mut stored = Vec::new();
+    let mut requests = Vec::new();
+    for n in 1..=7 {
+        stored.insert(0, mem_fact(&format!("m{n}"), &format!("Fact number {n}.")));
+        let always_on: Vec<MemoryFact> = stored.iter().take(6).cloned().collect();
+        let reqs = h
+            .turn_with_state(
+                &format!("Turn {n}."),
+                false,
+                Some("main"),
+                ChatSystemPromptPermission::Ask,
+                vec![memory_extension_from(always_on, Ok(stored.clone()))],
+                vec![text_reply("Done.").into()],
+            )
+            .await;
+        requests.extend(reqs);
+    }
+    for idx in 1..requests.len() {
+        assert_eq!(first_wire_mismatch(&requests[idx - 1], &requests[idx]), None, "request {}", idx + 1);
+    }
+    let seventh = tail_of(requests.last().unwrap());
+    assert_eq!(seventh, jget(&fixture, &["stateUpdates", "memUnpinned"]).as_str().unwrap());
+
+    let eighth = h
+        .turn_with_state(
+            "Turn 8.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(stored.iter().take(6).cloned().collect(), Ok(stored.clone()))],
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    assert_eq!(first_wire_mismatch(requests.last().unwrap(), &eighth[0]), None);
+    assert!(!tail_of(&eighth[0]).contains("<state_update>"));
+
+    // Forgetting the pushed-out fact is a removal: system is rebuilt without it.
+    let without_first: Vec<MemoryFact> = stored[..stored.len() - 1].to_vec();
+    let forgot = h
+        .turn_with_state(
+            "Forget the first.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(without_first.iter().take(6).cloned().collect(), Ok(without_first))],
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    assert!(!forgot[0].carries("Fact number 1."));
+    assert!(tail_of(&forgot[0]).contains("Removed facts, no longer approved, so do not rely on them: [memory:m1]"));
+}
+
+/// ts: a store that cannot be read confirms no pushed-out fact, so it is treated as removed
+#[tokio::test]
+async fn a_store_that_cannot_be_read_confirms_no_pushed_out_fact_so_it_is_treated_as_removed() {
+    let fixture = ts_fixture();
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let mut stored = Vec::new();
+    for n in 1..=6 {
+        stored.insert(0, mem_fact(&format!("m{n}"), &format!("Fact number {n}.")));
+        h.turn_with_state(
+            &format!("Turn {n}."),
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(stored.iter().take(6).cloned().collect(), Ok(stored.clone()))],
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    }
+    stored.insert(0, mem_fact("m7", "Fact number 7."));
+    let seventh = h
+        .turn_with_state(
+            "Turn 7.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(
+                stored.iter().take(6).cloned().collect(),
+                Err("The memory database is unreadable.".to_owned()),
+            )],
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    assert!(!seventh[0].carries("Fact number 1."));
+    assert_eq!(tail_of(&seventh[0]), jget(&fixture, &["stateUpdates", "memUnreadable"]).as_str().unwrap());
+}
+
+/// ts: a retried prompt the journal holds records no head without its state update
+#[tokio::test]
+async fn a_retried_prompt_the_journal_holds_records_no_head_without_its_state_update() {
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let both = vec![mem_fact("m1", "Prefers short answers."), mem_fact("m3", "Deploys on Fridays.")];
+    h.turn_with_state(
+        "Start.",
+        false,
+        Some("main"),
+        ChatSystemPromptPermission::Ask,
+        vec![memory_extension_from(both.clone(), Ok(both.clone()))],
+        vec![text_reply("Done.").into()],
+    )
+    .await;
+    h.turn_with_state(
+        "Deploy today?",
+        false,
+        Some("main"),
+        ChatSystemPromptPermission::Ask,
+        vec![memory_extension_from(both.clone(), Ok(both.clone()))],
+        vec![text_reply("Done.").into()],
+    )
+    .await;
+    let held = h.journaled_state().await;
+    let retried = h
+        .turn_with_state(
+            "",
+            true,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(vec![both[0].clone()], Ok(vec![both[0].clone()]))],
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    assert!(!retried[0].carries("Deploys on Fridays."));
+    assert_eq!(h.journaled_state().await, held);
+
+    let next = h
+        .turn_with_state(
+            "And now?",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            vec![memory_extension_from(vec![both[0].clone()], Ok(vec![both[0].clone()]))],
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    assert!(!next[0].carries("Deploys on Fridays."));
+    assert!(tail_of(&next[0]).contains("Removed facts, no longer approved, so do not rely on them: [memory:m3]"));
+    assert_ne!(h.journaled_state().await.head, held.head);
+}
+
+/// ts: after a permission mode change the next request states the mode the approval gate enforces
+#[tokio::test]
+async fn after_a_permission_mode_change_the_next_request_states_the_mode_the_approval_gate_enforces() {
+    let fixture = ts_fixture();
+    let gate_for = |mode: ApprovalMode, mac_granted: bool| {
+        decide(
+            &GateContext {
+                mode: Some(mode),
+                judge: Some(true),
+                ..GateContext::new(GateSurface::Workspace, GateAccess::Ask)
+            },
+            &GateAction {
+                tool_name: "run_command".to_owned(),
+                mac: Some(true),
+                mac_class: Some(MacGrantClass::Shell),
+                mac_granted: Some(mac_granted),
+                consequential: Some(true),
+                ..GateAction::default()
+            },
+        )
+    };
+    assert!(matches!(gate_for(ApprovalMode::Ask, false), GateDecision::Ask { .. }));
+    assert!(matches!(gate_for(ApprovalMode::Never, true), GateDecision::Allow { .. }));
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h
+        .turn_with_state(
+            "Run the tests.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            Vec::new(),
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    let two = h
+        .turn_with_state(
+            "Run them again.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Full,
+            Vec::new(),
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    let three = h
+        .turn_with_state(
+            "Once more.",
+            false,
+            Some("main"),
+            ChatSystemPromptPermission::Ask,
+            Vec::new(),
+            vec![text_reply("Done.").into()],
+        )
+        .await;
+    assert!(one[0].carries("The user must approve each file write and shell command before it runs."));
+    assert_eq!(tail_of(&two[0]), jget(&fixture, &["stateUpdates", "permFull"]).as_str().unwrap());
+    assert_eq!(tail_of(&three[0]), jget(&fixture, &["stateUpdates", "permAsk"]).as_str().unwrap());
+    assert_eq!(first_wire_mismatch(&one[0], &two[0]), None);
+    assert_eq!(first_wire_mismatch(&two[0], &three[0]), None);
+}
+
+/// ts: a composed workspace turn sends its stable head as the fourth Anthropic breakpoint
+#[test]
+fn a_composed_workspace_turn_sends_its_stable_head_as_the_fourth_anthropic_breakpoint() {
+    let fixture = ts_fixture();
+    let mem_ext = memory_extension_from(
+        vec![mem_fact("m1", "Prefers short answers.")],
+        Ok(vec![mem_fact("m1", "Prefers short answers.")]),
+    );
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), vec![mem_ext]);
+    assert_eq!(assembly.system_prompt, jget(&fixture, &["assembledWithMemory", "systemPrompt"]).as_str().unwrap());
+    assert_eq!(
+        assembly.stable_head.as_deref(),
+        Some(jget(&fixture, &["assembledWithMemory", "stableHead"]).as_str().unwrap())
+    );
+    assert_eq!(
+        assembly.prompt_sections.memory,
+        jget(&fixture, &["assembledWithMemory", "memorySection"]).as_str().unwrap()
+    );
+
+    let mut registry = StableHeadRegistry::new();
+    registry.remember("stable-head-wiring", assembly.stable_head.as_deref());
+
+    let model = aiden_pi_ai::catalog::builtin_model("anthropic", "claude-sonnet-4-5")
+        .or_else(|| aiden_pi_ai::catalog::builtin_models("anthropic").into_iter().next())
+        .unwrap();
+    let ctx = Context {
+        system_prompt: Some(assembly.system_prompt.clone()),
+        messages: vec![Message::User(aiden_pi_ai::UserMessage {
+            content: MessageContent::Text("Synthetic wiring check".to_owned()),
+            timestamp: 1.0,
+        })],
+        tools: Some(assembly.tools_for(&[], &[], &[]).iter().map(|t| tool_declaration(t)).collect()),
+    };
+    let opts = SimpleStreamOptions {
+        api_key: Some("offline-fixture".to_owned()),
+        session_id: Some("stable-head-wiring".to_owned()),
+        ..SimpleStreamOptions::default()
+    };
+    let http = anthropic_messages::build_request(&model, &ctx, &opts).unwrap();
+    let payload: Value = aiden_json::parse(&http.body).unwrap();
+    let rewritten = with_stable_head_breakpoint(&payload, registry.head_for(Some("stable-head-wiring"))).unwrap();
+
+    assert_eq!(anthropic_cache_breakpoints(&rewritten), MAX_ANTHROPIC_CACHE_BREAKPOINTS);
+    assert_eq!(jget(&rewritten, &["system"]), jget(&fixture, &["assembledWithMemory", "anthropicSystemBlocks"]));
+}

@@ -1,0 +1,21 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/e2e/accessibility.rs (chat-window).",
+  "story": "a11y-chat-window",
+  "path": "/",
+  "rune": {
+    "story": "a11y-chat-window",
+    "test": "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

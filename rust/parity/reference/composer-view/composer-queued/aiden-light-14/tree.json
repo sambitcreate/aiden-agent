@@ -1,0 +1,264 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "region",
+      "name": "Queued messages",
+      "states": [],
+      "children": [
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "2",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " queued",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Pause queue",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Pause queue",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "list",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "listitem",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Reorder queued message 1",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Then run the tests",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Steer with queued message 1",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Delete queued message 1",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Edit queued message 1",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "listitem",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Reorder queued message 2",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "And open a draft PR",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Steer with queued message 2",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Delete queued message 2",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Edit queued message 2",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Unsent messages stay in this window until it closes. Open this chat to continue its queue.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "textbox",
+          "name": "Follow up",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Attach files or images",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Thinking",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Medium",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Choose model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "GPT-5",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Queue message",
+          "states": [
+            "disabled"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Queue",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Choose message action",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Stop generating",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

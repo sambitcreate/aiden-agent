@@ -8,7 +8,8 @@ use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_shell::host::SidebarChat;
 use aiden_shell_core::route::Route;
 
-use crate::app::{App, LiveTurn};
+use crate::app::App;
+use crate::turns::LiveTurn;
 
 /// The chat the scenes open.
 pub const SCENE_CHAT: &str = "scene-chat";
@@ -26,8 +27,8 @@ const SCENE_MODEL: &str = "aiden-e2e-vision";
 /// over a throwaway `--profile-dir`) has no LM Studio provider yet; the scene lists one in memory
 /// so its render matches the golden's.
 fn with_model(s: &mut App) {
-    if !s.providers.iter().any(|p| p.id == SCENE_PROVIDER) {
-        s.providers.push(aiden_provider_prefs::types::Provider {
+    if !s.providers.list.iter().any(|p| p.id == SCENE_PROVIDER) {
+        s.providers.list.push(aiden_provider_prefs::types::Provider {
             id: SCENE_PROVIDER.to_owned(),
             kind: "openai".to_owned(),
             label: "LM Studio (local)".to_owned(),
@@ -36,14 +37,14 @@ fn with_model(s: &mut App) {
             ..aiden_provider_prefs::types::Provider::default()
         });
     }
-    if let Some(provider) = s.providers.iter_mut().find(|p| p.id == SCENE_PROVIDER)
+    if let Some(provider) = s.providers.list.iter_mut().find(|p| p.id == SCENE_PROVIDER)
         && !provider.models.iter().any(|m| m == SCENE_MODEL)
     {
         provider.models.push(SCENE_MODEL.to_owned());
     }
-    s.models_info = Some(crate::providers::model_info(&s.providers));
-    s.selection.provider_id = SCENE_PROVIDER.to_owned();
-    s.selection.model = SCENE_MODEL.to_owned();
+    s.providers.models_info = Some(crate::providers::model_info(&s.services.provider_services, &s.providers.list));
+    s.providers.selection.provider_id = SCENE_PROVIDER.to_owned();
+    s.providers.selection.model = SCENE_MODEL.to_owned();
 }
 
 fn with_chat(s: &mut App) {
@@ -94,7 +95,7 @@ pub const SCENE_STREAMED_TEXT: &str = "Next, check the release notes.\n\n";
 
 fn streaming(s: &mut App) {
     with_chat(s);
-    s.live.insert(
+    s.turns.live.insert(
         SCENE_CHAT.to_owned(),
         LiveTurn {
             chat_id: SCENE_CHAT.to_owned(),

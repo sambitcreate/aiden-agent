@@ -1,15 +1,40 @@
 {
+  "comment": "Consumed by rust/features/models/tests/golden/main.rs (picker_search_results_with_detail_card).",
   "story": "picker-search",
+  "viewport": "720x560",
   "rune": {
-    "story": "picker-search"
+    "story": "picker-search",
+    "test": "rust/features/models/tests/golden/main.rs"
   },
   "case": {
-    "selector": "[data-reference-story]"
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
   },
+  "steps": [
+    {
+      "click": ".composer-model-trigger"
+    },
+    {
+      "fill": {
+        "selector": "[role='dialog'] input",
+        "text": "model"
+      }
+    }
+  ],
   "rects": {
     "case": {
       "selector": ":scope",
       "rune": "case"
+    },
+    "trigger": {
+      "selector": ".composer-model-trigger",
+      "rune": "bot-model-trigger",
+      "text": true
+    },
+    "picker": {
+      "selector": "[aria-label='Models']",
+      "rune": "bot-model-list-section",
+      "scope": "document"
     }
   }
 }

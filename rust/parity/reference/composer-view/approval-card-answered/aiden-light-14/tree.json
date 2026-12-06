@@ -1,0 +1,13 @@
+{
+  "role": "status",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Allowed once",
+      "states": [],
+      "children": []
+    }
+  ]
+}

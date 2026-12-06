@@ -1,0 +1,312 @@
+{
+  "role": "dialog",
+  "name": "Choose agent",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Back to slider",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "heading",
+          "name": "Other models",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Other models",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "region",
+          "name": "Other models",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "LabelText",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Chat model",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "combobox",
+                  "name": "Chat model",
+                  "states": [
+                    "expanded",
+                    "focused"
+                  ],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "listbox",
+                  "name": "Suggestions",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "option",
+                      "name": "Fast Model Acme Cloud · Hosted",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Fast Model",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Acme Cloud",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": " · Hosted",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "option",
+                      "name": "Mid Model Acme Cloud · Hosted",
+                      "states": [
+                        "selected"
+                      ],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Mid Model",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Acme Cloud",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": " · Hosted",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "option",
+                      "name": "Smart Model Acme Cloud · Hosted",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Smart Model",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Acme Cloud",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": " · Hosted",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "option",
+                      "name": "Other Model Acme Cloud · Hosted",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Other Model",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Acme Cloud",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": " · Hosted",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "option",
+                      "name": "Qwen Coder LM Studio · Local",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Qwen Coder",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "LM Studio",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": " · Local",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "option",
+                      "name": "Llama Small LM Studio · Local",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Llama Small",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "LM Studio",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": " · Local",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "complementary",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Mid Model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Mid Model",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Acme Cloud",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " · Hosted",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "No additional model details.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "mid-model",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

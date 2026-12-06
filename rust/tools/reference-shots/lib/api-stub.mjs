@@ -55,10 +55,14 @@ export function installApiStub({ fixture, defaults, storageKey, appearance, stri
   const derived = {
     "aiden:theme:get": { themeSource: "system", shouldUseDarkColors: dark, shouldUseHighContrastColors: false },
     "aiden:theme:set": true,
+    // The persisted appearance is the variant the capture asks for; `useTheme` re-reads it on
+    // mount and would otherwise repaint a dark story light.
+    "settings:getAppearance": appearance,
   };
   const clone = (value) => (value === undefined || value === null ? value : structuredClone(value));
   const resolve = (value, args) => {
     if (value && typeof value === "object" && !Array.isArray(value)) {
+      if (has(value, "$pending")) return new Promise(() => {});
       if (has(value, "$reject")) return Promise.reject(new Error(String(value.$reject)));
       if (has(value, "$byArg")) {
         const key = typeof args[0] === "string" ? args[0] : JSON.stringify(args[0]);

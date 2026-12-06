@@ -1,0 +1,77 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/agent/runtime-effect-store.mjs",
+    "tsCommit": "9e47da2a0",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures agent`."
+  },
+  "storeFile": "{\n  \"version\": 1,\n  \"revision\": 9,\n  \"operations\": [\n    {\n      \"version\": 1,\n      \"operationId\": \"operation-fixture\",\n      \"runId\": \"run-fixture\",\n      \"sessionId\": \"session-fixture\",\n      \"chatId\": \"chat-fixture\",\n      \"lane\": \"foreground\",\n      \"contributionRevision\": 3,\n      \"state\": \"completed\",\n      \"startedAt\": 1002,\n      \"updatedAt\": 1010\n    }\n  ],\n  \"effects\": [\n    {\n      \"version\": 1,\n      \"effectId\": \"effect-never\",\n      \"operationId\": \"operation-fixture\",\n      \"runId\": \"run-fixture\",\n      \"sessionId\": \"session-fixture\",\n      \"chatId\": \"chat-fixture\",\n      \"lane\": \"foreground\",\n      \"turnId\": \"turn-1\",\n      \"toolCallId\": \"call-never\",\n      \"toolName\": \"write_file\",\n      \"replay\": \"never\",\n      \"state\": \"completed\",\n      \"argumentDigest\": \"0f8ea2a4a9db882a4d9fd44bc6d2b7307003484c7bc78fecc51fc405ae1b9813\",\n      \"preparedAt\": 1003,\n      \"updatedAt\": 1005,\n      \"terminalDigest\": \"5178d65f0a32d29e19f896b0f9f980f488338339b5cb5aadc5421c01a3eca09b\",\n      \"recoveryRecordedAt\": 1009\n    },\n    {\n      \"version\": 1,\n      \"effectId\": \"effect-safe\",\n      \"operationId\": \"operation-fixture\",\n      \"runId\": \"run-fixture\",\n      \"sessionId\": \"session-fixture\",\n      \"chatId\": \"chat-fixture\",\n      \"lane\": \"foreground\",\n      \"turnId\": \"turn-2\",\n      \"toolCallId\": \"call-safe\",\n      \"toolName\": \"read_file\",\n      \"replay\": \"safe\",\n      \"state\": \"completed\",\n      \"argumentDigest\": \"f1f6c0428cf207a94be9c1784d674f171a5e9cd7823fc167d5f829c536d0518f\",\n      \"arguments\": {\n        \"nested\": {\n          \"a\": [\n            true,\n            null\n          ],\n          \"z\": 1\n        },\n        \"path\": \"/tmp/fixture.txt\"\n      },\n      \"preparedAt\": 1006,\n      \"updatedAt\": 1008,\n      \"terminalDigest\": \"29fef7f73ed06882c4782379c4cedb10270e95c29b3740cf63ae8259ffbe7276\",\n      \"recoveryRecordedAt\": 1009\n    }\n  ]\n}\n",
+  "store": {
+    "version": 1,
+    "revision": 9,
+    "operations": [
+      {
+        "version": 1,
+        "operationId": "operation-fixture",
+        "runId": "run-fixture",
+        "sessionId": "session-fixture",
+        "chatId": "chat-fixture",
+        "lane": "foreground",
+        "contributionRevision": 3,
+        "state": "completed",
+        "startedAt": 1002,
+        "updatedAt": 1010
+      }
+    ],
+    "effects": [
+      {
+        "version": 1,
+        "effectId": "effect-never",
+        "operationId": "operation-fixture",
+        "runId": "run-fixture",
+        "sessionId": "session-fixture",
+        "chatId": "chat-fixture",
+        "lane": "foreground",
+        "turnId": "turn-1",
+        "toolCallId": "call-never",
+        "toolName": "write_file",
+        "replay": "never",
+        "state": "completed",
+        "argumentDigest": "0f8ea2a4a9db882a4d9fd44bc6d2b7307003484c7bc78fecc51fc405ae1b9813",
+        "preparedAt": 1003,
+        "updatedAt": 1005,
+        "terminalDigest": "5178d65f0a32d29e19f896b0f9f980f488338339b5cb5aadc5421c01a3eca09b",
+        "recoveryRecordedAt": 1009
+      },
+      {
+        "version": 1,
+        "effectId": "effect-safe",
+        "operationId": "operation-fixture",
+        "runId": "run-fixture",
+        "sessionId": "session-fixture",
+        "chatId": "chat-fixture",
+        "lane": "foreground",
+        "turnId": "turn-2",
+        "toolCallId": "call-safe",
+        "toolName": "read_file",
+        "replay": "safe",
+        "state": "completed",
+        "argumentDigest": "f1f6c0428cf207a94be9c1784d674f171a5e9cd7823fc167d5f829c536d0518f",
+        "arguments": {
+          "nested": {
+            "a": [
+              true,
+              null
+            ],
+            "z": 1
+          },
+          "path": "/tmp/fixture.txt"
+        },
+        "preparedAt": 1006,
+        "updatedAt": 1008,
+        "terminalDigest": "29fef7f73ed06882c4782379c4cedb10270e95c29b3740cf63ae8259ffbe7276",
+        "recoveryRecordedAt": 1009
+      }
+    ]
+  }
+}

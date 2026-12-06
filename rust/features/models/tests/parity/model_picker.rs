@@ -48,6 +48,12 @@ fn server(pinned: &[&str], recent: &[&str]) -> FakeModelsHost {
     host
 }
 
+/// The filter field's accessible name. TS finds it with `findByLabelText("Filter chat models")`,
+/// which jsdom matches on the `aria-label` attribute; in Chromium cmdk's input is
+/// `aria-labelledby` its visually hidden `<label>` ("Chat model"), which wins, so the real app and
+/// the React reference tree name the combobox "Chat model". Same element, the name AT hears.
+const FILTER_NAME: &str = "Chat model";
+
 /// `mountPicker` + `openList`: the trigger is named “Choose a model…”; opening focuses the filter.
 fn open_list(host: FakeModelsHost) -> Harness<FakeModelsHost> {
     let mut h = Harness::mount(host, view, (1280.0, 900.0), false);
@@ -55,7 +61,7 @@ fn open_list(host: FakeModelsHost) -> Harness<FakeModelsHost> {
     assert!(trigger.name().unwrap_or_default().contains("Choose a model"), "{:?}", trigger.name());
     h.click(PICKER_TRIGGER_KEY);
     h.settle();
-    assert!(h.by_role("combobox", "Filter chat models").is_some(), "the list opened");
+    assert!(h.by_role("combobox", FILTER_NAME).is_some(), "the list opened");
     h
 }
 
@@ -63,23 +69,37 @@ fn options(h: &Harness<FakeModelsHost>) -> Vec<aiden_rune_test::Node> {
     h.all_by_role("option")
 }
 
+/// `modelOption`: the option whose content includes the label. Chromium names an option from
+/// its content (label, provider line, format), as the TS `textContent` lookup reads it.
 fn option(h: &Harness<FakeModelsHost>, label: &str) -> aiden_rune_test::Node {
-    options(h).into_iter().find(|o| o.name() == Some(label)).unwrap_or_else(|| panic!("option {label}"))
+    options(h)
+        .into_iter()
+        .find(|o| o.name().is_some_and(|n| n.contains(label)))
+        .unwrap_or_else(|| panic!("option {label}"))
+}
+
+const MODEL_LABELS: [&str; 3] = ["Current Model", "Placed One", "Placed Two"];
+
+/// The model a row names (`MODEL_LABELS.find((label) => option.textContent?.includes(label))`),
+/// else its whole name (the Show more row).
+fn model_label(name: &str) -> String {
+    MODEL_LABELS.iter().find(|label| name.contains(*label)).map_or_else(|| name.to_owned(), |l| (*l).to_owned())
 }
 
 fn row_description(h: &Harness<FakeModelsHost>, label: &str) -> String {
     field(h, option(h, label).key(), "description").unwrap_or_default()
 }
 
+/// The model each listed row names, in list order.
 fn option_names(h: &Harness<FakeModelsHost>) -> Vec<String> {
-    options(h).iter().filter_map(|o| o.name().map(str::to_owned)).collect()
+    options(h).iter().filter_map(|o| o.name().map(model_label)).collect()
 }
 
 fn selected(h: &Harness<FakeModelsHost>) -> Option<String> {
     options(h)
         .into_iter()
         .find(|o| states(h, o.key()).iter().any(|s| s == "selected"))
-        .and_then(|o| o.name().map(str::to_owned))
+        .and_then(|o| o.name().map(model_label))
 }
 
 fn type_filter(h: &mut Harness<FakeModelsHost>, text: &str) {
@@ -104,7 +124,7 @@ fn picker_props() -> aiden_feature_models::list::ListProps<FakeModelsHost> {
 }
 
 fn is_open(h: &Harness<FakeModelsHost>) -> bool {
-    h.by_role("combobox", "Filter chat models").is_some()
+    h.by_role("combobox", FILTER_NAME).is_some()
 }
 
 fn action_announcement(h: &Harness<FakeModelsHost>) -> String {
@@ -251,7 +271,7 @@ fn the_current_model_stays_listed_selected_and_choosable_when_it_falls_past_the_
     host.providers = vec![bulk(130, &["current-model"])];
     let mut h = open_list(host);
     assert_eq!(options(&h).len(), 102);
-    assert_eq!(options(&h)[100].name(), Some("Current Model"));
+    assert!(options(&h)[100].name().is_some_and(|n| n.contains("Current Model")), "{:?}", options(&h)[100].name());
     assert!(states(&h, options(&h)[100].key()).iter().any(|s| s == "selected"));
     assert_eq!(options(&h)[101].name(), Some("Show 30 more, 30 not shown"));
     h.press("Enter");
@@ -284,7 +304,7 @@ fn the_list_shows_recent_models_after_pinned_ones_without_the_current_model_or_d
     let in_recent: Vec<String> = options(&h)
         .into_iter()
         .filter(|o| o.info.rect[1] >= y && o.info.rect[1] < y + hh && o.info.rect[0] >= x && o.info.rect[0] < x + w)
-        .filter_map(|o| o.name().map(str::to_owned))
+        .filter_map(|o| o.name().map(model_label))
         .collect();
     assert_eq!(in_recent, vec!["Placed Two", "Placed One"]);
     assert_eq!(option_names(&h), vec!["Current Model", "Placed Two", "Placed One"]);

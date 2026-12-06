@@ -89,3 +89,101 @@ pub fn menu_should_return<W: FocusWorld>(world: &W, menu: Option<&W::Id>) -> boo
         }
     }
 }
+
+/// The message box's entry point (`focusRegionEntry("composer")`; the composer input).
+pub const MESSAGE_BOX_ENTRY_KEY: &str = "composer-input";
+/// The app's focus root (`[data-app-focus-root]`).
+pub const APP_FOCUS_ROOT_KEY: &str = "app-focus-root";
+
+/// Where focus may go when an overlay closes, beyond its opener. Rune's runtime already keeps
+/// focus the app moved on purpose and drops focus with the closing surface; these are the keys
+/// `returnFocus` falls back to (`renderer/lib/focus-return.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosingFocus {
+    /// The trigger that opened the surface still exists. A deleted row's dialog sets this false
+    /// so focus lands in the message box rather than on the page.
+    pub opener_present: bool,
+    /// The message box's entry point, when the app has one.
+    pub composer_entry: Option<String>,
+    /// The app's focus root.
+    pub app_root: Option<String>,
+}
+
+impl Default for ClosingFocus {
+    fn default() -> Self {
+        Self {
+            opener_present: true,
+            composer_entry: Some(MESSAGE_BOX_ENTRY_KEY.to_owned()),
+            app_root: Some(APP_FOCUS_ROOT_KEY.to_owned()),
+        }
+    }
+}
+
+/// [`FocusWorld`] over Rune's `Tx`: the candidate list is the app's keys, and `Tx::return_focus`
+/// performs the move with Rune's own rules (a focus request the same change made wins, a modal
+/// that opened keeps focus, a closing surface hands it back). Rune's element tree is not visible
+/// from a handler, so presence is what the caller reports, and a key that does not show simply
+/// leaves focus where it was.
+pub struct TxFocus<'a> {
+    pub tx: &'a mut rune::Tx,
+    /// Whether the returned focus draws the keyboard ring (the person was using the keyboard).
+    pub ring: bool,
+    pub closing: ClosingFocus,
+    pub opener: Option<String>,
+}
+
+impl TxFocus<'_> {
+    fn candidates(&self) -> [Option<&str>; 3] {
+        [
+            self.opener.as_deref().filter(|_| self.closing.opener_present),
+            self.closing.composer_entry.as_deref(),
+            self.closing.app_root.as_deref(),
+        ]
+    }
+}
+
+impl FocusWorld for TxFocus<'_> {
+    type Id = String;
+
+    fn usable(&self, id: &String) -> bool {
+        self.candidates().iter().flatten().any(|candidate| candidate == id)
+    }
+
+    fn focus(&mut self, id: &String, _restoring: bool) -> bool {
+        self.tx.return_focus(id.clone(), self.ring);
+        true
+    }
+
+    fn active(&self) -> Option<String> {
+        // `Tx` cannot report focus; `Tx::return_focus` itself keeps focus the app moved on
+        // purpose, and a missing key leaves it where it was.
+        None
+    }
+
+    fn contains(&self, _ancestor: &String, _id: &String) -> bool {
+        false
+    }
+
+    fn region_entry(&self, region: &str) -> Option<String> {
+        (region == "composer").then(|| self.closing.composer_entry.clone()).flatten()
+    }
+
+    fn app_root(&self) -> Option<String> {
+        self.closing.app_root.clone()
+    }
+}
+
+/// Hand focus back after a dialog, menu or popover closes: its opener when it is still there,
+/// else the message box's entry, else the app's focus root (TS `returnFocus`). The ring draws
+/// only when `ring` says the keyboard was in use. Returns the key focus was asked to take.
+pub fn return_closing_focus(
+    opener: Option<&str>,
+    closing: &ClosingFocus,
+    ring: bool,
+    tx: &mut rune::Tx,
+) -> Option<String> {
+    let mut world = TxFocus { tx, ring, closing: closing.clone(), opener: opener.map(str::to_owned) };
+    let opener = world.opener.clone().filter(|_| closing.opener_present);
+    let options = ReturnFocusOptions { region: Some("composer"), closing: None };
+    return_focus(&mut world, &[opener], &options)
+}

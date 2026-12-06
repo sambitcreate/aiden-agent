@@ -8,12 +8,30 @@
     "name": "Approval card"
   },
   {
-    "role": "list",
+    "role": "region",
     "name": "Queued messages"
   },
   {
-    "role": "listitem",
-    "name": "Then run the tests"
+    "role": "status",
+    "name": "2 queued"
+  },
+  {
+    "role": "button",
+    "name": "Pause queue"
+  },
+  {
+    "role": "text",
+    "name": "Pause queue"
+  },
+  {
+    "role": "list"
+  },
+  {
+    "role": "listitem"
+  },
+  {
+    "role": "button",
+    "name": "Reorder queued message 1"
   },
   {
     "role": "icon"
@@ -24,14 +42,34 @@
   },
   {
     "role": "button",
-    "name": "Remove queued message"
+    "name": "Steer with queued message 1",
+    "states": [
+      "disabled"
+    ]
   },
   {
     "role": "icon"
   },
   {
-    "role": "listitem",
-    "name": "And open a draft PR"
+    "role": "button",
+    "name": "Delete queued message 1"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Edit queued message 1"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "listitem"
+  },
+  {
+    "role": "button",
+    "name": "Reorder queued message 2"
   },
   {
     "role": "icon"
@@ -42,10 +80,31 @@
   },
   {
     "role": "button",
-    "name": "Remove queued message"
+    "name": "Steer with queued message 2",
+    "states": [
+      "disabled"
+    ]
   },
   {
     "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Delete queued message 2"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Edit queued message 2"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unsent messages stay in this window until it closes. Open this chat to continue its queue."
   },
   {
     "role": "textbox",

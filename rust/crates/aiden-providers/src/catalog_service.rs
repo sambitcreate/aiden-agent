@@ -217,3 +217,166 @@ fn slice_utf16(value: &str, n: usize) -> String {
     let units: Vec<u16> = value.encode_utf16().take(n).collect();
     String::from_utf16_lossy(&units)
 }
+
+/// The verbatim "Update model catalogs" copy
+/// (`renderer/components/settings/providers-settings.tsx`).
+pub mod catalogs_copy {
+    /// The idle button label.
+    pub const BUTTON: &str = "Update model catalogs";
+    /// The busy button label.
+    pub const BUTTON_BUSY: &str = "Updating…";
+    /// The outcome when the inventory and models.dev both refreshed.
+    pub const UP_TO_DATE: &str = "Provider inventory and model details are up to date.";
+    /// The success toast.
+    pub const UP_TO_DATE_TOAST: &str = "Model catalogs updated.";
+    /// The outcome when the update threw (`catch`).
+    pub const FAILED_OUTCOME: &str = "Catalog update failed; cached data is still available.";
+    /// The error toast when the failure carries no message.
+    pub const FAILED_TOAST: &str = "Couldn't update model catalogs.";
+    /// The partial outcome's inventory half when the inventory refreshed.
+    pub const INVENTORY_UPDATED: &str = "Provider inventory updated";
+    /// The partial outcome's inventory half when it did not.
+    pub const INVENTORY_CACHED: &str = "Provider inventory kept cached data";
+    /// The partial outcome's models.dev half when it refreshed.
+    pub const DETAILS_UPDATED: &str = "model details updated";
+    /// The partial outcome's models.dev half when it did not.
+    pub const DETAILS_CACHED: &str = "model details kept cached data";
+    /// The status line's prefix.
+    pub const STATUS_PREFIX: &str = "Model details: ";
+    /// `source: "device-cache"`.
+    pub const STATUS_DEVICE_CACHE: &str = "device cache";
+    /// `source: "bundled"`.
+    pub const STATUS_BUNDLED: &str = "bundled snapshot";
+    /// The separator before the localized update time.
+    pub const STATUS_UPDATED: &str = " · updated ";
+    /// The privacy note beside the button.
+    pub const PRIVACY_NOTE: &str = "Updating contacts built-in catalog services and models.dev. It sends no prompts, chats or device identifier. A provider's own catalog service may use your sign-in for that provider; models.dev gets no credentials.";
+}
+
+/// Which toast one result state shows (`toast.success` / `toast.warning` / `toast.error`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogToastKind {
+    /// `toast.success`.
+    Success,
+    /// `toast.warning`.
+    Warning,
+    /// `toast.error`.
+    Error,
+}
+
+/// `refreshProviders`'s result state: the inline `aria-live` line and the toast.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogUpdateOutcome {
+    /// `catalogOutcome`.
+    pub message: String,
+    /// The toast kind.
+    pub toast_kind: CatalogToastKind,
+    /// The toast text.
+    pub toast: String,
+}
+
+impl CatalogUpdateResult {
+    /// `result.inventoryErrors.length === 0`.
+    pub fn inventory_ok(&self) -> bool {
+        self.inventory_errors.as_array().is_none_or(Vec::is_empty)
+    }
+
+    /// The resolved `providers:updateCatalogs` answer as `providers-settings.tsx` shows it.
+    pub fn outcome(&self) -> CatalogUpdateOutcome {
+        if self.inventory_ok() && self.models_dev.ok {
+            return CatalogUpdateOutcome {
+                message: catalogs_copy::UP_TO_DATE.to_owned(),
+                toast_kind: CatalogToastKind::Success,
+                toast: catalogs_copy::UP_TO_DATE_TOAST.to_owned(),
+            };
+        }
+        let message = format!(
+            "{}; {}.",
+            if self.inventory_ok() { catalogs_copy::INVENTORY_UPDATED } else { catalogs_copy::INVENTORY_CACHED },
+            if self.models_dev.ok { catalogs_copy::DETAILS_UPDATED } else { catalogs_copy::DETAILS_CACHED }
+        );
+        CatalogUpdateOutcome { message: message.clone(), toast_kind: CatalogToastKind::Warning, toast: message }
+    }
+}
+
+/// The `catch` branch of `refreshProviders`: the update itself failed (owner rejection, a failed Pi
+/// inventory refresh), so the inline line is fixed and the toast carries the error.
+pub fn catalog_update_failure(error: &str) -> CatalogUpdateOutcome {
+    CatalogUpdateOutcome {
+        message: catalogs_copy::FAILED_OUTCOME.to_owned(),
+        toast_kind: CatalogToastKind::Error,
+        toast: if error.is_empty() { catalogs_copy::FAILED_TOAST.to_owned() } else { error.to_owned() },
+    }
+}
+
+/// The status line beside the button: `Model details: bundled snapshot`,
+/// `Model details: device cache · updated <localized time>`. `updated_at_local` is the already
+/// formatted `fetchedAt` (the app localizes the ISO string).
+pub fn catalog_status_line(status: &ModelsDevCatalogStatus, updated_at_local: Option<&str>) -> String {
+    let mut line = format!(
+        "{}{}",
+        catalogs_copy::STATUS_PREFIX,
+        if status.source == "device-cache" {
+            catalogs_copy::STATUS_DEVICE_CACHE
+        } else {
+            catalogs_copy::STATUS_BUNDLED
+        }
+    );
+    if let Some(when) = updated_at_local.filter(|_| status.fetched_at.is_some()) {
+        line.push_str(catalogs_copy::STATUS_UPDATED);
+        line.push_str(when);
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_json::Value;
+
+    fn result(inventory_errors: Value, models_dev_ok: bool) -> CatalogUpdateResult {
+        CatalogUpdateResult {
+            providers: Value::Array(Vec::new()),
+            inventory_errors,
+            models_dev: ModelsDevUpdate { ok: models_dev_ok, status: ModelsDevCatalogStatus::bundled(), message: None },
+        }
+    }
+
+    #[test]
+    fn every_models_dev_update_state_uses_the_settings_copy_verbatim() {
+        let both = result(Value::Array(Vec::new()), true);
+        assert_eq!(both.outcome().message, "Provider inventory and model details are up to date.");
+        assert_eq!(both.outcome().toast_kind, CatalogToastKind::Success);
+        assert_eq!(both.outcome().toast, "Model catalogs updated.");
+
+        let inventory_only = result(Value::Array(Vec::new()), false);
+        assert_eq!(inventory_only.outcome().message, "Provider inventory updated; model details kept cached data.");
+        assert_eq!(inventory_only.outcome().toast_kind, CatalogToastKind::Warning);
+        assert_eq!(inventory_only.outcome().toast, inventory_only.outcome().message);
+
+        let details_only = result(Value::Array(vec![Value::from("openai")]), true);
+        assert_eq!(details_only.outcome().message, "Provider inventory kept cached data; model details updated.");
+
+        let neither = result(Value::Array(vec![Value::from("openai")]), false);
+        assert_eq!(neither.outcome().message, "Provider inventory kept cached data; model details kept cached data.");
+
+        let failure = catalog_update_failure("");
+        assert_eq!(failure.message, "Catalog update failed; cached data is still available.");
+        assert_eq!(failure.toast_kind, CatalogToastKind::Error);
+        assert_eq!(failure.toast, "Couldn't update model catalogs.");
+        assert_eq!(catalog_update_failure("HTTP 503").toast, "HTTP 503");
+    }
+
+    #[test]
+    fn the_status_line_names_the_source_and_the_localized_update_time() {
+        assert_eq!(catalog_status_line(&ModelsDevCatalogStatus::bundled(), None), "Model details: bundled snapshot");
+        let device =
+            ModelsDevCatalogStatus { source: "device-cache", fetched_at: Some("2026-10-15T12:00:00.000Z".to_owned()) };
+        assert_eq!(
+            catalog_status_line(&device, Some("10/15/2026, 8:00 AM")),
+            "Model details: device cache · updated 10/15/2026, 8:00 AM"
+        );
+        let stale = ModelsDevCatalogStatus { source: "device-cache", fetched_at: None };
+        assert_eq!(catalog_status_line(&stale, Some("10/15/2026, 8:00 AM")), "Model details: device cache");
+    }
+}

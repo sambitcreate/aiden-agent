@@ -3,11 +3,19 @@
 //! outside text with SSIM ≥ 0.985 overall. Pixel and rect goldens run on macOS only in v0.1.
 
 pub mod aria_map;
+pub mod contract;
 mod pixels;
+pub mod story;
 
 use std::path::{Path, PathBuf};
 
+pub use contract::{RenderContract, Scheme, base, variant_for, variant_name};
 pub use pixels::{PixelReport, compare_pixels, delta_e2000, ssim};
+pub use story::{
+    CASE_SELECTOR, MAX_MANIFEST_MASK_SHARE, ManifestCase, ManifestMask, ManifestRect, ManifestRune, StoryManifest,
+    StoryWindow, assert_story, corner_squares, crop, fixture_path, manifest_path, masked_share, parse_size, rune_masks,
+    story_fixture,
+};
 
 /// Where a story's React reference lives: `rust/parity/reference/<shard>/<story>/<variant>/`.
 pub fn reference_dir(shard: &str, story: &str, variant: &str) -> PathBuf {
@@ -202,6 +210,29 @@ pub fn pixel_report(
         )));
     }
     Some(Ok(compare_pixels(&actual.rgba, reference.as_raw(), actual.width, actual.height, mask)))
+}
+
+/// Where a render fails its pixel golden, as an image the size of `actual`: pixels over ΔE2000 2
+/// outside `mask` red, masked pixels pale lavender, the rest the reference. A debugging aid for
+/// golden work (write it with [`crate::Snap::write_png`] next to the render); `None` before
+/// capture or when the sizes differ.
+pub fn over_map(actual: &crate::Snap, reference_dir: &Path, mask: Option<&[bool]>) -> Option<crate::Snap> {
+    let reference = image::open(reference_dir.join("reference.png")).ok()?.to_rgba8();
+    if (reference.width(), reference.height()) != (actual.width, actual.height) {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(actual.rgba.len());
+    for (i, (a, e)) in actual.rgba.as_chunks::<4>().0.iter().zip(reference.as_raw().as_chunks::<4>().0).enumerate() {
+        let px = if mask.is_some_and(|m| m.get(i).copied().unwrap_or(false)) {
+            [230, 230, 255, 255]
+        } else if delta_e2000([a[0], a[1], a[2]], [e[0], e[1], e[2]]) > 2.0 {
+            [255, 0, 0, 255]
+        } else {
+            [e[0], e[1], e[2], 255]
+        };
+        rgba.extend_from_slice(&px);
+    }
+    Some(crate::Snap { width: actual.width, height: actual.height, rgba })
 }
 
 /// Asserts a render matches `reference.png` under the pixel tolerances; `text_mask` marks pixels

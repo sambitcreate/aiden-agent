@@ -1,11 +1,20 @@
 //! port-of: renderer/components/composer-attachments-mounted.test.tsx
 
+use aiden_composer_core::attach::{ImageAttachRegistry, ImageReceiver};
+use aiden_composer_core::draft_store::{DraftDelivery, StageOptions};
 use aiden_composer_core::placeholder::BACKGROUND_RESPONSE_READINESS_MESSAGE;
-use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_composer::fake::FakeComposerHost;
+use aiden_feature_composer::{
+    COMPOSER_INPUT_KEY, attachment_intake_blocked, deliver_composer_images, deliver_draft, receive_dropped_paths,
+    request_attach, settle_send,
+};
+use aiden_protocol::{Attachment, AttachmentKind};
+use aiden_shared::attachment_contract::{MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE};
 use pretty_assertions::assert_eq;
+use rune::{ClipboardContent, ClipboardImage};
+use std::path::PathBuf;
 
-use super::mount;
+use super::{mount, states};
 
 /// ts: a blocked Composer shows its readiness message exactly once
 #[test]
@@ -42,4 +51,165 @@ fn placeholder_of(a11y: &str) -> String {
         v.get("children").and_then(|c| c.as_array()).and_then(|c| c.iter().find_map(walk))
     }
     walk(&value).unwrap_or_default()
+}
+
+fn text_attachment(id: &str, name: &str) -> Attachment {
+    Attachment {
+        id: id.to_owned(),
+        name: name.into(),
+        mime_type: "text/plain".to_owned(),
+        kind: AttachmentKind::Text,
+        size: 5.0,
+        data: None,
+        sha256: None,
+        width: None,
+        height: None,
+        url: None,
+        text: Some("hello".into()),
+        extra: Default::default(),
+    }
+}
+
+fn image_attachment(id: &str, name: &str, size: f64) -> Attachment {
+    Attachment {
+        id: id.to_owned(),
+        name: name.into(),
+        mime_type: "image/png".to_owned(),
+        kind: AttachmentKind::Image,
+        size,
+        data: Some("AQID".to_owned()),
+        sha256: None,
+        width: None,
+        height: None,
+        url: None,
+        text: None,
+        extra: Default::default(),
+    }
+}
+
+/// ts: mounted established Composer blocks attachment intake until failed send restores its payload
+#[test]
+fn mounted_established_composer_blocks_attachment_intake_until_failed_send_restores_its_payload() {
+    let eight_mib = (MAX_ATTACHMENT_INLINE_BYTES / 2) as f64;
+    let extra_image = image_attachment("extra-img", "extra.png", 1024.0);
+    let twenty_texts: Vec<Attachment> = (1..=MAX_ATTACHMENTS_PER_MESSAGE)
+        .map(|i| text_attachment(&format!("t-{i}"), &format!("note-{i:02}.txt")))
+        .collect();
+    let two_images =
+        vec![image_attachment("img-1", "shot-1.png", eight_mib), image_attachment("img-2", "shot-2.png", eight_mib)];
+
+    for (draft_text, initial_batch, remove_label, limit_toast) in [
+        ("First", twenty_texts, "Remove note-01.txt", "Up to 20 attachments per message."),
+        ("Images", two_images, "Remove shot-1.png", "This message has reached the attachment data limit."),
+    ] {
+        let mut host = FakeComposerHost::new();
+        host.snap.has_messages = true;
+        host.next_picked_attachments = initial_batch;
+        let expected_count = host.next_picked_attachments.len();
+        let mut h = mount(host);
+        h.rt.set_viewport((1000.0, 1200.0), 1.0);
+        h.rt.frame(0.0);
+
+        let attach_btn = h.by_role("button", "Attach files or images").expect("attach button");
+        h.click_node(&attach_btn);
+        h.settle();
+        assert_eq!(h.state().file_picks, 1);
+        assert_eq!(h.state().state.attachments.len(), expected_count);
+        assert!(attachment_intake_blocked(h.state()), "initial batch fills attachment budget");
+
+        // Type draft and trigger a deferred (in-flight) send.
+        h.focus(COMPOSER_INPUT_KEY);
+        h.type_text(draft_text);
+        h.rt.state.defer_next_send = true;
+        h.press("Enter");
+
+        assert!(h.state().state.sending, "send should remain pending");
+        assert!(h.state().state.attachments.is_empty(), "optimistic clear removes chips while sending");
+        assert!(
+            states(&h, "button", "Attach files or images").contains(&"disabled".to_owned()),
+            "attach button is disabled while send is pending"
+        );
+        assert!(attachment_intake_blocked(h.state()));
+
+        // Every intake channel is fenced while sending is in flight.
+        let mut registry = ImageAttachRegistry::default();
+        registry.register(ImageReceiver { chat_id: "chat-1".to_owned(), available: true });
+        let picks_before = h.state().file_picks;
+        h.update(request_attach);
+        h.update(|host, _| receive_dropped_paths(host, &[PathBuf::from("/tmp/blocked.txt")]));
+        let clipboard_files = ClipboardContent::new("").with_files(vec![PathBuf::from("/tmp/pasted.txt")]);
+        h.rt.paste_content(clipboard_files);
+        h.rt.frame(0.0);
+        let img = ClipboardImage::from_rgba(2, 2, &[255; 16]).expect("rgba");
+        let clipboard_image = ClipboardContent::new("").with_image(img);
+        h.rt.paste_content(clipboard_image);
+        h.rt.frame(0.0);
+        let mut accepted_external = false;
+        h.update(|host, _| {
+            accepted_external =
+                deliver_composer_images(host, &registry, "chat-1", std::slice::from_ref(&extra_image), true);
+            deliver_draft(
+                host,
+                DraftDelivery::Staged {
+                    text: "Should wait".to_owned(),
+                    options: StageOptions { once: false, notice: Some(None) },
+                },
+            );
+        });
+        assert!(!accepted_external, "external image delivery must not inject while send is pending");
+        assert_eq!(h.state().file_picks, picks_before);
+        assert!(h.state().dropped.is_empty());
+        assert_eq!(h.state().pasted_images, 0);
+        assert!(h.state().draft().is_empty());
+        assert!(h.state().state.attachments.is_empty());
+
+        // Settle the send as failed: original payload is restored and budget remains enforced.
+        h.update(|host, tx| settle_send(host, Err("Network failed".to_owned()), tx));
+        h.settle();
+        assert!(!h.state().state.sending);
+        assert_eq!(h.state().draft(), draft_text);
+        assert_eq!(h.state().state.attachments.len(), expected_count);
+        assert_eq!(h.state().state.send_error.as_deref(), Some("Network failed"));
+        let err_el = h.by_key("composer-send-error").expect("composer-send-error");
+        assert_eq!(err_el.info.text.as_deref(), Some("Network failed"));
+        assert!(
+            !states(&h, "button", "Attach files or images").contains(&"disabled".to_owned()),
+            "attach button re-enables once send settles"
+        );
+
+        // A second send observes the restored payload, with no late attachment or staged-text additions.
+        let original_sent = h.state().sent[0].0.clone();
+        h.rt.state.defer_next_send = true;
+        let send = h.by_role("button", "Send message").expect("send");
+        h.click_node(&send);
+        h.settle();
+        let resent = h.state().sent.last().expect("second send").0.clone();
+        assert_eq!(resent.attachments, original_sent.attachments);
+        assert_eq!(resent.text, draft_text, "pending staged text cannot change the restored draft");
+        h.update(|host, tx| settle_send(host, Err("append rejected again".to_owned()), tx));
+        h.settle();
+        assert_eq!(h.state().state.attachments.len(), expected_count);
+
+        // Pressing attach while still at limit does not open the picker and toasts the limit reason.
+        let picks_at_limit = h.state().file_picks;
+        let attach_btn = h.by_role("button", "Attach files or images").expect("attach button");
+        h.click_node(&attach_btn);
+        h.settle();
+        assert_eq!(h.state().file_picks, picks_at_limit);
+        assert!(h.state().toasts.iter().any(|t| t == limit_toast));
+
+        // Removing one attachment reopens intake so pressing attach opens the picker again.
+        let remove = h.by_role("button", remove_label).expect("remove attachment chip button");
+        h.click_node(&remove);
+        h.settle();
+        assert_eq!(h.state().state.attachments.len(), expected_count - 1);
+        assert!(!attachment_intake_blocked(h.state()));
+
+        h.rt.state.next_picked_attachments = vec![extra_image.clone()];
+        let attach_btn = h.by_role("button", "Attach files or images").expect("attach button");
+        h.click_node(&attach_btn);
+        h.settle();
+        assert_eq!(h.state().file_picks, picks_at_limit + 1);
+        assert_eq!(h.state().state.attachments.len(), expected_count);
+    }
 }

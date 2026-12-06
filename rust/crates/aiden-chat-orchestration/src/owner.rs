@@ -83,6 +83,20 @@ impl std::fmt::Debug for RemoteGenerationOwner {
 }
 
 impl RemoteGenerationOwner {
+    /// `owner.kind`: always [`GenerationOwnerKind::Remote`](aiden_generation_core::contracts::GenerationOwnerKind::Remote).
+    pub fn kind(&self) -> aiden_generation_core::contracts::GenerationOwnerKind {
+        aiden_generation_core::contracts::GenerationOwnerKind::Remote
+    }
+
+    /// Converts this remote owner into a [`GenerationOwner`](aiden_generation_core::contracts::GenerationOwner)
+    /// bound to its `document_id`.
+    pub fn as_generation_owner(&self) -> aiden_generation_core::contracts::GenerationOwner {
+        aiden_generation_core::contracts::GenerationOwner {
+            kind: aiden_generation_core::contracts::GenerationOwnerKind::Remote,
+            id: self.0.document_id.clone(),
+        }
+    }
+
     /// `owner.id`: headless owners use zero.
     pub fn id(&self) -> u64 {
         0
@@ -130,6 +144,7 @@ impl RemoteGenerationOwner {
 }
 
 /// `RemoteChatGenerationOwnerController`.
+#[derive(Debug)]
 pub struct RemoteGenerationOwnerController {
     /// The owner the generation is bound to.
     pub owner: RemoteGenerationOwner,

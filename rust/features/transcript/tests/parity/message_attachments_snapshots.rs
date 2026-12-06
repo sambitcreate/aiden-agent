@@ -20,7 +20,7 @@ fn images(message: Value) -> Vec<String> {
         h.images.insert(id, Some(solid_image(4, 4)));
     }
     let h = mount(h);
-    h.all_by_role("img").into_iter().filter_map(|n| n.info.label).collect()
+    h.all_by_role("image").into_iter().filter_map(|n| n.info.label).collect()
 }
 
 /// ts: the desktop never shows a visual's snapshot as a second image

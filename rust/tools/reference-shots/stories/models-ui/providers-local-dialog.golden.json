@@ -1,0 +1,38 @@
+{
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (local_dialog).",
+  "story": "providers-local-dialog",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-local-dialog",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('Connect AI')"
+    },
+    {
+      "click": "button:has-text('I run a local model')"
+    },
+    {
+      "click": "button:has-text('LM Studio')"
+    },
+    {
+      "waitFor": "[role='dialog']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "dialog": {
+      "selector": "[role='dialog']",
+      "rune": "local-provider-dialog",
+      "scope": "document"
+    }
+  }
+}

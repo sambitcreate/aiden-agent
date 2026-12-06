@@ -3,6 +3,7 @@
 
 use std::sync::LazyLock;
 
+use aiden_json::{Object, Value};
 use aiden_pi_ai::{AssistantMessage, StopReason};
 use fancy_regex::Regex;
 
@@ -147,9 +148,28 @@ pub fn is_context_overflow(message: &AssistantMessage, context_window: Option<f6
         || (message.stop_reason == StopReason::Length && message.usage.output == 0.0 && input >= window * 0.99)
 }
 
+const USAGE_LIMIT_FAILURE_DIAGNOSTIC: &str = "aidenUsageLimitFailure";
+
+/// Mark an assistant reply as a usage-limit failure that the wait gate already gave up on, so
+/// compaction checks never enter provider retry for it.
+pub fn mark_usage_limit_failure(message: &mut AssistantMessage) {
+    let mut marker = Object::new();
+    marker.insert(USAGE_LIMIT_FAILURE_DIAGNOSTIC, Value::Bool(true));
+    message.diagnostics.get_or_insert_with(Vec::new).push(Value::Object(marker));
+}
+
+/// `isUsageLimitFailure`: only the marker counts, exactly as in `usage-limit-core.ts`.
+fn has_usage_limit_give_up_marker(message: &AssistantMessage) -> bool {
+    message
+        .diagnostics
+        .as_ref()
+        .is_some_and(|items| items.iter().any(|v| v.get(USAGE_LIMIT_FAILURE_DIAGNOSTIC) == Some(&Value::Bool(true))))
+}
+
 /// A provider usage or billing limit (never retried).
 pub fn is_usage_limit_error(message: &AssistantMessage) -> bool {
-    message.error_message.as_deref().is_some_and(|e| any(&NON_RETRYABLE_LIMIT, e))
+    has_usage_limit_give_up_marker(message)
+        || message.error_message.as_deref().is_some_and(|e| any(&NON_RETRYABLE_LIMIT, e))
 }
 
 /// `isRetryableAssistantError(message)`.

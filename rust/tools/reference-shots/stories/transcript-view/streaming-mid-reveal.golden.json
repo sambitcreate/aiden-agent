@@ -1,0 +1,26 @@
+{
+  "comment": "Consumed by rust/features/transcript/tests/golden/main.rs (streaming_mid_reveal).",
+  "story": "streaming-mid-reveal",
+  "viewport": "900x900",
+  "rune": {
+    "story": "streaming-mid-reveal",
+    "test": "rust/features/transcript/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "transcript"
+    },
+    "stack": {
+      "selector": "[data-live-content='chat']",
+      "rune": "transcript-stack"
+    },
+    "reply": {
+      "selector": "[data-transcript-reply]",
+      "rune": "reply:user-1"
+    }
+  }
+}

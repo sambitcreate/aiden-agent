@@ -2,5 +2,21 @@
 //! `//! port-of: <ts path>` and `/// ts: <exact title>` above each test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
+// The generated admission sequences deliberately ignore a refused lease operation and keep going;
+// `chat_generation_start` keeps `let _ =` for the same reason.
+#![allow(clippy::let_underscore_must_use, reason = "ignored refusals are part of the generated sequence")]
 
+mod chat_generation_owner;
+mod chat_generation_start;
+mod chat_owed_turns;
+mod chat_parse;
+mod chat_prompt_assembly;
+mod chat_prompt_sections;
+mod chat_run_input_admission;
+mod chat_turn_admission;
+mod chat_turn_admission_lifecycle;
+mod generation_context;
+mod generation_emergency_outcome;
+mod generation_initialization_terminal;
 mod pi_thinking_disclosure_integration;
+mod prompt_prefix_stability;

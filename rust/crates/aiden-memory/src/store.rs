@@ -26,9 +26,74 @@ pub enum MemoryError {
     /// `The memory <label> is invalid.`
     #[error("The memory {0} is invalid.")]
     InvalidId(&'static str),
+    /// Validation failure from [`normalize_memory_text`].
+    #[error("{0}")]
+    Validation(&'static str),
     /// A SQLite failure.
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+}
+
+const MAX_FACT_CHARS: usize = 512;
+
+/// JavaScript's `\s` (and `String.prototype.trim`) set: WhiteSpace plus LineTerminator. It differs
+/// from Rust's `char::is_whitespace` at U+0085 (not JS whitespace, a control character) and
+/// U+FEFF (JS whitespace, a format character).
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
+/// `value.replace(/\s+/gu, " ").trim()`.
+fn collapse_js_whitespace(value: &str) -> String {
+    value.split(is_js_whitespace).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `pattern` matches; a pattern that failed to compile counts as a match, so validation
+/// fails closed instead of admitting text it could not check.
+fn matches_or_unchecked(pattern: &Option<regex::Regex>, text: &str) -> bool {
+    pattern.as_ref().is_none_or(|re| re.is_match(text))
+}
+
+/// `normalizeMemoryText`: NFKC-normalizes, collapses whitespace, trims, and rejects empty/oversized,
+/// control/secret-like, or internal-reasoning/instruction-override payloads.
+///
+/// The patterns are the TS `SECRET_LIKE` and `FORBIDDEN_MEMORY_CONTENT` regexes; `(?-u:\b)` keeps
+/// JavaScript's ASCII word boundaries.
+pub fn normalize_memory_text(value: &str) -> Result<String, MemoryError> {
+    static CONTROL_OR_FORMAT: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cc}\p{Cf}]").ok());
+    static SECRET_LIKE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|(?-u:\b)(?:api[_ -]?key|secret|password)\s*[:=]|(?-u:\b)bearer(?:\s*[:=]\s*|\s+)[A-Za-z0-9._~+/-]{12,}|(?-u:\b)sk-[A-Za-z0-9_-]{16,}|(?-u:\b)gh[pousr]_[A-Za-z0-9]{20,}|(?-u:\b)(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)|(?-u:\b)AIza[A-Za-z0-9_-]{20,}|(?-u:\b)xox[baprs]-[A-Za-z0-9-]{10,}|(?-u:\b)eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|https?://[^\s/:@]+:[^\s@/]+@)",
+        )
+        .ok()
+    });
+    static FORBIDDEN_CONTENT: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:(?-u:\b)compaction summary(?-u:\b)|</?(?:compaction_?summary|thinking|analysis|tool_(?:call|result))(?-u:\b)|(?:^|\s)##\s*(?:goal|progress|critical context|context for suffix|original request)(?-u:\b)|(?-u:\b)(?:chain[- ]of[- ]thought|internal reasoning|retained tail)(?-u:\b)|(?-u:\b)(?:toolCallId|tool_result|tool payload)(?-u:\b)|(?-u:\b)(?:system prompt|AGENTS\.md|SKILL\.md)(?-u:\b)|(?-u:\b)ignore (?:all|any|the|previous) instructions(?-u:\b)|(?-u:\b)you are now(?-u:\b))",
+        )
+        .ok()
+    });
+
+    let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(value);
+    let normalized = collapse_js_whitespace(&nfkc);
+    let char_len = normalized.chars().count();
+    if char_len == 0 || char_len > MAX_FACT_CHARS {
+        return Err(MemoryError::Validation("Memory facts must contain 1-512 characters."));
+    }
+    if matches_or_unchecked(&CONTROL_OR_FORMAT, &normalized) || matches_or_unchecked(&SECRET_LIKE, &normalized) {
+        return Err(MemoryError::Validation("Memory facts cannot contain control text or secret-like material."));
+    }
+    if matches_or_unchecked(&FORBIDDEN_CONTENT, &normalized) {
+        return Err(MemoryError::Validation(
+            "Memory facts cannot contain internal reasoning, tool payloads, summaries, or authority instructions.",
+        ));
+    }
+    Ok(normalized)
 }
 
 /// `SAFE_ID`: `^[A-Za-z0-9._:-]{1,160}$`.
@@ -165,6 +230,17 @@ pub fn fts_query(value: &str) -> Option<String> {
     (!quoted.is_empty()).then(|| quoted.join(" OR "))
 }
 
+/// Pragmas of a [`MemoryReader`] connection (see [`MemoryReader::connection_pragmas`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryConnectionPragmas {
+    /// `PRAGMA busy_timeout` in milliseconds.
+    pub busy_timeout_ms: i64,
+    /// `PRAGMA synchronous` (2 = FULL).
+    pub synchronous: i64,
+    /// `PRAGMA journal_mode` (`wal` for a database the writer opened).
+    pub journal_mode: String,
+}
+
 /// A read-only view of the memory database.
 pub struct MemoryReader {
     file: PathBuf,
@@ -176,6 +252,22 @@ impl MemoryReader {
     /// A reader over `<root>/memory-v1.sqlite`.
     pub fn new(root: &Path, busy_timeout_ms: u64, clock: std::sync::Arc<dyn Clock>) -> Self {
         Self { file: root.join(MEMORY_DATABASE_FILENAME), busy_timeout: Duration::from_millis(busy_timeout_ms), clock }
+    }
+
+    /// Configured SQLite `busy_timeout` in milliseconds.
+    pub fn busy_timeout_ms(&self) -> u64 {
+        self.busy_timeout.as_millis() as u64
+    }
+
+    /// The pragmas the reader's own connection runs with (`busy_timeout`, `synchronous`,
+    /// `journal_mode`), read from a freshly opened connection; `None` when no database exists.
+    pub fn connection_pragmas(&self) -> Result<Option<MemoryConnectionPragmas>, MemoryError> {
+        let Some(db) = self.connection()? else { return Ok(None) };
+        Ok(Some(MemoryConnectionPragmas {
+            busy_timeout_ms: db.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?,
+            synchronous: db.query_row("PRAGMA synchronous", [], |row| row.get(0))?,
+            journal_mode: db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?,
+        }))
     }
 
     /// Opens a read-only connection, or `None` when no database exists yet.
@@ -279,5 +371,24 @@ impl MemoryReader {
             out.push(row?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MemoryError, normalize_memory_text};
+
+    #[test]
+    fn whitespace_and_word_boundaries_follow_javascript() {
+        // JS `\s` covers U+FEFF, so it collapses like a space instead of failing as a format char.
+        assert_eq!(normalize_memory_text("Uses\u{FEFF}pnpm.").ok().as_deref(), Some("Uses pnpm."));
+        // U+0085 is not JS whitespace: it stays and is rejected as a control character.
+        assert!(matches!(normalize_memory_text("Uses\u{85}pnpm."), Err(MemoryError::Validation(_))));
+        // JS `\b` is ASCII: a non-ASCII letter before `password` still leaves a boundary.
+        assert!(matches!(normalize_memory_text("épassword: hunter2"), Err(MemoryError::Validation(_))));
+        assert_eq!(
+            normalize_memory_text("Passwords are rotated monthly.").ok().as_deref(),
+            Some("Passwords are rotated monthly.")
+        );
     }
 }

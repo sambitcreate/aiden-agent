@@ -240,7 +240,11 @@ fn button_labels_use_the_button_weight() {
 fn the_font_family_settings_reach_the_rendered_text() {
     assert_eq!(ui_family(UI_FONT_STACKS[0]), Family::Sans, "system stack is the sans slot");
     assert_eq!(ui_family(UI_FONT_STACKS[1]), Family::Named("SF Pro Rounded"));
-    assert_eq!(code_family(CODE_FONT_STACKS[0]), Family::SystemMono, "ui-monospace");
+    assert_eq!(
+        code_family(CODE_FONT_STACKS[0]),
+        Family::Named("SFMono-Regular, Menlo, Monaco, Consolas"),
+        "ui-monospace falls through to Chromium's monospace stack"
+    );
     let h = Harness::mount(
         (),
         |_: &(), _| {

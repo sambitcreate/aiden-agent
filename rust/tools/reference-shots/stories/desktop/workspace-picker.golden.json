@@ -1,0 +1,26 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/golden/main.rs (workspace_picker).",
+  "story": "workspace-picker",
+  "path": "/",
+  "rune": {
+    "story": "workspace-picker",
+    "test": "rust/apps/aiden-desktop/tests/golden/main.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button[aria-label*='Choose a workspace.']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

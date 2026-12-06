@@ -871,6 +871,14 @@ pub fn settings_tab_label(section: SettingsSection) -> &'static str {
     destination.tab_label.unwrap_or(destination.title)
 }
 
+/// The tabs `SETTINGS_PAGES` declares for a page, before capability and `ported` filtering
+/// (`page.tabs.length` in TS `SettingsPageTabs`, which decides whether a `tabpanel` wraps the
+/// page even when only one tab is available).
+#[must_use]
+pub fn declared_page_tabs(id: SettingsPageId) -> &'static [SettingsSection] {
+    SETTINGS_PAGES.iter().find(|page| page.id == id).map_or(&[], |page| page.tabs)
+}
+
 /// `availableSettingsPages`: the sidebar for this host. Anchors this host can't show are
 /// dropped as well (no Electron anchor has a capability, so this only bites `ported`).
 #[must_use]

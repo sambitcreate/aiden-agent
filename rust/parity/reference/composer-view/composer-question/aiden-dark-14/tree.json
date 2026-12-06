@@ -1,0 +1,247 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "region",
+      "name": "Which database should the service use?",
+      "states": [],
+      "children": [
+        {
+          "role": "tablist",
+          "name": "Questions",
+          "states": [],
+          "children": [
+            {
+              "role": "tab",
+              "name": "1. Database Has an answer",
+              "states": [
+                "selected"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "1",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": ". ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Database",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "image",
+                  "name": "Has an answer",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "tab",
+              "name": "2. Regions",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "2",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": ". ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Regions",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Close questionnaire",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "tabpanel",
+          "name": "1. Database Has an answer",
+          "states": [],
+          "children": [
+            {
+              "role": "heading",
+              "name": "Which database should the service use?",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Which database should the service use?",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "paragraph",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "1",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " of ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "2",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " · Choose an option or write an answer",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "group",
+              "name": "Database",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Postgres Recommended , current answer Matches the rest of the stack",
+                  "states": [
+                    "focused",
+                    "pressed"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Postgres",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Recommended",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": ", current answer",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Matches the rest of the stack",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "2 SQLite Simplest to run locally",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "2",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "SQLite",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Simplest to run locally",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Type your own answer",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Type your own answer",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Next",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Next",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Skip",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Skip",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

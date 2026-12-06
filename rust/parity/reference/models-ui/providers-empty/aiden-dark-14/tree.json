@@ -1,0 +1,109 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Providers",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Providers",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "About provider connections",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Choose which AI services Aiden can use for chat.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "heading",
+      "name": "Give Aiden a way to reply",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Give Aiden a way to reply",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Connect an account, use an API key or run a model on your ",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": "Mac",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": ".",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Connect AI",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Connect AI",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Advanced Custom endpoints, chat titles, and model catalogs",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Advanced",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Custom endpoints, chat titles, and model catalogs",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

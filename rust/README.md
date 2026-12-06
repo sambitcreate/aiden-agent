@@ -83,7 +83,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all --check
 cargo xtask arch-check            # tiers, foundation order, one Rune rev, forbid(unsafe_code), no set_var
 cargo tree -i aws-lc-rs           # must find nothing: ring is the only rustls provider
-cargo xtask ci                    # fmt, clippy, arch-check, parity check, ci tests, verify (+ goldens on macOS)
+cargo xtask ci                    # fmt, clippy, arch-check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.1 milestone gate last (non-zero until met; no bypass)
 ```
 
 ## Tests

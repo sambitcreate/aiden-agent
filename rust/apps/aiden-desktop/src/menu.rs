@@ -1,0 +1,749 @@
+//! The native menu: the macOS menu bar and the Linux popup menu built from `aiden-keymap`'s
+//! menu model (`application-menu-core` semantics, capability-filtered per D10), with the
+//! effective keybinding overrides as key equivalents.
+//!
+//! Two layers:
+//!
+//! - [`template`] is the model the tests and the Linux popup read: the TS template with the
+//!   commands v0.1 has no surface for removed and the updater item dropped (no update traffic).
+//! - [`install`] turns the same model into Rune `MenuItem`s. Registered command items carry their
+//!   chord as a key equivalent, so the menu takes Cmd+N / Cmd+, before a focused text field does,
+//!   exactly as Electron's `commandItem` does; shown items (`registerAccelerator: false`) use
+//!   [`rune::MenuItem::keys_first`] so the page sees the key first, as in Electron.
+//!
+//! [`on_key`] runs the registered key equivalents in the app's own key handling. On macOS AppKit
+//! fires the item before the view and Rune never sees the key; on Linux (no native menu bar) and
+//! in the headless harness this is the route that makes the same keys work while the composer
+//! has focus. [`popup_menu`] is the Linux app menu Rune can show (the model as a popup menu).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use aiden_json::{Object, Value};
+use aiden_keymap::accelerator::KeyboardPlatform;
+use aiden_keymap::menu::{CommandItemMode, MenuAction, MenuNode, MenuTemplateInput, application_menu_template};
+use aiden_keymap::overrides::{
+    KeybindingMutation, KeybindingOverrides, LegacyAssistantHotkey, LegacyGlobalKeybindings, Undefined,
+    apply_keybinding_mutation, effective_bindings, migrate_legacy_keybindings, should_persist_canonical_keybindings,
+};
+use aiden_keymap::{COMMANDS, CommandId, CommandSurface, V0_1_COMMANDS, normalize_accelerator};
+use rune::{MenuItem, PopupAnchor, PopupItem, PopupMenu, Shortcut, Tx};
+
+use crate::app::App;
+use crate::core::shortcut_registration::{
+    DesiredGlobalShortcut, RegisteredGlobalShortcut, ShortcutReconcileResult, ShortcutRegistrationPort,
+    reconcile_global_shortcuts,
+};
+use crate::core::shortcut_transaction::ShortcutTransactionQueue;
+
+/// The app menu label (Electron's `app.getName()`).
+pub const APP_NAME: &str = "Aiden";
+
+/// The menu model: the TS `applicationMenuTemplate` with v0.1's surface.
+///
+/// Commands without a v0.1 surface are removed (`requiresCapability` filtering per D10), and the
+/// updater item is dropped because this build never checks for updates.
+#[must_use]
+pub fn template(s: &App) -> Vec<MenuNode> {
+    let platform = s.env.platform;
+    let bindings = |id: CommandId| s.bindings().get(id).map(str::to_owned);
+    let available: Vec<CommandId> =
+        V0_1_COMMANDS.iter().copied().filter(|&id| s.kernel.commands.can_run(id, s)).collect();
+    let input = MenuTemplateInput { platform, app_name: APP_NAME, bindings: &bindings, available: Some(&available) };
+    let nodes = application_menu_template(&input);
+    CommandSurface::v0_1().filter_menu(drop_unavailable_actions(nodes))
+}
+
+/// Drop menu actions v0.1 cannot run: the updater (zero update traffic in v0.1).
+fn drop_unavailable_actions(nodes: Vec<MenuNode>) -> Vec<MenuNode> {
+    nodes
+        .into_iter()
+        .filter_map(|mut node| {
+            if node.action == Some(MenuAction::CheckForUpdates) {
+                return None;
+            }
+            if let Some(items) = node.submenu.take() {
+                node.submenu = Some(drop_unavailable_actions(items));
+            }
+            Some(node)
+        })
+        .collect()
+}
+
+/// Every command in `items`, depth first.
+fn commands_in(items: &[MenuNode], out: &mut Vec<(CommandId, CommandItemMode)>) {
+    for item in items {
+        if let Some(command) = item.command {
+            out.push(command);
+        }
+        if let Some(submenu) = &item.submenu {
+            commands_in(submenu, out);
+        }
+    }
+}
+
+/// The commands the menu registers (Electron's `commandItem`): the menu owns their keys, so
+/// these fire before a focused text field, as the native menu bar does.
+#[must_use]
+pub fn registered_commands(s: &App) -> Vec<CommandId> {
+    let mut found = Vec::new();
+    commands_in(&template(s), &mut found);
+    let mut out: Vec<CommandId> = Vec::new();
+    for (id, mode) in found {
+        if mode == CommandItemMode::Registered && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The command a press runs through a menu key equivalent, if one owns the chord.
+#[must_use]
+pub fn command_for_key(s: &App, ev: &rune::KeyEvent, tx: &rune::Tx) -> Option<CommandId> {
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
+    let pressed =
+        aiden_keymap::accelerator_from_keyboard_event(&dom.event, KeyboardPlatform::from_host(s.env.platform))?;
+    registered_commands(s)
+        .into_iter()
+        .find(|id| s.bindings().get(*id).and_then(normalize_accelerator).as_deref() == Some(pressed.as_str()))
+}
+
+/// Whether the menu's keys fire this press: AppKit's key-equivalent priority over the focused
+/// field, reproduced in the app's own key handling for Linux and headless runs.
+pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.modal_open() {
+        return false;
+    }
+    let Some(id) = command_for_key(s, ev, tx) else { return false };
+    deliver(s, id, tx)
+}
+
+/// Runs a command the menu delivers, with the same gating the renderer applies to a menu click
+/// (`commandExecutionAllowed`: a foreign dialog only lets the palette through).
+pub fn deliver(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
+    if !CommandSurface::v0_1().dispatchable(id) {
+        return false;
+    }
+    if s.modal_open() && id != CommandId::CommandPaletteToggle {
+        return false;
+    }
+    let kernel = s.kernel.clone();
+    kernel.commands.dispatch(id, s, tx)
+}
+
+/// Runs one model action (a Rune menu item's click).
+pub fn run_action(s: &mut App, action: MenuAction, tx: &mut Tx) -> bool {
+    match action {
+        MenuAction::DeliverCommand(id) => deliver(s, id, tx),
+        MenuAction::CheckForUpdates => false,
+        MenuAction::Reload { .. } => {
+            // The Rune analogue of Electron's renderer reload: re-read the profile and rebuild.
+            s.reload_settings();
+            s.reload_providers();
+            s.reload_workspaces();
+            s.reload_chats();
+            s.sync();
+            true
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Linux popup menu (Rune has no native menu bar off macOS).
+
+/// The app menu as a Rune popup menu: every top-level model menu becomes a submenu.
+#[must_use]
+pub fn popup_menu(s: &App) -> PopupMenu {
+    let mut menu = PopupMenu::new();
+    for node in template(s) {
+        let Some(items) = &node.submenu else { continue };
+        let Some(title) = node.name() else { continue };
+        let submenu = popup_items(s, items);
+        if !submenu.entries().is_empty() {
+            menu = menu.submenu(title, submenu);
+        }
+    }
+    menu
+}
+
+fn popup_items(_s: &App, items: &[MenuNode]) -> PopupMenu {
+    let mut out = PopupMenu::new();
+    let mut last_separator = true;
+    for item in items {
+        if item.separator {
+            if !last_separator {
+                out = out.separator();
+                last_separator = true;
+            }
+            continue;
+        }
+        if let (Some((id, _)), Some(label)) = (item.command, item.label.as_deref()) {
+            let mut entry = PopupItem::new(id.as_str(), label).enabled(item.enabled.unwrap_or(true));
+            if let Some(shortcut) = item.accelerator.as_deref().and_then(rune_shortcut) {
+                entry = entry.key_equivalent(shortcut);
+            }
+            out = out.item(entry);
+            last_separator = false;
+            continue;
+        }
+        if let Some(role) = item.role {
+            if let Some((id, label, shortcut)) = role_item(role) {
+                let mut entry = PopupItem::new(id, label);
+                if let Some(shortcut) = shortcut {
+                    entry = entry.key_equivalent(shortcut);
+                }
+                out = out.item(entry);
+                last_separator = false;
+            }
+            continue;
+        }
+        if let (Some(action), Some(label)) = (item.action, item.label.as_deref()) {
+            let mut entry = PopupItem::new(action_id(action), label).enabled(item.enabled.unwrap_or(true));
+            if let Some(shortcut) = item.accelerator.as_deref().and_then(rune_shortcut) {
+                entry = entry.key_equivalent(shortcut);
+            }
+            out = out.item(entry);
+            last_separator = false;
+        }
+    }
+    out
+}
+
+fn role_item(role: aiden_keymap::menu::MenuRole) -> Option<(&'static str, &'static str, Option<Shortcut>)> {
+    use aiden_keymap::menu::MenuRole;
+    match role {
+        MenuRole::Quit => Some(("role:quit", "Quit Aiden", rune_shortcut("mod+q"))),
+        MenuRole::Close => Some(("role:close", "Close Window", rune_shortcut("mod+w"))),
+        MenuRole::ToggleFullscreen => Some((
+            "role:fullscreen",
+            "Toggle Full Screen",
+            rune_shortcut(if cfg!(target_os = "macos") { "cmd+ctrl+f" } else { "f11" }),
+        )),
+        _ => None,
+    }
+}
+
+fn action_id(action: MenuAction) -> &'static str {
+    match action {
+        MenuAction::CheckForUpdates => "action:check-updates",
+        MenuAction::Reload { ignore_cache: false } => "action:reload",
+        MenuAction::Reload { ignore_cache: true } => "action:force-reload",
+        MenuAction::DeliverCommand(_) => "action:command",
+    }
+}
+
+/// The popup menu's pick: the model id to the command or action it runs.
+pub fn popup_pick(s: &mut App, picked: &str, tx: &mut Tx) -> bool {
+    if let Some(id) = CommandId::parse(picked) {
+        return deliver(s, id, tx);
+    }
+    match picked {
+        "role:quit" => {
+            tx.quit();
+            true
+        }
+        "role:close" => {
+            close_window(s, tx);
+            true
+        }
+        "role:fullscreen" => {
+            tx.toggle_full_screen();
+            true
+        }
+        "action:reload" => run_action(s, MenuAction::Reload { ignore_cache: false }, tx),
+        "action:force-reload" => run_action(s, MenuAction::Reload { ignore_cache: true }, tx),
+        _ => false,
+    }
+}
+
+/// Electron's `role: "close"` (`BrowserWindow.close()`): a user close request, so the app's
+/// close flow (`App::handle_close_request`) runs exactly as for the title-bar button. A bare
+/// `Tx::close_window` is a programmatic close that would skip it.
+fn close_window(s: &mut App, tx: &mut Tx) {
+    if s.handle_close_request(tx) == rune::CloseResponse::Close {
+        tx.close_window();
+    }
+}
+
+/// Opens the app menu at `point` (window points), as the window-controls `popupMenu` handler
+/// pops `Menu.getApplicationMenu()`. macOS and Windows show it natively; elsewhere Rune hands it
+/// to the app's `App::on_popup_menu` hook, or answers `None` when the app has none.
+pub fn open_popup(s: &mut App, point: (f32, f32), tx: &mut Tx) {
+    let menu = popup_menu(s);
+    tx.popup_menu(menu, PopupAnchor::Point(point.0, point.1), |s: &mut App, picked, tx| {
+        if let Some(id) = picked {
+            let _ = popup_pick(s, id, tx);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// The native menu bar.
+
+/// Installs the menu bar and global-shortcut application on `app` at startup.
+///
+/// The menu depends on the profile's effective bindings, which only exist once the app state
+/// does, so the items are built in a startup update rather than here.
+pub fn install(app: rune::App<App>) -> rune::App<App> {
+    let handle = app.handle();
+    let install_handle = handle.clone();
+    handle.update(move |s, _| {
+        s.menu.attach(install_handle.clone());
+        apply_shortcuts(s);
+    });
+    app.standard_menus()
+}
+
+/// The Rune menu items for the current model.
+#[must_use]
+pub fn native_items(s: &App) -> Vec<MenuItem<App>> {
+    let mut out = Vec::new();
+    for node in template(s) {
+        let Some(items) = &node.submenu else {
+            // A top-level role (Edit, Window) is Rune's standard menu.
+            continue;
+        };
+        let Some(title) = node.name() else { continue };
+        let location = if node.label.as_deref() == Some(APP_NAME) { None } else { Some(title) };
+        match location {
+            None => build_items(s, items, None, &mut out),
+            Some(menu) => build_items(s, items, Some(menu), &mut out),
+        }
+    }
+    out
+}
+
+fn build_items(s: &App, items: &[MenuNode], menu: Option<&str>, out: &mut Vec<MenuItem<App>>) {
+    let place = |item: MenuItem<App>, menu: Option<&str>| match menu {
+        Some(menu) => item.menu(menu),
+        None => item,
+    };
+    let prefix = menu.unwrap_or("app");
+    for node in items {
+        if node.separator {
+            out.push(place(MenuItem::separator(), menu));
+            continue;
+        }
+        if let Some(items) = &node.submenu {
+            // A nested submenu inside a bar menu (none in the v0.1 model, but legal).
+            if let Some(title) = node.name() {
+                out.push(place(MenuItem::submenu(title, build_nested(s, items)), menu));
+            }
+            continue;
+        }
+        if let (Some((id, mode)), Some(label)) = (node.command, node.label.as_deref()) {
+            let item = match mode {
+                CommandItemMode::Registered => {
+                    // Electron's `commandItem`: the menu owns the chord, so AppKit fires it before
+                    // a focused field (Cmd+N / Cmd+, while typing in the composer).
+                    let mut item = registered_item(id, label).id(format!("{prefix}/{}", id.as_str()));
+                    if let Some(shortcut) = node.accelerator.as_deref().and_then(rune_shortcut) {
+                        item = item.key_equivalent(shortcut);
+                    }
+                    item.enabled(node.enabled.unwrap_or(true))
+                }
+                CommandItemMode::Shown => {
+                    let mut item = shown_item(id, label).id(format!("{prefix}/{}", id.as_str()));
+                    if let Some(shortcut) = node.accelerator.as_deref().and_then(rune_shortcut) {
+                        item = item.key_equivalent(shortcut).keys_first();
+                    }
+                    item.enabled(node.enabled.unwrap_or(true))
+                }
+            };
+            out.push(place(item, menu));
+            continue;
+        }
+        if let Some(role) = node.role {
+            // The macOS app menu's About/Hide/Services/Quit roles are AppKit's own defaults:
+            // adding ours would duplicate them. File's Close and the Linux File > Quit are ours.
+            if menu.is_none() {
+                continue;
+            }
+            if let Some(item) = role_menu_item(role) {
+                out.push(place(item, menu));
+            }
+            continue;
+        }
+        if let Some(action) = node.action {
+            let Some(label) = node.label.as_deref() else { continue };
+            let mut item = MenuItem::with_action(label, move |s: &mut App, tx| {
+                run_action(s, action, tx);
+            })
+            .id(format!("{prefix}/{}", action_id(action)));
+            if let Some(shortcut) = node.accelerator.as_deref().and_then(rune_shortcut) {
+                item = item.key_equivalent(shortcut);
+            }
+            out.push(place(item, menu));
+        }
+    }
+}
+
+fn build_nested(_s: &App, items: &[MenuNode]) -> Vec<MenuItem<App>> {
+    let mut out = Vec::new();
+    for node in items {
+        if node.separator {
+            out.push(MenuItem::separator());
+            continue;
+        }
+        if let (Some((id, mode)), Some(label)) = (node.command, node.label.as_deref()) {
+            let mut item = registered_item(id, label);
+            if let Some(shortcut) = node.accelerator.as_deref().and_then(rune_shortcut) {
+                item = item.key_equivalent(shortcut);
+                if mode == CommandItemMode::Shown {
+                    item = item.keys_first();
+                }
+            }
+            out.push(item.enabled(node.enabled.unwrap_or(true)));
+            continue;
+        }
+        if let Some(role) = node.role
+            && let Some(item) = role_menu_item(role)
+        {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn registered_item(id: CommandId, label: &str) -> MenuItem<App> {
+    MenuItem::with_action(label, move |s: &mut App, tx| {
+        deliver(s, id, tx);
+    })
+    .id(id.as_str())
+}
+
+fn shown_item(id: CommandId, label: &str) -> MenuItem<App> {
+    MenuItem::with_action(label, move |s: &mut App, tx| {
+        deliver(s, id, tx);
+    })
+    .id(id.as_str())
+}
+
+fn role_menu_item(role: aiden_keymap::menu::MenuRole) -> Option<MenuItem<App>> {
+    use aiden_keymap::menu::MenuRole;
+    let mut item = match role {
+        MenuRole::Quit => {
+            MenuItem::with_action("Quit Aiden", |_, tx: &mut Tx| tx.quit()).key_equivalent(rune_shortcut("mod+q")?)
+        }
+        MenuRole::Close => MenuItem::with_action("Close Window", |s: &mut App, tx: &mut Tx| close_window(s, tx))
+            .key_equivalent(rune_shortcut("mod+w")?),
+        MenuRole::ToggleFullscreen => MenuItem::with_action("Toggle Full Screen", |_, tx: &mut Tx| {
+            tx.toggle_full_screen();
+        })
+        .key_equivalent(rune_shortcut(if cfg!(target_os = "macos") { "cmd+ctrl+f" } else { "f11" })?),
+        _ => return None,
+    };
+    item = item.id(format!("role:{}", role.as_str()));
+    Some(item)
+}
+
+/// An Electron accelerator ("Command+Shift+K", "CmdOrCtrl+R") as a Rune [`Shortcut`].
+#[must_use]
+pub fn rune_shortcut(accelerator: &str) -> Option<Shortcut> {
+    let converted: Vec<&str> = accelerator
+        .split('+')
+        .map(|part| match part {
+            "CommandOrControl" | "CmdOrCtrl" | "CommandOrCtrl" => "mod",
+            "Command" | "Cmd" => "cmd",
+            "Control" | "Ctrl" => "ctrl",
+            "Option" | "Alt" => "alt",
+            "Shift" => "shift",
+            "Super" | "Meta" | "Win" => "super",
+            other => other,
+        })
+        .collect();
+    converted.join("+").parse().ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// State, startup application and the shortcut cores.
+
+/// The app's menu state: the native handle, the global-shortcut bookkeeping and the settings
+/// transaction queue.
+#[derive(Default)]
+pub struct Menu {
+    handle: Option<rune::AppHandle<App>>,
+    /// Chords the OS holds now: accelerator -> Rune's registration id.
+    registered: BTreeMap<String, rune::ShortcutId>,
+    /// The last reconcile result's shape, for the snapshot and tests.
+    shortcut_status: BTreeMap<CommandId, bool>,
+    /// Set whenever the app applied the shortcut settings (startup, a settings reload).
+    pub shortcut_applies: u64,
+    /// The serialized keybinding-override transaction queue.
+    pub transactions: Arc<ShortcutTransactionQueue>,
+    /// The last startup or override persistence error (logged, never a dialog: TS logs it).
+    pub last_error: Option<String>,
+}
+
+impl Menu {
+    fn attach(&mut self, handle: rune::AppHandle<App>) {
+        self.handle = Some(handle);
+    }
+
+    /// Rebuilds the native menu bar from the current state.
+    pub fn refresh_native(&self, s: &App) {
+        let Some(handle) = &self.handle else { return };
+        let items = native_items(s);
+        if let Err(error) = handle.set_menu(items) {
+            // A native menu failure must never take the app down; the model and keys still work.
+            eprintln!("aiden: the menu bar could not be updated: {error}");
+        }
+    }
+
+    /// Whether the OS holds `accelerator` (the snapshot's global shortcut status).
+    #[must_use]
+    pub fn is_registered(&self, accelerator: &str) -> bool {
+        self.registered.contains_key(accelerator)
+    }
+
+    /// Every command whose global registration succeeded last.
+    #[must_use]
+    pub fn shortcut_status(&self) -> &BTreeMap<CommandId, bool> {
+        &self.shortcut_status
+    }
+}
+
+impl std::fmt::Debug for Menu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Menu").field("native", &self.handle.is_some()).field("registered", &self.registered).finish()
+    }
+}
+
+/// `applyShortcutFromSettings`: read the profile's keybindings, persist the canonical document
+/// when it needs migration, and register the global commands that have a v0.1 handler.
+///
+/// v0.1 registers none: Quick Chat, dictation and the assistant are hidden (8.2), so every
+/// desired global shortcut is `None` and [`reconcile_global_shortcuts`] reconciles an empty set.
+/// The rules still run, so the settings document is normalized and any registration the profile
+/// once left behind is released.
+pub fn apply_shortcuts(s: &mut App) {
+    let queue = Arc::clone(&s.menu.transactions);
+    let stores = s.services.stores.clone();
+    let raw = match stores.settings.load() {
+        Ok(document) => document.get("settings").and_then(Value::as_object).cloned().unwrap_or_default(),
+        Err(error) => {
+            s.menu.last_error = Some(error.to_string());
+            return;
+        }
+    };
+    let legacy = legacy_keybindings(&raw);
+    let stored = raw.get("keybindings").cloned();
+    let overrides = match migrate_legacy_keybindings(stored.as_ref(), Some(&legacy)) {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            // A document the rules reject falls back to defaults rather than half-applying.
+            s.menu.last_error = Some(error.to_string());
+            aiden_keymap::overrides::normalize_keybinding_overrides(Undefined)
+        }
+    };
+    if should_persist_canonical_keybindings(stored.as_ref(), &overrides) {
+        let mut patch = Object::new();
+        patch.insert("keybindings", overrides.as_value().clone());
+        if let Err(error) = stores.patch_settings(patch) {
+            s.menu.last_error = Some(error.to_string());
+        }
+    }
+    queue.run(|| {
+        apply_overrides(s, &overrides);
+        reconcile_globals(s, &overrides);
+    });
+    s.menu.shortcut_applies += 1;
+}
+
+fn legacy_keybindings(raw: &Object) -> LegacyGlobalKeybindings {
+    let flag = |o: &Object, key: &str| o.get(key).and_then(Value::as_bool);
+    let text = |o: &Object, key: &str| o.get(key).and_then(Value::as_str).map(str::to_owned);
+    LegacyGlobalKeybindings {
+        shortcut_enabled: flag(raw, "shortcutEnabled"),
+        shortcut_accelerator: text(raw, "shortcutAccelerator"),
+        dictation_enabled: flag(raw, "dictationEnabled"),
+        dictation_accelerator: text(raw, "dictationAccelerator"),
+        assistant: raw.get("assistant").and_then(Value::as_object).map(|a| LegacyAssistantHotkey {
+            hotkey_enabled: flag(a, "hotkeyEnabled"),
+            hotkey_accelerator: text(a, "hotkeyAccelerator"),
+        }),
+    }
+}
+
+fn apply_overrides(s: &mut App, overrides: &KeybindingOverrides) {
+    s.set_bindings(effective_bindings(overrides, None), overrides.clone());
+    s.menu.refresh_native(s);
+}
+
+/// `reconcileGlobalShortcuts` over the app's Rune registrations.
+fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutReconcileResult<()> {
+    let bindings = effective_bindings(overrides, None);
+    let desired: Vec<DesiredGlobalShortcut<()>> = COMMANDS
+        .iter()
+        .filter(|definition| definition.global)
+        .map(|definition| DesiredGlobalShortcut {
+            command_id: definition.id,
+            // v0.1 has no handler for any global command (8.2 hides Quick Chat, dictation and
+            // the assistant), so nothing is claimed.
+            accelerator: None,
+            handler: (),
+        })
+        .collect();
+    let current: BTreeMap<CommandId, RegisteredGlobalShortcut<()>> = s
+        .menu
+        .registered
+        .keys()
+        .filter_map(|accelerator| {
+            COMMANDS.iter().find(|definition| {
+                definition.global
+                    && bindings.get(definition.id).and_then(normalize_accelerator).as_deref()
+                        == Some(accelerator.as_str())
+            })
+        })
+        .map(|definition| {
+            let accelerator = bindings.get(definition.id).unwrap_or_default().to_owned();
+            (definition.id, RegisteredGlobalShortcut { command_id: definition.id, accelerator, handler: () })
+        })
+        .collect();
+    let mut port = RuneShortcutPort { handle: s.menu.handle.clone(), registered: &mut s.menu.registered };
+    let result = reconcile_global_shortcuts(&mut port, &current, &desired);
+    s.menu.shortcut_status =
+        desired.iter().map(|item| (item.command_id, result.registered.contains_key(&item.command_id))).collect();
+    result
+}
+
+/// The registration port over Rune's global shortcuts (`AppHandle::register_shortcut`).
+struct RuneShortcutPort<'a> {
+    handle: Option<rune::AppHandle<App>>,
+    registered: &'a mut BTreeMap<String, rune::ShortcutId>,
+}
+
+impl ShortcutRegistrationPort<()> for RuneShortcutPort<'_> {
+    fn register(&mut self, accelerator: &str, _handler: &()) -> bool {
+        let Some(handle) = &self.handle else {
+            // Headless (`AppHarness`): there is no host to claim a chord; the reconcile still
+            // runs and reports what it would own.
+            return true;
+        };
+        let Ok(shortcut) = accelerator.parse::<Shortcut>() else { return false };
+        match handle.register_shortcut(shortcut, |_s: &mut App, _tx: &mut Tx| {}) {
+            Ok(id) => {
+                self.registered.insert(accelerator.to_owned(), id);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn unregister(&mut self, accelerator: &str) {
+        let Some(id) = self.registered.remove(accelerator) else { return };
+        if let Some(handle) = &self.handle
+            && let Err(error) = handle.unregister_shortcut(id)
+        {
+            eprintln!("aiden: global shortcut {accelerator} could not be released: {error}");
+        }
+    }
+}
+
+/// `shortcut:set`'s transaction: serialized keybinding-override persistence.
+///
+/// Reads the canonical document, applies `mutation`, applies the result to the app (bindings and
+/// registrations), persists it, and rolls the app back to the previous document when the write
+/// fails, all inside the one queue slot TS uses.
+///
+/// # Errors
+/// An unreadable settings document, an invalid mutation, or a write error after a successful
+/// rollback.
+pub fn save_keybinding_override(s: &mut App, mutation: KeybindingMutation) -> Result<KeybindingOverrides, String> {
+    let queue = Arc::clone(&s.menu.transactions);
+    let stores = s.services.stores.clone();
+    let result = queue.transact(
+        || {
+            let raw = stores.settings.load().map_err(|error| error.to_string())?;
+            let settings = raw.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
+            let stored = settings.get("keybindings").cloned();
+            migrate_legacy_keybindings(stored.as_ref(), Some(&legacy_keybindings(&settings)))
+                .map_err(|error| error.to_string())
+        },
+        |previous| {
+            let next = previous_apply(previous, &mutation).map_err(|error| error.to_string())?;
+            let patch = {
+                let mut patch = Object::new();
+                patch.insert("keybindings", next.as_value().clone());
+                patch
+            };
+            let persist_stores = stores.clone();
+            Ok(crate::core::shortcut_transaction::Prepared {
+                next: next.clone(),
+                persist: Box::new(move || persist_stores.patch_settings(patch).map_err(|error| error.to_string())),
+                value: next,
+            })
+        },
+        |next| {
+            apply_overrides(s, next);
+            reconcile_globals(s, next);
+            Ok(())
+        },
+    );
+    match result {
+        Ok(((), next)) => {
+            s.menu.last_error = None;
+            Ok(next)
+        }
+        Err(error) => {
+            let message = error.to_string();
+            s.menu.last_error = Some(message.clone());
+            Err(message)
+        }
+    }
+}
+
+fn previous_apply(
+    previous: &KeybindingOverrides,
+    mutation: &KeybindingMutation,
+) -> Result<KeybindingOverrides, aiden_keymap::overrides::KeybindingValidationError> {
+    apply_keybinding_mutation(previous, mutation, None)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn electron_accelerators_convert_to_rune_shortcuts() {
+        assert_eq!(rune_shortcut("Command+N").map(|s| s.to_string()), Some("super+n".to_owned()));
+        assert_eq!(rune_shortcut("Command+,").map(|s| s.to_string()), Some("super+comma".to_owned()));
+        // `mod` is ⌘ on macOS and Ctrl elsewhere: the same resolution Electron gives
+        // CommandOrControl.
+        let mod_r = rune_shortcut("CommandOrControl+R").map(|s| s.to_string());
+        assert!(matches!(mod_r.as_deref(), Some("super+r" | "ctrl+r")), "{mod_r:?}");
+        let mod_shift_r = rune_shortcut("CmdOrCtrl+Shift+R").map(|s| s.to_string());
+        assert!(
+            matches!(mod_shift_r.as_deref(), Some("shift+super+r" | "shift+ctrl+r" | "ctrl+shift+r")),
+            "{mod_shift_r:?}"
+        );
+        assert_eq!(rune_shortcut("Command+Shift+,").map(|s| s.to_string()), Some("shift+super+comma".to_owned()));
+    }
+
+    #[test]
+    fn the_model_keeps_only_v0_1_commands() {
+        // `template` needs an App; the conversion helpers are the pure part here. The full model
+        // is asserted through `AppHarness` in tests/e2e/menu_and_window.rs.
+        let mut all = Vec::new();
+        commands_in(
+            &[MenuNode {
+                submenu: Some(vec![
+                    MenuNode {
+                        command: Some((CommandId::ChatNew, CommandItemMode::Registered)),
+                        ..MenuNode::default()
+                    },
+                    MenuNode { command: Some((CommandId::ProfileOpen, CommandItemMode::Shown)), ..MenuNode::default() },
+                ]),
+                ..MenuNode::default()
+            }],
+            &mut all,
+        );
+        assert_eq!(
+            all,
+            [(CommandId::ChatNew, CommandItemMode::Registered), (CommandId::ProfileOpen, CommandItemMode::Shown)]
+        );
+    }
+}

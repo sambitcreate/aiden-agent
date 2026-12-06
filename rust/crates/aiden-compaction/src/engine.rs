@@ -3,19 +3,24 @@
 //! preparation, conversation serialization and summary requests with byte-identical prompts.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use aiden_core::IdSource;
 use aiden_json::Value;
-use aiden_pi_ai::{AssistantMessage, Content, Message, MessageContent, Model, StopReason, Usage, UserMessage};
+use aiden_pi_ai::{
+    AssistantMessage, Content, Message, MessageContent, Model, StopReason, SystemMessage, Usage, UserMessage,
+};
 
 use aiden_agent_core::{
     AgentError, AgentMessage, BranchSummaryMessage, CancelSignal, CompactionSummaryMessage, convert_to_llm,
 };
+use aiden_agent_runtime::CompletionRequest;
 use aiden_agent_runtime::session::{EntryKind, SessionEntry, build_context_entries};
-use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort};
 
 use crate::prompts::{
     SUMMARIZATION_PROMPT, SUMMARIZATION_SYSTEM_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT,
 };
+use crate::summary_runtime::{CacheRetention, SummaryRequestMeta, SummaryRuntimePort};
 
 /// `CompactionSettings`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,6 +144,67 @@ pub fn estimate_context_tokens(messages: &[AgentMessage]) -> ContextEstimate {
 /// `shouldCompact(contextTokens, contextWindow, settings)`.
 pub fn should_compact(context_tokens: f64, context_window: f64, settings: &CompactionSettings) -> bool {
     settings.enabled && context_tokens > context_window - settings.reserve_tokens
+}
+
+/// `modelRetainsSystemUpdates(model)`: `compat.supportsMidConvoSystemMessages === true`.
+pub fn model_retains_system_updates(model: &Model) -> bool {
+    model.compat_bool("supportsMidConvoSystemMessages") == Some(true)
+}
+
+/// `renderSystemMessageUpdate(message)`: a later system message rendered for APIs that accept
+/// system messages mid-conversation.
+pub fn render_system_message_update(message: &SystemMessage) -> String {
+    let mut parts = Vec::new();
+    let text = message.content.text("\n");
+    if !text.is_empty() {
+        parts.push(text);
+    }
+    for (name, value) in message.sections.iter().flatten() {
+        parts.push(if value.is_null() {
+            format!("Removed system prompt section \"{name}\".")
+        } else {
+            format!("Updated system prompt section \"{name}\":\n\n{}", value.as_str().unwrap_or_default())
+        });
+    }
+    parts.join("\n\n")
+}
+
+/// `retainedTailSystemTokens(messages)`: tokens later system messages add for a model that keeps
+/// them; zero for every other model.
+pub fn retained_tail_system_tokens(model: &Model, messages: &[AgentMessage]) -> f64 {
+    if !model_retains_system_updates(model) {
+        return 0.0;
+    }
+    messages
+        .iter()
+        .map(|message| match message {
+            AgentMessage::System(system) => {
+                (render_system_message_update(system).encode_utf16().count() as f64 / 4.0).ceil()
+            }
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// Tokens sent after a known usage anchor that the anchor's usage cannot include.
+pub fn retained_system_tokens_after(model: &Model, messages: &[AgentMessage], anchor_index: usize) -> f64 {
+    retained_tail_system_tokens(model, messages.get(anchor_index + 1..).unwrap_or_default())
+}
+
+/// `anchoredEstimateTokens`: Pi's anchored estimate prices system messages at zero; a model that
+/// keeps later system messages is sent each one after the usage anchor in full.
+pub fn anchored_estimate_tokens(model: &Model, messages: &[AgentMessage], estimate: &ContextEstimate) -> f64 {
+    match estimate.last_usage_index {
+        None => estimate.tokens,
+        Some(index) => estimate.tokens + retained_system_tokens_after(model, messages, index),
+    }
+}
+
+/// `transcriptEstimateTokens`: whole-transcript heuristic for a transcript without a
+/// current-model usage anchor.
+pub fn transcript_estimate_tokens(model: &Model, messages: &[AgentMessage]) -> f64 {
+    let later = if matches!(messages.first(), Some(AgentMessage::System(_))) { &messages[1..] } else { messages };
+    messages.iter().map(estimate_tokens).sum::<f64>() + retained_tail_system_tokens(model, later)
 }
 
 fn entry_message(entry: &SessionEntry) -> Option<&AgentMessage> {
@@ -494,6 +560,49 @@ pub fn turn_prefix_prompt(messages: &[AgentMessage], model: &Model, reserve_toke
 /// The code of a summary failure a retry may fix (a transient provider error).
 pub const SUMMARY_TRANSIENT: &str = "summarization_transient";
 
+/// The code of a summary the caller cancelled.
+pub const SUMMARY_ABORTED: &str = "aborted";
+
+/// The code of a summary whose request exceeds the model context window.
+pub const SUMMARY_BUDGET: &str = "summary_budget";
+
+/// `RetryPolicy` for a standalone hidden summary request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SummaryRetryPolicy {
+    /// Retries on.
+    pub enabled: bool,
+    /// Retries after the first attempt.
+    pub max_retries: u32,
+    /// First wait.
+    pub base_delay_ms: f64,
+}
+
+impl Default for SummaryRetryPolicy {
+    /// Pi's default summary retry: three retries from two seconds.
+    fn default() -> Self {
+        Self { enabled: true, max_retries: 3, base_delay_ms: 2_000.0 }
+    }
+}
+
+/// Callback invoked when a transient summary failure schedules a retry:
+/// `(attempt, max_attempts, delay_ms, error_message)`.
+pub type RetryScheduledCallback = Arc<dyn Fn(u32, u32, f64, &str) + Send + Sync>;
+/// Callback invoked when a retry attempt is about to start.
+pub type RetryAttemptStartCallback = Arc<dyn Fn() + Send + Sync>;
+/// Callback invoked once a retried summary finishes: `(success, attempt, final_error)`.
+pub type RetryFinishedCallback = Arc<dyn Fn(bool, u32, Option<&str>) + Send + Sync>;
+
+/// `RetryCallbacks` for the isolated summary request.
+#[derive(Clone, Default)]
+pub struct SummaryRetryCallbacks {
+    /// A transient failure scheduled a retry: `(attempt, maxAttempts, delayMs, errorMessage)`.
+    pub on_retry_scheduled: Option<RetryScheduledCallback>,
+    /// The retry request is starting.
+    pub on_retry_attempt_start: Option<RetryAttemptStartCallback>,
+    /// The retry request finished: `(success, attempt, finalError)`.
+    pub on_retry_finished: Option<RetryFinishedCallback>,
+}
+
 /// A compaction failure (`CompactionError`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -519,35 +628,93 @@ pub struct CompactionResult {
     pub details: Value,
 }
 
+fn aborted_error(what: &str) -> CompactionError {
+    CompactionError { code: SUMMARY_ABORTED, message: format!("{what} aborted") }
+}
+
+/// One summary request through the summary transport, with Pi's retry, its own request
+/// identity, and no cache write.
 async fn request(
-    runtime: &dyn ModelRuntimePort,
+    context: &SummaryRequestContext<'_>,
     prompt: SummaryPrompt,
-    model: &Model,
-    thinking_level: Option<&str>,
-    signal: &CancelSignal,
-    now: f64,
     what: &str,
 ) -> Result<(String, Usage), CompactionError> {
-    let reasoning = (model.reasoning && thinking_level.is_some_and(|l| l != "off"))
-        .then(|| thinking_level.unwrap_or("off").to_owned());
-    let response = runtime
-        .complete(CompletionRequest {
-            model: model.clone(),
-            system_prompt: prompt.system_prompt.to_owned(),
-            messages: vec![Message::User(UserMessage {
-                content: MessageContent::Blocks(vec![Content::text(prompt.text)]),
-                timestamp: now,
-            })],
-            max_tokens: prompt.max_tokens,
-            reasoning,
-            signal: signal.clone(),
-        })
-        .await
-        .map_err(|AgentError(message)| CompactionError {
-            code: "summarization_failed",
-            message: format!("{what} failed: {message}"),
-        })?;
-    finish_response(&response, what)
+    let model = context.model;
+    let signal = context.signal;
+    let retry = context.retry;
+    let callbacks = context.callbacks;
+    let reasoning = (model.reasoning && context.thinking_level.is_some_and(|l| l != "off"))
+        .then(|| context.thinking_level.unwrap_or("off").to_owned());
+    let request = CompletionRequest {
+        model: model.clone(),
+        system_prompt: prompt.system_prompt.to_owned(),
+        messages: vec![Message::User(UserMessage {
+            content: MessageContent::Blocks(vec![Content::text(prompt.text)]),
+            timestamp: context.now,
+        })],
+        max_tokens: prompt.max_tokens,
+        reasoning,
+        signal: signal.clone(),
+    };
+    // Every standalone summary request has its own identity; its retry is the same request.
+    let meta = SummaryRequestMeta { session_id: Some(context.ids.uuid()), cache_retention: Some(CacheRetention::None) };
+    let mut attempt = 0u32;
+    loop {
+        if signal.is_cancelled() {
+            return Err(aborted_error(what));
+        }
+        let response = context.runtime.complete_summary(request.clone(), meta.clone()).await;
+        let (outcome, raw_message) = match response {
+            Ok(response) => {
+                let raw = response.error_message.clone().filter(|e| !e.is_empty());
+                (finish_response(&response, what), raw)
+            }
+            Err(AgentError(message)) => (
+                Err(CompactionError { code: "summarization_failed", message: format!("{what} failed: {message}") }),
+                Some(message),
+            ),
+        };
+        match outcome {
+            Ok(value) => {
+                if attempt > 0
+                    && let Some(finished) = &callbacks.on_retry_finished
+                {
+                    finished(true, attempt, None);
+                }
+                return Ok(value);
+            }
+            Err(error) if error.code == SUMMARY_TRANSIENT && retry.enabled && attempt < retry.max_retries => {
+                attempt += 1;
+                let delay = retry.base_delay_ms * f64::from(1u32 << attempt.saturating_sub(1).min(30));
+                if let Some(scheduled) = &callbacks.on_retry_scheduled {
+                    scheduled(attempt, retry.max_retries, delay, raw_message.as_deref().unwrap_or(&error.message));
+                }
+                if signal.is_cancelled() {
+                    return Err(aborted_error(what));
+                }
+                if delay > 0.0 {
+                    tokio::select! {
+                        () = signal.cancelled() => return Err(aborted_error(what)),
+                        () = tokio::time::sleep(std::time::Duration::from_millis(delay as u64)) => {}
+                    }
+                }
+                if signal.is_cancelled() {
+                    return Err(aborted_error(what));
+                }
+                if let Some(start) = &callbacks.on_retry_attempt_start {
+                    start();
+                }
+            }
+            Err(error) => {
+                if attempt > 0
+                    && let Some(finished) = &callbacks.on_retry_finished
+                {
+                    finished(false, attempt, Some(&error.message));
+                }
+                return Err(error);
+            }
+        }
+    }
 }
 
 fn finish_response(response: &AssistantMessage, what: &str) -> Result<(String, Usage), CompactionError> {
@@ -590,58 +757,153 @@ fn add_usage(a: &Usage, b: &Usage) -> Usage {
     out
 }
 
+/// Everything one compaction's summary requests need besides the preparation.
+pub struct SummaryRequestContext<'a> {
+    /// The summary transport.
+    pub runtime: &'a dyn SummaryRuntimePort,
+    /// Request ids.
+    pub ids: &'a dyn IdSource,
+    /// Transient retry for each standalone request.
+    pub retry: &'a SummaryRetryPolicy,
+    /// Retry lifecycle callbacks.
+    pub callbacks: &'a SummaryRetryCallbacks,
+    /// The model.
+    pub model: &'a Model,
+    /// A chat's PreCompact instructions.
+    pub custom_instructions: Option<&'a str>,
+    /// Thinking level.
+    pub thinking_level: Option<&'a str>,
+    /// Cancellation.
+    pub signal: &'a CancelSignal,
+    /// Request timestamp.
+    pub now: f64,
+}
+
 /// `compactWithRequest(preparation, …)`.
 pub async fn compact(
     preparation: &Preparation,
-    runtime: &dyn ModelRuntimePort,
-    model: &Model,
-    custom_instructions: Option<&str>,
-    thinking_level: Option<&str>,
-    signal: &CancelSignal,
-    now: f64,
+    context: SummaryRequestContext<'_>,
 ) -> Result<CompactionResult, CompactionError> {
+    compact_with_budget_recovery(preparation, context).await.map(|(result, _)| result)
+}
+
+const MAX_BOUNDED_CHANNEL_CHARS: usize = 8_000;
+const RECOVERY_REDUCTION_ATTEMPTS: usize = 3;
+
+/// Deterministic bounded channel reduction when a summary request exceeds the model window
+/// (`summary_request_tokens`). Keeps a representative head and tail within `max_chars`.
+fn bounded_channel_digest(messages: &[AgentMessage], max_chars: usize, now: f64) -> Vec<AgentMessage> {
+    let conversation = serialize_conversation(&convert_to_llm(messages));
+    let char_count = conversation.chars().count();
+    let text = if char_count <= max_chars {
+        conversation
+    } else if max_chars < 64 {
+        conversation.chars().take(max_chars).collect()
+    } else {
+        let marker = "\n\n[... reduced for summary context budget ...]\n\n";
+        let budget = max_chars.saturating_sub(marker.chars().count());
+        let head_len = budget / 2;
+        let tail_len = budget - head_len;
+        let head: String = conversation.chars().take(head_len).collect();
+        let tail: String = conversation.chars().skip(char_count.saturating_sub(tail_len)).collect();
+        format!("{head}{marker}{tail}")
+    };
+    vec![AgentMessage::user_text(text, now)]
+}
+
+fn fit_channel_prompt<F>(
+    messages: &[AgentMessage],
+    model: &Model,
+    now: f64,
+    build: F,
+) -> Result<(SummaryPrompt, Option<crate::diagnostics::CompactionSummaryBudgetError>), CompactionError>
+where
+    F: Fn(&[AgentMessage]) -> SummaryPrompt,
+{
+    let prompt = build(messages);
+    let initial = crate::diagnostics::summary_request_tokens(&prompt, model);
+    if initial.over_budget_tokens() <= 0.0 {
+        return Ok((prompt, None));
+    }
+    let empty_prompt = build(&[AgentMessage::user_text("", now)]);
+    let empty_budget = crate::diagnostics::summary_request_tokens(&empty_prompt, model);
+    if empty_budget.over_budget_tokens() >= 0.0 {
+        return Err(CompactionError { code: SUMMARY_BUDGET, message: initial.to_string() });
+    }
+    let spare = (-empty_budget.over_budget_tokens()).floor().max(0.0);
+    let mut char_budget = ((spare * 4.0) as usize).min(MAX_BOUNDED_CHANNEL_CHARS);
+    for _ in 0..RECOVERY_REDUCTION_ATTEMPTS {
+        let reduced = bounded_channel_digest(messages, char_budget, now);
+        let candidate = build(&reduced);
+        let check = crate::diagnostics::summary_request_tokens(&candidate, model);
+        if check.over_budget_tokens() <= 0.0 {
+            return Ok((candidate, Some(initial)));
+        }
+        char_budget /= 2;
+        if char_budget == 0 {
+            break;
+        }
+    }
+    Err(CompactionError { code: SUMMARY_BUDGET, message: initial.to_string() })
+}
+
+/// `compact` with preflight summary-budget checking and bounded channel reduction when an
+/// oversized history exceeds the target model's context window. Returns the optional initial
+/// budget error if recovery ran.
+pub async fn compact_with_budget_recovery(
+    preparation: &Preparation,
+    context: SummaryRequestContext<'_>,
+) -> Result<(CompactionResult, Option<crate::diagnostics::CompactionSummaryBudgetError>), CompactionError> {
     let reserve = preparation.settings.reserve_tokens;
+    let model = context.model;
+    let mut budget_failure = None;
     let (mut summary, usage) = if preparation.is_split_turn && !preparation.turn_prefix_messages.is_empty() {
         let mut history = ("No prior history.".to_owned(), None);
         if !preparation.messages_to_summarize.is_empty() {
-            let prompt = summary_prompt(
-                &preparation.messages_to_summarize,
-                model,
-                reserve,
-                custom_instructions,
-                preparation.previous_summary.as_deref(),
-            );
-            let (text, usage) = request(runtime, prompt, model, thinking_level, signal, now, "Summarization").await?;
+            let (prompt, recovered) =
+                fit_channel_prompt(&preparation.messages_to_summarize, model, context.now, |msgs| {
+                    summary_prompt(
+                        msgs,
+                        model,
+                        reserve,
+                        context.custom_instructions,
+                        preparation.previous_summary.as_deref(),
+                    )
+                })?;
+            budget_failure = budget_failure.or(recovered);
+            let (text, usage) = request(&context, prompt, "Summarization").await?;
             history = (text, Some(usage));
         }
-        let prompt = turn_prefix_prompt(&preparation.turn_prefix_messages, model, reserve);
-        let (prefix, prefix_usage) =
-            request(runtime, prompt, model, thinking_level, signal, now, "Turn prefix summarization").await?;
+        let (prompt, recovered) = fit_channel_prompt(&preparation.turn_prefix_messages, model, context.now, |msgs| {
+            turn_prefix_prompt(msgs, model, reserve)
+        })?;
+        budget_failure = budget_failure.or(recovered);
+        let (prefix, prefix_usage) = request(&context, prompt, "Turn prefix summarization").await?;
         let usage = match history.1 {
             Some(h) => add_usage(&h, &prefix_usage),
             None => prefix_usage,
         };
         (format!("{}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix}", history.0), usage)
     } else {
-        let prompt = summary_prompt(
-            &preparation.messages_to_summarize,
-            model,
-            reserve,
-            custom_instructions,
-            preparation.previous_summary.as_deref(),
-        );
-        request(runtime, prompt, model, thinking_level, signal, now, "Summarization").await?
+        let (prompt, recovered) = fit_channel_prompt(&preparation.messages_to_summarize, model, context.now, |msgs| {
+            summary_prompt(msgs, model, reserve, context.custom_instructions, preparation.previous_summary.as_deref())
+        })?;
+        budget_failure = budget_failure.or(recovered);
+        request(&context, prompt, "Summarization").await?
     };
     let (read, modified) = compute_file_lists(&preparation.file_ops);
     summary.push_str(&format_file_operations(&read, &modified));
     let details = aiden_json::json!({ "readFiles": read, "modifiedFiles": modified });
-    Ok(CompactionResult {
-        summary,
-        tokens_before: preparation.tokens_before,
-        usage: Some(usage),
-        retained_tail: preparation.retained_tail.clone(),
-        details,
-    })
+    Ok((
+        CompactionResult {
+            summary,
+            tokens_before: preparation.tokens_before,
+            usage: Some(usage),
+            retained_tail: preparation.retained_tail.clone(),
+            details,
+        },
+        budget_failure,
+    ))
 }
 
 /// A compaction summary message (`createCompactionSummaryMessage`).

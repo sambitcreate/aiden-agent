@@ -1,0 +1,31 @@
+{
+  "about": "settings/onboarding-tour: Onboarding flow (onboarding-tour).",
+  "channels": {
+    "app:getOnboardingState": {
+      "version": 2,
+      "outcome": "incomplete",
+      "lastSatisfiedStep": "provider",
+      "profileReady": true,
+      "providerReady": true,
+      "selectedProviderId": "openai"
+    },
+    "profile:get": {
+      "name": "Ada"
+    },
+    "providers:list": [
+      {
+        "id": "openai",
+        "kind": "openai",
+        "label": "OpenAI",
+        "baseUrl": "https://api.openai.com/v1",
+        "models": [
+          "gpt-5"
+        ],
+        "defaultModel": "gpt-5",
+        "needsKey": true,
+        "hasKey": true,
+        "isBuiltin": true
+      }
+    ]
+  }
+}

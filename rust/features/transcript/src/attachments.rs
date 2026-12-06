@@ -3,6 +3,7 @@
 
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{Attachment, AttachmentKind, ChatMessage};
+use aiden_ui::ShapeExt;
 use rune::{El, col, icon, row, text};
 
 use crate::host::{AttachmentImage, TranscriptHost};
@@ -104,12 +105,10 @@ pub fn view<H: TranscriptHost>(
         match picture {
             Some(AttachmentImage::Ready(image)) => {
                 let mut e = rune::el()
-                    .key(item_key)
-                    .role("img")
+                    .key(item_key.clone())
+                    .role("image")
                     .label(a.name.as_str().to_owned())
-                    .help(open_preview(a.name.as_str()))
-                    .radius(aiden_theme::generated::RADII.card)
-                    .fill(p.control)
+                    .squircle(aiden_theme::generated::RADII.card)
                     .pixels(image.pixels());
                 if let Some([w, h]) = image.size() {
                     let max_h = if user { 160.0 } else { 512.0 };
@@ -117,18 +116,25 @@ pub fn view<H: TranscriptHost>(
                     let scale = (max_h / h).min(1.0);
                     e = e.w(w * scale).h(h * scale);
                 }
-                images = images.child(e);
+                let trigger = row()
+                    .key(format!("{item_key}-preview"))
+                    .role("button")
+                    .label(open_preview(a.name.as_str()))
+                    .squircle(aiden_theme::generated::RADII.card)
+                    .fill(p.control)
+                    .child(e);
+                images = images.child(trigger);
                 any_image = true;
             }
             Some(AttachmentImage::Pending) => {
                 images = images.child(
                     rune::el()
                         .key(item_key)
-                        .role("img")
+                        .role("image")
                         .label(a.name.as_str().to_owned())
                         .w(160.0)
                         .h(120.0)
-                        .radius(aiden_theme::generated::RADII.card)
+                        .squircle(aiden_theme::generated::RADII.card)
                         .fill(p.control),
                 );
                 any_image = true;

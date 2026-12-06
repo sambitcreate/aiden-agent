@@ -2,7 +2,7 @@
 
 use aiden_theme::generated::RADII;
 use aiden_ui::{Pal, Type};
-use rune::{El, HasPopup, Span, Tx, row, text};
+use rune::{El, HasPopup, Span, TextStyle, Tx, row, text};
 
 use crate::WorkspaceEntry;
 
@@ -10,16 +10,21 @@ use crate::WorkspaceEntry;
 /// when the workspace can change here; "What’s on your mind?" for Scratch and No workspace
 /// chats; "What would you like to work on?" with no workspace.
 ///
-/// It is `EmptyState`'s title (`<Text variant="strong">`: the strong step, weight 500, primary
-/// ink). The name is `font-semibold text-primary underline decoration-tertiary rounded-md
-/// px-0.5 hover:bg-list-hover`.
+/// React renders it as one inline run at the inherited 14/21 regular step (the story's
+/// `text-large` is not a defined utility) with the name `font-semibold text-primary underline
+/// decoration-tertiary rounded-md px-0.5 hover:bg-list-hover`.
 pub fn new_chat_headline<S: 'static>(
     workspace: Option<&WorkspaceEntry>,
     on_choose: Option<fn(&mut S, &mut Tx)>,
     p: &Pal,
     t: &Type,
 ) -> El {
-    let line = |s: &str| text(s.to_owned()).key("new-chat-headline").font(t.strong).color(p.text);
+    // The body inherits the case's `line-height: 1.5` (21 at 14 pt); Rune's regular step is 20.
+    // The tracking is the small compensation the system font's `trak` table adds on
+    // the web side but not through Rune's text shaping.
+    let body = TextStyle { line_height: 21.0, tracking: -0.05, ..t.regular };
+    let name_style = TextStyle { line_height: 21.0, tracking: -0.05, ..t.semibold };
+    let line = |s: &str| text(s.to_owned()).key("new-chat-headline").font(body).color(p.text);
     let Some(w) = workspace else { return line("What would you like to work on?") };
     if w.scratch || w.no_workspace {
         return line("What’s on your mind?");
@@ -32,20 +37,19 @@ pub fn new_chat_headline<S: 'static>(
             .label(w.name.clone())
             .has_popup(HasPopup::Dialog)
             .focusable(true)
-            .font(t.strong)
+            .font(name_style)
             .color(p.text)
             .spans(vec![Span::new(0, w.name.len()).weight(600.0).underline(p.text3)])
             .px(2.0)
             .radius(RADII.sm)
             .hover_fill(p.list_hover)
             .on_press_tx(move |s: &mut S, tx| f(s, tx)),
-        None => text(w.name.clone()).font(t.strong).color(p.text).spans(semibold(&w.name)),
+        None => text(w.name.clone()).font(name_style).color(p.text).spans(semibold(&w.name)),
     };
     row()
         .key("new-chat-headline")
-        .label(format!("What should we build in {}?", w.name))
         .items_center()
-        .child(text("What should we build in ").font(t.strong).color(p.text))
+        .child(text("What should we build in ").font(body).color(p.text))
         .child(name)
-        .child(text("?").font(t.strong).color(p.text))
+        .child(text("?").font(body).color(p.text))
 }

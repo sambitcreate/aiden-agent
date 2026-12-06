@@ -12,12 +12,28 @@ fn hint_text(h: &Harness<FakeComposerHost>) -> Option<String> {
     h.by_key("ask-user-question-hints").map(|_| subtree_texts(h, "ask-user-question-hints").concat())
 }
 
+/// The states of the first `role` node whose name matches `pattern` anywhere, as the TS test's
+/// `getByRole(role, { name: /pattern/u })` finds it (a row's name also carries its number,
+/// badge and description).
+fn states_like(h: &Harness<FakeComposerHost>, role: &str, pattern: &str) -> Vec<String> {
+    h.tree()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|n| {
+            n.get("role").and_then(|r| r.as_str()) == Some(role)
+                && n.get("name").and_then(|r| r.as_str()).is_some_and(|name| name.contains(pattern))
+        })
+        .map(|n| states(h, role, n.get("name").and_then(|r| r.as_str()).unwrap_or_default()))
+        .unwrap_or_default()
+}
+
 fn pressed(h: &Harness<FakeComposerHost>, role: &str, name: &str) -> bool {
-    states(h, role, name).contains(&"checked".to_owned())
+    states_like(h, role, name).contains(&"checked".to_owned())
 }
 
 fn tab_selected(h: &Harness<FakeComposerHost>, name: &str) -> bool {
-    states(h, "tab", name).contains(&"selected".to_owned())
+    states_like(h, "tab", name).contains(&"selected".to_owned())
 }
 
 fn option(i: usize, answer: &str) -> AskUserQuestionAnswer {

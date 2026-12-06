@@ -1,0 +1,533 @@
+//! `ComposerHost`: sending, queueing, steering, stopping, workspaces and the composer's slots.
+
+use std::path::{Path, PathBuf};
+
+use aiden_composer_core::ask_user_question::AskUserQuestionResponse;
+use aiden_composer_core::history::{HistoryEntry, composer_history_from_messages};
+use aiden_composer_core::mentions::{MentionCandidate, MentionKind};
+use aiden_composer_core::queue::{QueueError, QueuedChatMessage, RunInputRejectionReason, steer_rejection_message};
+use aiden_composer_core::submission::BusySendMode;
+use aiden_feature_composer::{
+    ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode, SubmittedDraft,
+    WorkspaceApprovals,
+};
+use aiden_json::Value;
+use aiden_kernel::AppFeedback;
+use aiden_shell_core::route::Route;
+use aiden_ui::{Motion, Pal, Type};
+use rune::{El, Tx};
+
+use crate::app::App;
+use crate::turns::queue;
+
+impl ComposerHost for App {
+    fn appearance(&self) -> Option<&aiden_theme::AppliedAppearance> {
+        Some(&self.applied)
+    }
+    fn attachment_thumbnail(&self, attachment: &aiden_protocol::Attachment) -> Option<rune::Image> {
+        queue::attachment_thumbnail(self, attachment)
+    }
+    fn open_folder_shortcut(&self) -> Option<String> {
+        let binding = self.bindings().get(aiden_keymap::CommandId::WorkspaceOpenFolder)?;
+        let platform = aiden_keymap::accelerator::KeyboardPlatform::from_host(self.env.platform);
+        Some(aiden_keymap::accelerator::pretty_accelerator_for_platform(Some(binding), platform))
+    }
+    fn composer(&self) -> &ComposerState {
+        &self.composer
+    }
+    fn composer_mut(&mut self) -> &mut ComposerState {
+        &mut self.composer
+    }
+    fn snapshot(&self) -> &ComposerSnapshot {
+        &self.composer_snap
+    }
+    fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
+        match mode {
+            SendMode::Send => {
+                let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
+                let chat_id = self.composer_chat_id();
+                if let Err(err) = self.send_message_with(&draft.text, draft.attachments) {
+                    crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
+                    return Err(err);
+                }
+                // A new turn with an empty queue resumes it, as `startGeneration` does.
+                let chat_id = self.composer_chat_id();
+                if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
+                    queue::resume(self, &chat_id);
+                }
+                Ok(())
+            }
+            SendMode::Queue => {
+                let chat_id = self.composer_chat_id();
+                if !self.open_chat_busy() && !self.turns.manual_compacting.contains_key(&chat_id) {
+                    let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
+                    if let Err(err) = self.send_message_with(&draft.text, draft.attachments) {
+                        crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
+                        return Err(err);
+                    }
+                    let chat_id = self.composer_chat_id();
+                    if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
+                        queue::resume(self, &chat_id);
+                    }
+                    return Ok(());
+                }
+                queue_draft(self, draft)
+            }
+            SendMode::Steer => {
+                if !draft.attachments.is_empty() {
+                    return Err(steer_rejection_message(Some(RunInputRejectionReason::Invalid)).to_owned());
+                }
+                match queue::begin_steer_draft(self, &self.composer_chat_id(), &draft.text) {
+                    // `None`: the receipt settles the draft later (the run is still live).
+                    None => Ok(()),
+                    Some(result) => result,
+                }
+            }
+        }
+    }
+    fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
+        match mode {
+            SendMode::Steer => {
+                if !draft.attachments.is_empty() {
+                    return Some(Err(steer_rejection_message(Some(RunInputRejectionReason::Invalid)).to_owned()));
+                }
+                let chat_id = self.composer_chat_id();
+                queue::begin_steer_draft(self, &chat_id, &draft.text)
+            }
+            SendMode::Send | SendMode::Queue => Some(self.send(draft, mode)),
+        }
+    }
+    fn remove_queued(&mut self, id: &str) {
+        queue::remove(self, id);
+    }
+    fn set_busy_mode(&mut self, mode: BusySendMode) {
+        self.turns.busy_mode = mode;
+        self.sync();
+    }
+    fn stop(&mut self) {
+        // Stop ends this response only. Queued follow-ups stay visible, paused, so the person can
+        // resume or delete them (`onStop` in `chat-pane.tsx`).
+        let chat_id = self.composer_chat_id();
+        queue::pause_for_stop(self, &chat_id);
+        App::stop(self);
+        self.sync();
+    }
+    fn pick_files(&mut self, tx: &mut Tx) {
+        // `Attach files or images`: one Rune file dialog, then the staged files become chips.
+        tx.open_files(
+            rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
+            |h: &mut App, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
+                let Ok(Some(paths)) = result else { return };
+                ComposerHost::attach_paths(h, &paths);
+            },
+        );
+    }
+    fn select_workspace(&mut self, id: &str) {
+        crate::workspaces::set_active_draft_workspace(self, id);
+        if !self.workspaces.iter().any(|w| w.id == id && w.no_workspace) {
+            let patch = aiden_json::json!({ "lastWorkspaceId": id });
+            if self.services.settings.set(&patch).is_ok() {
+                self.reload_settings();
+            }
+        }
+        self.sync();
+    }
+    fn create_scratch_workspace(&mut self) {
+        match crate::workspaces::create(self, "Scratch", None) {
+            Ok(id) => {
+                self.reload_workspaces();
+                ComposerHost::select_workspace(self, &id);
+            }
+            Err(e) => self.toast_error_now("The workspace could not be created.", Some(&e)),
+        }
+    }
+    fn choose_no_workspace(&mut self) {
+        crate::workspaces::choose_no_workspace(self);
+    }
+    fn open_folder(&mut self, path: PathBuf) {
+        match crate::workspaces::add_folder(self, &path) {
+            Ok(id) => {
+                self.reload_workspaces();
+                ComposerHost::select_workspace(self, &id);
+            }
+            Err(e) => self.toast_error_now("The folder could not be added.", Some(&e)),
+        }
+    }
+    fn answer_question(&mut self, _response: AskUserQuestionResponse) {}
+    fn run_slash_command(&mut self, name: &str, _argument: &str) {
+        match name {
+            "new" => App::new_chat(self, None),
+            "settings" => App::navigate(self, Route::Settings { section: None }),
+            "compact" => {
+                let chat_id = self.composer_chat_id();
+                if let Err(error) = self.compact_chat(&chat_id) {
+                    self.toast_error_now(&error, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
+        match slot {
+            ComposerSlot::ModelTrigger => {
+                let look = aiden_feature_models::Look { p: *p, t: *t, m: Motion::new(self.applied.reduce_motion) };
+                Some(aiden_feature_models::popover::agent_model_popover(self, &look))
+            }
+            ComposerSlot::ThinkingControl => None,
+            ComposerSlot::ApprovalCard => {
+                // The card while one waits, then its status line (`ApprovalStatusLine`).
+                (self.approvals.pending.is_some() || self.approvals.answered.is_some())
+                    .then(|| aiden_feature_approvals::view_with(self, p, t))
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Footer workspace approvals chip (REVIEW-W1-12).
+
+    fn workspace_approvals(&self) -> Option<WorkspaceApprovals> {
+        let id = crate::workspaces::effective_composer_workspace_id(self)?;
+        let record = self.workspace_record(&id)?;
+        Some(WorkspaceApprovals {
+            permission: record.get("permission").and_then(Value::as_str).map(str::to_owned),
+            approval_mode: aiden_approvals::approval_mode::parse_approval_mode(record.get("approvalMode")),
+        })
+    }
+
+    fn global_approval_mode(&self) -> aiden_approvals::approval_mode::ApprovalMode {
+        let settings = aiden_json::json!({
+            "approvalMode": self.settings.as_ref().and_then(|s| s.approval_mode.clone()),
+            "approvalModeOrigin": self.settings.as_ref().and_then(|s| s.approval_mode_origin.clone()),
+        });
+        aiden_approvals::approval_mode::effective_approval_mode(Some(&settings), self.approvals_usable_model())
+    }
+
+    fn approvals_usable_model(&self) -> bool {
+        !self.providers.selection.model.is_empty()
+    }
+
+    fn approvals_saving(&self) -> bool {
+        false
+    }
+
+    fn change_workspace_approvals(&mut self, patch: ComposerApprovalsPatch) -> Result<(), String> {
+        let Some(id) = crate::workspaces::effective_composer_workspace_id(self) else {
+            return Err("This chat has no workspace.".to_owned());
+        };
+        let id_for_write = if self.open_chat_id().is_none() {
+            crate::workspaces::prepare_no_workspace_for_draft_mutation(self, &id)?
+        } else {
+            id
+        };
+        let updated_at = self.now() as f64;
+        self.services
+            .stores
+            .local
+            .mutate(|config| {
+                let Some(list) = config.get("workspaces").and_then(Value::as_array).cloned() else {
+                    return Err(aiden_fs::StoreError::other("This workspace's approvals could not be saved."));
+                };
+                let mut next = Vec::with_capacity(list.len());
+                let mut found = false;
+                for workspace in list {
+                    let Some(mut record) = workspace.as_object().cloned() else {
+                        next.push(workspace);
+                        continue;
+                    };
+                    if record.get("id").and_then(Value::as_str) != Some(id_for_write.as_str()) {
+                        next.push(Value::Object(record));
+                        continue;
+                    }
+                    found = true;
+                    record.insert("updatedAt", Value::Number(updated_at));
+                    if let Some(permission) = &patch.permission {
+                        record.insert("permission", Value::from(permission.as_str()));
+                    }
+                    match &patch.approval_mode {
+                        Some(Some(mode)) => {
+                            record.insert("approvalMode", Value::from(mode.as_str()));
+                        }
+                        Some(None) => {
+                            record.remove("approvalMode");
+                        }
+                        None => {}
+                    }
+                    next.push(Value::Object(record));
+                }
+                if !found {
+                    return Err(aiden_fs::StoreError::other("This workspace's approvals could not be saved."));
+                }
+                if let Some(object) = config.as_object_mut() {
+                    object.insert("workspaces", Value::Array(next));
+                }
+                Ok(())
+            })
+            .map_err(|_| "This workspace's approvals could not be saved.".to_owned())?;
+        self.reload_workspaces();
+        self.sync();
+        Ok(())
+    }
+
+    fn open_workspace_settings(&mut self, _workspace_id: &str) {
+        // Workspace settings is not a page in v0.1; approvals live on Settings → Approvals.
+        self.navigate(Route::Settings { section: Some("approvals".to_owned()) });
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Queue host methods (REVIEW-W1-12).
+
+    fn queue_paused(&self) -> bool {
+        let chat_id = self.composer_chat_id();
+        self.queue.paused(&chat_id)
+    }
+
+    fn set_queue_paused(&mut self, paused: bool) {
+        let chat_id = self.composer_chat_id();
+        if paused {
+            queue::pause(self, &chat_id);
+        } else {
+            queue::resume(self, &chat_id);
+        }
+    }
+
+    fn begin_queued_edit(&mut self, id: &str) -> bool {
+        let chat_id = self.composer_chat_id();
+        queue::begin_edit(self, &chat_id, id)
+    }
+
+    fn end_queued_edit(&mut self) {
+        let chat_id = self.composer_chat_id();
+        queue::end_edit(self, &chat_id);
+    }
+
+    fn edit_queued(&mut self, id: &str, text: &str) {
+        let chat_id = self.composer_chat_id();
+        if let Err(error) = queue::update(self, &chat_id, id, text) {
+            self.toast_error_now(&error, None);
+        }
+    }
+
+    fn reorder_queued(&mut self, id: &str, delta: isize) {
+        let chat_id = self.composer_chat_id();
+        queue::reorder(self, &chat_id, id, delta);
+    }
+
+    fn steer_queued(&mut self, id: &str) {
+        queue::begin_steer_queued(self, id);
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Draft, history, mentions and overlays.
+
+    fn history_entries(&self) -> Vec<HistoryEntry> {
+        // Fork is plan 8.2: no entry carries an editable fork message yet.
+        composer_history_from_messages(&self.transcript.messages, None)
+    }
+
+    fn persist_draft(&mut self, text: &str) {
+        let chat_id = self.composer_chat_id();
+        self.remember_draft(&chat_id, text);
+    }
+
+    fn overlay_open(&self) -> bool {
+        self.modal_open()
+            || self.shell.overlay_open()
+            || self.composer.picker.open
+            || self.composer.approvals_menu_open
+            || self.composer.busy_menu_open
+    }
+
+    fn composer_history_blocked(&self) -> bool {
+        // `slashPaletteBlocked={Boolean(pending)}`: a waiting approval card owns the keys.
+        self.approvals.pending.is_some()
+    }
+
+    fn workspace_files(&self) -> Vec<MentionCandidate> {
+        let Some(workspace) = self.active_workspace() else { return Vec::new() };
+        if workspace.no_workspace || workspace.permission == Some("none".to_owned()) {
+            return Vec::new();
+        }
+        let Some(root) = workspace.folder_path else { return Vec::new() };
+        mention_candidates(Path::new(&root), 20, 4_000)
+    }
+
+    fn paste_image(&mut self, png_bytes: &[u8]) {
+        if png_bytes.is_empty() {
+            return;
+        }
+        let attachment = queue::pasted_image(self, png_bytes);
+        let chat_id = self.composer_chat_id();
+        // Through the one mounted composer (`ComposerImageAttachRegistry` +
+        // `deliver_composer_images`), the same path a screenshot handed to the chat uses.
+        if !queue::deliver_images(self, &chat_id, &[attachment]) {
+            self.toast("This message has reached the attachment data limit.", None);
+        }
+        self.sync();
+    }
+
+    fn attach_paths(&mut self, paths: &[PathBuf]) {
+        let mut attachments = Vec::new();
+        for path in paths {
+            match read_attachment(path) {
+                Ok(attachment) => attachments.push(attachment),
+                Err(error) => self.toast(&error, None),
+            }
+        }
+        if attachments.is_empty() {
+            return;
+        }
+        let accepted = aiden_feature_composer::accept_attachments(self, &attachments, true);
+        if accepted == 0 {
+            self.toast("This message has reached the attachment data limit.", None);
+        }
+        self.sync();
+    }
+}
+
+/// Reads one dropped or picked file as an attachment (`main/services/attachments.ts`): images as
+/// base64 within the inline image budget, text truncated to 100,000 characters.
+fn read_attachment(path: &Path) -> Result<aiden_protocol::Attachment, String> {
+    use base64::Engine as _;
+    let metadata = std::fs::metadata(path).map_err(|_| format!("{} could not be read.", path.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let id = format!("att-{}", path.to_string_lossy());
+    let mime = match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "heic" => Some("image/heic"),
+        "heif" => Some("image/heif"),
+        _ => None,
+    };
+    if let Some(mime) = mime {
+        if metadata.len() > aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES {
+            return Err(format!("{name} is too large to attach."));
+        }
+        let bytes = std::fs::read(path).map_err(|_| format!("{name} could not be read."))?;
+        return Ok(aiden_protocol::Attachment {
+            id,
+            name: aiden_protocol::JsString::from(name.as_str()),
+            mime_type: mime.to_owned(),
+            kind: aiden_protocol::AttachmentKind::Image,
+            size: bytes.len() as f64,
+            data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+            sha256: None,
+            width: None,
+            height: None,
+            url: None,
+            text: None,
+            extra: Default::default(),
+        });
+    }
+    const MAX_TEXT_CHARS: usize = 100_000;
+    const SUFFIX: &str = "\n… [truncated]";
+    let bytes = std::fs::read(path).map_err(|_| format!("{name} could not be read."))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let body = if text.chars().count() > MAX_TEXT_CHARS {
+        let keep = MAX_TEXT_CHARS.saturating_sub(SUFFIX.chars().count());
+        let mut out: String = text.chars().take(keep).collect();
+        out.push_str(SUFFIX);
+        out
+    } else {
+        text.into_owned()
+    };
+    Ok(aiden_protocol::Attachment {
+        id,
+        name: aiden_protocol::JsString::from(name.as_str()),
+        mime_type: "text/plain".to_owned(),
+        kind: aiden_protocol::AttachmentKind::Text,
+        size: bytes.len() as f64,
+        data: None,
+        sha256: None,
+        width: None,
+        height: None,
+        url: None,
+        text: Some(aiden_protocol::JsString::from(body)),
+        extra: Default::default(),
+    })
+}
+
+/// Queues a draft (text and/or attachments) behind the running reply, with the TS validation copies.
+fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
+    let chat_id = app.composer_chat_id();
+    let row =
+        QueuedChatMessage { attachments: draft.attachments, ..QueuedChatMessage::text(app.env.ids.uuid(), draft.text) };
+    queue::queue_row(app, &chat_id, row).map_err(queue_error_message)
+}
+
+fn queue_error_message(error: QueueError) -> String {
+    error.to_string()
+}
+
+/// Bounded `@` mention candidates: workspace-relative paths, `.git`/build output skipped, at
+/// most `MAX_INDEX_ENTRIES` paths 20 deep (the Files index's bounds).
+fn mention_candidates(root: &Path, _limit: usize, max_entries: usize) -> Vec<MentionCandidate> {
+    const SKIP: [&str; 10] =
+        [".git", ".cache", ".build", ".next", ".turbo", "build", "coverage", "dist", "node_modules", "release"];
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= max_entries || depth > 20 {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name != ".env.example" {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if kind.is_dir() {
+                if SKIP.contains(&name.as_str()) {
+                    continue;
+                }
+                out.push(MentionCandidate { path: relative.clone(), name: name.clone(), kind: MentionKind::Directory });
+                stack.push((path, depth + 1));
+            } else if kind.is_file() {
+                out.push(MentionCandidate { path: relative, name, kind: MentionKind::File });
+            }
+            if out.len() >= max_entries {
+                break;
+            }
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// The approval fields of a workspace record, from the local `config.json` store.
+impl App {
+    fn workspace_record(&self, id: &str) -> Option<aiden_json::Object> {
+        let config = self.services.stores.local.load().ok()?;
+        config
+            .get("workspaces")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|w| w.get("id").and_then(Value::as_str) == Some(id))?
+            .as_object()
+            .cloned()
+    }
+
+    /// The active workspace's folder and approval fields, for the composer host.
+    fn active_workspace(&self) -> Option<ActiveWorkspace> {
+        let id = crate::workspaces::effective_composer_workspace_id(self)?;
+        let workspace = self.workspaces.iter().find(|w| w.id == id)?;
+        let record = self.workspace_record(&id);
+        Some(ActiveWorkspace {
+            folder_path: workspace.folder_path.clone(),
+            no_workspace: workspace.no_workspace,
+            permission: record.as_ref().and_then(|r| r.get("permission")).and_then(Value::as_str).map(str::to_owned),
+        })
+    }
+}
+
+struct ActiveWorkspace {
+    folder_path: Option<String>,
+    no_workspace: bool,
+    permission: Option<String>,
+}

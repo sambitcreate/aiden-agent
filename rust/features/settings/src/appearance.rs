@@ -19,7 +19,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field_set};
+use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::pal::to_color;
 use aiden_ui::{FocusExt, Pal};
 use rune::{El, Tx, col, el, icon, row, text};
@@ -318,7 +318,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     page = page
         .child(theme_section(host, &config, look))
         .child(chat_group(host, &config, look))
-        .child(chat_width_section::<H>(&config, look))
+        .child(chat_width_section(host, &config, look))
         .child(sidebar_section(host, look));
     if !hydrated {
         page = page.busy(true).inert().opacity(0.72);
@@ -373,15 +373,27 @@ fn theme_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig,
     let label = selected.map_or(copy::CUSTOM, |id| id.preset().label);
     col()
         .key("appearance-theme-section")
+        // `<section aria-labelledby>`: a region named by its heading.
+        .role("region")
+        .label(copy::THEME)
         .w_full()
         .child(section_heading("appearance-theme-title", copy::THEME, look))
         .child(mode_picker(host, config, look))
         .child(theme_grid(host, selected, look))
-        .child(text(copy::current_theme(label)).font(t.small).color(p.text2).mx(4.0).mt(14.0))
+        // `.appearance-current-theme` sets no line height: 12 pt at the body's 1.5.
+        .child(
+            text(copy::current_theme(label))
+                .key("appearance-current-theme")
+                .font(t.small.lh(18.0))
+                .color(p.text2)
+                .mx(4.0)
+                .mt(14.0),
+        )
 }
 
 fn mode_picker<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
     let p = &look.p;
+    let narrow = crate::host::is_narrow_content(host);
     let shown = shown_mode(host).unwrap_or(config.mode);
     let disabled = has_safety_issues(config);
     let values: Rc<[String]> = mode_options().iter().map(|(m, _, _)| m.as_str().to_owned()).collect();
@@ -402,16 +414,16 @@ fn mode_picker<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, l
     for (i, (mode, label, glyph)) in mode_options().into_iter().enumerate() {
         let checked = mode == shown;
         let ink = choice_ink(p, checked);
-        let label_row = row()
-            .items_center()
-            .gap(5.0)
-            .mt(8.0)
-            .px(8.0)
-            .py(3.0)
-            .radius(RADII.control)
-            .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
-            .child(icon(glyph, 14.0).color(ink))
-            .child(text(label).font(look.t.small_strong).color(ink));
+        let mut label_row =
+            row().items_center().gap(5.0).mt(8.0).px(8.0).py(3.0).radius(RADII.control).fill(if checked {
+                p.list_selection
+            } else {
+                aiden_ui::pal::CLEAR
+            });
+        if !narrow {
+            label_row = label_row.child(icon(glyph, 14.0).color(ink));
+        }
+        let label_row = label_row.child(text(label).font(look.t.small_strong.lh(18.0)).color(ink));
         let sel = select.clone();
         let value = mode.as_str().to_owned();
         let mut option = col()
@@ -450,7 +462,6 @@ fn mode_preview(mode: AppearanceMode, config: &AppearanceConfig, look: &Look) ->
         AppearanceMode::Dark => &[Scheme::Dark],
     };
     let mut preview = row().w_full().aspect_ratio(1.52).radius(RADII.control).clip_rounded(RADII.control);
-    preview = with_shadows(preview, look.p.elevation.control);
     for scheme in schemes {
         let variant = match scheme {
             Scheme::Light => &config.light,
@@ -461,38 +472,53 @@ fn mode_preview(mode: AppearanceMode, config: &AppearanceConfig, look: &Look) ->
         let sidebar = to_color(tokens.rgba("--theme-sidebar"));
         let muted = to_color(tokens.rgba("--text-tertiary"));
         let bar = |frac: f32| el().h(4.0).w_frac(frac).radius(99.0).fill(muted);
-        // Scene geometry (`styles.css:2231-2237`) as fractions of the scene.
+        // Scene geometry (`styles.css:2231-2237`). CSS insets are percentages of the scene, and
+        // the content's `padding: 13% 10%` is a percentage of the scene's WIDTH on both axes.
+        // Rune sizes children as fractions of their parent only, so: the absolutely placed
+        // toolbar sits in a pinned full-scene overlay (out of flow, as in CSS), the sidebar and
+        // content start below a 29 % spacer, and the padding is re-expressed against the
+        // content box: horizontally 10 % of W over the content's 54 % of W, vertically 13 % of W
+        // over its 71 % of the scene height H (W/H is 1.52, or 0.76 for each System half).
+        let scene_aspect = 1.52 / schemes.len() as f32;
+        let pad_x = 0.10 / 0.54;
+        let pad_y = 0.13 * scene_aspect / 0.71;
+        let toolbar = col()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .child(el().h_frac(0.13).w_full())
+            .child(row().w_full().child(el().w_frac(0.08)).child(el().h(5.0).w_frac(0.38).radius(99.0).fill(muted)));
+        let content = row()
+            .w_frac(0.54)
+            .h_full()
+            .corners([0.0, 8.0, 0.0, 0.0])
+            .fill(bg)
+            .child(el().w_frac(pad_x))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .child(el().h_frac(pad_y).w_full())
+                    .child(col().w_full().gap(7.0).child(bar(0.62)).child(bar(0.90)).child(bar(0.74))),
+            )
+            .child(el().w_frac(pad_x));
         let scene = col()
             .grow(1.0)
             .min_w(0.0)
             .h_full()
             .fill(bg)
-            .child(row().h_frac(0.13).w_full())
-            .child(row().w_full().child(el().w_frac(0.08)).child(el().h(5.0).w_frac(0.38).radius(99.0).fill(muted)))
-            .child(el().h_frac(0.29 - 0.13).w_full())
+            .child(el().h_frac(0.29).w_full())
             .child(
                 row()
                     .grow(1.0)
                     .w_full()
                     .child(el().w_frac(0.08))
                     .child(el().w_frac(0.30).h_full().corners([8.0, 0.0, 0.0, 0.0]).fill(sidebar))
-                    .child(
-                        col()
-                            .w_frac(0.54)
-                            .h_full()
-                            .corners([0.0, 8.0, 0.0, 0.0])
-                            .fill(bg)
-                            .gap(7.0)
-                            .px(6.0)
-                            .py(8.0)
-                            .child(bar(0.62))
-                            .child(bar(0.90))
-                            .child(bar(0.74)),
-                    ),
-            );
+                    .child(content),
+            )
+            .child(toolbar);
         preview = preview.child(scene);
     }
-    preview.a11y_hidden()
+    crate::widgets::shadowed_clip(preview, RADII.control, look.p.elevation.control).a11y_hidden()
 }
 
 fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, look: &Look) -> El {
@@ -505,12 +531,12 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
         }
     });
     let focus_index = selected.and_then(|id| PRESETS.iter().position(|preset| preset.id == id)).unwrap_or(0);
+    let cols = if crate::host::is_narrow_content(host) { 2 } else { 5 };
     let mut rows = col().key(THEME_GROUP_KEY).role("radiogroup").label(copy::THEMES).w_full().gap(16.0).focus_group();
-    for chunk in PRESETS.chunks(5).enumerate() {
-        let (row_index, presets) = chunk;
-        let mut line = row().w_full().equal_columns(5).gap(10.0);
+    for (row_index, presets) in PRESETS.chunks(cols).enumerate() {
+        let mut line = row().w_full().equal_columns(cols).gap(10.0);
         for (j, preset) in presets.iter().enumerate() {
-            let index = row_index * 5 + j;
+            let index = row_index * cols + j;
             let checked = selected == Some(preset.id);
             let palette = preset.palette(scheme);
             let mut swatch = el()
@@ -559,8 +585,9 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
                     .child(icon(&aiden_icons::lucide::CHECK, 11.0).color(p.accent));
                 swatch = swatch.child(with_shadows(check, p.elevation.control));
             }
+            // `.appearance-tile-label`: 12 pt at the body's 1.5 line height.
             let label = text(preset.label)
-                .font(t.small_strong)
+                .font(t.small_strong.lh(18.0))
                 .color(choice_ink(p, checked))
                 .px(9.0)
                 .py(3.0)
@@ -618,11 +645,10 @@ pub fn shows_tool_activity<H: SettingsHost>(host: &H, config: &AppearanceConfig)
 }
 
 fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let chrome = Chrome::Settings;
+    let p = &look.p;
     let open = host.settings_ui().open_select;
     let tool_activity = shows_tool_activity(host, config);
-    field_set(
+    crate::widgets::settings_group(
         "appearance-chat",
         copy::CHAT,
         None,
@@ -680,9 +706,7 @@ fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, lo
                 look,
             ),
         ],
-        chrome,
-        p,
-        t,
+        look,
     )
 }
 
@@ -778,7 +802,16 @@ fn select_field<H: SettingsHost + 'static>(
             t,
         ));
     }
-    crate::widgets::field(&format!("{key}-row"), label, Some(description), control, FieldLayout::Split, look)
+    let narrow = crate::host::is_narrow_content(host);
+    crate::widgets::field_responsive(
+        &format!("{key}-row"),
+        label,
+        Some(description),
+        control,
+        FieldLayout::Split,
+        narrow,
+        look,
+    )
 }
 
 fn width_column(width: ChatWidth) -> f32 {
@@ -787,6 +820,54 @@ fn width_column(width: ChatWidth) -> f32 {
         ChatWidth::Default => 0.58,
         ChatWidth::Wide => 0.74,
         ChatWidth::Full => 1.0,
+    }
+}
+
+/// The `.appearance-width-preview` / `.appearance-sidebar-preview` card geometry. CSS padding
+/// percentages resolve against a WIDTH (the card's for the card's padding, the card's content
+/// width for the column's), while Rune sizes a child only as a fraction of its parent, so each
+/// percentage is re-expressed against the box it lands in. `card_pad` is the card's
+/// `[top, side]` padding, `column` the column's width over the card's content width, and the
+/// column's own padding is `10% 9%` of that content width.
+struct PreviewGeometry {
+    card_pad: [f32; 2],
+    leading_only: bool,
+    column: f32,
+}
+
+impl PreviewGeometry {
+    /// The card's content: top padding, then the side padding(s) around the column row, whose
+    /// column holds `items` inside its own `10% 9%` padding.
+    fn frame(&self, column_fill: rune::Color, gap: f32, items: Vec<El>) -> impl FnOnce(El) -> El {
+        let [top, side] = self.card_pad;
+        // Card height is W / 1.52; its content width Wi = W (1 − side·k), k = 1 (sidebar,
+        // leading pad only) or 2 (width picker, both sides).
+        let sides = if self.leading_only { 1.0 } else { 2.0 };
+        let inner_w = 1.0 - side * sides;
+        let top_frac = top * 1.52;
+        let column_h = 1.0 / 1.52 - top;
+        let col_pad_x = 0.09 / self.column;
+        let col_pad_top = 0.10 * inner_w / column_h;
+        let mut stack = col().w_full().gap(gap);
+        for item in items {
+            stack = stack.child(item);
+        }
+        let column = row()
+            .w_frac(self.column)
+            .h_full()
+            .corners([7.0, 7.0, 0.0, 0.0])
+            .fill(column_fill)
+            .child(el().w_frac(col_pad_x))
+            .child(col().grow(1.0).min_w(0.0).h_full().child(el().h_frac(col_pad_top).w_full()).child(stack))
+            .child(el().w_frac(col_pad_x));
+        let mut body = row().grow(1.0).w_full().child(el().w_frac(side));
+        let middle = row().grow(1.0).min_w(0.0).h_full();
+        if self.leading_only {
+            body = body.child(middle.justify_start().child(column));
+        } else {
+            body = body.child(middle.justify_center().child(column)).child(el().w_frac(side));
+        }
+        move |frame: El| frame.child(el().h_frac(top_frac).w_full()).child(body)
     }
 }
 
@@ -821,7 +902,7 @@ fn choice_card<H: SettingsHost + 'static>(
         .child(preview.a11y_hidden())
         .child(
             text(label.to_owned())
-                .font(t.small_strong)
+                .font(t.small_strong.lh(18.0))
                 .color(choice_ink(p, checked))
                 .px(9.0)
                 .py(3.0)
@@ -832,15 +913,16 @@ fn choice_card<H: SettingsHost + 'static>(
         .on_key(roving(group, values, index, select))
 }
 
-fn preview_frame(p: &Pal, look: &Look) -> El {
-    with_shadows(
-        row().w_full().aspect_ratio(1.52).radius(RADII.control).clip_rounded(RADII.control).fill(p.popover),
-        look.p.elevation.control,
-    )
+/// The chat-width / sidebar preview card (`overflow-hidden` with the control elevation) around
+/// `inner`, the card's own row.
+fn preview_frame(p: &Pal, look: &Look, inner: impl FnOnce(El) -> El) -> El {
+    let frame = col().w_full().aspect_ratio(1.52).radius(RADII.control).clip_rounded(RADII.control).fill(p.popover);
+    crate::widgets::shadowed_clip(inner(frame), RADII.control, look.p.elevation.control)
 }
 
-fn chat_width_section<H: SettingsHost + 'static>(config: &AppearanceConfig, look: &Look) -> El {
+fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
+    let narrow = crate::host::is_narrow_content(host);
     let values: Rc<[String]> = ChatWidth::ALL.iter().map(|w| w.as_str().to_owned()).collect();
     let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
         if let Some(width) = ChatWidth::parse(value) {
@@ -849,28 +931,12 @@ fn chat_width_section<H: SettingsHost + 'static>(config: &AppearanceConfig, look
     });
     let muted = p.text3.alpha(p.text3.a * 0.55);
     let bar = |frac: f32| el().h(4.0).w_frac(frac).radius(99.0).fill(muted);
-    let mut group = row()
-        .key(WIDTH_GROUP_KEY)
-        .role("radiogroup")
-        .label(copy::CHAT_WIDTH)
-        .w_full()
-        .equal_columns(4)
-        .gap(10.0)
-        .focus_group();
-    for (i, width) in ChatWidth::ALL.iter().enumerate() {
-        let column = col()
-            .w_frac(width_column(*width))
-            .h_full()
-            .gap(6.0)
-            .px(6.0)
-            .py(8.0)
-            .corners([7.0, 7.0, 0.0, 0.0])
-            .fill(p.list_selection)
-            .child(bar(0.70))
-            .child(bar(1.0))
-            .child(bar(0.84));
-        let preview = preview_frame(p, look).justify_center().pt(10.0).child(column);
-        group = group.child(choice_card::<H>(
+    let card_for = |i: usize, width: &ChatWidth| {
+        // `.appearance-width-preview`: `padding: 12% 8% 0`, column 44–100 % of the content box.
+        let geometry = PreviewGeometry { card_pad: [0.12, 0.08], leading_only: false, column: width_column(*width) };
+        let preview =
+            preview_frame(p, look, geometry.frame(p.list_selection, 6.0, vec![bar(0.70), bar(1.0), bar(0.84)]));
+        choice_card::<H>(
             WIDTH_GROUP_KEY,
             width.as_str(),
             width.label(),
@@ -880,12 +946,42 @@ fn chat_width_section<H: SettingsHost + 'static>(config: &AppearanceConfig, look
             values.clone(),
             select.clone(),
             look,
-        ));
-    }
+        )
+    };
+    let group = if narrow {
+        let mut stacked =
+            col().key(WIDTH_GROUP_KEY).role("radiogroup").label(copy::CHAT_WIDTH).w_full().gap(10.0).focus_group();
+        for (ri, chunk) in ChatWidth::ALL.chunks(2).enumerate() {
+            let mut r = row().w_full().equal_columns(2).gap(10.0);
+            for (j, width) in chunk.iter().enumerate() {
+                r = r.child(card_for(ri * 2 + j, width));
+            }
+            stacked = stacked.child(r);
+        }
+        stacked
+    } else {
+        let mut one_row = row()
+            .key(WIDTH_GROUP_KEY)
+            .role("radiogroup")
+            .label(copy::CHAT_WIDTH)
+            .w_full()
+            .equal_columns(4)
+            .gap(10.0)
+            .focus_group();
+        for (i, width) in ChatWidth::ALL.iter().enumerate() {
+            one_row = one_row.child(card_for(i, width));
+        }
+        one_row
+    };
+    // `.appearance-layout-section { margin-top: 32 }` collapses with the Chat group's
+    // `mb-7` (28): the box gap is max(28, 32) = 32, so only 4 more here.
     col()
         .key("appearance-chat-width-section")
+        // `<section aria-labelledby>`: a region named by its heading.
+        .role("region")
+        .label(copy::CHAT_WIDTH)
         .w_full()
-        .mt(32.0)
+        .mt(4.0)
         .child(section_heading("appearance-chat-width-title", copy::CHAT_WIDTH, look).mb(4.0))
         .child(text(copy::CHAT_WIDTH_DESCRIPTION).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mx(4.0).mb(12.0))
         .child(group)
@@ -918,18 +1014,18 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .gap(10.0)
         .focus_group();
     for (i, (view, label)) in SIDEBAR_VIEWS.iter().enumerate() {
-        let mut column =
-            col().w_frac(0.46).h_full().gap(5.0).px(6.0).py(8.0).corners([7.0, 7.0, 0.0, 0.0]).fill(p.list_selection);
-        column = match view {
-            SidebarView::Projects => column
-                .child(group_label(true))
-                .child(item(0.88))
-                .child(item(0.72))
-                .child(group_label(false))
-                .child(item(0.88)),
-            _ => column.child(item(0.88)).child(item(0.72)).child(item(0.88)).child(item(0.72)).child(item(0.88)),
+        // `.appearance-sidebar-preview`: `padding: 10% 0 0 10%`, column 46 % of the content box.
+        // Projects rows are all `data-indent` (12 % in, 76 % wide, which outranks the even-row
+        // 72 %); Recent rows alternate 88 % and 72 %.
+        let indented = || row().w_full().child(el().w_frac(0.12)).child(item(0.76));
+        let items: Vec<El> = match view {
+            SidebarView::Projects => {
+                vec![group_label(true), indented(), indented(), group_label(false), indented()]
+            }
+            _ => vec![item(0.88), item(0.72), item(0.88), item(0.72), item(0.88)],
         };
-        let preview = preview_frame(p, look).justify_start().pt(10.0).pl(10.0).child(column);
+        let geometry = PreviewGeometry { card_pad: [0.10, 0.10], leading_only: true, column: 0.46 };
+        let preview = preview_frame(p, look, geometry.frame(p.list_selection, 5.0, items));
         group = group.child(choice_card::<H>(
             SIDEBAR_GROUP_KEY,
             view.as_str(),
@@ -944,6 +1040,9 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     col()
         .key("appearance-sidebar-section")
+        // `<section aria-labelledby>`: a region named by its heading.
+        .role("region")
+        .label(copy::SIDEBAR)
         .w_full()
         .mt(32.0)
         .child(section_heading("appearance-sidebar-title", copy::SIDEBAR, look).mb(4.0))

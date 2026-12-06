@@ -1,0 +1,130 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Check the config and fix the port.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Read config.json",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "Read config.json",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Read",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "config.json",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Checked the config.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Editing server.ts",
+          "states": [],
+          "children": [
+            {
+              "role": "status",
+              "name": "Editing server.ts",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Editing",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "server.ts",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

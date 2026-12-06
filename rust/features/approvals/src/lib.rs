@@ -210,4 +210,9 @@ pub trait ApprovalsHost: AppEnv + AppFeedback + AppOverlays {
     fn shortcut_target(&self, focused: Option<&str>) -> ShortcutTarget;
     /// The message boxes' current contents (text, or a marker for a staged attachment).
     fn message_drafts(&self) -> Vec<String>;
+    /// The window's height in points, when known. Under 560 pt the card drops its icon tile
+    /// (`@media (max-height: 560px)`) so the question and buttons keep the room.
+    fn window_height(&self) -> Option<f32> {
+        None
+    }
 }

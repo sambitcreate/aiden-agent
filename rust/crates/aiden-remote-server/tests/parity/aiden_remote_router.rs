@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use crate::support::{App, Auth, DEVICE, Options, calls_with, error_code, owner_document, text};
 
-/// `expiresAt` of an approval published at `now` 10 000: 10 s + `APPROVAL_LIFETIME_MS` (5 min).
-const EXPECTED_EXPIRES_AT: &str = "1970-01-01T00:05:10.000Z";
+/// `expiresAt` of an approval published at `now` 10 000 with a 50 s lifetime (TS `new Date(60_000)`).
+const EXPECTED_EXPIRES_AT: &str = "1970-01-01T00:01:00.000Z";
 
 /// Reads every frame of an event stream until it ends (or a quiet second passes).
 pub async fn sse_text(reply: Reply) -> String {
@@ -162,7 +162,12 @@ async fn bot_grants_do_not_imply_support_vocabulary_negotiation_for_a_legacy_dev
 /// ts: authenticated chat, model, turn, stream, cancel, and approval routes preserve the contract
 #[tokio::test]
 async fn authenticated_chat_model_turn_stream_cancel_and_approval_routes_preserve_the_contract() {
-    let app = App::new(Options::with(&["chat:read", "chat:write", "approval:respond"])).await;
+    let app = App::new(Options {
+        approval_lifetime_ms: Some(50_000),
+        approval_can_allow: Some(false),
+        ..Options::with(&["chat:read", "chat:write", "approval:respond"])
+    })
+    .await;
     let models = app.get("/models").await;
     assert_eq!(models.status, 200);
     assert_eq!(text(models.json().unwrap().get("defaults").unwrap(), "modelId"), "model-1");
@@ -195,8 +200,6 @@ async fn authenticated_chat_model_turn_stream_cancel_and_approval_routes_preserv
     publish_approval(&app, &stream, None);
     let snapshot = app.get(&format!("/streams/{stream}/approval")).await;
     assert_eq!(snapshot.status, 200);
-    // TS's fake stream service fixes `canAllow: false` and a 60 s expiry; the real service
-    // offers Allow for `bash` and expires the approval APPROVAL_TTL after it was published.
     assert_eq!(
         snapshot.json().unwrap(),
         json!({
@@ -208,7 +211,7 @@ async fn authenticated_chat_model_turn_stream_cancel_and_approval_routes_preserv
                 "toolCallId": "tool-1",
                 "toolName": "bash",
                 "expiresAt": EXPECTED_EXPIRES_AT,
-                "canAllow": true,
+                "canAllow": false,
             }
         })
     );

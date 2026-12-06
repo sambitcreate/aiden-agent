@@ -1,4 +1,5 @@
-//! The command line: `serve [--profile-dir <dir>] [--port <n>]`, `pair [...]` and `status [...]`.
+//! The command line: `serve [--profile-dir <dir>] [--port <n>]`, `pair [...]`, `status [...]` and
+//! `revoke <device-id> [--profile-dir <dir>]`.
 //! The environment is read once into an [`EnvSnapshot`]; nothing below reads it again.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::guard::{ProfileSnapshot, SINGLETON_POLL, disallowed_writes, watch_singleton};
 use crate::host::{Host, HostOptions, log_line};
 
-const USAGE: &str = "usage: aiden-server <serve|pair|status> [--profile-dir <dir>] [--port <n>]";
+const USAGE: &str = "usage: aiden-server <serve|pair|status|revoke <device-id>> [--profile-dir <dir>] [--port <n>]";
 
 /// Parsed arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,16 +29,28 @@ pub struct Args {
     pub profile_dir: Option<String>,
     /// `--port`.
     pub port: Option<u16>,
+    /// `revoke`'s paired device id.
+    pub device_id: Option<String>,
 }
 
 /// Parses `argv` (without the program name).
 pub fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut iter = argv.iter();
     let command = iter.next().cloned().ok_or_else(|| USAGE.to_owned())?;
-    if !matches!(command.as_str(), "serve" | "pair" | "status") {
+    if !matches!(command.as_str(), "serve" | "pair" | "status" | "revoke") {
         return Err(USAGE.to_owned());
     }
-    let mut args = Args { command, profile_dir: None, port: None };
+    let device_id = if command == "revoke" {
+        Some(
+            iter.next()
+                .filter(|id| !id.starts_with("--"))
+                .cloned()
+                .ok_or_else(|| "Provide a paired device id.".to_owned())?,
+        )
+    } else {
+        None
+    };
+    let mut args = Args { command, profile_dir: None, port: None, device_id };
     while let Some(flag) = iter.next() {
         let value = iter.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
@@ -233,6 +246,16 @@ async fn pair(args: &Args, paths: &Paths, env: &EnvSnapshot) -> Result<(), Strin
     outcome.map(|message| println!("{message}"))
 }
 
+/// `remote revoke <id>`: the runtime revocation transaction (`revokeAidenRemoteRuntimeDevice`)
+/// on this profile. The credential stops working at once; pair again to restore access.
+async fn revoke(args: &Args, paths: &Paths, env: &EnvSnapshot) -> Result<(), String> {
+    let device_id = args.device_id.as_deref().ok_or_else(|| "Provide a paired device id.".to_owned())?;
+    let host = Host::open(host_options(paths, env).await).await.map_err(|e| e.to_string())?;
+    let revoked = host.revoke_device(device_id).await.map_err(|e| e.to_string())?;
+    println!("{}", aiden_json::to_string(&aiden_json::json!({ "revoked": revoked })));
+    Ok(())
+}
+
 /// The process entry point.
 pub fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -266,6 +289,7 @@ pub fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match args.command.as_str() {
             "pair" => pair(&args, &paths, &env).await,
+            "revoke" => revoke(&args, &paths, &env).await,
             _ => serve(&args, &paths, &env).await,
         }
     });
@@ -275,5 +299,27 @@ pub fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn revoke_takes_the_device_id_before_its_flags() {
+        let args = parse_args(&argv(&["revoke", "device-1", "--profile-dir", "/tmp/p"])).unwrap();
+        assert_eq!(args.device_id.as_deref(), Some("device-1"));
+        assert_eq!(args.profile_dir.as_deref(), Some("/tmp/p"));
+        assert_eq!(parse_args(&argv(&["revoke"])).unwrap_err(), "Provide a paired device id.");
+        assert_eq!(
+            parse_args(&argv(&["revoke", "--profile-dir", "/tmp/p"])).unwrap_err(),
+            "Provide a paired device id."
+        );
+        assert_eq!(parse_args(&argv(&["serve"])).unwrap().device_id, None);
     }
 }

@@ -70,15 +70,17 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::NavigateForward, |s: &mut App, _| s.traverse_history(1)),
         CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| s.navigate(Route::Settings { section: None })),
         CommandHandler::new(CommandId::ChatStop, |s: &mut App, _| s.stop()).enabled_when(App::open_chat_busy),
-        CommandHandler::new(CommandId::ChatRename, |s: &mut App, _| {
+        CommandHandler::new(CommandId::ChatRename, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
-                s.shell.open_dialog(aiden_shell::host::ShellDialog::Rename { chat: id, from_title: true }, None);
+                let title = s.top.title.clone();
+                aiden_shell::dialogs::open_rename(s, &id, &title, true, None, tx);
             }
         })
         .enabled_when(open_chat),
-        CommandHandler::new(CommandId::ChatDelete, |s: &mut App, _| {
+        CommandHandler::new(CommandId::ChatDelete, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
-                aiden_shell::sidebar::confirm_delete(s, &[id], None);
+                let title = s.top.title.clone();
+                aiden_shell::dialogs::open_delete(s, vec![(id, title)], None, None, tx);
             }
         })
         .enabled_when(open_chat),
@@ -88,8 +90,8 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::FocusChat, |_s: &mut App, tx| {
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
         }),
-        CommandHandler::new(CommandId::ShortcutsShow, |s: &mut App, _| {
-            s.navigate(Route::Settings { section: Some("shortcuts".to_owned()) });
+        CommandHandler::new(CommandId::ShortcutsShow, |s: &mut App, tx| {
+            s.open_shortcuts_dialog(tx);
         }),
         CommandHandler::new(CommandId::ModelChange, |s: &mut App, tx| {
             aiden_feature_models::popover::open_model_popover(s, tx);
@@ -97,11 +99,13 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::ComposerAttach, |s: &mut App, tx| {
             aiden_feature_composer::ComposerHost::pick_files(s, tx);
         }),
-        // The Agent Slider is not in v0.1: its commands stay unregistered, so their keys reach
-        // the focused control instead of being swallowed by a no-op.
         CommandHandler::new(CommandId::WorkspaceOpenFolder, |_s: &mut App, tx| {
             aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
         }),
+        CommandHandler::new(CommandId::WorkspaceOpenPreferredEditor, |s: &mut App, tx| {
+            aiden_shell::host::ChatTopBarHost::open_preferred_editor(s, tx);
+        })
+        .enabled_when(|s| aiden_shell::host::ChatTopBarHost::top_bar_editors(s).ready()),
     ];
     out.extend(jumps![
         ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,
@@ -152,6 +156,7 @@ pub fn text_field_keys() -> Vec<String> {
         "workspace-search".to_owned(),
         aiden_feature_onboarding::view::NAME_KEY.to_owned(),
         aiden_feature_providers::dialogs::KEY_INPUT.to_owned(),
+        "shortcuts-dialog-search-input".to_owned(),
     ]
 }
 

@@ -1,0 +1,57 @@
+{
+  "about": "composer-view/approval-card-diff reference story fixture.",
+  "now": 1700000000000,
+  "channels": {
+    "workspaces:list": [
+      {
+        "id": "web",
+        "name": "web",
+        "folderPath": "/Users/me/web",
+        "createdAt": 1699000000000,
+        "lastOpenedAt": 1699000000000
+      },
+      {
+        "id": "api",
+        "name": "api",
+        "folderPath": "/Users/me/api",
+        "createdAt": 1698913600000,
+        "lastOpenedAt": 1698913600000
+      },
+      {
+        "id": "docs",
+        "name": "docs",
+        "folderPath": "/Users/me/docs",
+        "createdAt": 1698827200000,
+        "lastOpenedAt": 1698827200000
+      },
+      {
+        "id": "infra",
+        "name": "infra",
+        "folderPath": "/Users/me/infra",
+        "createdAt": 1698740800000,
+        "lastOpenedAt": 1698740800000
+      },
+      {
+        "id": "mobile",
+        "name": "mobile",
+        "folderPath": "/Users/me/mobile",
+        "createdAt": 1698654400000,
+        "lastOpenedAt": 1698654400000
+      },
+      {
+        "id": "design",
+        "name": "design",
+        "folderPath": "/Users/me/design",
+        "createdAt": 1698568000000,
+        "lastOpenedAt": 1698568000000
+      },
+      {
+        "id": "notes",
+        "name": "notes",
+        "folderPath": "/Users/me/notes",
+        "createdAt": 1698481600000,
+        "lastOpenedAt": 1698481600000
+      }
+    ]
+  }
+}

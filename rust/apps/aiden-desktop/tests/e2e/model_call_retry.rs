@@ -58,7 +58,7 @@ fn stop_during_a_retry_wait_ends_the_reply_without_another_request() {
     app.send(PROMPT);
     app.wait_until("the first countdown", |a| trying_again(a, 2));
     app.click_button("Stop generating");
-    app.wait_until("the reply to end", |a| a.state().live.is_empty() && !a.has_text_containing("Trying again"));
+    app.wait_until("the reply to end", |a| a.state().turns.live.is_empty() && !a.has_text_containing("Trying again"));
     // `waitForTimeout(3_000)`: three real seconds, past the 2 s wait the stopped retry would
     // have slept on (the retry wait runs on tokio's clock, not the app's fake one).
     let retried = app.try_wait_until(3_000, &|a| completions(a) > 1);

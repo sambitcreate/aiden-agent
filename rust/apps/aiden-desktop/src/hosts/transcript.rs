@@ -1,0 +1,376 @@
+//! `TranscriptSource`, `TranscriptActions`, `TranscriptClock` and `TranscriptHost`: the
+//! transcript's read-only snapshot, its effects and the provider-failure card actions.
+
+use aiden_feature_transcript::{
+    TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource, TranscriptUi,
+};
+use aiden_markdown::MarkdownTheme;
+use aiden_shared::provider_failure::ProviderFailureAction;
+use aiden_shell_core::route::Route;
+use aiden_transcript_core::effects::TranscriptEffect;
+use rune::{El, Tx};
+
+use crate::app::App;
+
+impl TranscriptSource for App {
+    fn transcript(&self) -> &TranscriptSnapshot {
+        &self.transcript
+    }
+
+    fn live_timeline(&self) -> Option<&aiden_protocol::GenerationTimeline> {
+        self.transcript.timeline.as_ref()
+    }
+}
+
+impl TranscriptActions for App {
+    fn transcript_effect(&mut self, effect: TranscriptEffect, tx: &mut Tx) {
+        match effect {
+            TranscriptEffect::CopyText(text) => tx.copy(text),
+            TranscriptEffect::OpenLink(url) => {
+                if let Err(e) = crate::links::open_external(self, &url) {
+                    self.toast_error_now("The link could not be opened.", Some(&e));
+                }
+            }
+            TranscriptEffect::LoadTranscriptImage(url) => self.load_transcript_image(&url),
+            _ => {}
+        }
+    }
+    /// `useProviderFailureAction`: Open Providers opens Settings; Try again and Continue send
+    /// their visible follow-up turn; Compact runs a manual compaction that holds the queue.
+    fn provider_failure_action(&mut self, _message_id: &str, action: ProviderFailureAction, _tx: &mut Tx) {
+        match action {
+            ProviderFailureAction::OpenProviders => {
+                App::navigate(self, Route::Settings { section: Some("providers".to_owned()) });
+            }
+            ProviderFailureAction::TryAgain | ProviderFailureAction::Continue => {
+                let Some(follow_up) = action.follow_up() else { return };
+                if let Some(actions) = self.transcript.failure_actions.as_mut() {
+                    actions.busy = true;
+                }
+                if let Err(error) = self.send_message(follow_up) {
+                    if let Some(actions) = self.transcript.failure_actions.as_mut() {
+                        actions.busy = false;
+                    }
+                    self.toast_error_now(&error, None);
+                }
+            }
+            ProviderFailureAction::Compact => {
+                let chat_id = self.composer_chat_id();
+                if let Some(actions) = self.transcript.failure_actions.as_mut() {
+                    actions.busy = true;
+                }
+                if let Err(error) = self.compact_chat(&chat_id) {
+                    if let Some(actions) = self.transcript.failure_actions.as_mut() {
+                        actions.busy = false;
+                    }
+                    self.toast_error_now(&error, None);
+                }
+            }
+        }
+    }
+    fn switch_model(&mut self, tx: &mut Tx) {
+        aiden_feature_models::popover::open_model_popover(self, tx);
+    }
+}
+
+impl TranscriptClock for App {
+    fn now_ms(&self) -> f64 {
+        self.now() as f64
+    }
+}
+
+impl TranscriptHost for App {
+    fn transcript_ui(&self) -> &TranscriptUi {
+        &self.transcript_ui
+    }
+    fn transcript_ui_mut(&mut self) -> &mut TranscriptUi {
+        &mut self.transcript_ui
+    }
+    fn reduced_motion(&self) -> bool {
+        self.applied.reduce_motion
+    }
+    /// The card docks above the composer (`ScrollAreaFooterStack`), never in the scrolled
+    /// transcript as well: see the composer's `ApprovalCard` slot.
+    fn approval_slot(&self) -> Option<El> {
+        None
+    }
+    fn markdown_theme(&self) -> MarkdownTheme {
+        MarkdownTheme::new(&self.applied, self.applied.reduce_motion)
+    }
+    fn chat_max_width(&self) -> Option<f32> {
+        self.appearance.chat_width.max_width_px()
+    }
+}
+
+impl App {
+    /// Projects the composer's context-usage meter snapshot for `chat_id` (`None` on a draft
+    /// chat, with no usable selected model, or while hidden in Appearance).
+    pub(crate) fn project_composer_context(
+        &self,
+        chat_id: &str,
+        now_ms: i64,
+    ) -> Option<aiden_composer_core::context_pressure::ChatContextPressure> {
+        if !self.appearance.show_composer_context_usage {
+            return None;
+        }
+        if self.open_chat_id() != Some(chat_id) {
+            return None;
+        }
+        let meta = self.services.chats.get_meta(chat_id).ok().flatten();
+        let provider_id = Some(self.providers.selection.provider_id.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| meta.as_ref().and_then(|m| m.get("providerId")).and_then(aiden_json::Value::as_str))
+            .filter(|s| !s.is_empty())?;
+        let model_id = Some(self.providers.selection.model.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| meta.as_ref().and_then(|m| m.get("model")).and_then(aiden_json::Value::as_str))
+            .filter(|s| !s.is_empty())?;
+        let (model, _) =
+            aiden_chat_orchestration::ModelCatalog::resolve(&self.services.providers, provider_id, model_id)?;
+        if !model.context_window.is_finite() || model.context_window <= 0.0 {
+            return None;
+        }
+        let workspace_id = meta
+            .as_ref()
+            .and_then(|m| m.get("workspaceId"))
+            .and_then(aiden_json::Value::as_str)
+            .or(self.composer_snap.active_workspace_id.as_deref());
+        let workspace = workspace_id.and_then(|id| self.workspaces.iter().find(|w| w.id == id));
+        let settings_doc = self.services.stores.settings.load().ok();
+        let local_doc = self.services.stores.local.load().ok();
+        let ws_record = workspace_id.and_then(|id| {
+            local_doc
+                .as_ref()?
+                .get("workspaces")?
+                .as_array()?
+                .iter()
+                .find(|w| w.get("id").and_then(aiden_json::Value::as_str) == Some(id))
+        });
+        let no_workspace = workspace
+            .map(|w| w.no_workspace)
+            .or_else(|| ws_record.and_then(|w| w.get("noWorkspace")).and_then(aiden_json::Value::as_bool))
+            .unwrap_or(false);
+        let folder_path = workspace
+            .and_then(|w| w.folder_path.as_deref())
+            .or_else(|| ws_record.and_then(|w| w.get("folderPath")).and_then(aiden_json::Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let settings_inner = settings_doc.as_ref().and_then(|d| d.get("settings"));
+        let global_mode = aiden_approvals::approval_mode::effective_approval_mode(settings_inner, true);
+        let policy = aiden_approvals::approval_mode::workspace_approval_policy(ws_record, global_mode);
+        let full = policy.mode == aiden_approvals::approval_mode::ApprovalMode::Never
+            && policy.mac_grants.contains(&aiden_approvals::approval_mode::MacGrantClass::Shell)
+            && policy.mac_grants.contains(&aiden_approvals::approval_mode::MacGrantClass::Files);
+        let permission = Some(if folder_path.is_none() || policy.chat_only {
+            aiden_chat_orchestration::prompt::ChatSystemPromptPermission::None
+        } else if full {
+            aiden_chat_orchestration::prompt::ChatSystemPromptPermission::Full
+        } else {
+            aiden_chat_orchestration::prompt::ChatSystemPromptPermission::Ask
+        });
+        let base = aiden_chat_orchestration::prompt::build_workspace_chat_base_prompt(
+            &aiden_chat_orchestration::prompt::WorkspaceChatBasePromptInput {
+                folder_path,
+                branch: None,
+                permission,
+                skill_snapshot: None,
+                tool_names: Vec::new(),
+                no_workspace,
+            },
+        );
+        let mut messages = Vec::with_capacity(self.transcript.messages.len() + 2);
+        for m in &self.transcript.messages {
+            if m.hook_blocked.is_some() {
+                continue;
+            }
+            let role = match m.role {
+                aiden_protocol::ChatRole::User => "user",
+                aiden_protocol::ChatRole::Assistant => "assistant",
+                aiden_protocol::ChatRole::System => continue,
+            };
+            if let Some(msg) = aiden_chat_orchestration::history::seed_message(role, m.content.as_str(), m.created_at) {
+                messages.push(msg);
+            }
+        }
+        if self.transcript.persisted_handoff_message_id.is_none()
+            && let Some(streaming) = self.transcript.streaming_text.as_deref().filter(|s| !s.is_empty())
+            && let Some(msg) = aiden_chat_orchestration::history::seed_message("assistant", streaming, now_ms as f64)
+        {
+            messages.push(msg);
+        }
+        let draft_text = self.composer.edit.text.as_str();
+        if !draft_text.trim().is_empty()
+            && let Some(msg) = aiden_chat_orchestration::history::seed_message("user", draft_text, now_ms as f64)
+        {
+            messages.push(msg);
+        }
+        let options = aiden_chat_orchestration::generation::GenerationContextOptions {
+            context_window: model.context_window,
+            system_prompt: base.system_prompt,
+            provider_id: Some(provider_id.to_owned()),
+            model_id: Some(model_id.to_owned()),
+            retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
+            ..aiden_chat_orchestration::generation::GenerationContextOptions::default()
+        };
+        let pressure =
+            aiden_chat_orchestration::generation::project_chat_context_pressure(&messages, &options, now_ms as f64);
+        Some(to_composer_pressure(pressure))
+    }
+}
+
+fn to_composer_pressure(
+    p: aiden_chat_orchestration::generation::ChatContextPressure,
+) -> aiden_composer_core::context_pressure::ChatContextPressure {
+    use aiden_composer_core::context_pressure::{
+        ChatContextPressure, ContextBreakdown, ContextBreakdownCategory, ContextPressureSource,
+        DeferredContextCategory, DeferredContextServer,
+    };
+    let source = if p.source == "provider-anchored" {
+        ContextPressureSource::ProviderAnchored
+    } else {
+        ContextPressureSource::Estimated
+    };
+    let breakdown = p.breakdown.map(|b| ContextBreakdown {
+        categories: b
+            .categories
+            .into_iter()
+            .map(|c| ContextBreakdownCategory { id: c.id, tokens: c.tokens as f64 })
+            .collect(),
+        deferred: b
+            .deferred
+            .into_iter()
+            .map(|d| DeferredContextCategory {
+                id: d.id,
+                tokens: d.tokens as f64,
+                count: d.count as f64,
+                servers: d
+                    .servers
+                    .into_iter()
+                    .map(|s| DeferredContextServer { name: s.name, count: s.count as f64, tokens: s.tokens as f64 })
+                    .collect(),
+            })
+            .collect(),
+    });
+    ChatContextPressure {
+        context_tokens: p.context_tokens,
+        context_window: p.context_window,
+        input_budget_tokens: p.input_budget_tokens,
+        reserved_tokens: p.reserved_tokens,
+        percent_of_window: p.percent_of_window,
+        percent_of_usable_input: p.percent_of_usable_input,
+        should_compact: p.should_compact,
+        message_tokens: p.message_tokens,
+        static_tokens: p.static_tokens,
+        provider_usage_tokens: p.provider_usage_tokens,
+        added_after_usage_anchor_tokens: p.added_after_usage_anchor_tokens,
+        compressible_history_messages: p.compressible_history_messages as f64,
+        source,
+        computed_at: p.computed_at,
+        breakdown,
+        prompt_cache: None,
+        last_cache_miss: None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "tests fail loudly")]
+mod tests {
+    use super::*;
+    use crate::launch::{bootstrap, launch_env, test_profile};
+    use aiden_chats::NewChat;
+    use aiden_core::{EnvSnapshot, Platform};
+    use aiden_json::Value;
+    use aiden_shell_core::route::Route;
+
+    fn test_app(root: &std::path::Path) -> App {
+        let paths = test_profile(root);
+        std::fs::create_dir_all(paths.user_data.join("chats")).expect("chats dir");
+        bootstrap(&paths).expect("bootstrap profile");
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        App::new(paths, env)
+    }
+
+    fn seed_provider(app: &mut App, model_id: &str, context_length: f64) {
+        use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
+        let mut model_metadata = std::collections::BTreeMap::new();
+        model_metadata.insert(
+            model_id.to_owned(),
+            ProviderModelMetadata {
+                source: "lmstudio".to_owned(),
+                context_length: Some(context_length),
+                ..ProviderModelMetadata::default()
+            },
+        );
+        let provider = Provider {
+            id: "lm-studio".to_owned(),
+            kind: "openai".to_owned(),
+            label: "LM Studio".to_owned(),
+            base_url: "http://127.0.0.1:1234/v1".to_owned(),
+            models: vec![model_id.to_owned()],
+            model_metadata: Some(model_metadata),
+            deployment: Some("local".to_owned()),
+            ..Provider::default()
+        };
+        app.services.providers.set(vec![provider]);
+        app.providers.selection.provider_id = "lm-studio".to_owned();
+        app.providers.selection.model = model_id.to_owned();
+    }
+
+    #[test]
+    fn project_composer_context_handles_draft_empty_no_workspace_zero_window_and_toggle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        seed_provider(&mut app, "test-model", 32_768.0);
+        app.sync();
+
+        // Draft chat on Home hides the meter and keeps show_context_meter false.
+        assert!(app.composer_snap.context.is_none());
+        assert!(!app.composer_snap.show_context_meter);
+
+        // Saved empty chat in the default noWorkspace folder projects static base prompt tokens.
+        let created = app
+            .services
+            .chats
+            .create(NewChat {
+                title: Some("Empty no-workspace chat".to_owned()),
+                workspace_id: Some("default".to_owned()),
+                provider_id: Some("lm-studio".to_owned()),
+                model: Some("test-model".to_owned()),
+                ..NewChat::default()
+            })
+            .expect("create chat");
+        let chat_id = created.get("id").and_then(Value::as_str).expect("chat id").to_owned();
+        app.navigate(Route::Chat { chat_id: chat_id.clone() });
+        app.sync();
+        let empty = app.composer_snap.context.clone().expect("empty saved chat projects context");
+        assert!(app.composer_snap.show_context_meter);
+        assert!(empty.static_tokens > 0.0);
+        assert_eq!(empty.context_window, 32_768.0);
+
+        // Persisted chat model fallback works when composer selection is temporarily empty.
+        app.providers.selection.provider_id.clear();
+        app.providers.selection.model.clear();
+        let fallback = app.project_composer_context(&chat_id, 1_000).expect("falls back to chat meta model");
+        assert_eq!(fallback.context_window, 32_768.0);
+        app.providers.selection.provider_id = "lm-studio".to_owned();
+        app.providers.selection.model = "test-model".to_owned();
+
+        // Typing a non-empty draft increases projected message tokens.
+        app.composer.edit.text = "A draft message that adds tokens to the next request.".to_owned();
+        let with_draft = app.project_composer_context(&chat_id, 1_000).expect("projects draft text");
+        assert!(with_draft.message_tokens > empty.message_tokens);
+
+        // Turning off Show context usage in Appearance suppresses the projection.
+        app.appearance.show_composer_context_usage = false;
+        app.sync();
+        assert!(app.composer_snap.context.is_none());
+        assert!(!app.composer_snap.show_context_meter);
+        app.appearance.show_composer_context_usage = true;
+
+        // Unresolvable provider returns None cleanly and hides the meter.
+        app.services.providers.set(Vec::new());
+        app.sync();
+        assert!(app.composer_snap.context.is_none());
+        assert!(!app.composer_snap.show_context_meter);
+    }
+}

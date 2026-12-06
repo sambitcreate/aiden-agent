@@ -1,0 +1,26 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 720,
+    "height": 640
+  },
+  "composer": {
+    "x": 40,
+    "y": 481,
+    "width": 640,
+    "height": 123
+  },
+  "busy-group": {
+    "x": 555.609375,
+    "y": 566,
+    "width": 80.390625,
+    "height": 28
+  },
+  "busy-menu": {
+    "x": 380,
+    "y": 456,
+    "width": 256,
+    "height": 104
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "comment": "No Rust golden consumes this story yet: wave 2 adds `composer-queued-editor` to rust/features/composer/tests/golden/main.rs (720x640; behaviour is covered by rust/features/composer/tests/parity/composer.rs the queued-message editor (queued-edit-dialog) cases).",
+  "story": "composer-queued-editor",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-queued-editor",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": "button[aria-label='Edit queued message 1']"
+    },
+    {
+      "waitFor": "[role='dialog']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "queued": {
+      "selector": "section[aria-label='Queued messages']",
+      "rune": "queued-messages"
+    },
+    "dialog": {
+      "selector": "[role='dialog']",
+      "rune": "queued-edit-dialog",
+      "scope": "document"
+    }
+  }
+}

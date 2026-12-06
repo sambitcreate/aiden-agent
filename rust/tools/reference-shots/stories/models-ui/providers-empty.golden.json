@@ -1,7 +1,10 @@
 {
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (page_empty).",
   "story": "providers-empty",
+  "viewport": "900x720",
   "rune": {
-    "story": "providers-empty"
+    "story": "providers-empty",
+    "test": "rust/features/providers/tests/golden/main.rs"
   },
   "case": {
     "selector": "[data-reference-story]"
@@ -10,6 +13,23 @@
     "case": {
       "selector": ":scope",
       "rune": "case"
+    },
+    "page": {
+      "selector": ".providers-settings",
+      "rune": "providers-settings"
+    },
+    "heading": {
+      "selector": ".providers-settings > .settings-page-heading",
+      "rune": "providers-heading"
+    },
+    "title": {
+      "selector": ".providers-settings > .settings-page-heading h1",
+      "rune": "providers-title",
+      "text": true
+    },
+    "card": {
+      "selector": ".providers-settings > .settings-card",
+      "rune": "providers-empty-card"
     }
   }
 }

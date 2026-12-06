@@ -35,9 +35,10 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/crates/aiden-shell/tests/parity/chat_sidebar.rs"
+      "rust/crates/aiden-shell/tests/parity/chat_sidebar.rs",
+      "rust/features/settings/tests/parity/chat_sidebar_settings.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -108,14 +109,9 @@
         "milestone": "n/a",
         "naCategory": "electron-source-grep",
         "reason": "greps the toast source; toasts belong to aiden-ui"
-      },
-      {
-        "title": "settings reuses the chat sidebar width so the chrome does not jump",
-        "reason": "narrowed: the Rust test checks the chat route sidebar width only and never opens Settings to compare",
-        "milestone": "v0.1"
       }
     ],
-    "reason": "Some view cases are narrowed to arithmetic or token checks and are excluded until they run against the real Rune views: settings reuses the chat sidebar width so the chrome does not jump"
+    "reason": "All v0.1 cases pass against the real views, and desktop sidebar width/collapse persistence is wired across both routes (SettingsUi::with_sidebar, SettingsHost::persist_sidebar, and App::adopt_chat_sidebar via the shared aiden-agent.sidebar-* keys)."
   },
   {
     "ts": "renderer/components/chat-top-bar-presence.test.tsx",
@@ -123,8 +119,47 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "pending",
-    "reason": "owed to v0.1: the top bar ships in v0.1 but WorkspaceToolButtons (Open, Terminal, Files, Git) are not built yet; the WorkspaceChip is display-only"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/chat_top_bar_presence.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "076b959b8805d02c46d29327d08d5c9d12bcf872e8a91b13ca4a3d896e7600c5"
+    },
+    "excludedCases": [
+      {
+        "title": "a running Git operation refuses tool clicks at once but dims them only past the delay",
+        "milestone": "v0.3",
+        "reason": "Git mutations ship in v0.3 (plan section 10); the busy and delayed dim treatment belongs to those workspace tool buttons"
+      },
+      {
+        "title": "a Git operation shorter than the dim delay never dims; a longer one does until it ends",
+        "milestone": "v0.3",
+        "reason": "Git mutations ship in v0.3 (plan section 10); the busy and delayed dim treatment belongs to those workspace tool buttons"
+      },
+      {
+        "title": "with workspace access off, Terminal and Files are left out of the header and the ⋯ menu",
+        "milestone": "v0.2",
+        "reason": "The workspace tool strip these cases drive (Terminal, Files, Browser, Device and the ⋯ More workspace tools menu) is not in the v0.1 top bar (plan 8.1(2): title menu, workspace chip, drag band); its first tool, the terminal drawer, is in 8.2 and ships in v0.2 (section 10), so the strip's presence cases move with it. The v0.1 Open in editor control's presence case is ported."
+      },
+      {
+        "title": "turning access on slides Terminal and Files in; a first render or another chat does not animate",
+        "milestone": "v0.2",
+        "reason": "The workspace tool strip these cases drive (Terminal, Files, Browser, Device and the ⋯ More workspace tools menu) is not in the v0.1 top bar (plan 8.1(2): title menu, workspace chip, drag band); its first tool, the terminal drawer, is in 8.2 and ships in v0.2 (section 10), so the strip's presence cases move with it. The v0.1 Open in editor control's presence case is ported."
+      },
+      {
+        "title": "a button leaving mid-chat can't be used on its way out and hands focus to its neighbour",
+        "milestone": "v0.2",
+        "reason": "The workspace tool strip these cases drive (Terminal, Files, Browser, Device and the ⋯ More workspace tools menu) is not in the v0.1 top bar (plan 8.1(2): title menu, workspace chip, drag band); its first tool, the terminal drawer, is in 8.2 and ships in v0.2 (section 10), so the strip's presence cases move with it. The v0.1 Open in editor control's presence case is ported."
+      },
+      {
+        "title": "a chat switch mid-slide shows the next chat's header at once",
+        "milestone": "v0.2",
+        "reason": "The workspace tool strip these cases drive (Terminal, Files, Browser, Device and the ⋯ More workspace tools menu) is not in the v0.1 top bar (plan 8.1(2): title menu, workspace chip, drag band); its first tool, the terminal drawer, is in 8.2 and ships in v0.2 (section 10), so the strip's presence cases move with it. The v0.1 Open in editor control's presence case is ported."
+      }
+    ],
+    "reason": "The v0.1 case runs on the real chat_top_bar and in the full desktop app: apps/aiden-desktop/src/hosts/shell.rs and core::external_editors implement ChatTopBarHost::{top_bar_editors, open_preferred_editor, open_editor_menu} and view.rs renders the Choose editor popup menu. Covered by tests/e2e/chat_shell_interactions.rs::joined_editor_actions_keep_square_hover_seams_and_visible_keyboard_focus."
   },
   {
     "ts": "renderer/components/sidebar-organize-menu.test.tsx",

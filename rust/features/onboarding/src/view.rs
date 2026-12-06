@@ -101,7 +101,11 @@ pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     let p = &look.p;
     let (w, h) = panel_size(host.viewport());
     let ui = host.onboarding_ui();
-    let mut panel = row()
+    // `overflow-hidden rounded-dialog bg-popover shadow-onboarding`: CSS `overflow: hidden` clips
+    // the children but never the box's own shadow, whereas Rune's `clip_rounded` clips the
+    // element's shadows too. The shadow therefore sits on an unclipped box behind the clipped
+    // panel, at the same size and radius.
+    let panel = row()
         .key(PANEL_KEY)
         .role("region")
         .label(copy::TITLE)
@@ -112,6 +116,7 @@ pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         .fill(p.popover)
         .child(aside(host, look))
         .child(main_column(host, look));
+    let mut panel = col().size(w, h).radius(RADII.dialog).child(panel);
     for s in p.elevation.onboarding {
         panel = panel.box_shadow(to_shadow(s));
     }
@@ -129,6 +134,18 @@ pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         .pt(44.0)
         .px(16.0)
         .pb(16.0)
+        // `DialogPrimitive.Title className="sr-only"`: the dialog's name is also a heading in the
+        // tree, clipped out of sight.
+        .child(
+            text(copy::TITLE)
+                .role("heading")
+                .level(1)
+                .label(copy::TITLE)
+                .absolute(0.0, 0.0)
+                .size(1.0, 1.0)
+                .clip_rounded(0.0)
+                .opacity(0.0),
+        )
         .child(panel)
 }
 
@@ -153,10 +170,10 @@ fn aside<H: OnboardingHost>(host: &H, look: &Look) -> El {
                     p.text
                 })
             });
+        // React's `<li>` has no `aria-label`: its number and label are StaticText children.
         let mut item = row()
             .key(format!("onboarding-progress-{}", step.id()))
             .role("listitem")
-            .label(step.label())
             .items_center()
             .gap(8.0)
             .child(badge)
@@ -177,7 +194,7 @@ fn aside<H: OnboardingHost>(host: &H, look: &Look) -> El {
         .justify_between()
         .child(
             col()
-                .child(icon(&aiden_icons::AIDEN, 56.0).color(p.text).a11y_hidden())
+                .child(app_icon(host.app_icon(), 56.0, p))
                 .child(
                     text(copy::TITLE)
                         .role("heading")
@@ -263,23 +280,49 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         actions = actions.child(
             Button::new(NEXT_KEY, label)
                 .variant(Variant::Accent)
+                // `{label} <ChevronRight />`: the label, then the chevron at the button's icon size.
+                .content(next_content(label, p, t))
                 .press_feedback(look.m.reduced)
                 .disabled(!machine::can_continue(host) || ui.saving)
                 .on_press(|s: &mut H, tx: &mut Tx| machine::next(s, tx))
                 .build(p, t),
         );
     }
+    // `px-6 py-4` over a 1 pt top border (`border-b` is inside the 65 pt band): the padding
+    // starts below the line, as the web's border-box does.
     let footer = row()
         .key(FOOTER_KEY)
         .items_center()
         .justify_between()
         .px(24.0)
-        .py(16.0)
+        .pt(17.0)
+        .pb(16.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
         .child(back)
         .child(actions);
 
     col().grow(1.0).min_w(0.0).h_full().child(header).child(scroll_area(SCROLL_KEY, content).min_h(0.0)).child(footer)
+}
+
+/// The app icon (`<img className="size-14" aria-hidden>`): the app's decoded
+/// `resources/app-icon.png` when the host provides it, else the monochrome mark.
+fn app_icon(image: Option<rune::Pixels>, side: f32, p: &aiden_ui::Pal) -> El {
+    match image {
+        Some(pixels) => el().size(side, side).pixels(&pixels).a11y_hidden(),
+        None => icon(&aiden_icons::AIDEN, side).color(p.text).a11y_hidden(),
+    }
+}
+
+/// The accent footer button's visible content: label then a trailing chevron, in the button's
+/// ink (`Button` draws a leading icon only).
+fn next_content(label: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    let ink = aiden_ui::components::button::look(p, Variant::Accent, false).ink;
+    let (_, _, gap, icon_size) = aiden_ui::components::button::Size::Medium.metrics();
+    row()
+        .items_center()
+        .gap(gap)
+        .child(text(label.to_owned()).font(t.button).color(ink).nowrap())
+        .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, icon_size).color(ink).a11y_hidden())
 }
 
 /// A step heading: icon, `h2` (focusable by script), and its lead.

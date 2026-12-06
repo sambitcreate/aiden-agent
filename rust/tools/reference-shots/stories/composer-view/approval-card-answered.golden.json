@@ -1,0 +1,23 @@
+{
+  "comment": "Consumed by rust/features/approvals/tests/golden/main.rs (approval_card_answered).",
+  "story": "approval-card-answered",
+  "viewport": "560x520",
+  "rune": {
+    "story": "approval-card-answered",
+    "test": "rust/features/approvals/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "status": {
+      "selector": "[data-approval-status='allow']",
+      "rune": "approval-status",
+      "text": true
+    }
+  }
+}

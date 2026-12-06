@@ -4,7 +4,8 @@
 
 use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, alert_dialog, dialog, dialog_footer,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, alert_dialog_small_description, dialog,
+    dialog_footer,
 };
 use rune::{El, Key, Tx, col, text};
 
@@ -30,6 +31,18 @@ pub fn open_rename<H: ShellUiAccess>(
     s.ui_mut().rename_edit = rune::TextEdit::new(title);
     s.ui_mut().open_dialog(ShellDialog::Rename { chat: chat.to_owned(), from_title }, opener);
     tx.focus_when_shown(RENAME_INPUT, false);
+}
+
+/// Opens Delete this chat? / Delete n chats? for `ids` and focuses Cancel for keyboard use.
+pub fn open_delete<H: ShellUiAccess>(
+    s: &mut H,
+    chats: Vec<(String, String)>,
+    return_to: Option<String>,
+    opener: Option<&str>,
+    tx: &mut Tx,
+) {
+    s.ui_mut().open_dialog(ShellDialog::Delete { chats, return_to }, opener);
+    tx.focus_when_shown(format!("{DELETE_KEY}-cancel"), tx.focus_visible());
 }
 
 fn close<H: ShellUiAccess>(s: &mut H, tx: &mut Tx) {
@@ -63,11 +76,18 @@ pub fn commit_delete<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     if let Some(err) = &result.error {
         s.ui_mut().notice = Some(bulk_failure_message("Deleted", &result, ids.len(), err));
     }
+    let deleted_any = !result.done.is_empty();
     s.ui_mut().close_dialog();
     sync_rows(s, tx);
     let target = return_to.filter(|k| !result.done.iter().any(|d| chat_key(d) == *k));
     if let Some(k) = target {
         tx.focus(k, tx.focus_visible());
+    } else if deleted_any {
+        // The row that opened the dialog is gone: its opener is too, so the return lands on the
+        // composer's entry or the app's focus root instead of being lost (TS `restoreFocus`).
+        let mut closing = s.ui().dialog_state.closing.clone();
+        closing.opener_present = false;
+        aiden_ui::focus_return::return_closing_focus(None, &closing, tx.focus_visible(), tx);
     }
 }
 
@@ -160,7 +180,7 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 &look.p,
                 &look.t,
             );
-            Some(alert_dialog(
+            Some(alert_dialog_small_description(
                 AlertFrame {
                     key: DELETE_KEY,
                     title: &title,

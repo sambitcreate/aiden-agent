@@ -4,13 +4,19 @@ use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::AgentError;
 use aiden_agent_core::{AgentHooks, AgentMessage, AgentTool, NoHooks, ToolExecution};
+use aiden_agent_runtime::harness::HarnessExtras;
+use aiden_agent_runtime::ports::CompactionPort;
 use aiden_agent_runtime::session::MemorySession;
 use aiden_agent_runtime::{
-    AppendEach, AppendMessages, ContinueEvent, Durability, FaultReporter, HarnessOptions, RetryEvent, RunCallbacks,
-    RuntimeExtension, RuntimeHarness, SessionPort, StopEvent,
+    AppendEach, AppendMessages, ContinueEvent, Durability, EffectBinding, FaultReporter, HarnessOptions, RetryEvent,
+    RunCallbacks, RuntimeExtension, RuntimeHarness, SessionPort, StopEvent,
 };
 use aiden_agent_testkit::{FauxModel, FauxStep, clock, ids, memory_session, user};
-use aiden_compaction::{Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
+use aiden_compaction::{
+    CompactionSettings, Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry,
+};
+use aiden_core::{Clock, IdSource};
+use aiden_pi_ai::Model;
 use async_trait::async_trait;
 
 /// `testHarness` options.
@@ -20,26 +26,31 @@ pub struct Plain {
     pub host: Option<Arc<dyn AgentHooks>>,
     pub extensions: Vec<Arc<dyn RuntimeExtension>>,
     pub on_fault: Option<FaultReporter>,
+    pub messages: Vec<AgentMessage>,
+    pub extras: HarnessExtras,
 }
 
 /// `testHarness(responses, options)`.
 pub fn plain(model: &FauxModel, options: Plain) -> RuntimeHarness {
-    RuntimeHarness::new(HarnessOptions {
-        model: model.model(),
-        thinking_level: "off".to_owned(),
-        tools: options.tools,
-        messages: Vec::new(),
-        stream: Arc::new(model.clone()),
-        host: options.host.unwrap_or_else(|| Arc::new(NoHooks)),
-        extensions: options.extensions,
-        spending_limit_reached: None,
-        on_fault: options.on_fault,
-        durability: None,
-        accounting: None,
-        tool_execution: ToolExecution::Parallel,
-        clock: clock(),
-        ids: ids(),
-    })
+    RuntimeHarness::with_extras(
+        HarnessOptions {
+            model: model.model(),
+            thinking_level: "off".to_owned(),
+            tools: options.tools,
+            messages: options.messages,
+            stream: Arc::new(model.clone()),
+            host: options.host.unwrap_or_else(|| Arc::new(NoHooks)),
+            extensions: options.extensions,
+            spending_limit_reached: None,
+            on_fault: options.on_fault,
+            durability: None,
+            accounting: None,
+            tool_execution: ToolExecution::Parallel,
+            clock: clock(),
+            ids: ids(),
+        },
+        options.extras,
+    )
 }
 
 /// Wraps the managed journal.
@@ -49,17 +60,51 @@ pub type WrapSession = fn(Arc<MemorySession>) -> Arc<dyn SessionPort>;
 pub struct Managed {
     pub tools: Vec<Arc<dyn AgentTool>>,
     pub host: Option<Arc<dyn AgentHooks>>,
+    pub extensions: Vec<Arc<dyn RuntimeExtension>>,
     pub max_retries: u32,
     pub retry_delay_ms: f64,
     /// `appendInput` / `appendMessages` override.
     pub append: Option<Arc<dyn AppendMessages>>,
     /// Wraps the journal the harness sees (the compaction coordinator keeps the plain one).
     pub session: Option<WrapSession>,
+    /// Wraps the journal shared with both the harness and the compaction coordinator.
+    pub shared_session: Option<WrapSession>,
+    pub effects: Option<EffectBinding>,
+    pub extras: HarnessExtras,
+    pub model: Option<Model>,
+    pub thinking_level: Option<String>,
+    pub messages: Vec<AgentMessage>,
+    pub on_fault: Option<FaultReporter>,
+    pub spending_limit_reached: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub compaction: Option<Arc<dyn CompactionPort>>,
+    pub compaction_settings: Option<CompactionSettings>,
+    pub clock: Option<Arc<dyn Clock>>,
+    pub ids: Option<Arc<dyn IdSource>>,
 }
 
 impl Default for Managed {
     fn default() -> Self {
-        Self { tools: Vec::new(), host: None, max_retries: 1, retry_delay_ms: 500.0, append: None, session: None }
+        Self {
+            tools: Vec::new(),
+            host: None,
+            extensions: Vec::new(),
+            max_retries: 1,
+            retry_delay_ms: 500.0,
+            append: None,
+            session: None,
+            shared_session: None,
+            effects: None,
+            extras: HarnessExtras::default(),
+            model: None,
+            thinking_level: None,
+            messages: Vec::new(),
+            on_fault: None,
+            spending_limit_reached: None,
+            compaction: None,
+            compaction_settings: None,
+            clock: None,
+            ids: None,
+        }
     }
 }
 
@@ -72,48 +117,67 @@ pub struct ManagedHarness {
 
 /// `managedTestHarness(responses, options)`.
 pub fn managed(steps: Vec<FauxStep>, options: Managed) -> ManagedHarness {
-    let model = FauxModel::new(steps);
+    let clk: Arc<dyn Clock> = options.clock.unwrap_or_else(|| clock());
+    let id_src: Arc<dyn IdSource> = options.ids.unwrap_or_else(|| ids());
+    let model = match options.model {
+        Some(m) => FauxModel::with_model(m, steps),
+        None => FauxModel::new(steps),
+    }
+    .with_clock(clk.clone());
     let session = memory_session("managed");
-    let coordinator = Coordinator::new(CoordinatorOptions {
-        session: session.clone(),
-        runtime: Arc::new(model.clone()),
-        model: model.model(),
-        thinking_level: Some("off".to_owned()),
-        settings: DEFAULT_COMPACTION_SETTINGS,
-        provider_retry: ProviderRetry {
-            enabled: true,
-            max_retries: options.max_retries,
-            base_delay_ms: options.retry_delay_ms,
+    let shared: Arc<dyn SessionPort> = match options.shared_session {
+        Some(wrap) => wrap(session.clone()),
+        None => session.clone(),
+    };
+    let thinking = options.thinking_level.unwrap_or_else(|| "off".to_owned());
+    let compaction: Arc<dyn CompactionPort> = match options.compaction {
+        Some(port) => port,
+        None => Arc::new(
+            Coordinator::new(CoordinatorOptions {
+                session: shared.clone(),
+                runtime: Arc::new(model.clone()),
+                model: model.model(),
+                thinking_level: Some(thinking.clone()),
+                settings: options.compaction_settings.unwrap_or(DEFAULT_COMPACTION_SETTINGS),
+                provider_retry: ProviderRetry {
+                    enabled: true,
+                    max_retries: options.max_retries,
+                    base_delay_ms: options.retry_delay_ms,
+                },
+                clock: clk.clone(),
+                ids: id_src.clone(),
+                on_event: None,
+            })
+            .expect("feasible settings"),
+        ),
+    };
+    let harness = RuntimeHarness::with_extras(
+        HarnessOptions {
+            model: model.model(),
+            thinking_level: thinking,
+            tools: options.tools,
+            messages: options.messages,
+            stream: Arc::new(model.clone()),
+            host: options.host.unwrap_or_else(|| Arc::new(NoHooks)),
+            extensions: options.extensions,
+            spending_limit_reached: options.spending_limit_reached,
+            on_fault: options.on_fault,
+            durability: Some(Durability {
+                session: match options.session {
+                    Some(wrap) => wrap(session.clone()),
+                    None => shared,
+                },
+                compaction,
+                append_messages: options.append.unwrap_or_else(|| Arc::new(AppendEach)),
+                effects: options.effects,
+            }),
+            accounting: None,
+            tool_execution: ToolExecution::Parallel,
+            clock: clk,
+            ids: id_src,
         },
-        clock: clock(),
-        ids: ids(),
-        on_event: None,
-    })
-    .expect("feasible settings");
-    let harness = RuntimeHarness::new(HarnessOptions {
-        model: model.model(),
-        thinking_level: "off".to_owned(),
-        tools: options.tools,
-        messages: Vec::new(),
-        stream: Arc::new(model.clone()),
-        host: options.host.unwrap_or_else(|| Arc::new(NoHooks)),
-        extensions: Vec::new(),
-        spending_limit_reached: None,
-        on_fault: None,
-        durability: Some(Durability {
-            session: match options.session {
-                Some(wrap) => wrap(session.clone()),
-                None => session.clone(),
-            },
-            compaction: Arc::new(coordinator),
-            append_messages: options.append.unwrap_or_else(|| Arc::new(AppendEach)),
-            effects: None,
-        }),
-        accounting: None,
-        tool_execution: ToolExecution::Parallel,
-        clock: clock(),
-        ids: ids(),
-    });
+        options.extras,
+    );
     ManagedHarness { model, harness, session }
 }
 

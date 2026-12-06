@@ -8,6 +8,8 @@ mod ask_user_question_composer_keys;
 mod ask_user_question_expiry_notice;
 mod composer;
 mod composer_attachments_mounted;
+mod composer_behaviours;
+mod composer_edit_last;
 mod composer_restore_unsent;
 mod context_meter;
 mod spending_limit_notice;

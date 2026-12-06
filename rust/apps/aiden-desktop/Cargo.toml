@@ -46,7 +46,6 @@ aiden-approvals.workspace = true
 aiden-tools.workspace = true
 aiden-web.workspace = true
 url.workspace = true
-aiden-git.workspace = true
 aiden-updater.workspace = true
 aiden-generation-core.workspace = true
 aiden-agent-core.workspace = true
@@ -55,6 +54,8 @@ aiden-compaction.workspace = true
 aiden-chat-orchestration.workspace = true
 aiden-settings-core.workspace = true
 aiden-settings-service.workspace = true
+aiden-secrets = { path = "../../crates/aiden-secrets" }
+aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-feature-transcript.workspace = true
 aiden-feature-composer.workspace = true
 aiden-feature-approvals.workspace = true
@@ -64,6 +65,9 @@ aiden-feature-models.workspace = true
 aiden-feature-providers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+base64.workspace = true
+image.workspace = true
+zeroize.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures-util.workspace = true

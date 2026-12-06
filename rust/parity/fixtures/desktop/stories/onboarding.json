@@ -1,0 +1,18 @@
+{
+  "about": "desktop/onboarding: full-window onboarding step 1 (Connect AI).",
+  "channels": {
+    "app:getOnboardingState": {
+      "version": 2,
+      "outcome": "incomplete",
+      "lastSatisfiedStep": "profile",
+      "profileReady": true,
+      "providerReady": false
+    },
+    "profile:get": {
+      "name": "E2E Local User"
+    },
+    "providers:list": [],
+    "workspaces:list": [],
+    "chats:list": []
+  }
+}

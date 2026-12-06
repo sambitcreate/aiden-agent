@@ -1,6 +1,18 @@
 {
+  "comment": "Consumed by rust/features/settings/tests/golden/main.rs (appearance_page).",
   "story": "appearance-page",
-  "rune": { "story": "appearance-page" },
-  "case": { "selector": "[data-reference-story]" },
-  "rects": { "case": { "selector": ":scope", "rune": "case" } }
+  "viewport": "760x1684",
+  "rune": {
+    "story": "appearance-page",
+    "test": "rust/features/settings/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
 }

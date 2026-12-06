@@ -24,6 +24,7 @@ aiden-json.workspace = true
 [dev-dependencies]
 aiden-rune-test.workspace = true
 aiden-testkit.workspace = true
+aiden-feature-approvals.workspace = true
 pretty_assertions.workspace = true
 serde_json.workspace = true
 

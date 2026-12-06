@@ -133,6 +133,10 @@ pub fn control_shadows(p: &Pal) -> Vec<Shadow> {
 pub struct Button<S> {
     key: String,
     label: String,
+    /// An accessible name different from the visible label (`aria-label`).
+    aria_label: Option<String>,
+    /// Visible content in place of the plain label text.
+    content: Option<El>,
     icon: Option<&'static Icon>,
     variant: Variant,
     size: Size,
@@ -142,6 +146,12 @@ pub struct Button<S> {
     disabled: bool,
     pressed: Option<bool>,
     expanded: Option<bool>,
+    /// An ink override (React's `text-tertiary` on a bar/transparent trigger).
+    tint: Option<rune::Color>,
+    /// The horizontal padding when it differs from the size's own (`px-1.5`).
+    padding: Option<f32>,
+    /// The label-to-icon gap when it differs from the size's own (`gap-1`).
+    gap: Option<f32>,
     role: &'static str,
     on_press: Option<Handler<S>>,
 }
@@ -152,6 +162,8 @@ impl<S: 'static> Button<S> {
         Self {
             key: key.into(),
             label: label.into(),
+            aria_label: None,
+            content: None,
             icon: None,
             variant: Variant::Filled,
             size: Size::Medium,
@@ -161,9 +173,26 @@ impl<S: 'static> Button<S> {
             disabled: false,
             pressed: None,
             expanded: None,
+            tint: None,
+            padding: None,
+            gap: None,
             role: "button",
             on_press: None,
         }
+    }
+
+    /// The accessible name when it differs from the visible text (`aria-label`), as `Open`
+    /// reads `Open workspace in Cursor`.
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Visible content in place of the plain label text (a generated title revealing itself);
+    /// `label` stays the accessible name.
+    pub fn content(mut self, content: El) -> Self {
+        self.content = Some(content);
+        self
     }
 
     pub fn variant(mut self, v: Variant) -> Self {
@@ -218,6 +247,24 @@ impl<S: 'static> Button<S> {
         self
     }
 
+    /// Overrides the variant's ink (React's `text-tertiary` on a trigger).
+    pub fn tint(mut self, ink: rune::Color) -> Self {
+        self.tint = Some(ink);
+        self
+    }
+
+    /// Overrides the horizontal padding (`px-1.5` on the chat title trigger).
+    pub fn padding(mut self, px: f32) -> Self {
+        self.padding = Some(px);
+        self
+    }
+
+    /// Overrides the label-to-icon gap (`gap-1`).
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
     /// Renders as a link (`asChild` around `<a>`), keeping the button chrome.
     pub fn as_link(mut self) -> Self {
         self.role = "link";
@@ -231,13 +278,17 @@ impl<S: 'static> Button<S> {
 
     /// Builds the element.
     pub fn build(self, p: &Pal, t: &Type) -> El {
-        let (h, px, gap, icon_size) = self.size.metrics();
+        let (h, size_px, size_gap, icon_size) = self.size.metrics();
+        let (px, gap) = (self.padding.unwrap_or(size_px), self.gap.unwrap_or(size_gap));
         let on = self.pressed.unwrap_or(false) || self.expanded.unwrap_or(false);
-        let look = look(p, self.variant, on);
+        let mut look = look(p, self.variant, on);
+        if let Some(ink) = self.tint {
+            look.ink = ink;
+        }
         let mut b = el()
             .key(self.key)
             .role(self.role)
-            .label(self.label.clone())
+            .label(self.aria_label.clone().unwrap_or_else(|| self.label.clone()))
             .focusable(!self.disabled)
             .items_center()
             .justify_center()
@@ -302,7 +353,11 @@ impl<S: 'static> Button<S> {
             b = b.child(ink(icon(i, icon_size).color(look.ink)));
         }
         if !self.icon_only {
-            b = b.child(ink(text(self.label).font(t.button).color(look.ink).nowrap()));
+            b = if let Some(content) = self.content {
+                b.child(content)
+            } else {
+                b.child(ink(text(self.label).font(t.button).color(look.ink).nowrap()))
+            };
         }
         if self.disabled {
             b = b.opacity(DISABLED_OPACITY).disabled(true);

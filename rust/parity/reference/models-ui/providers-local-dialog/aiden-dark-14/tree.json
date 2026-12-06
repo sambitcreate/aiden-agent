@@ -1,0 +1,87 @@
+{
+  "role": "dialog",
+  "name": "Connect LM Studio",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Connect LM Studio",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Connect LM Studio",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Start LM Studio, enable its server and load a chat model.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Advanced Edit the server address and connection options",
+          "states": [
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Advanced",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Edit the server address and connection options",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Cancel",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Cancel",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Check for models",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Check for models",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

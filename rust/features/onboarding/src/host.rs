@@ -102,6 +102,11 @@ pub trait OnboardingHost: AppEnv + AppFeedback + AppOverlays {
     fn viewport(&self) -> (f32, f32) {
         (1280.0, 800.0)
     }
+    /// The app icon image (`resources/app-icon.png`, `<img src={APP_ICON_URL}>`), decoded by the
+    /// app. `None` draws the monochrome Aiden mark instead.
+    fn app_icon(&self) -> Option<rune::Pixels> {
+        None
+    }
 
     /// `profileApi.setName`.
     fn save_profile_name(&mut self, name: &str) -> Result<(), String>;

@@ -1,0 +1,29 @@
+{
+  "comment": "Consumed by rust/features/onboarding/tests/golden/main.rs (onboarding_checking).",
+  "story": "onboarding-checking",
+  "viewport": "1280x800",
+  "rune": {
+    "story": "onboarding-checking",
+    "test": "rust/features/onboarding/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[data-onboarding-active='true']"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "panel": {
+      "selector": "[data-onboarding-active='true'] > section",
+      "scope": "document",
+      "rune": "onboarding-panel"
+    },
+    "footer": {
+      "selector": "[data-onboarding-footer]",
+      "scope": "document",
+      "rune": "onboarding-footer"
+    }
+  }
+}

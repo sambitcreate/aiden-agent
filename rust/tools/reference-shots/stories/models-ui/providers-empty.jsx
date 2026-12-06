@@ -2,11 +2,14 @@
 // from rust/parity/fixtures/models-ui/stories/providers-empty.json.
 import * as React from "react";
 import { ProvidersSettings } from "../../../../../renderer/components/settings/providers-settings";
+import { SettingsPage } from "../../../../../renderer/components/settings/settings-page";
 
 export default function Story() {
   return (
-    <div data-reference-story className="h-[720px] w-[900px] overflow-y-auto bg-background p-8">
-      <ProvidersSettings />
+    <div data-reference-story className="settings-responsive bg-background" style={{ width: 900, height: 720, padding: 32, overflow: "hidden" }}>
+      <SettingsPage heading={false} title="Providers" description="">
+        <ProvidersSettings />
+      </SettingsPage>
     </div>
   );
 }

@@ -7,7 +7,7 @@ use aiden_provider_prefs::types::Provider;
 use aiden_theme::generated::{RADII, SETTINGS};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{info_hint_content, info_hint_trigger};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_with, settings_card_fill, settings_disclosure};
+use aiden_ui::components::settings::{Chrome, settings_card_fill, settings_disclosure};
 use aiden_ui::components::text::{BadgeColor, badge, separator};
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el, icon, row, text};
@@ -117,8 +117,16 @@ fn setup_row(provider: &Provider, subtitle: String, action: El, p: &Pal, t: &Typ
         .child(action)
 }
 
+fn settings_card(el: El, p: &Pal) -> El {
+    let mut c = el.radius(SETTINGS.card_radius).fill(settings_card_fill(p));
+    for s in p.elevation.control {
+        c = c.box_shadow(aiden_ui::pal::to_shadow(s));
+    }
+    c
+}
+
 fn card(p: &Pal) -> El {
-    col().w_full().radius(SETTINGS.card_radius).fill(settings_card_fill(p))
+    settings_card(col().w_full(), p)
 }
 
 fn connect_toggle<H: ProvidersHost>(s: &mut H, _: &mut Tx) {
@@ -150,13 +158,55 @@ pub fn catalog_line<H: ProvidersHost>(host: &H) -> String {
     }
 }
 
+/// A `Field` on a Settings page (`.settings-page .settings-field-horizontal`): two equal
+/// `minmax(0, 1fr)` columns, the label (`text-strong`, 400) with its hint and the description
+/// (`mt-0.5 max-w-[34rem] text-small text-secondary`) on the left, and the control right-aligned
+/// and centred (`.settings-field-control`: flex, `justify-content: flex-end`) on the right.
+fn settings_split_field(
+    key: &str,
+    label: &str,
+    hint: Option<El>,
+    description: Option<El>,
+    control: El,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let mut label_row =
+        row().items_center().gap(6.0).child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0));
+    if let Some(hint) = hint {
+        label_row = label_row.child(hint);
+    }
+    let mut copy = col().w(0.0).grow(1.0).min_w(0.0).child(label_row);
+    if let Some(d) = description {
+        copy = copy.child(col().mt(2.0).max_w(544.0).child(d));
+    }
+    row()
+        .key(key.to_owned())
+        .role("group")
+        .label(label.to_owned())
+        .w_full()
+        .items_center()
+        .px(SETTINGS.row_inset)
+        .py(12.0)
+        .min_h(64.0)
+        .gap(SETTINGS.row_gap)
+        .child(copy)
+        .child(row().w(0.0).grow(1.0).min_w(0.0).items_center().justify_end().child(control))
+}
+
 fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.providers_ui();
-    let custom = field(
+    let custom = settings_split_field(
         "providers-custom-endpoints",
         "Custom endpoints",
-        Some("Connect a self-hosted or private OpenAI- or Anthropic-compatible server."),
+        None,
+        Some(
+            text("Connect a self-hosted or private OpenAI- or Anthropic-compatible server.")
+                .font(t.small)
+                .color(p.text2)
+                .wrap(),
+        ),
         row().gap(8.0).child(
             Button::new(ADD_CUSTOM_KEY, "Add custom endpoint")
                 .variant(Variant::Filled)
@@ -164,36 +214,55 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 .on_press(|s: &mut H, tx| dialogs::open_custom_editor(s, Some(ADD_CUSTOM_KEY), tx))
                 .build(p, t),
         ),
-        FieldLayout::Trailing,
-        Chrome::Settings,
         p,
         t,
-    );
+    )
+    // `.settings-field::after` (`inset-x-4 bottom-0 h-px bg-separator`): drawn over the row,
+    // taking no layout; the last field (`last:after:hidden`) has none.
+    .child(el().pin(None, Some(SETTINGS.row_inset), Some(0.0), Some(SETTINGS.row_inset)).h(1.0).fill(p.separator));
     let updating = ui.catalog_pending.is_some();
     let mut update = Button::new(UPDATE_CATALOGS_KEY, if updating { "Updating…" } else { "Update model catalogs" })
         .variant(Variant::Filled)
         .size(Size::Small)
         .icon(&aiden_icons::lucide::REFRESH_CW)
         .disabled(updating)
-        .on_press(|s: &mut H, _| update_catalogs(s))
+        // The button turns `disabled` while it updates. Chromium then leaves nothing focused;
+        // Rune would hand focus to the neighbouring Model catalog hint, which opens on focus.
+        .on_press(|s: &mut H, tx| {
+            update_catalogs(s);
+            tx.blur();
+        })
         .build(p, t);
     update = update.busy(updating);
-    let catalog_hint = info_hint_trigger("providers-catalog-hint", "model catalogs", false, p);
-    let catalog = field_with(
-        "providers-model-catalog",
-        "Model catalog",
-        Some(catalog_hint),
-        None,
-        update,
-        FieldLayout::Trailing,
-        Chrome::Settings,
-        p,
-        t,
-    );
+    let catalog_hint_open = ui.catalog_hint.is_open();
+    let catalog_hint = info_hint_trigger("providers-catalog-hint", "model catalogs", catalog_hint_open, p)
+        .on_press(|s: &mut H| s.providers_ui_mut().catalog_hint.click())
+        .on_hover_change(|s: &mut H, on, _| {
+            let now = s.now_ms() as f64;
+            if on {
+                s.providers_ui_mut().catalog_hint.pointer_enter(false, now)
+            } else {
+                s.providers_ui_mut().catalog_hint.pointer_leave(now)
+            }
+        })
+        .on_focus_change(|s: &mut H, on, _| {
+            if on {
+                s.providers_ui_mut().catalog_hint.focus_trigger()
+            } else {
+                s.providers_ui_mut().catalog_hint.focus_elsewhere()
+            }
+        })
+        .on_key(|s: &mut H, ev, _| s.providers_ui_mut().catalog_hint.key(&ev.key));
+    // The description is two block lines: the live catalog status, then what updating contacts.
     let description = col()
-        .px(SETTINGS.row_inset)
-        .pb(12.0)
-        .child(text(catalog_line(host)).key("providers-catalog-status").font(t.small).color(p.text2).live_region(rune::LiveRegion::Polite).wrap())
+        .child(
+            text(catalog_line(host))
+                .key("providers-catalog-status")
+                .font(t.small)
+                .color(p.text2)
+                .live_region(rune::LiveRegion::Polite)
+                .wrap(),
+        )
         .child(
             text("Updating contacts built-in catalog services and models.dev. It sends no prompts, chats or device identifier. A provider's own catalog service may use your sign-in for that provider; models.dev gets no credentials.")
                 .font(t.small)
@@ -201,11 +270,16 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 .mt(2.0)
                 .wrap(),
         );
-    let body = col()
-        .child(custom)
-        .child(el().mx(SETTINGS.row_inset).h(1.0).fill(p.separator))
-        .child(catalog)
-        .child(description);
+    let catalog = settings_split_field(
+        "providers-model-catalog",
+        "Model catalog",
+        Some(catalog_hint),
+        Some(description),
+        update,
+        p,
+        t,
+    );
+    let body = col().child(custom).child(catalog);
     settings_disclosure(
         ADVANCED_KEY,
         "Advanced",
@@ -230,12 +304,16 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let hint_open = ui.hint.is_open();
     let mut page = col().key("providers-settings").w_full().gap(24.0);
     let heading = col()
-        .gap(4.0)
+        .key("providers-heading")
+        .mx(4.0)
+        .mb(26.0)
         .child(
             row()
                 .items_center()
                 .gap(4.0)
-                .child(text("Providers").role("heading").level(1).font(t.settings_h1).color(p.text))
+                .child(
+                    text("Providers").key("providers-title").role("heading").level(1).font(t.settings_h1).color(p.text),
+                )
                 .child(
                     info_hint_trigger(HINT_KEY, "provider connections", hint_open, p)
                         .on_press(|s: &mut H| s.providers_ui_mut().hint.click())
@@ -246,10 +324,18 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                             } else {
                                 s.providers_ui_mut().hint.pointer_leave(now)
                             }
-                        }),
+                        })
+                        .on_focus_change(|s: &mut H, on, _| {
+                            if on {
+                                s.providers_ui_mut().hint.focus_trigger()
+                            } else {
+                                s.providers_ui_mut().hint.focus_elsewhere()
+                            }
+                        })
+                        .on_key(|s: &mut H, ev, _| s.providers_ui_mut().hint.key(&ev.key)),
                 ),
         )
-        .child(text("Choose which AI services Aiden can use for chat.").font(t.regular).color(p.text2));
+        .child(text("Choose which AI services Aiden can use for chat.").mt(2.0).font(t.small).color(p.text2).wrap());
     page = page.child(heading);
     let (list, loading, failed) = match host.provider_list() {
         ProvidersLoad::Loading => (&[][..], true, false),
@@ -260,13 +346,7 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         page = page.child(col().role("status").label("Loading connections").child(card(p).h(120.0)));
     } else if failed {
         page = page.child(
-            row()
-                .role("alert")
-                .items_center()
-                .gap(8.0)
-                .padding(16.0)
-                .radius(SETTINGS.card_radius)
-                .fill(settings_card_fill(p))
+            settings_card(row().role("alert").items_center().gap(8.0).padding(16.0), p)
                 .child(text("Couldn’t read all connections.").font(t.regular).color(p.text))
                 .child(
                     Button::new("providers-retry", "Try again")
@@ -279,7 +359,9 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let (configured, custom, _) = connections(list);
     let has_connections = !configured.is_empty() || !custom.is_empty();
     if has_connections {
-        page = page.child(text("Your connections").role("heading").level(2).font(t.settings_group).color(p.text));
+        page = page.child(
+            text("Your connections").role("heading").level(2).mx(4.0).mb(12.0).font(t.settings_group).color(p.text),
+        );
     }
     if !configured.is_empty() {
         let mut c = card(p);
@@ -322,7 +404,9 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 });
             let (edit, remove) = (provider.clone(), provider.clone());
             let manage_key = format!("provider-manage-{}", provider.id);
+            let remove_key = format!("provider-remove-{}", provider.id);
             let opener = manage_key.clone();
+            let remove_opener = remove_key.clone();
             let actions = row()
                 .items_center()
                 .gap(12.0)
@@ -333,12 +417,14 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                         .build(p, t),
                 )
                 .child(
-                    Button::new(format!("provider-remove-{}", provider.id), format!("Remove {}", provider.label))
+                    Button::new(remove_key, format!("Remove {}", provider.label))
                         .variant(Variant::Transparent)
                         .size(Size::Small)
                         .icon(&aiden_icons::lucide::TRASH_2)
                         .icon_only()
-                        .on_press(move |s: &mut H, tx| dialogs::open_remove(s, remove.clone(), tx))
+                        .on_press(move |s: &mut H, tx| {
+                            dialogs::open_remove_at(s, remove.clone(), Some(&remove_opener), tx)
+                        })
                         .build(p, t),
                 );
             c = c.child(setup_row(provider, subtitle, actions, p, t));
@@ -347,7 +433,7 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     }
     let mut connect = col().gap(12.0).items_start();
     if !has_connections {
-        connect = connect.padding(16.0).radius(SETTINGS.card_radius).fill(settings_card_fill(p)).w_full();
+        connect = settings_card(connect.key("providers-empty-card").padding(16.0).w_full(), p);
         if !loading && !failed {
             connect = connect.child(
                 col()
@@ -386,7 +472,26 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
             t,
         ));
     }
-    page
+    if ui.catalog_hint.is_open() {
+        page = page.child(info_hint_content(
+            "providers-catalog-hint-content",
+            "providers-catalog-hint",
+            "Downloaded models.dev data changes display details only, never which models can run or their runtime limits.",
+            &look.m,
+            p,
+            t,
+        ));
+    }
+    // Escape closes an open explanation and leaves focus on its button.
+    page.on_key(|s: &mut H, ev, _| {
+        if ev.key != rune::Key::Escape {
+            return false;
+        }
+        let ui = s.providers_ui_mut();
+        let mut handled = ui.hint.key(&ev.key);
+        handled |= ui.catalog_hint.key(&ev.key);
+        handled
+    })
 }
 
 /// The dialogs the page has open, to layer at the window root.
@@ -558,7 +663,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 let c = &mut s.providers_ui_mut().chooser;
                 c.advanced_open = !c.advanced_open;
             },
-            Chrome::Default,
+            Chrome::Settings,
             p,
             t,
         );
@@ -591,12 +696,12 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 .font(t.small_strong)
                 .color(p.text),
         );
-    let mut grid = col().gap(8.0);
+    let mut buttons: Vec<El> = Vec::new();
     let choices = method_choices(providers, method);
     if method == ChooserMethod::Local {
         for runtime in [Runtime::LmStudio, Runtime::Ollama] {
             let id = if runtime == Runtime::LmStudio { "lmstudio" } else { "ollama" };
-            grid = grid.child(choice_button(
+            buttons.push(choice_button(
                 id,
                 runtime.label(),
                 move |s: &mut H, tx| dialogs::open_local(s, runtime, tx),
@@ -619,7 +724,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                     _ => None,
                 },
             );
-            grid = grid.child(choice_button(
+            buttons.push(choice_button(
                 &provider.id,
                 label,
                 move |s: &mut H, tx| dialogs::choose_builtin(s, &target, method_name, tx),
@@ -628,8 +733,15 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
             ));
         }
     }
+    let mut grid = col().gap(8.0);
+    let empty_note = method != ChooserMethod::Local && method != ChooserMethod::OAuth && choices.is_empty();
+    let mut iter = buttons.into_iter();
+    while let Some(left) = iter.next() {
+        let right = iter.next().unwrap_or_else(el);
+        grid = grid.child(row().gap(8.0).child(left.w(0.0).grow(1.0)).child(right.w(0.0).grow(1.0)));
+    }
     let mut body = col().key("provider-chooser").min_w(0.0).gap(12.0).child(head).child(grid);
-    if method != ChooserMethod::Local && method != ChooserMethod::OAuth && choices.is_empty() {
+    if empty_note {
         body = body.child(text("No providers offer this setup method.").font(t.small).color(p.text2));
     }
     body

@@ -36,6 +36,18 @@ pub trait ModelRuntimePort: Send + Sync {
     fn stream_fn(&self) -> Arc<dyn StreamFn>;
     /// One complete response (`completeSimple`).
     async fn complete(&self, request: CompletionRequest) -> Result<AssistantMessage, AgentError>;
+
+    /// `completeSimple(model, context, { sessionId, cacheRetention })`: a compaction summary's own
+    /// request identity and cache retention. Defaults to [`ModelRuntimePort::complete`], which
+    /// ignores both.
+    async fn complete_with_identity(
+        &self,
+        request: CompletionRequest,
+        _session_id: Option<String>,
+        _cache_retention: Option<aiden_pi_ai::CacheRetention>,
+    ) -> Result<AssistantMessage, AgentError> {
+        self.complete(request).await
+    }
 }
 
 /// `PiCompactionCheckResult.failureCode`.
@@ -91,6 +103,24 @@ pub trait CompactionPort: Send + Sync {
     async fn check(&self, assistant: &AssistantMessage, live: &[AgentMessage]) -> Result<CompactionCheck, AgentError>;
     /// `checkContextPressure(projected)`.
     async fn check_context_pressure(&self, live: &[AgentMessage]) -> Result<CompactionCheck, AgentError>;
+    /// `abort()`: cancel any in-flight summary request. Best effort; never waits.
+    fn abort(&self) {}
+    /// `compactEmergency(localOnly)`: force the deterministic local projection. The default
+    /// coordinator (none wired) reports "nothing to compact".
+    async fn compact_emergency(&self, _local_only: bool) -> Result<CompactionCheck, AgentError> {
+        Ok(CompactionCheck::default())
+    }
+    /// `checkProjectedPressure(live, contextTokens, compressibleHistoryMessages, shouldCompact)`:
+    /// preflight pressure with an optional provider usage or projection estimate.
+    async fn check_projected_pressure(
+        &self,
+        live: &[AgentMessage],
+        _context_tokens: Option<f64>,
+        _compressible_history_messages: Option<usize>,
+        _should_compact: Option<bool>,
+    ) -> Result<CompactionCheck, AgentError> {
+        self.check_context_pressure(live).await
+    }
 }
 
 /// A built-in runtime extension (the TS `PiRuntimeExtension` hooks the port keeps). Third-party

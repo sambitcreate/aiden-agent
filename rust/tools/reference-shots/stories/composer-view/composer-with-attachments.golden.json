@@ -1,0 +1,27 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_with_attachments). The staged screenshot carries image data (a 240x150 white PNG) so React shows its 28 px thumbnail, as the app always does; the Rust golden's attachment has data: None (file glyph), so wave 2 gives it data and an attachment_thumbnail.",
+  "story": "composer-with-attachments",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-with-attachments",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    },
+    "input": {
+      "selector": ".composer-shell textarea",
+      "rune": "composer-input",
+      "text": true
+    }
+  }
+}

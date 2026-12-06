@@ -110,7 +110,7 @@ pub fn view<H: TranscriptHost + 'static>(props: &ReasoningProps<'_>, ui: &Reason
         let chevron = icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0)
             .color(p.text3)
             .a11y_hidden()
-            .rotate(if m.expanded { 90.0 } else { 0.0 });
+            .rotate(if m.expanded { std::f32::consts::FRAC_PI_2 } else { 0.0 });
         header = header.child(chevron).on_press_tx(move |h: &mut H, _tx| {
             let now = h.now_ms();
             let animate = !h.reduced_motion();

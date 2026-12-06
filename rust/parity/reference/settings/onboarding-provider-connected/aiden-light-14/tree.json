@@ -1,0 +1,281 @@
+{
+  "role": "dialog",
+  "name": "Set up Aiden",
+  "states": [
+    "focused"
+  ],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Set up Aiden",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Set up Aiden",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Add your profile and a model connection, then review Aiden's core features.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Set up Aiden",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "heading",
+              "name": "Set up Aiden",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Set up Aiden",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "paragraph",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Add your profile and one model connection. You can change either later in Settings.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "list",
+              "name": "Setup progress",
+              "states": [],
+              "children": [
+                {
+                  "role": "listitem",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Your name",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "listitem",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "2",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Connect AI",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "listitem",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "3",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Finish setup",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "sectionheader",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Step ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "2",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " of ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "3",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "main",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "heading",
+              "name": "Connect your AI",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Connect your AI",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "paragraph",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose something you already use.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "OpenAI",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " is ready for chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "paragraph",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "gpt-5",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Choose another connection",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Choose another connection",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "sectionfooter",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "button",
+              "name": "Back",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Back",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "Continue setup",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Continue setup",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

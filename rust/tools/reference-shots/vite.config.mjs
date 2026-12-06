@@ -39,7 +39,15 @@ export function referenceShotsConfig(root) {
     define: { __APP_DISPLAY_NAME__: JSON.stringify("Aiden Agent Dev") },
     logLevel: "warn",
     clearScreen: false,
-    server: { host: "127.0.0.1", port: 0, strictPort: false, open: false, hmr: false, fs: { allow: [root] } },
+    server: {
+      host: "127.0.0.1",
+      port: 0,
+      strictPort: false,
+      open: false,
+      hmr: false,
+      fs: { allow: [root] },
+      watch: { ignored: ["**/rust/target/**", "**/.git/**"] },
+    },
     resolve: { alias: { "@reference-shots": path.join(root, "rust/tools/reference-shots") } },
   };
 }

@@ -141,7 +141,14 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "later",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/models_dev_cache_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "307fe3d5e69ef6e5614c82cc761789a223f358490277c6a50f9de3fb01db1580"
+    }
   },
   {
     "ts": "main/services/models-dev-live-app-policy.test.ts",
@@ -149,7 +156,14 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "later",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/models_dev_live_app_policy.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b2719a585ba7c6cc8d552532bfc90ff6543176770c42c733f0100d255ca5530e"
+    }
   },
   {
     "ts": "main/services/pi-model-image-output.test.ts",

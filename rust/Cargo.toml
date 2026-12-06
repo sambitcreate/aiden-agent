@@ -128,7 +128,6 @@ aiden-slash = { path = "crates/aiden-slash" }
 aiden-approvals = { path = "crates/aiden-approvals" }
 aiden-tools = { path = "crates/aiden-tools" }
 aiden-web = { path = "crates/aiden-web" }
-aiden-git = { path = "crates/aiden-git" }
 aiden-updater = { path = "crates/aiden-updater" }
 aiden-remote-proto = { path = "crates/aiden-remote-proto" }
 aiden-remote-crypto = { path = "crates/aiden-remote-crypto" }

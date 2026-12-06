@@ -1,0 +1,29 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_spending_notice).",
+  "story": "composer-spending-notice",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-spending-notice",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "expect": {
+    "alert": true
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "notice": {
+      "selector": "[role='alert'][aria-label='Spending limit reached']",
+      "rune": "spending-notice"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "composer"
+    }
+  }
+}

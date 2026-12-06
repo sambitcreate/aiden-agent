@@ -32,7 +32,9 @@ pub mod secret_map;
 pub mod secure_storage_core;
 
 pub use error::SecretsError;
-pub use keyring::{KeyLookup, MemoryKeyring, SafeStorageKeyring};
+pub use keyring::{
+    KeyLookup, MemoryKeyring, SafeStorageKeyring, install_test_keyring, system_keyring, test_keyring_installed,
+};
 pub use safe_storage::{
     Cipher, ElectronSafeStorage, LinuxBackend, MemorySafeStorage, SafeStorage, SafeStorageNames, SecureStorage,
 };

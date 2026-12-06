@@ -13,7 +13,7 @@ const providers = [
 export default function Story() {
   const [value, setValue] = React.useState(["acme", "mid-model"]);
   return (
-    <div data-reference-story className="flex h-[560px] w-[720px] items-end justify-end bg-background p-6">
+    <div data-reference-story className="flex items-end justify-end bg-background p-6" style={{ width: 720, height: 560 }}>
       <ModelPicker providers={providers} providerId={value[0]} model={value[1]} onChange={(p, m) => setValue([p, m])} />
     </div>
   );

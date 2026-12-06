@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use aiden_core::{EnvSnapshot, Platform};
 use aiden_json::Value;
+use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
 use aiden_secrets::safe_storage::{decrypt_with_key, derive_key, encrypt_with_key};
 use aiden_secrets::{
     Cipher, ElectronSafeStorage, LinuxBackend, MemoryKeyring, SafeStorage, SafeStorageNames, SecureStorage, node_base64,
 };
+use aiden_testkit::TempRoot;
 
 fn vectors() -> Vec<Value> {
     let text = aiden_testkit::repo_file("rust/parity/fixtures/provider-protocol/safe-storage-vectors.json");
@@ -151,4 +153,51 @@ fn unprefixed_and_foreign_prefixed_data_never_decrypts() {
     let mut v11 = cipher.encrypt_string("x").unwrap();
     v11[2] = b'1';
     assert!(cipher.decrypt_string(&v11).is_err());
+}
+
+#[test]
+fn provider_key_file_bytes_are_electron_safe_storage_compatible() {
+    let vector = vectors()
+        .into_iter()
+        .find(|v| field(v, "platform") == "darwin" && field(v, "plaintext") == "sk-SENTINEL-provider-9f3c2a")
+        .unwrap();
+    let names = SafeStorageNames::new("Aiden Agent");
+    let keyring = Arc::new(MemoryKeyring::new());
+    keyring.insert(&names, field(&vector, "password").as_bytes());
+    let root = TempRoot::new();
+    let user_data = root.user_data();
+    std::fs::create_dir_all(&user_data).unwrap();
+    let cipher =
+        ElectronSafeStorage::new(Platform::MacOs, LinuxBackend::GnomeLibsecret, names.clone(), keyring.clone());
+    let store = ProviderKeyStore::new(&user_data, SecureStorage::new(Platform::MacOs, Arc::new(cipher)));
+    let connection = ProviderConnection {
+        id: "openai".to_owned(),
+        kind: "openai".to_owned(),
+        base_url: "https://api.openai.com/v1".to_owned(),
+        needs_key: true,
+    };
+
+    store.save(&connection, field(&vector, "plaintext")).unwrap();
+
+    assert_eq!(store.load(&connection).unwrap().to_string(), field(&vector, "plaintext"));
+    let rotated = ProviderConnection { base_url: "https://api.openai.com/v2".to_owned(), ..connection.clone() };
+    assert!(store.load(&rotated).is_none(), "a key is released only for its exact connection binding");
+
+    let text = std::fs::read_to_string(user_data.join("provider-keys.json")).unwrap();
+    assert!(!text.contains("sk-SENTINEL"), "no plaintext on disk");
+    let map = aiden_json::parse(&text).unwrap();
+    assert_eq!(
+        map.get("openai").and_then(Value::as_str),
+        Some(field(&vector, "ciphertextBase64")),
+        "Electron's safeStorage ciphertext for the same Keychain password"
+    );
+    // The binding is encrypted the same way Electron writes it.
+    let reader = ElectronSafeStorage::new(Platform::MacOs, LinuxBackend::GnomeLibsecret, names, keyring);
+    let binding = map.get("__aiden_internal_provider_binding_v1__:openai").and_then(Value::as_str).unwrap();
+    assert_eq!(reader.decrypt_string(&node_base64::decode(binding)).unwrap().as_str(), connection.binding());
+
+    store.remove(&connection.id).unwrap();
+    assert!(store.load(&connection).is_none());
+    let remaining = aiden_json::parse(&std::fs::read_to_string(user_data.join("provider-keys.json")).unwrap()).unwrap();
+    assert!(remaining.as_object().unwrap().is_empty(), "remove drops the key, its binding and quarantines");
 }

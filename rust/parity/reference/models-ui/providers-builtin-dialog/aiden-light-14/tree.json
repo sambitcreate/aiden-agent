@@ -1,0 +1,117 @@
+{
+  "role": "dialog",
+  "name": "Set up Mistral",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Set up Mistral",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Set up Mistral",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Pi owns this provider's endpoint, models, credentials, and request transport.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "Your provider bills API usage.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "API key",
+      "states": [
+        "focused"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "API key",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Advanced Key sharing and model visibility",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Advanced",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Key sharing and model visibility",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "1",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": " model",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": " is",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": " currently available.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Close",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Close",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

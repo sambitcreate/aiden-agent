@@ -1,11 +1,10 @@
 //! Tree, rect and pixel goldens (nextest `binary(golden)`, `cargo xtask test --profile golden`).
 //!
-//! Each story renders light and dark. The accessibility tree is checked against the React
-//! `tree.json` under `rust/parity/reference/models-ui/<story>/<variant>/` once captured, and
-//! against the Rust-owned `rune-tree.json` beside it until then (`AIDEN_BLESS_GOLDENS=1` writes
-//! a missing one). Pixels would compare to a React `reference.png` on macOS, but none is captured
-//! for this shard yet (see [`every_story_has_a_react_pixel_reference`]), so visual parity is
-//! unverified; `AIDEN_SNAP_DIR` writes each render there as `w2-models-ui-<story>-<variant>.png`.
+//! Each story renders light and dark at 2x through `Harness::mount_golden` and is compared by
+//! `assert_story` with the React references captured from the real renderer under
+//! `rust/parity/reference/models-ui/<story>/<variant>/` (`tree.json`, `rects.json`,
+//! `reference.png`). `AIDEN_SNAP_DIR` writes each render there as
+//! `w2-models-ui-<story>-<variant>.png`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
@@ -19,39 +18,32 @@ use aiden_feature_models::thinking::{ThinkingProps, ThinkingUi, thinking_control
 use aiden_provider_prefs::agent_slider_view::AgentSliderSettings;
 use aiden_provider_prefs::model_preferences::ModelPreferences;
 use aiden_rune_test::Harness;
-use aiden_rune_test::golden::{assert_pixels, assert_tree, reference_dir};
+use aiden_rune_test::golden::{StoryManifest, assert_story, reference_dir, story_fixture, variant_name};
 use rune::{Cx, El};
 
 const SHARD: &str = "models-ui";
 const VIEWPORT: (f32, f32) = (720.0, 560.0);
 
-fn variant(dark: bool) -> &'static str {
-    if dark { "aiden-dark-14" } else { "aiden-light-14" }
+/// Checks one converted story against its React reference (`tree.json`, `rects.json`,
+/// `reference.png`) at 2x contract scale, and writes the PNG to `AIDEN_SNAP_DIR` when set.
+fn check_story<S: 'static>(h: &mut Harness<S>, story: &str, dark: bool) {
+    let env = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
+    let variant = variant_name(dark, 14, None);
+    if let (Some(out), Some(snap)) = (env.get("AIDEN_SNAP_DIR"), h.snap()) {
+        std::fs::create_dir_all(out).unwrap();
+        snap.write_png(&std::path::Path::new(out).join(format!("w2-models-ui-{story}-{variant}.png"))).unwrap();
+    }
+    assert_story(h, SHARD, story, &variant, false);
 }
 
-/// Checks one render against its references and writes the PNG when asked.
-fn check<S>(h: &mut Harness<S>, story: &str, dark: bool) {
-    let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
-    let dir = reference_dir(SHARD, story, variant(dark));
-    let tree = h.tree();
-    let stored = dir.join("rune-tree.json");
-    let expected = match std::fs::read_to_string(&stored).ok().and_then(|s| serde_json::from_str(&s).ok()) {
-        Some(v) => v,
-        None if env.get("AIDEN_BLESS_GOLDENS").is_some() => {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&stored, format!("{}\n", serde_json::to_string_pretty(&tree).unwrap())).unwrap();
-            tree.clone()
-        }
-        None => panic!("{} is missing; run with AIDEN_BLESS_GOLDENS=1 to write it", stored.display()),
-    };
-    assert_tree(&tree, &dir, &expected);
-    if let Some(snap) = h.snap() {
-        if let Some(out) = env.get("AIDEN_SNAP_DIR") {
-            snap.write_png(&std::path::Path::new(out).join(format!("w2-models-ui-{story}-{}.png", variant(dark))))
-                .unwrap();
-        }
-        assert_pixels(&snap, &dir, None);
-    }
+/// Mounts a story at the manifest's viewport under the golden render contract.
+fn mount_story<S: 'static>(story: &str, state: S, view: fn(&S, &mut Cx<S>) -> El, dark: bool) -> Harness<S> {
+    let manifest = StoryManifest::load(SHARD, story);
+    let viewport = manifest.windows()[0].viewport;
+    let mut h = Harness::mount_golden(state, view, viewport, dark);
+    h.update(|_, _| {});
+    h.settle();
+    h
 }
 
 fn host() -> FakeModelsHost {
@@ -84,6 +76,23 @@ fn host() -> FakeModelsHost {
     host
 }
 
+fn host_from_fixture(story: &str) -> FakeModelsHost {
+    let fixture = story_fixture(SHARD, story);
+    let mut host = host();
+    if let Some(settings) = fixture.get("channels").and_then(|c| c.get("settings:get")) {
+        let strings = |key: &str| {
+            settings
+                .get(key)
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        host.prefs =
+            ModelPreferences { pinned_models: strings("pinnedModels"), recent_models: strings("recentModels") };
+    }
+    host
+}
+
 fn composer<const DARK: bool>(s: &FakeModelsHost, _: &mut Cx<FakeModelsHost>) -> El {
     let look = Look::fallback(DARK);
     rune::col()
@@ -108,57 +117,67 @@ fn picker<const DARK: bool>(s: &FakeModelsHost, _: &mut Cx<FakeModelsHost>) -> E
         .child(model_picker(s, &look))
 }
 
-fn mount(view: fn(&FakeModelsHost, &mut Cx<FakeModelsHost>) -> El, dark: bool) -> Harness<FakeModelsHost> {
-    let mut h = Harness::mount(host(), view, VIEWPORT, dark);
-    h.settle();
-    h
-}
-
-fn each(story: &str, run: impl Fn(bool) -> Harness<FakeModelsHost>) {
+#[test]
+fn composer_trigger() {
     for dark in [false, true] {
-        let mut h = run(dark);
-        check(&mut h, story, dark);
+        let mut h = mount_story(
+            "composer-trigger",
+            host_from_fixture("composer-trigger"),
+            if dark { composer::<true> } else { composer::<false> },
+            dark,
+        );
+        check_story(&mut h, "composer-trigger", dark);
     }
 }
 
 #[test]
-fn composer_trigger() {
-    each("composer-trigger", |dark| mount(if dark { composer::<true> } else { composer::<false> }, dark));
-}
-
-#[test]
 fn composer_slider_open() {
-    each("composer-slider", |dark| {
-        let mut h = mount(if dark { composer::<true> } else { composer::<false> }, dark);
+    for dark in [false, true] {
+        let mut h = mount_story(
+            "composer-slider",
+            host_from_fixture("composer-slider"),
+            if dark { composer::<true> } else { composer::<false> },
+            dark,
+        );
         assert!(h.click(TRIGGER_KEY));
         h.settle();
-        h
-    });
+        check_story(&mut h, "composer-slider", dark);
+    }
 }
 
 #[test]
 fn composer_model_list() {
-    each("composer-list", |dark| {
-        let mut h = mount(if dark { composer::<true> } else { composer::<false> }, dark);
+    for dark in [false, true] {
+        let mut h = mount_story(
+            "composer-list",
+            host_from_fixture("composer-list"),
+            if dark { composer::<true> } else { composer::<false> },
+            dark,
+        );
         assert!(h.click(TRIGGER_KEY));
         h.settle();
         assert!(h.click(OTHER_MODELS_KEY));
         h.settle();
-        h
-    });
+        check_story(&mut h, "composer-list", dark);
+    }
 }
 
 #[test]
 fn picker_search_results_with_detail_card() {
-    each("picker-search", |dark| {
-        let mut h = mount(if dark { picker::<true> } else { picker::<false> }, dark);
+    for dark in [false, true] {
+        let mut h = mount_story(
+            "picker-search",
+            host_from_fixture("picker-search"),
+            if dark { picker::<true> } else { picker::<false> },
+            dark,
+        );
         assert!(h.click(PICKER_TRIGGER_KEY));
         h.settle();
         h.type_text("model");
         h.settle();
         assert_eq!(h.state().ui.picker.list.search.text, "model");
-        h
-    });
+        check_story(&mut h, "picker-search", dark);
+    }
 }
 
 struct Thinking {
@@ -168,45 +187,50 @@ struct Thinking {
 
 fn thinking<const DARK: bool>(s: &Thinking, _: &mut Cx<Thinking>) -> El {
     let look = Look::fallback(DARK);
-    rune::row().w_full().h_full().fill(look.p.window_base).padding(40.0).items_end().child(thinking_control(
-        ThinkingProps {
-            key: "thinking",
-            level: s.level,
-            levels: &["off", "low", "medium", "high"],
-            can_disable: true,
-            disabled: false,
-            disabled_reason: None,
-            provider_label: "Acme Cloud",
-            on_change: |s: &mut Thinking, l| s.level = l,
-            ui: |s: &mut Thinking| &mut s.ui,
-        },
-        &s.ui,
-        &look.p,
-        &look.t,
-    ))
+    rune::row().w_full().h_full().fill(look.p.window_base).padding(40.0).items_end().justify_end().child(
+        thinking_control(
+            ThinkingProps {
+                key: "thinking",
+                level: s.level,
+                levels: &["off", "low", "medium", "high"],
+                can_disable: true,
+                disabled: false,
+                disabled_reason: None,
+                provider_label: "Acme Cloud",
+                on_change: |s: &mut Thinking, l| s.level = l,
+                ui: |s: &mut Thinking| &mut s.ui,
+            },
+            &s.ui,
+            &look.p,
+            &look.t,
+        ),
+    )
 }
 
 #[test]
-fn thinking_control_collapsed_and_expanded() {
-    for (story, expanded) in [("thinking-collapsed", false), ("thinking-expanded", true)] {
-        for dark in [false, true] {
-            let state = Thinking { ui: ThinkingUi { hovered: expanded, focus_within: false }, level: "medium" };
-            let mut h =
-                Harness::mount(state, if dark { thinking::<true> } else { thinking::<false> }, (240.0, 220.0), dark);
-            h.settle();
-            check(&mut h, story, dark);
-        }
+fn thinking_control_collapsed() {
+    for dark in [false, true] {
+        let state = Thinking { ui: ThinkingUi { hovered: false, focus_within: false }, level: "medium" };
+        let mut h =
+            mount_story("thinking-collapsed", state, if dark { thinking::<true> } else { thinking::<false> }, dark);
+        check_story(&mut h, "thinking-collapsed", dark);
     }
 }
 
-/// The pixel gap, stated rather than skipped: no React `reference.png` has been captured for this
-/// shard yet (`rust/tools/reference-shots/run.mjs` drives only the design shard's component
-/// sink, not the per-package `/__reference-story.html` stories), so the goldens above compare
-/// the tree with the Rust-owned `rune-tree.json` only and visual parity with React is unverified.
-/// `cargo test --test golden -- --ignored` lists every story still missing its reference; drop
-/// the `ignore` once the shard's references are captured and its pixels pass.
 #[test]
-#[ignore = "React pixel references for this shard are not captured yet; visual parity is unverified"]
+fn thinking_control_expanded() {
+    for dark in [false, true] {
+        let state = Thinking { ui: ThinkingUi { hovered: false, focus_within: true }, level: "medium" };
+        let mut h =
+            mount_story("thinking-expanded", state, if dark { thinking::<true> } else { thinking::<false> }, dark);
+        check_story(&mut h, "thinking-expanded", dark);
+    }
+}
+
+/// Every models-ui story (light and dark) has its React `reference.png`, captured from the real
+/// renderer by `rust/tools/reference-shots/run.mjs --shard models-ui`; the goldens above compare
+/// each against it (tree, rects, pixels). Fails when a story loses or never got its reference.
+#[test]
 fn every_story_has_a_react_pixel_reference() {
     let root = reference_dir(SHARD, "", "");
     let mut missing = Vec::new();

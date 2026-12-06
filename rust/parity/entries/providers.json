@@ -5,7 +5,15 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/custom_model_options.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "1364920bfcbe185b5041e4ab1219128b7826a9f43fb21358067dd7e0d9765a63"
+    },
+    "reason": "All 17 cases pass and non-test code reaches both halves: aiden_providers::remote_models::RemoteModelService in apps/aiden-server/src/catalog.rs (GET /models) and aiden_provider_prefs::custom_model_options (parse_custom_model_options, merge_discovered_model_metadata, assert_custom_model_image_limit, custom_model_thinking_levels) in apps/aiden-desktop/src/providers/mod.rs (save/load/discover custom endpoints) and apps/aiden-desktop/src/turns/generation.rs (PiRuntime, build_model)."
   },
   {
     "ts": "main/services/generation-runtime.test.ts",
@@ -13,7 +21,15 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/generation_runtime.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "577b13f4d4e2439f494a99627a860eacac48b59659ebb656218fa65a097893c8"
+    },
+    "reason": "All 24 cases pass and non-test code reaches aiden_providers::generation_runtime (build_model, build_agent_runtime_options, settle_generation_cleanup, resolve_runtime_api_key, resolve_runtime_headers, with_opencode_session_attribution, without_message_threads) through apps/aiden-desktop/src/turns/generation.rs (PiRuntime, build_model, CoalescingSink::shutdown) and aiden_providers::runtime::resolve_model_runtime_with (called by desktop and server PiRuntime)."
   },
   {
     "ts": "main/services/model-runtime-core.test.ts",
@@ -21,7 +37,15 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/model_runtime_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "999efd761f44b2cc3a98dd3ff148e829a3bcbf9a5eb66b622f2fccb417d76f35"
+    },
+    "reason": "All 15 cases pass and non-test code reaches aiden_providers::runtime (resolve_model_runtime_with, pi_transport_stream, with_prompt_cache_breakpoints) from apps/aiden-desktop/src/turns/generation.rs (PiRuntime) and apps/aiden-server/src/runtime.rs (PiRuntime); with_pinned_bot_provider_auth targets the post-v0.1 Bot runtime (plan 8.2). The Anthropic message-thread cases assert only Aiden's half because the Rust Anthropic transport implements no threads."
   },
   {
     "ts": "main/services/models.test.ts",
@@ -66,7 +90,15 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "contract",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/pi_provider_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "f60f5d698aed50f141f8fa2b45b09278d96a38fb0aa9838686943920f9e9fdd8"
+    },
+    "reason": "All 5 cases pass and non-test code reaches the pinned pi-ai 1.6.0 catalog (aiden_pi_ai::catalog::{builtin_provider_ids,provider,pinned_models,builtin_model,pi_default_model_for}) through apps/aiden-desktop/src/providers/{mod.rs,services.rs} (builtin_provider_records, pi_registry) and apps/aiden-desktop/src/turns/generation.rs (build_model, PiRuntime)."
   },
   {
     "ts": "main/services/pi-remote-catalog.test.ts",
@@ -74,7 +106,15 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
     "milestone": "v0.1",
-    "status": "pending"
+    "status": "ported",
+    "reason": "all 45 TS test blocks ported 1:1 in aiden-providers (pi_remote_catalog.rs); apps/aiden-desktop/src/providers/services.rs registers every pinned built-in and starts PiCatalogRefresher::start_background at App::start",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/pi_remote_catalog.rs"
+    ],
+    "portedAgainst": {
+      "commit": "9e47da2a0",
+      "sha256": "e48215d78cf61d9317ae68db6638d48fa14cc43fd31b4d70266e405c376311c0"
+    }
   },
   {
     "ts": "main/services/provider-list-core.test.ts",
@@ -202,15 +242,14 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-limits/tests/parity/usage_store_core.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "f273bd41bff3d11dca4a0f2fe46622c06c52d5a285de64bff40c208862d841d9"
-    },
-    "reason": "The pure core (aiden_limits::usage_accounting (no turn builds a UsageRequestRecord yet, so Settings Usage and GET /usage get no turn records)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+    }
   },
   {
     "ts": "renderer/shared/spending.test.ts",

@@ -68,6 +68,16 @@ pub struct Options {
     pub dark: bool,
     /// The window size.
     pub viewport: (f32, f32),
+    /// Golden mode: mounts at [`aiden_rune_test::RENDER_SCALE`] (2.0) with the
+    /// `RENDER_CONTRACT` base colour, opaque sidebar, and reduced/settled motion.
+    pub golden: bool,
+    /// Override host platform for lifecycle/platform tests (`None` uses `Platform::current()`).
+    pub platform: Option<Platform>,
+    /// Tests only: allow loopback `127.0.0.1` for transcript image fetches.
+    pub loopback_transcript_images: bool,
+    /// The first seeded workspace's `permission` (`None` keeps the fixture's `"full"`), as a TS
+    /// spec's `workspaces:update` before it sends.
+    pub workspace_permission: Option<String>,
 }
 
 impl Default for Options {
@@ -78,6 +88,10 @@ impl Default for Options {
             catalog: None,
             dark: false,
             viewport: (1280.0, 800.0),
+            golden: false,
+            platform: None,
+            loopback_transcript_images: false,
+            workspace_permission: None,
         }
     }
 }
@@ -92,6 +106,31 @@ impl Options {
     /// The empty portable config (first-run setup).
     pub fn empty(mut self) -> Self {
         self.config = ConfigSeed::Empty;
+        self
+    }
+
+    /// Enables golden mode (2x scale + `RENDER_CONTRACT` base colour).
+    pub fn golden(mut self) -> Self {
+        self.golden = true;
+        self
+    }
+
+    /// Overrides the host platform.
+    pub fn with_platform(mut self, platform: Platform) -> Self {
+        self.platform = Some(platform);
+        self
+    }
+
+    /// Allows loopback `127.0.0.1` for transcript image fetches in tests.
+    pub fn with_loopback_transcript_images(mut self) -> Self {
+        self.loopback_transcript_images = true;
+        self
+    }
+
+    /// Seeds the first workspace with `permission` (TS specs that test approvals switch it to
+    /// `"ask"` with `workspaces:update` first).
+    pub fn with_workspace_permission(mut self, permission: &str) -> Self {
+        self.workspace_permission = Some(permission.to_owned());
         self
     }
 }
@@ -120,6 +159,18 @@ impl Profile {
     pub fn root(&self) -> &Path {
         self.root.path()
     }
+}
+
+fn set_first_workspace_permission(user_data: &Path, permission: &str) {
+    let path = user_data.join("config.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+    let mut config: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{} is not JSON: {e}", path.display()));
+    let Some(first) = config.get_mut("workspaces").and_then(|w| w.get_mut(0)).and_then(|w| w.as_object_mut()) else {
+        panic!("no seeded workspace in {}", path.display());
+    };
+    first.insert("permission".to_owned(), serde_json::Value::from(permission));
+    write_private_json(&path, &config);
 }
 
 fn write_private_json(path: &Path, value: &serde_json::Value) {
@@ -241,9 +292,17 @@ impl AppHarness {
         seed_portable_config(&profile.paths.config_dir, &provider.base_url(), options.config);
         if !options.workspaces.is_empty() {
             seed_workspace(&profile.paths.user_data, &profile.workspace_dir, &options.workspaces, START_MS);
+            if let Some(permission) = &options.workspace_permission {
+                set_first_workspace_permission(&profile.paths.user_data, permission);
+            }
         }
         let clock = Arc::new(FakeClock::new(START_MS));
         Self::start(provider, profile, options, clock)
+    }
+
+    /// Launches the app in golden mode (`RENDER_SCALE` 2.0 + `RENDER_CONTRACT` base colour).
+    pub fn launch_golden(options: Options) -> Self {
+        Self::launch(options.golden())
     }
 
     fn start(provider: Arc<FakeProvider>, profile: Arc<Profile>, options: Options, clock: Arc<FakeClock>) -> Self {
@@ -256,9 +315,21 @@ impl AppHarness {
             from: DEFAULT_LM_STUDIO_ORIGIN.to_owned(),
             to: provider.base_url().trim_end_matches("/v1").to_owned(),
         });
+        type AllowAddressPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+        let transcript_image_allow_address: Option<AllowAddressPredicate> = options
+            .loopback_transcript_images
+            .then(|| Arc::new(|address: &str| address == "127.0.0.1") as AllowAddressPredicate);
         let home = profile.paths.home.to_string_lossy().into_owned();
         let env = LaunchEnv {
-            platform: Platform::current(),
+            platform: options.platform.unwrap_or_else(Platform::current),
+            env_snapshot: aiden_core::EnvSnapshot::from_pairs([
+                ("HOME".to_owned(), home.clone()),
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("LANG".to_owned(), "C".to_owned()),
+                // A Linux test's Secure Storage selects the GNOME (Secret Service) backend, which
+                // the harness backs with its in-memory keyring.
+                ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
+            ]),
             clock: clock.clone(),
             ids: Arc::new(SequentialIds::new(0, 7)),
             child_env: vec![
@@ -271,16 +342,35 @@ impl AppHarness {
             version: "0.1.0".into(),
             opener: opener.clone(),
             redirect,
+            transcript_image_allow_address,
         };
-        let app = App::new(profile.paths.clone(), env);
-        let mut h = Harness::mount(app, aiden_desktop::view::view, options.viewport, options.dark);
+        // Tests never touch the real Keychain / Secret Service (COMMON.md rule 7): every credential
+        // store the app builds encrypts through a process-local in-memory keyring.
+        aiden_desktop::providers::services::install_memory_keyring_for_test();
+        let mut app = App::new(profile.paths.clone(), env);
+        // Tests never probe or spawn real external editors on the host OS.
+        app.external_editors.record_only = true;
+        let mut h = if options.golden {
+            let contract = aiden_rune_test::golden::contract::contract();
+            app.applied.reduce_motion = contract.reduced_motion;
+            app.shell.translucent_sidebar = contract.translucent_sidebar;
+            let mut h = Harness::mount_golden(app, aiden_desktop::view::view, options.viewport, options.dark);
+            h.rt.set_system_reduced_motion(contract.reduced_motion);
+            h
+        } else {
+            Harness::mount(app, aiden_desktop::view::view, options.viewport, options.dark)
+        };
         h.rt.poll = Some(aiden_desktop::poll);
         h.rt.on_key = Some(aiden_desktop::on_key);
+        h.rt.set_modifier_keys(true);
         let signal = Arc::new(Signal::default());
         let wake = signal.clone();
         h.update(move |s, _| s.start(Arc::new(move || wake.wake())));
         let mut harness = Self { h, provider, clock, opener, profile, options, signal, lease: Some(lease) };
         harness.pump();
+        if harness.options.golden {
+            harness.h.settle();
+        }
         harness
     }
 
@@ -315,6 +405,20 @@ impl AppHarness {
     /// The app state.
     pub fn state(&self) -> &App {
         self.h.state()
+    }
+
+    /// Seeds installed external editors for tests (`workspaces:externalEditors`) without probing the OS.
+    pub fn set_external_editors(
+        &mut self,
+        editors: Vec<aiden_desktop::core::external_editors::ResolvedExternalEditor>,
+    ) {
+        self.h.update(|s, _| s.set_external_editors_for_test(editors));
+        self.pump();
+    }
+
+    /// Every `(editor_id, folder_path)` opened via the top-bar editor control in test mode.
+    pub fn opened_editors(&self) -> Vec<(String, PathBuf)> {
+        self.state().external_editors.opened.clone()
     }
 
     /// One frame plus whatever the background delivered; the app's clock moves with the frame,
@@ -626,8 +730,8 @@ impl AppHarness {
 
     /// Resizes the window (the harness's viewport) and pumps.
     pub fn resize(&mut self, size: (f32, f32)) {
-        // The harness mounts at scale 1 (`Harness::mount`).
-        self.h.rt.set_viewport(size, 1.0);
+        let scale = if self.options.golden { aiden_rune_test::RENDER_SCALE } else { 1.0 };
+        self.h.rt.set_viewport(size, scale);
         self.options.viewport = size;
         self.pump();
         self.pump();
@@ -637,7 +741,9 @@ impl AppHarness {
     #[track_caller]
     pub fn wait_for_reply(&mut self, text: &str) {
         let text = text.to_owned();
-        self.wait_until(&format!("reply \"{text}\""), |a| a.has_text_containing(&text) && a.state().live.is_empty());
+        self.wait_until(&format!("reply \"{text}\""), |a| {
+            a.has_text_containing(&text) && a.state().turns.live.is_empty()
+        });
     }
 }
 

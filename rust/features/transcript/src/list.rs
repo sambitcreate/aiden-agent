@@ -37,7 +37,7 @@ use crate::activity_feed::{self, FeedModel};
 use crate::bubble::{self, ForkOffer};
 use crate::callouts;
 use crate::follow::ScrollPadding;
-use crate::host::{TranscriptHost, TranscriptSnapshot};
+use crate::host::{TranscriptHost, TranscriptSnapshot, TranscriptSource};
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
@@ -60,12 +60,29 @@ pub const JUMP_THRESHOLD: f32 = 80.0;
 /// The row list's key: a virtual growth stack at every length, so crossing a length never
 /// reparents and remounts the rows (TS defers layout of all but the last 32 messages).
 pub const ROWS_KEY: &str = "transcript-rows";
-/// A row's estimated height before it is measured.
-pub const ESTIMATED_ROW_HEIGHT: f32 = 160.0;
+/// A row's height before it is measured: `.transcript-settled-contained`'s
+/// `contain-intrinsic-size: auto 200px`, the size Chromium gives a deferred row it skipped.
+///
+/// The mounted window keeps Rune's default overscan (2 viewports) with its 32-row floor at the
+/// end, which is TS's `deferOffscreenLayout` rule (all but the last 32 messages deferred).
+/// Chromium lays a deferred row out only within 150% of the viewport, but Rune 15041b2's
+/// `El::virtual_overscan` drops the pinned 32-row floor and never refills a pinned window, so a
+/// long chat mounts a few more offscreen rows than React does.
+pub const ESTIMATED_ROW_HEIGHT: f32 = 200.0;
+
+/// `clamp(1rem, 50% - cap / 2 + 6rem, 6rem)`: the column's inline padding at `width`.
+/// When `max_width` is `None` (`Full`), CSS `.aiden-dock-inset` narrows against Default's `52rem`.
+pub fn column_gutter_for(width: f32, max_width: Option<f32>) -> f32 {
+    if !width.is_finite() {
+        return 16.0;
+    }
+    let cap = max_width.filter(|w| w.is_finite() && *w > 0.0).unwrap_or(CHAT_COLUMN_MAX_W);
+    (width / 2.0 - cap / 2.0 + 96.0).clamp(16.0, 96.0)
+}
 
 /// `clamp(1rem, 50% - 26rem + 6rem, 6rem)`: the column's inline padding at `width`.
 pub fn column_gutter(width: f32) -> f32 {
-    (width / 2.0 - 320.0).clamp(16.0, 96.0)
+    column_gutter_for(width, Some(CHAT_COLUMN_MAX_W))
 }
 
 /// One transcript row.
@@ -118,17 +135,37 @@ fn role_str(role: &ChatRole) -> &'static str {
     }
 }
 
+/// The running turn's live timeline from [`TranscriptSource::live_timeline`], falling back to
+/// [`TranscriptSnapshot::timeline`] when unset.
+pub fn resolved_live_timeline<H: TranscriptSource + ?Sized>(host: &H) -> Option<&GenerationTimeline> {
+    host.live_timeline().or_else(|| host.transcript().timeline.as_ref())
+}
+
 /// Whether a reply streams (`streamingRowVisible`).
-pub fn live_visible(snap: &TranscriptSnapshot) -> bool {
-    snap.timeline.is_some()
+pub fn live_visible_with_timeline(snap: &TranscriptSnapshot, timeline: Option<&GenerationTimeline>) -> bool {
+    timeline.is_some()
         || snap.streaming_reasoning.as_deref().is_some_and(|r| !r.is_empty())
         || snap.streaming_text.as_deref().is_some_and(|t| !t.is_empty())
 }
 
+/// Whether a reply streams (`streamingRowVisible`).
+pub fn live_visible(snap: &TranscriptSnapshot) -> bool {
+    live_visible_with_timeline(snap, snap.timeline.as_ref())
+}
+
 /// The rows and their keys for `snap`, given what `ui` held at the last [`sync`].
 pub fn plan_rows(snap: &TranscriptSnapshot, ui: &TranscriptUi) -> RowPlan {
+    plan_rows_with_timeline(snap, snap.timeline.as_ref(), ui)
+}
+
+/// [`plan_rows`] with an explicit live `timeline` (from [`TranscriptSource::live_timeline`]).
+pub fn plan_rows_with_timeline(
+    snap: &TranscriptSnapshot,
+    timeline: Option<&GenerationTimeline>,
+    ui: &TranscriptUi,
+) -> RowPlan {
     let messages = &snap.messages;
-    let visible = live_visible(snap);
+    let visible = live_visible_with_timeline(snap, timeline);
     let settling = if visible { snap.persisted_handoff_message_id.clone() } else { None };
     let settling_index = settling.as_ref().and_then(|id| messages.iter().position(|m| &m.id == id));
     let live_run = ui
@@ -419,14 +456,20 @@ fn settled_row<H: TranscriptHost + 'static>(
 }
 
 /// The live reply's row, under the key its saved message will take.
-fn live_row<H: TranscriptHost + 'static>(host: &H, plan: &RowPlan, key: &str, theme: &MarkdownTheme) -> El {
+fn live_row<H: TranscriptHost + 'static>(
+    host: &H,
+    plan: &RowPlan,
+    key: &str,
+    timeline: Option<&GenerationTimeline>,
+    theme: &MarkdownTheme,
+) -> El {
     let snap = host.transcript();
     let settling_index = plan.settling.as_ref().and_then(|id| snap.messages.iter().position(|m| &m.id == id));
     let reply = Reply {
         row_key: key,
         scope: format!("{}:{key}", snap.chat_id),
         content: snap.streaming_text.as_deref().unwrap_or(""),
-        timeline: snap.timeline.as_ref(),
+        timeline,
         reasoning: snap.streaming_reasoning.as_deref().unwrap_or(""),
         attachments: &[],
         footer: None,
@@ -472,7 +515,8 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     let ui = host.transcript_ui();
     let theme = host.markdown_theme();
     let insets = host.chrome_insets();
-    let plan = Rc::new(plan_rows(snap, ui));
+    let live_tl = resolved_live_timeline(host);
+    let plan = Rc::new(plan_rows_with_timeline(snap, live_tl, ui));
     // Rows are built by index for the mounted window only; both closures read this commit's
     // plan, so a row's key and its content always come from the same slot.
     let (keys, built) = (plan.clone(), plan.clone());
@@ -482,7 +526,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         move |_: &H, i| keys.rows.get(i).map_or(Cow::Borrowed(""), |slot| Cow::Owned(slot.key().to_owned())),
         move |h: &H, i| match built.rows.get(i) {
             Some(RowSlot::Message { index, key }) => settled_row(h, &built, *index, key, &theme),
-            Some(RowSlot::Live { key }) => live_row(h, &built, key, &theme),
+            Some(RowSlot::Live { key }) => live_row(h, &built, key, resolved_live_timeline(h), &theme),
             None => col(),
         },
     );
@@ -491,22 +535,25 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     // The chrome's measured heights (`ResizeObserver` in `ScrollArea`): a layout read settles
     // in the commit that changed it, so the room kept never lags a frame behind the chrome.
     let measured = |present: bool, key: &str| if present { cx.layout_size(key).map_or(0.0, |s| s[1]) } else { 0.0 };
-    let toolbar_h = measured(chrome.toolbar.is_some(), TOOLBAR_KEY);
-    let footer_h = measured(chrome.footer.is_some(), FOOTER_KEY);
+    let toolbar_h = measured(chrome.toolbar.is_some(), TOOLBAR_KEY).max(insets.toolbar_height.max(0.0));
+    let footer_h = measured(chrome.footer.is_some(), FOOTER_KEY).max(insets.composer_height.max(0.0));
     // The viewport's `padding-top`/`padding-bottom`: it scrolls with the rows, so they run
     // under the toolbar and the composer and rest clear of both at either end.
     let padding = ScrollPadding::new(toolbar_h, footer_h, insets.content_bottom_offset.max(0.0));
     let gutter = insets.scrollbar_gutter.max(0.0);
+    let max_width = host.chat_max_width();
     let mut stack = col()
         .key(STACK_KEY)
         .w_full()
         // `.chat-content-column` is border-box (Tailwind preflight): the gutter sits inside the
-        // 52rem cap, so the text column is 832 - 2 * gutter wide.
-        .max_w(CHAT_COLUMN_MAX_W)
-        .px(column_gutter(width))
+        // configured cap, so at Default (`52rem`) the text column is 832 - 2 * gutter wide.
+        .px(column_gutter_for(width, max_width))
         .pt(STACK_PADDING_Y + padding.top)
         .pb(STACK_PADDING_Y + padding.bottom)
         .gap(20.0);
+    if let Some(max_w) = max_width {
+        stack = stack.max_w(max_w);
+    }
     if !plan.rows.is_empty() {
         stack = stack.child(rows);
     }
@@ -514,9 +561,12 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         stack = stack.child(callouts::interrupted::<H>(reply, &theme));
     }
     let paused = host.window_hidden() || ui.far;
-    if let Some(slot) =
-        callouts::agent_activity::<H>(visible_agent_activity(snap).as_ref(), snap.streaming_text.is_some(), paused, &theme)
-    {
+    if let Some(slot) = callouts::agent_activity::<H>(
+        visible_agent_activity_with_timeline(snap, live_tl).as_ref(),
+        snap.streaming_text.is_some(),
+        paused,
+        &theme,
+    ) {
         stack = stack.child(slot);
     }
     if let Some(error) = &snap.error {
@@ -553,7 +603,13 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         root = root.child(layer.child(footer));
     }
     if ui.jump_visible(host.now_ms()) {
-        root = root.child(jump_layer::<H>(&theme, width - gutter, gutter, footer_h + insets.jump_button_offset.max(0.0)));
+        root = root.child(jump_layer::<H>(
+            &theme,
+            width - gutter,
+            gutter,
+            max_width,
+            footer_h + insets.jump_button_offset.max(0.0),
+        ));
     }
     if let Some(toolbar) = chrome.toolbar {
         root = root.child(col().key(TOOLBAR_KEY).pin(Some(0.0), Some(0.0), Some(0.0), None).child(toolbar));
@@ -564,7 +620,13 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
 /// The jump button floats over the scrollport like the footer, centred on the same chat column
 /// as the composer (`.aiden-dock-inset.chat-content-column`), so a classic scrollbar's gutter
 /// moves both alike.
-fn jump_layer<H: TranscriptHost + 'static>(theme: &MarkdownTheme, layer_width: f32, gutter: f32, lift: f32) -> El {
+fn jump_layer<H: TranscriptHost + 'static>(
+    theme: &MarkdownTheme,
+    layer_width: f32,
+    gutter: f32,
+    max_width: Option<f32>,
+    lift: f32,
+) -> El {
     let p = &theme.pal;
     let reduced = theme.reduced_motion;
     // `bg-popover/95 shadow-popover hover:bg-popover` (`ui.tsx` ScrollToBottomButton).
@@ -590,26 +652,31 @@ fn jump_layer<H: TranscriptHost + 'static>(theme: &MarkdownTheme, layer_width: f
     for shadow in aiden_ui::Pal::shadows(p.elevation.popover) {
         jump = jump.box_shadow(shadow);
     }
-    let column = col()
+    let mut column = col()
         .key(JUMP_COLUMN_KEY)
         .w_full()
-        .max_w(CHAT_COLUMN_MAX_W)
-        .px(column_gutter(layer_width))
+        .px(column_gutter_for(layer_width, max_width))
         .pb(lift + JUMP_BUTTON_GAP)
         .items_center()
         .child(jump);
+    if let Some(max_w) = max_width {
+        column = column.max_w(max_w);
+    }
     row().key(JUMP_LAYER_KEY).pin(Some(0.0), None, Some(gutter), Some(0.0)).justify_center().child(column)
 }
 
 /// `resolveVisibleAgentActivity` over the live presentation rows: the activity line steps aside
 /// for the phase the live edge already shows (a live reasoning row, a running tool row).
-pub fn visible_agent_activity(snap: &TranscriptSnapshot) -> Option<AgentActivity> {
+pub fn visible_agent_activity_with_timeline(
+    snap: &TranscriptSnapshot,
+    timeline: Option<&GenerationTimeline>,
+) -> Option<AgentActivity> {
     let activity = snap.agent_activity.clone()?;
-    let rows = live_visible(snap)
+    let rows = live_visible_with_timeline(snap, timeline)
         .then(|| {
             live_assistant_presentation_rows(
                 snap.streaming_text.as_deref().unwrap_or(""),
-                snap.timeline.as_ref(),
+                timeline,
                 snap.streaming_reasoning.as_deref().unwrap_or(""),
             )
         })
@@ -617,11 +684,16 @@ pub fn visible_agent_activity(snap: &TranscriptSnapshot) -> Option<AgentActivity
     resolve_visible_agent_activity(Some(activity), live_presentation_activity_visibility(rows.as_deref()))
 }
 
+/// [`visible_agent_activity_with_timeline`] reading `snap.timeline`.
+pub fn visible_agent_activity(snap: &TranscriptSnapshot) -> Option<AgentActivity> {
+    visible_agent_activity_with_timeline(snap, snap.timeline.as_ref())
+}
+
 /// Every reveal, reasoning and activity key the live row owns this frame.
-fn live_text_rows(snap: &TranscriptSnapshot) -> Vec<(String, String, bool)> {
+fn live_text_rows(snap: &TranscriptSnapshot, timeline: Option<&GenerationTimeline>) -> Vec<(String, String, bool)> {
     let content = snap.streaming_text.as_deref().unwrap_or("");
     let reasoning = snap.streaming_reasoning.as_deref().unwrap_or("");
-    match (live_assistant_presentation_rows(content, snap.timeline.as_ref(), reasoning), &snap.timeline) {
+    match (live_assistant_presentation_rows(content, timeline, reasoning), timeline) {
         (Some(rows), Some(_)) => {
             let count = rows.len();
             rows.into_iter()
@@ -644,14 +716,15 @@ pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
     let now = host.now_ms();
     let reduced = host.reduced_motion();
     let snap = host.transcript().clone();
+    let live_tl = resolved_live_timeline(host).cloned();
     host.transcript_ui_mut().open_chat(&snap.chat_id);
-    let plan = plan_rows(&snap, host.transcript_ui());
+    let plan = plan_rows_with_timeline(&snap, live_tl.as_ref(), host.transcript_ui());
     let live_key = plan.live_key.as_ref().map(|(_, k)| k.clone());
     let reasoning_live = live_key.as_ref().map(|key| {
         let reasoning = snap.streaming_reasoning.clone().unwrap_or_default();
         (key.clone(), reasoning)
     });
-    let texts = if plan.live_visible { live_text_rows(&snap) } else { Vec::new() };
+    let texts = if plan.live_visible { live_text_rows(&snap, live_tl.as_ref()) } else { Vec::new() };
     let ui = host.transcript_ui_mut();
     let mut advanced = BTreeSet::new();
     if let Some(key) = &live_key {
@@ -702,4 +775,80 @@ pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
 /// The visible rows' keys, top to bottom (tests and the e2e driver read it).
 pub fn row_keys(snap: &TranscriptSnapshot, ui: &TranscriptUi) -> Vec<String> {
     plan_rows(snap, ui).rows.iter().map(|r| r.key().to_owned()).collect()
+}
+
+/// [`row_keys`] as the view plans them, with the host's live timeline
+/// ([`TranscriptSource::live_timeline`]) deciding whether the live row shows.
+pub fn host_row_keys<H: TranscriptHost>(host: &H) -> Vec<String> {
+    plan_rows_with_timeline(host.transcript(), resolved_live_timeline(host), host.transcript_ui())
+        .rows
+        .iter()
+        .map(|r| r.key().to_owned())
+        .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "tests fail loudly")]
+mod tests {
+    use aiden_rune_test::Harness;
+    use serde_json::json;
+
+    use super::*;
+    use crate::fakes::FakeHost;
+
+    #[test]
+    fn chat_max_width_scales_stack_column_and_gutters() {
+        assert_eq!(column_gutter_for(1528.0, Some(704.0)), 96.0);
+        assert_eq!(column_gutter_for(628.0, Some(832.0)), 16.0);
+        assert_eq!(column_gutter_for(628.0, Some(704.0)), 58.0);
+        assert_eq!(column_gutter_for(1528.0, None), 96.0);
+        assert_eq!(column_gutter_for(320.0, None), 16.0);
+        assert_eq!(column_gutter_for(f32::NAN, Some(832.0)), 16.0);
+        assert_eq!(column_gutter_for(1528.0, Some(f32::INFINITY)), 96.0);
+
+        let messages: Vec<_> = (0..18)
+            .map(|i| {
+                json!({
+                    "id": format!("m{i}"),
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "content": format!("Chat width geometry probe line {i}"),
+                    "createdAt": i + 1
+                })
+            })
+            .collect();
+        let mut host = FakeHost::new("width-probe", FakeHost::messages(serde_json::Value::Array(messages)));
+        host.reduced = true;
+        crate::sync(&mut host);
+        let mut h = Harness::mount(host, |s, cx| crate::view(s, cx), (1280.0, 400.0), false);
+        let mut measure = |max_w: Option<Option<f32>>| {
+            h.update(|s, _| {
+                s.chat_max_width_override = max_w;
+            });
+            h.settle();
+            h.by_key(STACK_KEY).expect("transcript stack").info.rect[2]
+        };
+        let narrow = measure(Some(Some(704.0)));
+        let default = measure(None);
+        let wide = measure(Some(Some(1024.0)));
+        let full = measure(Some(None));
+        assert!(narrow < default && default < wide && wide < full, "{narrow} < {default} < {wide} < {full}");
+        assert!((narrow - 704.0).abs() <= 1.0, "narrow={narrow}");
+        assert!((default - 832.0).abs() <= 1.0, "default={default}");
+        assert!((wide - 1024.0).abs() <= 1.0, "wide={wide}");
+        assert!((full - 1280.0).abs() <= 1.0, "full={full}");
+
+        // Full width with a classic scrollbar gutter keeps the jump layer inside the scrollport.
+        h.update(|s, tx| {
+            s.insets.scrollbar_gutter = 16.0;
+            tx.scroll_to_y(SCROLL_KEY, 0.0);
+        });
+        h.advance(50.0);
+        h.update(|s, _| {
+            s.now += aiden_transcript_core::follow::JUMP_BUTTON_SHOW_DELAY_MS;
+            crate::sync(s);
+        });
+        h.advance(50.0);
+        let jump_col = h.by_key(JUMP_COLUMN_KEY).expect("jump column").info.rect;
+        assert!((jump_col[2] - 1264.0).abs() <= 1.0, "jump column honors scrollbar gutter: {jump_col:?}");
+    }
 }

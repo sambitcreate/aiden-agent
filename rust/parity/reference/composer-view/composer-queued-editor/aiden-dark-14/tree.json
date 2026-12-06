@@ -1,0 +1,109 @@
+{
+  "role": "dialog",
+  "name": "Edit queued message",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Edit queued message",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Edit queued message",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save changes to the queued message. Your composer draft stays separate.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "textbox",
+      "name": "Queued message text",
+      "states": [
+        "focused"
+      ],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Then run the tests",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Move up",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Move up",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Move down",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Move down",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Cancel",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Cancel",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save changes",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save changes",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

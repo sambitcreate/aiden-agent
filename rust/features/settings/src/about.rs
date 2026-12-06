@@ -5,7 +5,7 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::settings::{Chrome, FieldLayout, field_set};
+use aiden_ui::components::settings::FieldLayout;
 use aiden_updater::{
     AppUpdateCheckOutcome, AppUpdateSnapshot, RELEASES_URL, REPOSITORY_URL, software_update_description,
     update_restart_error,
@@ -189,18 +189,23 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .items_center()
         .gap(16.0)
         .padding(16.0)
-        .child(
-            el().size(64.0, 64.0)
+        .child(match host.app_icon() {
+            // `<img src={APP_ICON_URL} className="size-16 shrink-0">`.
+            Some(pixels) => el().size(64.0, 64.0).pixels(&pixels).a11y_hidden(),
+            None => el()
+                .size(64.0, 64.0)
                 .a11y_hidden()
                 .items_center()
                 .justify_center()
                 .child(icon(&aiden_icons::AIDEN, 48.0).color(p.text)),
-        )
+        })
         .child(
             col()
                 .min_w(0.0)
                 .grow(1.0)
-                .child(text(name.clone()).role("heading").level(3).label(name).font(t.large_strong).color(p.text))
+                // `<h3 className="text-large-strong text-primary">`: the utility sets the size only,
+                // and preflight resets the heading's weight to 400.
+                .child(text(name.clone()).role("heading").level(3).label(name).font(t.large_plain).color(p.text))
                 .child(text(version_line(&info)).font(t.small).color(p.text2).mt(2.0))
                 .child(row().mt(12.0).child(github)),
         );
@@ -242,7 +247,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .build(p, t)
     };
     let description = software_update_description(&snapshot, &caps);
-    let application = field_set(
+    let application = crate::widgets::settings_group(
         "about-application",
         copy::APPLICATION,
         None,
@@ -253,7 +258,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 copy::ONBOARDING,
                 Some(copy::ONBOARDING_DESCRIPTION),
                 onboarding.build(p, t),
-                FieldLayout::Trailing,
+                FieldLayout::Split,
                 look,
             ),
             crate::widgets::field(
@@ -261,20 +266,18 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 copy::SOFTWARE_UPDATE,
                 Some(&description),
                 update_control,
-                FieldLayout::Trailing,
+                FieldLayout::Split,
                 look,
             ),
         ],
-        Chrome::Settings,
-        p,
-        t,
+        look,
     );
     col().key(PAGE_KEY).w_full().child(application).child(usage_data(host, look))
 }
 
 /// `UsageDataSettings`: the switch, its description and any caption.
 pub fn usage_data<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
+    let p = &look.p;
     let status = host.usage_data_status();
     let caption = match status {
         Some(s) if s.env_disabled => Some(copy::USAGE_DATA_ENV_DISABLED),
@@ -287,19 +290,23 @@ pub fn usage_data<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if locked {
         control = control.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
     }
-    let mut row_el = crate::widgets::field(
-        "about-usage-data-field",
-        copy::USAGE_DATA_LABEL,
-        Some(copy::USAGE_DATA_DESCRIPTION),
-        control,
-        FieldLayout::Trailing,
-        look,
-    );
-    if let Some(caption) = caption {
-        row_el = col()
-            .w_full()
-            .child(row_el)
-            .child(text(caption).font(t.small).color(p.text3).px(16.0).pb(12.0).mt(-8.0).wrap());
-    }
-    field_set("about-usage-data", copy::USAGE_DATA, None, vec![row_el], Chrome::Settings, p, t)
+    let row_el = match caption {
+        Some(caption) => crate::widgets::field_with_caption(
+            "about-usage-data-field",
+            copy::USAGE_DATA_LABEL,
+            copy::USAGE_DATA_DESCRIPTION,
+            caption,
+            control,
+            look,
+        ),
+        None => crate::widgets::field(
+            "about-usage-data-field",
+            copy::USAGE_DATA_LABEL,
+            Some(copy::USAGE_DATA_DESCRIPTION),
+            control,
+            FieldLayout::Trailing,
+            look,
+        ),
+    };
+    crate::widgets::settings_group("about-usage-data", copy::USAGE_DATA, None, vec![row_el], look)
 }

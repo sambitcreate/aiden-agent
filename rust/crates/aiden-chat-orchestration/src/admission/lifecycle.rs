@@ -294,8 +294,11 @@ pub fn transition_chat_turn(state: ChatTurnLifecycle, event: ChatTurnEvent) -> C
                 append: if retain_append { state.append } else { ChatTurnSlot::None },
                 ..state
             };
-            let effects =
-                if retain_append { Vec::new() } else { refund(ChatTurnPoolName::Append, state.append).into_iter().collect() };
+            let effects = if retain_append {
+                Vec::new()
+            } else {
+                refund(ChatTurnPoolName::Append, state.append).into_iter().collect()
+            };
             finish(next, effects)
         }
         ChatTurnEvent::Revoke => {

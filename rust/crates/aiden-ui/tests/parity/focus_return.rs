@@ -310,3 +310,214 @@ fn an_item_that_opens_a_dialog_leaves_focus_in_the_dialog() {
     menu_close(&mut d, &mut menu, &mut layers, "live-app");
     assert!(d.contains(&"dialog", &d.active.unwrap_or("none")), "focus is on {:?}", d.active);
 }
+
+/// The Rune bridge every `aiden-ui` dialog dismisses through (`return_closing_focus`): with the
+/// opener gone, focus falls to the message box's entry, not the page.
+#[test]
+fn a_closing_dialog_whose_opener_is_gone_moves_focus_to_the_message_box() {
+    use aiden_theme::Scheme;
+    use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, dialog};
+    use aiden_ui::focus_return::ClosingFocus;
+    use aiden_ui::{Motion, Pal, Type};
+    use rune::{Cx, El, col, el};
+
+    #[derive(Default)]
+    struct Host {
+        open: bool,
+        state: DialogState,
+    }
+
+    fn view(s: &Host, _cx: &mut Cx<Host>) -> El {
+        let p = Pal::fallback(Scheme::Light);
+        let t = Type::at(14.0, 12.0);
+        let m = Motion::new(false);
+        let mut root = col()
+            .w_full()
+            .h_full()
+            .fill(p.window_base)
+            .child(el().key("composer-input").role("textbox").label("Message").w(200.0).h(28.0).focusable(true))
+            .child(
+                el().key("delete-chat")
+                    .role("button")
+                    .label("Delete chat")
+                    .w(120.0)
+                    .h(28.0)
+                    .focusable(true)
+                    .on_press(|s: &mut Host| s.open = true),
+            );
+        if s.open {
+            let frame = DialogFrame {
+                key: "delete-dialog",
+                title: "Delete chat",
+                description: None,
+                size: DialogSize::Default,
+                layer: DialogLayer::Modal,
+                viewport: (800.0, 600.0),
+            };
+            root = root.child(dialog(
+                frame,
+                &s.state,
+                el().child(el().key("dialog-body").role("text").label("Gone")),
+                None,
+                |s: &mut Host, _tx| {
+                    s.open = false;
+                    s.state.close(&mut LayerStack::new());
+                },
+                &m,
+                &p,
+                &t,
+            ));
+        }
+        root
+    }
+
+    let mut h = aiden_rune_test::Harness::mount(Host::default(), view, (800.0, 600.0), false);
+    h.settle();
+    h.click("delete-chat");
+    h.settle();
+    assert!(h.state().open, "the dialog opened");
+    // The row that opened it goes away while the dialog is open.
+    h.update(|s, _tx| {
+        s.state.closing = ClosingFocus { opener_present: false, ..ClosingFocus::default() };
+    });
+    h.press("Escape");
+    h.settle();
+    assert!(!h.state().open, "Escape dismissed it");
+    assert_eq!(h.focused().as_deref(), Some("composer-input"), "focus lands in the message box");
+    assert!(h.focused_node().is_some_and(|n| n.info.focus_visible), "Escape is keyboard modality: the ring shows");
+}
+
+/// `return_closing_focus` asks for the opener first and draws the ring only for the keyboard.
+#[test]
+fn return_closing_focus_prefers_the_opener_and_keeps_the_ring_for_the_keyboard() {
+    use aiden_theme::Scheme;
+    use aiden_ui::Pal;
+    use aiden_ui::focus_return::{ClosingFocus, return_closing_focus};
+    use rune::{Cx, El, col, el};
+
+    #[derive(Default)]
+    struct Host;
+
+    fn view(_s: &Host, _cx: &mut Cx<Host>) -> El {
+        let p = Pal::fallback(Scheme::Light);
+        col()
+            .w_full()
+            .h_full()
+            .fill(p.window_base)
+            .child(el().key("opener").role("button").label("Open").w(120.0).h(28.0).focusable(true))
+            .child(el().key("app-focus-root").role("group").label("App").w(120.0).h(28.0).focusable(true))
+            .child(el().key("composer-input").role("textbox").label("Message").w(200.0).h(28.0).focusable(true))
+    }
+
+    let mut h = aiden_rune_test::Harness::mount(Host, view, (600.0, 400.0), false);
+    h.settle();
+    h.update(|_s, tx| {
+        let asked = return_closing_focus(Some("opener"), &ClosingFocus::default(), true, tx);
+        assert_eq!(asked.as_deref(), Some("opener"));
+    });
+    assert_eq!(h.focused().as_deref(), Some("opener"));
+    assert!(h.focused_node().is_some_and(|n| n.info.focus_visible), "the keyboard ring shows");
+
+    // A pointer-driven close returns the same focus without the ring.
+    h.update(|_s, tx| {
+        let asked = return_closing_focus(Some("opener"), &ClosingFocus::default(), false, tx);
+        assert_eq!(asked.as_deref(), Some("opener"));
+    });
+    assert_eq!(h.focused().as_deref(), Some("opener"));
+    assert!(!h.focused_node().is_some_and(|n| n.info.focus_visible), "no ring for the pointer");
+
+    // No opener and no message box: the app's focus root, then nothing.
+    h.update(|_s, tx| {
+        let closing =
+            ClosingFocus { opener_present: true, composer_entry: None, app_root: Some("app-focus-root".into()) };
+        assert_eq!(return_closing_focus(None, &closing, true, tx).as_deref(), Some("app-focus-root"));
+    });
+    h.update(|_s, tx| {
+        let closing = ClosingFocus { opener_present: true, composer_entry: None, app_root: None };
+        assert_eq!(return_closing_focus(None, &closing, true, tx), None);
+    });
+}
+
+/// A dialog opened without a recorded opener (the providers and queued-message dialogs) hands
+/// focus back to whatever had it when it opened, as Radix's Dialog records `activeElement`; the
+/// message-box fallback is only for an opener that is gone.
+#[test]
+fn a_dialog_without_a_recorded_opener_returns_focus_to_what_had_it() {
+    use aiden_theme::Scheme;
+    use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, dialog};
+    use aiden_ui::{Motion, Pal, Type};
+    use rune::{Cx, El, col, el};
+
+    #[derive(Default)]
+    struct Host {
+        open: bool,
+        state: DialogState,
+    }
+
+    fn view(s: &Host, _cx: &mut Cx<Host>) -> El {
+        let p = Pal::fallback(Scheme::Light);
+        let t = Type::at(14.0, 12.0);
+        let m = Motion::new(false);
+        let mut root = col()
+            .w_full()
+            .h_full()
+            .fill(p.window_base)
+            .child(el().key("composer-input").role("textbox").label("Message").w(200.0).h(28.0).focusable(true))
+            .child(el().key("edit-queued").role("button").label("Edit").w(120.0).h(28.0).focusable(true).on_press(
+                |s: &mut Host| {
+                    s.open = true;
+                    s.state.open = true;
+                },
+            ));
+        if s.open {
+            let frame = DialogFrame {
+                key: "edit-dialog",
+                title: "Edit message",
+                description: None,
+                size: DialogSize::Default,
+                layer: DialogLayer::Modal,
+                viewport: (800.0, 600.0),
+            };
+            root = root.child(dialog(
+                frame,
+                &s.state,
+                el().child(el().key("dialog-field").role("button").label("Field").w(80.0).h(28.0).focusable(true)),
+                None,
+                |s: &mut Host, _tx| {
+                    s.open = false;
+                    s.state.open = false;
+                },
+                &m,
+                &p,
+                &t,
+            ));
+        }
+        root
+    }
+
+    let mut h = aiden_rune_test::Harness::mount(Host::default(), view, (800.0, 600.0), false);
+    h.settle();
+    h.focus("edit-queued");
+    h.press("Space");
+    h.settle();
+    assert!(h.state().open, "the dialog opened");
+    assert!(h.state().state.opener.is_none());
+    h.press("Escape");
+    h.settle();
+    assert!(!h.state().open, "Escape dismissed it");
+    assert_eq!(h.focused().as_deref(), Some("edit-queued"), "focus goes back to the button that opened it");
+
+    // An outside press dismisses it with pointer modality: a recorded opener takes focus back
+    // without the keyboard ring.
+    h.update(|s, _tx| {
+        s.open = true;
+        s.state.open = true;
+        s.state.opener = Some("edit-queued".into());
+    });
+    h.settle();
+    h.click_at(790.0, 590.0);
+    h.settle();
+    assert!(!h.state().open, "an outside press dismissed it");
+    assert_eq!(h.focused().as_deref(), Some("edit-queued"));
+    assert!(!h.focused_node().is_some_and(|n| n.info.focus_visible), "a pointer dismissal draws no ring");
+}

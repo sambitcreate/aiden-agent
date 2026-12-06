@@ -1,0 +1,26 @@
+{
+  "comment": "Consumed by rust/features/composer/tests/golden/main.rs (composer_approval_slot). Both sides dock the real ChatApprovalCard; the Rust test mounts it through a host that is both the composer's and the card's (tests/golden/slot_host.rs). `.composer-shell` first matches the approval section (it carries that class), so the composer rect is the card's too.",
+  "story": "composer-approval-slot",
+  "viewport": "720x640",
+  "rune": {
+    "story": "composer-approval-slot",
+    "test": "rust/features/composer/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "composer-view"
+    },
+    "approval": {
+      "selector": "section.approval-shell",
+      "rune": "approval-card"
+    },
+    "composer": {
+      "selector": ".composer-shell",
+      "rune": "approval-card"
+    }
+  }
+}

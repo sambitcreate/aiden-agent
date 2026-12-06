@@ -1,0 +1,401 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "complementary",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "button",
+                      "name": "Back to app",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Back to app",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "All settings",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "LabelText",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "searchbox",
+                          "name": "Search settings",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "navigation",
+                      "name": "Settings",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Models & Context",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Providers",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Providers",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Autonomy & Devices",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Approvals",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Approvals",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "App",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Appearance",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Appearance",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Keyboard shortcuts",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Keyboard shortcuts",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "About",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "About",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "separator",
+              "name": "Resize sidebar",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "main",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "sectionheader",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "heading",
+                              "name": "Settings",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Settings",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Providers",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Providers",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "About provider connections",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Choose which AI services Aiden can use for chat.",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "heading",
+                          "name": "Your connections",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Your connections",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "LM Studio (local)",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "No key needed",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "aiden-e2e-vision",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "button",
+                          "name": "Manage",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Manage",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Remove LM Studio (local)",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "button",
+                          "name": "Connect another AI",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Connect another AI",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "DisclosureTriangle",
+                              "name": "Advanced Custom endpoints, chat titles, and model catalogs",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Advanced",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Custom endpoints, chat titles, and model catalogs",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Hide sidebar",
+                  "states": [
+                    "pressed"
+                  ],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Go back",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Go forward",
+                  "states": [
+                    "disabled"
+                  ],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Notifications alt+T",
+      "states": [],
+      "children": []
+    }
+  ]
+}

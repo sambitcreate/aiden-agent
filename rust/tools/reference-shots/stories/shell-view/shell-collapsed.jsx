@@ -3,15 +3,8 @@
 // Profile button never render in v0.1 (D10, D23).
 // The capture then does: click the sidebar toggle.
 import * as React from "react";
-import { ChatSidebar } from "../../../../../renderer/components/chat-sidebar";
+import { ShellStory } from "../../lib/shell-story";
 
 export default function Story() {
-  return (
-    <div data-reference-story className="flex h-[800px] w-[1280px] bg-background">
-      <div data-sidebar className="h-full w-[272px] shrink-0">
-        <ChatSidebar activeChatId={"c1"} />
-      </div>
-      <main data-chat-top-bar aria-label="Conversation" className="h-full grow" />
-    </div>
-  );
+  return <ShellStory activeChatId="c1" />;
 }

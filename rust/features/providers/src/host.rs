@@ -59,6 +59,15 @@ pub struct Discovery {
 pub enum ProvidersReply {
     /// The validated (or set-up) provider.
     Provider(Result<Provider, String>),
+    /// `providers:validateOnboardingApiKey`'s full answer: the key was accepted and stored, and
+    /// `catalog_warning` (`catalogWarning`) says the follow-up refresh of that provider's catalog
+    /// failed. The key dialog treats it as [`ProvidersReply::Provider`]`(Ok)` and then shows the
+    /// warning. Wave 2: the desktop's `ValidateKey` arm answers with this whenever the TS handler
+    /// would return a `catalogWarning`.
+    KeyStored {
+        provider: Provider,
+        catalog_warning: Option<String>,
+    },
     Discovered(Result<Discovery, String>),
     Removed(Result<(), String>),
     Catalogs(Result<CatalogUpdate, String>),
@@ -122,6 +131,8 @@ pub struct KeyDialogUi {
     pub key_focused: bool,
     pub pending: Option<RequestId>,
     pub error: Option<String>,
+    /// The key text `error` answered; editing the key clears the error (`setError("")`).
+    pub error_key: Option<String>,
     pub dialog: DialogState,
 }
 
@@ -143,6 +154,8 @@ pub struct BuiltinSetupUi {
     pub provider: Provider,
     /// `"api_key"` or `"oauth"`.
     pub method: String,
+    pub started: bool,
+    pub advanced_open: bool,
     pub key: TextEdit,
     pub key_focused: bool,
     pub pending: Option<RequestId>,
@@ -159,10 +172,16 @@ pub struct EditorUi {
     pub api_key: TextEdit,
     pub use_key: bool,
     pub auth_open: bool,
+    pub advanced_open: bool,
     pub focused: Option<&'static str>,
     pub models: Vec<String>,
     pub model_metadata: BTreeMap<String, ProviderModelMetadata>,
-    /// Connection settings changed since the last discovery.
+    /// The connection the editor's models were discovered (or opened) for; an edit makes it
+    /// stale until the next successful discovery.
+    pub discovered: Option<DiscoveredConnection>,
+    /// `modelsStale`: a connection setting changed. Set once an edit is committed (the field loses
+    /// focus, the Authentication choice changes, or Save is pressed), so reverting the text does
+    /// not clear it; only the next discovery does.
     pub stale: bool,
     pub discover: Option<RequestId>,
     pub save: Option<RequestId>,
@@ -172,6 +191,15 @@ pub struct EditorUi {
     pub return_focus: Option<String>,
 }
 
+/// The connection a discovery ran against (`baseUrl`, `needsKey` and the typed key draft).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveredConnection {
+    pub base_url: String,
+    pub use_key: bool,
+    /// The API-key draft as typed (`keyDraft`); any edit to it is a connection change.
+    pub api_key: String,
+}
+
 /// The remove confirmation.
 #[derive(Debug, Clone, Default)]
 pub struct RemoveUi {
@@ -179,6 +207,8 @@ pub struct RemoveUi {
     pub pending: Option<RequestId>,
     pub error: Option<String>,
     pub dialog: DialogState,
+    /// Where focus returns when the confirmation closes (the row's Remove button).
+    pub return_focus: Option<String>,
 }
 
 /// The page's state.
@@ -188,6 +218,7 @@ pub struct ProvidersUi {
     pub chooser: ChooserUi,
     pub advanced_open: bool,
     pub hint: InfoHintState,
+    pub catalog_hint: InfoHintState,
     pub catalog_pending: Option<RequestId>,
     pub catalog_outcome: Option<String>,
     pub key_dialog: Option<KeyDialogUi>,

@@ -1,0 +1,115 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Show diagram",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Architecture",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": " ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "(",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "images.example",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": ")",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Load image",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Load image",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Copy message",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

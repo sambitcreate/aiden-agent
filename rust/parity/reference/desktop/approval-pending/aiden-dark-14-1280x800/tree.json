@@ -1,0 +1,795 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "complementary",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "LabelText",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "searchbox",
+                          "name": "Search chats…",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "navigation",
+                          "name": "Primary",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "button",
+                              "name": "New Agent",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "New Agent",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "New chat in…",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Workspaces",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "button",
+                          "name": "Organize sidebar",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "button",
+                          "name": "Add workspace",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "button",
+                              "name": "Collapse Aiden E2E workspace",
+                              "states": [
+                                "expanded"
+                              ],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Aiden E2E workspace",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "New chat in Aiden E2E workspace",
+                              "states": [],
+                              "children": []
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "button",
+                                  "name": "Actions for Aiden E2E workspace",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "button",
+                                  "name": "Plan the launch checklist Needs approval",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Plan the launch checklist",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "image",
+                                      "name": "Needs approval",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "button",
+                                  "name": "More for Plan the launch checklist",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "button",
+                                  "name": "Summarize the notes",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Summarize the notes",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "button",
+                                  "name": "More for Summarize the notes",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "button",
+                          "name": "Settings",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Settings",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "separator",
+              "name": "Resize sidebar",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "main",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "sectionheader",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "heading",
+                                      "name": "Plan the launch checklist",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "button",
+                                          "name": "Plan the launch checklist",
+                                          "states": [],
+                                          "children": [
+                                            {
+                                              "role": "generic",
+                                              "name": "",
+                                              "states": [],
+                                              "children": [
+                                                {
+                                                  "role": "StaticText",
+                                                  "name": "Plan the launch checklist",
+                                                  "states": [],
+                                                  "children": []
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Workspace Aiden E2E workspace",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Aiden E2E workspace",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "role": "region",
+                              "name": "Conversation",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Help me plan the launch checklist.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Copy message",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "status",
+                                      "name": "",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "paragraph",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Here is a short checklist:",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "list",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "listitem",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "ListMarker",
+                                          "name": "1. ",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Freeze the release branch.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "listitem",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "ListMarker",
+                                          "name": "2. ",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Run the full test suite.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "listitem",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "ListMarker",
+                                          "name": "3. ",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Write the release notes.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "button",
+                                      "name": "Copy message",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "status",
+                                      "name": "",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "paragraph",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Next, check the release notes.",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "status",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Waiting on you",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "status",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Approval needed for Run command",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "region",
+                                  "name": "Run on your Mac?",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "paragraph",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Run on your Mac?",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "paragraph",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Run npm test",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "paragraph",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Aiden is paused until you choose.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "paragraph",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "This action needs workspace permission. To allow future actions of this type, choose Allow in this workspace.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Deny",
+                                      "states": [
+                                        "focused"
+                                      ],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Deny",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Allow once",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Allow once",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "More ways to allow",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "group",
+                                      "name": "Composer workspace bar",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "generic",
+                                          "name": "",
+                                          "states": [],
+                                          "children": [
+                                            {
+                                              "role": "button",
+                                              "name": "main",
+                                              "states": [
+                                                "disabled"
+                                              ],
+                                              "children": [
+                                                {
+                                                  "role": "StaticText",
+                                                  "name": "main",
+                                                  "states": [],
+                                                  "children": []
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "role": "status",
+                                              "name": "",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "generic",
+                                          "name": "",
+                                          "states": [],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "role": "status",
+                                          "name": "",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "textbox",
+                                          "name": "Follow up",
+                                          "states": [],
+                                          "children": [
+                                            {
+                                              "role": "generic",
+                                              "name": "",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "role": "status",
+                                          "name": "",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "button",
+                                          "name": "Attach files or images",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "status",
+                                          "name": "",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "switch",
+                                          "name": "Hide local model reasoning",
+                                          "states": [
+                                            "checked"
+                                          ],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Reasoning",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "role": "button",
+                                          "name": "Selected model: Aiden E2e Vision. Choose a model.",
+                                          "states": [],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Aiden E2e Vision",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "role": "button",
+                                          "name": "Queue message",
+                                          "states": [
+                                            "disabled"
+                                          ],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Queue",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "role": "button",
+                                          "name": "Choose message action",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "button",
+                                          "name": "Stop generating",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Hide sidebar",
+                  "states": [
+                    "pressed"
+                  ],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Go back",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "button",
+                  "name": "Go forward",
+                  "states": [
+                    "disabled"
+                  ],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Notifications alt+T",
+      "states": [],
+      "children": []
+    }
+  ]
+}

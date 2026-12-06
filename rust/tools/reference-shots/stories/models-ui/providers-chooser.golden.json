@@ -1,0 +1,27 @@
+{
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (connection_chooser).",
+  "story": "providers-chooser",
+  "viewport": "900x720",
+  "rune": {
+    "story": "providers-chooser",
+    "test": "rust/features/providers/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('Connect AI')"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "page": {
+      "selector": ".providers-settings",
+      "rune": "providers-settings"
+    }
+  }
+}

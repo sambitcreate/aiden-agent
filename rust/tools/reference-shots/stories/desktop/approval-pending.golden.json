@@ -1,0 +1,21 @@
+{
+  "comment": "Consumed by rust/apps/aiden-desktop/tests/golden/main.rs (approval_pending).",
+  "story": "approval-pending",
+  "path": "/chat/scene-chat",
+  "rune": {
+    "story": "approval-pending",
+    "test": "rust/apps/aiden-desktop/tests/golden/main.rs"
+  },
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

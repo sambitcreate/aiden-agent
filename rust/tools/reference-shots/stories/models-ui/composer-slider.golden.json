@@ -1,0 +1,37 @@
+{
+  "comment": "Consumed by rust/features/models/tests/golden/main.rs (composer_slider_open).",
+  "story": "composer-slider",
+  "viewport": "720x560",
+  "rune": {
+    "story": "composer-slider",
+    "test": "rust/features/models/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]",
+    "tree": "[role='dialog']"
+  },
+  "steps": [
+    {
+      "click": ".composer-model-trigger"
+    },
+    {
+      "waitFor": "[role='dialog'][aria-label='Choose agent']"
+    }
+  ],
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "trigger": {
+      "selector": ".composer-model-trigger",
+      "rune": "composer-model-trigger",
+      "text": true
+    },
+    "popover": {
+      "selector": "[role='dialog'][aria-label='Choose agent']",
+      "rune": "agent-model-popover",
+      "scope": "document"
+    }
+  }
+}

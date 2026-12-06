@@ -3,26 +3,47 @@
 //! slots, Send / Queue / Steer / Stop, D9) and the docked rows above it.
 
 use aiden_composer_core::draft_store::{DraftDelivery, merge_restored_guidance, merge_staged_composer_text};
+use aiden_composer_core::history::dismiss_composer_history;
+use aiden_composer_core::mentions::message_with_mentions;
 use aiden_composer_core::placeholder::{PlaceholderInput, composer_placeholder};
+use aiden_composer_core::queue::{
+    can_steer_queued_message, committed_run_input_notice, late_steer_queued_notice, steer_rejection_message,
+};
 use aiden_composer_core::submission::BusySendMode;
 use aiden_icons::lucide;
+use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
 use aiden_slash::catalog::{SLASH_COMMANDS, SlashCommandDefinition, SlashCommandIcon};
 use aiden_slash::core::{
     SlashResult, SlashSession, SlashSessionKind, SlashTriggerInput, complete_slash_command_token, consume_slash_token,
     derive_slash_session, rank_slash_results, slash_command_waits_for_argument,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::overlay::{PopupMotion, menu_trigger, popup_motion};
+use aiden_ui::components::field::{Density, Focus, textarea};
+use aiden_ui::components::overlay::{
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, PopupMotion, dialog, dialog_footer, menu_trigger,
+    popup_motion,
+};
+use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
-use aiden_ui::{Motion, Pal, Type};
+use aiden_ui::{FocusExt, Motion, Pal, Type};
 use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text, text_input};
 
+use super::approvals::approvals_chip;
 use super::headline::new_chat_headline;
-use super::meter::context_meter;
-use super::notices::{ExpiryNotice, expiry_notice, spending_notice};
-use super::picker::{open_picker, workspace_picker};
+use super::history::{
+    HISTORY_LIST_KEY, active_history_option_key, commit_history, detach_history, escape_history, history_popover,
+    step_history_down, step_history_up, unwind_blocked_history,
+};
+use super::mentions::{
+    MENTION_LIST_KEY, mention_chips, mention_option_key, mention_picker, mention_session, pick_mention,
+    refresh_mention_dismissal,
+};
+use super::meter::context_meter_with_compact;
+use super::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
+use super::picker::{close_picker, open_picker, workspace_picker};
 use super::question::{ask_user_question_composer, focus_proxy};
+use super::sr_only;
 use super::todo::todo_panel;
 use super::{css_mix, kit, shadows};
 use crate::{ComposerHost, ComposerSlot, SendMode, SubmittedDraft};
@@ -38,9 +59,17 @@ fn active_commands() -> Vec<SlashCommandDefinition> {
     SLASH_COMMANDS.iter().filter(|c| c.active_in_v0_1()).copied().collect()
 }
 
-/// The palette's session for the current draft, unless Esc dismissed its token.
-fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
-    let edit = &h.composer().edit;
+/// The palette's session for the current draft, unless Esc dismissed its token or prompt history
+/// suppressed palettes.
+pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
+    let state = h.composer();
+    if state.history.open
+        || h.composer_history_blocked()
+        || state.history_palette_suppress.as_deref() == Some(state.edit.text.as_str())
+    {
+        return None;
+    }
+    let edit = &state.edit;
     let session = derive_slash_session(&SlashTriggerInput {
         draft: &edit.text,
         selection_start: edit.anchor.min(edit.focus),
@@ -98,7 +127,19 @@ pub const STAGED_TEXT_NOTICE: &str = "A visual added a follow-up to your draft."
 /// unsent text merge after the live draft, staged text says where it came from unless the
 /// stager asked for no notice, and an unsent message's attachments come back as chips.
 pub fn deliver_draft<H: ComposerHost>(h: &mut H, delivery: DraftDelivery) {
-    let current = h.composer().edit.text.clone();
+    if h.composer().sending {
+        return;
+    }
+    // External staged text or restored drafts unwind transient history browsing to the saved draft.
+    let current = if h.composer().history.open {
+        let mv = dismiss_composer_history(&h.composer().history);
+        let state = h.composer_mut();
+        state.history = mv.state;
+        state.history_palette_suppress = None;
+        mv.text
+    } else {
+        h.composer().edit.text.clone()
+    };
     let (text, notice) = match delivery {
         DraftDelivery::Guidance(guidance) => (merge_restored_guidance(&current, &guidance), None),
         DraftDelivery::Staged { text, options } => (
@@ -109,26 +150,200 @@ pub fn deliver_draft<H: ComposerHost>(h: &mut H, delivery: DraftDelivery) {
             },
         ),
         DraftDelivery::Restored { text, attachments, .. } => {
-            h.composer_mut().attachments.extend(attachments);
+            let _ = accept_attachments(h, &attachments, true);
             (merge_restored_guidance(&current, &[text]), None)
         }
     };
-    let edit = &mut h.composer_mut().edit;
-    edit.text = text;
-    edit.set_caret(edit.text.len());
+    {
+        let state = h.composer_mut();
+        state.edit = rune::TextEdit::new(&text);
+        state.edit.set_caret(text.len());
+        state.history_palette_suppress = None;
+        state.client_send_blocked_reason = None;
+    }
+    h.persist_draft(&text);
     if let Some(notice) = notice {
         h.toast(&notice, None);
+    }
+}
+
+/// Remaining inline byte capacity for staged attachments.
+fn remaining_inline_bytes(attachments: &[aiden_protocol::Attachment]) -> u64 {
+    let inline: Vec<aiden_shared::attachment_contract::InlineAttachment<'_>> = attachments
+        .iter()
+        .map(|a| {
+            if a.kind == aiden_protocol::AttachmentKind::Image {
+                aiden_shared::attachment_contract::InlineAttachment::Image { size: a.size }
+            } else {
+                aiden_shared::attachment_contract::InlineAttachment::Text { text: a.text.as_ref().map(|t| t.as_str()) }
+            }
+        })
+        .collect();
+    aiden_shared::attachment_contract::attachment_inline_bytes_remaining(&inline)
+}
+
+/// Whether attachment intake is currently blocked (in-flight send, active read, or count/byte limits reached).
+pub fn attachment_intake_blocked<H: ComposerHost>(h: &H) -> bool {
+    let state = h.composer();
+    if state.sending || state.attach_op.is_busy() {
+        return true;
+    }
+    let slots = aiden_shared::attachment_contract::attachment_slots_remaining(state.attachments.len() as f64);
+    slots == 0 || remaining_inline_bytes(&state.attachments) == 0
+}
+
+/// Begins attachment picking if the composer is not blocked by an in-flight send or full budget.
+pub fn request_attach<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+    let state = h.composer();
+    if state.sending {
+        h.toast("Wait for the current message to finish sending before attaching files.", None);
+        return;
+    }
+    if state.attach_op.is_busy() {
+        h.toast("Wait for the current attachments to finish loading.", None);
+        return;
+    }
+    if aiden_shared::attachment_contract::attachment_slots_remaining(state.attachments.len() as f64) == 0 {
+        h.toast(
+            &format!(
+                "Up to {} attachments per message.",
+                aiden_shared::attachment_contract::MAX_ATTACHMENTS_PER_MESSAGE
+            ),
+            None,
+        );
+        return;
+    }
+    if remaining_inline_bytes(&state.attachments) == 0 {
+        h.toast("This message has reached the attachment data limit.", None);
+        return;
+    }
+    h.pick_files(tx);
+}
+
+/// Accepts newly read attachments into the composer within count and inline-byte budgets, unless a
+/// send is currently in flight.
+pub fn accept_attachments<H: ComposerHost>(
+    h: &mut H,
+    added: &[aiden_protocol::Attachment],
+    include_images: bool,
+) -> usize {
+    if h.composer().sending {
+        return 0;
+    }
+    let accepted =
+        aiden_composer_core::attach::accept_composer_attachments(&h.composer().attachments, added, include_images);
+    let count = accepted.len();
+    h.composer_mut().attachments.extend(accepted);
+    count
+}
+
+/// Receives dropped paths when attachment intake is open.
+pub fn receive_dropped_paths<H: ComposerHost>(h: &mut H, paths: &[std::path::PathBuf]) {
+    if h.composer().sending || h.composer().attach_op.is_busy() || attachment_intake_blocked(h) {
+        return;
+    }
+    h.attach_paths(paths);
+}
+
+/// Delivers images from an external surface to the single eligible mounted composer (`ImageAttachRegistry`).
+pub fn deliver_composer_images<H: ComposerHost>(
+    h: &mut H,
+    registry: &aiden_composer_core::attach::ImageAttachRegistry,
+    chat_id: &str,
+    images: &[aiden_protocol::Attachment],
+    include_images: bool,
+) -> bool {
+    if h.composer().sending || registry.deliver(chat_id, images.len()).is_none() {
+        return false;
+    }
+    accept_attachments(h, images, include_images) > 0
+}
+
+/// Settles an in-flight send started by [`submit`]. On `Err`, restores the draft text,
+/// `@` mention chips, and attachments within the composer's count and inline-byte budgets.
+pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &mut Tx) {
+    let pending = h.composer_mut().pending_send.take();
+    h.composer_mut().sending = false;
+    match result {
+        Ok(()) => {
+            let state = h.composer_mut();
+            state.send_error = None;
+            state.client_send_blocked_reason = None;
+            state.slash = crate::SlashUi::default();
+            state.mentions.clear();
+            state.history_palette_suppress = None;
+        }
+        Err(reason) => {
+            let state = h.composer_mut();
+            state.send_error = Some(reason);
+            if let Some(pending) = pending {
+                let restored_text = aiden_slash::core::failed_send_draft(&pending.raw_text, &state.edit.text);
+                let caret = restored_text.len();
+                state.edit = rune::TextEdit::new(&restored_text);
+                state.edit.set_caret(caret);
+                for mention in pending.mentions {
+                    if !state.mentions.iter().any(|m| m.path == mention.path && m.kind == mention.kind) {
+                        state.mentions.push(mention);
+                    }
+                }
+                let combined =
+                    aiden_slash::core::failed_send_attachments(&pending.draft.attachments, &state.attachments, |a| {
+                        a.id.as_str()
+                    });
+                state.attachments = aiden_composer_core::attach::accept_composer_attachments(&[], &combined, true);
+            }
+        }
+    }
+    tx.focus(COMPOSER_INPUT_KEY, false);
+}
+
+/// Settles a Steer submission's [`SteerDraftOutcome`] from the runtime: rejected or unknown
+/// receipts restore the draft without replaying and surface the rejection notice.
+pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
+    h: &mut H,
+    outcome: aiden_composer_core::queue::SteerDraftOutcome<E>,
+    tx: &mut Tx,
+) {
+    use aiden_composer_core::queue::SteerDraftOutcome;
+    match outcome {
+        SteerDraftOutcome::Admitted => settle_send(h, Ok(()), tx),
+        SteerDraftOutcome::Committed(reason) => {
+            settle_send(h, Ok(()), tx);
+            h.toast(committed_run_input_notice(reason), None);
+        }
+        SteerDraftOutcome::Queued { paused } => {
+            settle_send(h, Ok(()), tx);
+            h.toast(late_steer_queued_notice(paused), None);
+        }
+        SteerDraftOutcome::Rejected(reason) => {
+            settle_send(h, Err(steer_rejection_message(reason).to_owned()), tx);
+        }
+        SteerDraftOutcome::Unknown(err) => {
+            settle_send(h, Err(err.into()), tx);
+        }
     }
 }
 
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
 pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+    if h.composer().history.open {
+        let _ = commit_history(h, tx);
+        return;
+    }
     let snap = h.snapshot();
     let state = h.composer();
     let text = state.edit.text.clone();
     let attachments = state.attachments.clone();
-    if state.sending || (text.trim().is_empty() && attachments.is_empty()) {
+    let mentions = state.mentions.clone();
+    if state.sending || (text.trim().is_empty() && attachments.is_empty() && mentions.is_empty()) {
+        return;
+    }
+    // `messageWithMentions(mentions, text.trim())` once a mention is staged; a plain draft keeps
+    // its text as typed (the host trims it).
+    let final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
+    if final_text.len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
+        h.composer_mut().client_send_blocked_reason = Some("Message text exceeds the 1 MB limit.".to_owned());
         return;
     }
     let mode = if snap.is_generating {
@@ -145,28 +360,89 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     } else {
         return;
     };
-    h.composer_mut().sending = true;
-    let result = h.send(SubmittedDraft { text, attachments }, mode);
-    let state = h.composer_mut();
-    state.sending = false;
-    match result {
-        Ok(()) => {
-            state.edit = rune::TextEdit::new("");
-            state.attachments.clear();
-            state.send_error = None;
-            state.slash = crate::SlashUi::default();
-        }
-        Err(reason) => state.send_error = Some(reason),
+    let submitted = SubmittedDraft { text: final_text, attachments };
+    {
+        let state = h.composer_mut();
+        state.sending = true;
+        state.pending_send = Some(crate::state::PendingSend { draft: submitted.clone(), raw_text: text, mentions });
+        state.edit = rune::TextEdit::new("");
+        state.attachments.clear();
+        state.mentions.clear();
+        state.history_palette_suppress = None;
+        state.client_send_blocked_reason = None;
+        state.send_error = None;
     }
-    tx.focus(COMPOSER_INPUT_KEY, false);
+    if let Some(result) = h.send_deferred(submitted, mode) {
+        settle_send(h, result, tx);
+    } else {
+        tx.focus(COMPOSER_INPUT_KEY, false);
+    }
 }
 
-/// The shell's capture-phase keys: the slash palette's arrows, Enter, Tab and Esc, and Esc from
-/// an empty message stopping the reply.
+/// The shell's capture-phase keys: prompt history browsing, `@` mention picker, slash palette,
+/// Backspace removal of mention chips, and Esc closing menus or stopping an empty reply.
 fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focused().is_none_or(|k| !k.ends_with(COMPOSER_INPUT_KEY)) {
         return false;
     }
+    unwind_blocked_history(h);
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
+    let composing = h.composer().edit.is_composing();
+
+    if h.composer().history.open {
+        match ev.key {
+            Key::Up if plain && !composing => return step_history_up(h, tx),
+            Key::Down if plain && !composing => return step_history_down(h, tx),
+            Key::Enter if plain && !composing => return commit_history(h, tx),
+            Key::Escape if plain && !composing => return escape_history(h, tx),
+            // Alt+Enter is Edit in fork (plan 8.2, v0.2): without fork support it does nothing and
+            // never sends (`composer-edit-last.test.tsx`).
+            Key::Enter if ev.mods.alt && !composing => return true,
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown => {
+                detach_history(h);
+                return false;
+            }
+            _ => {}
+        }
+    }
+
+    if let Some((trigger, candidates)) = mention_session(h).filter(|(_, c)| !c.is_empty()) {
+        let current = h
+            .composer()
+            .mention_selected
+            .as_deref()
+            .and_then(|path| candidates.iter().position(|c| c.path == path))
+            .unwrap_or(0);
+        let last = candidates.len() - 1;
+        match ev.key {
+            Key::Down | Key::Up if plain => {
+                let next = if ev.key == Key::Down {
+                    if current >= last { 0 } else { current + 1 }
+                } else if current == 0 {
+                    last
+                } else {
+                    current - 1
+                };
+                if let Some(candidate) = candidates.get(next) {
+                    h.composer_mut().mention_selected = Some(candidate.path.clone());
+                    tx.scroll_into_view_in(MENTION_LIST_KEY, mention_option_key(&candidate.path));
+                }
+                return true;
+            }
+            Key::Enter | Key::Tab if !ev.mods.shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
+                if let Some(candidate) = candidates.get(current) {
+                    pick_mention(h, &trigger, candidate, tx);
+                }
+                return true;
+            }
+            Key::Escape if plain => {
+                h.composer_mut().mention_dismissed_trigger = Some(trigger.start);
+                return true;
+            }
+            _ => {}
+        }
+    }
+
     if let Some(session) = slash_session(h) {
         let rows = slash_rows(&session, &active_commands());
         if !rows.is_empty() {
@@ -208,10 +484,43 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
     }
-    if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt {
+
+    if ev.key == Key::Up && plain && !composing {
+        let st = h.composer();
+        if !st.busy_menu_open && !st.approvals_menu_open && !st.picker.open && step_history_up(h, tx) {
+            return true;
+        }
+    }
+
+    if ev.key == Key::Backspace && plain && !composing {
+        let st = h.composer();
+        if st.edit.focus == 0 && st.edit.anchor == 0 && !st.mentions.is_empty() {
+            h.composer_mut().mentions.pop();
+            return true;
+        }
+    }
+
+    if ev.key == Key::Escape && plain && !composing {
+        if h.composer().picker.open {
+            close_picker(h, tx);
+            return true;
+        }
+        if h.composer().busy_menu_open {
+            close_busy_menu(h, tx);
+            return true;
+        }
+        if h.composer().approvals_menu_open {
+            h.composer_mut().approvals_menu_open = false;
+            h.composer_mut().approvals_highlighted = None;
+            return true;
+        }
+        if h.overlay_open() {
+            return false;
+        }
         let snap = h.snapshot();
-        let draft_empty = h.composer().edit.text.is_empty() && h.composer().attachments.is_empty();
-        if snap.is_generating && !snap.stopping && draft_empty && !h.composer().edit.is_composing() {
+        let st = h.composer();
+        let draft_empty = st.edit.text.is_empty() && st.attachments.is_empty() && st.mentions.is_empty();
+        if snap.is_generating && !snap.stopping && draft_empty {
             h.stop();
             return true;
         }
@@ -287,8 +596,9 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     let selected =
         host.composer().slash.selected.as_ref().and_then(|id| rows.iter().position(|(rid, _)| rid == id)).unwrap_or(0);
     let width = (host.composer().shell_width - 24.0).max(0.0);
-    // `max-w-[58%]` of the row: the palette less its padding (8 each side) and the row's (10).
-    let detail_max = if width > 0.0 { (width - 36.0).max(0.0) * 0.58 } else { f32::INFINITY };
+    // `max-w-[58%]` of the row's content box: the palette less the list's padding (8 each side),
+    // its scrollbar gutter and the row's own padding (10 each side).
+    let detail_max = if width > 0.0 { (width - 36.0 - SCROLLBAR_GUTTER).max(0.0) * 0.58 } else { f32::INFINITY };
     let [viewport_w, viewport_h] = host.composer().viewport;
     let show_detail = viewport_w <= 0.0 || viewport_w >= SLASH_DETAIL_MIN_VIEWPORT_W;
     let mut list = col()
@@ -296,7 +606,10 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
         .role("listbox")
         .label("Slash commands")
         .w_full()
+        // `p-2 overflow-y-auto`: the scroller reserves the scrollbar gutter (`scrollbar-gutter:
+        // stable`), so the rows end 11 pt short of the right padding.
         .padding(8.0)
+        .pr(8.0 + SCROLLBAR_GUTTER)
         .max_h(slash_list_max_height(viewport_h))
         .shrink()
         .min_h(0.0)
@@ -318,7 +631,8 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
             row()
                 .key(slash_option_key(&command))
                 .role("option")
-                .label(format!("/{} {}", command.name, command.title))
+                // React's option has no aria-label: its name is the title then the description.
+                .label(format!("{} {}", command.title, command.description))
                 .description(command.description)
                 .focus_selected(on)
                 .items_center()
@@ -327,8 +641,19 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                 .px(10.0)
                 .py(6.0)
                 .radius(aiden_theme::generated::RADII.menu)
+                // `bg-control` when selected, else `hover:bg-list-hover`; the hover fill draws over
+                // the fill, so the selected row has none.
                 .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
-                .hover_fill(if on { p.control } else { p.list_hover })
+                .hover_fill(if on { aiden_ui::pal::CLEAR } else { p.list_hover })
+                // `onPointerMove`: the pointer selects the row it moves over.
+                .on_pointer_move_local({
+                    let id = id.clone();
+                    move |h: &mut H, _ev, _tx| {
+                        if h.composer().slash.selected.as_deref() != Some(id.as_str()) {
+                            h.composer_mut().slash.selected = Some(id.clone());
+                        }
+                    }
+                })
                 .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
                 .child(row().w(28.0).h(28.0).items_center().justify_center().child(
                     icon(command_icon(command.icon), 18.0).color(if on { p.text } else { p.text2 }).a11y_hidden(),
@@ -352,7 +677,9 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
         .radius(aiden_theme::generated::RADII.dialog)
         .fill(p.popover.alpha(p.popover.a * 0.98))
         .backdrop_blur(24.0)
-        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 8.0)
+        // `bottom-full mb-2` against the composer root, which the shell's `-mt-1` overlap lifts
+        // 4 pt above the shell's top edge.
+        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 4.0)
         .child(list);
     if width > 0.0 {
         palette = palette.w(width);
@@ -368,42 +695,328 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                 .border_sides([1.0, 0.0, 0.0, 0.0], p.separator),
         );
     }
+    // The palette's polite announcement (sr-only): the full Electron command catalog size,
+    // exactly as `useDebouncedAnnouncement` renders it. The v0.1 port hides the later commands'
+    // rows (plan 8.2) but the reference counts them.
+    let command_count = SLASH_COMMANDS.iter().filter(|c| c.name != "design").count();
+    palette = palette.child(sr_only(
+        row().role("status").child(
+            text(format!("{command_count} command{}.", if command_count == 1 { "" } else { "s" }))
+                .font(t.small)
+                .color(p.text3),
+        ),
+    ));
     shadows(palette, p.elevation.popover)
 }
 
+/// Key of the queued-message edit dialog and its input.
+const QUEUED_EDIT_DIALOG_KEY: &str = "queued-edit-dialog";
+const QUEUED_EDIT_INPUT_KEY: &str = "queued-edit-input";
+/// The descent an inline-block `Textarea` leaves under itself in a 21 pt line box (Chromium).
+const TEXTAREA_LINE_STRUT: f32 = 5.0;
+
+/// `QueuedMessages` (`queued-messages.tsx`): a "Queued messages" section above the composer with
+/// a status line, Pause/Resume, one row per message (drag handle with Alt+Arrow reorder, text,
+/// Steer, Delete, Edit) and the note about where unsent messages live.
 fn queued_row<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
-    let queued = &host.snapshot().queued;
+    let snap = host.snapshot();
+    let queued = &snap.queued;
     if queued.is_empty() {
         return el();
     }
-    let mut list = col().key("queued-messages").role("list").label("Queued messages").gap(4.0).mb(6.0);
-    for message in queued {
-        let id = message.id.clone();
-        list = list.child(
-            row()
-                .key(format!("queued-{}", message.id))
-                .role("listitem")
-                .label(message.text.clone())
-                .items_center()
-                .gap(8.0)
-                .px(12.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.card)
-                .fill(p.well)
-                .child(icon(&lucide::CLOCK, 14.0).color(p.text3))
-                .child(text(message.text.clone()).font(t.small).color(p.text2).truncate().min_w(0.0).grow(1.0))
-                .child(
-                    Button::<H>::new(format!("queued-remove-{}", message.id), "Remove queued message")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .icon(&lucide::X)
-                        .icon_only()
-                        .on_press(move |h: &mut H, _| h.remove_queued(&id))
-                        .build(p, t),
-                ),
-        );
+    let paused = host.queue_paused();
+    let editing = host.composer().queued_editing_id.as_deref();
+    let mut suffix = " queued".to_owned();
+    if paused {
+        suffix.push_str(" · Paused");
+    } else if snap.compacting && snap.queue_during_compaction {
+        suffix.push_str(" · Sends after compaction");
     }
-    list
+    let can_steer = snap.is_generating && !snap.stopping && snap.steer_available;
+
+    let header = row()
+        .key("queued-messages-header")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .px(4.0)
+        // `{n} queued` is two text nodes inside the status span: separate StaticTexts in the
+        // accessibility tree, and the status itself is unnamed.
+        .child(
+            row()
+                .role("status")
+                .gap(0.0)
+                .child(text(queued.len().to_string()).font(t.small).color(p.text3))
+                .child(text(suffix).font(t.small).color(p.text3)),
+        )
+        .child(
+            Button::<H>::new("queued-toggle-pause", if paused { "Resume queue" } else { "Pause queue" })
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .on_press(move |h: &mut H, _| h.set_queue_paused(!paused))
+                .build(p, t),
+        );
+
+    let count = queued.len();
+    let mut list = col().role("list").w_full();
+    for (idx, message) in queued.iter().enumerate() {
+        let ordinal = idx + 1;
+        let id_move = message.id.clone();
+        let id_edit = message.id.clone();
+        let id_steer = message.id.clone();
+        let id_remove = message.id.clone();
+        let edit_initial = message.text.clone();
+        let shown = if message.text.is_empty() {
+            message.attachments.iter().map(|a| a.name.as_str().to_owned()).collect::<Vec<_>>().join(", ")
+        } else {
+            message.text.clone()
+        };
+        let mut item = row()
+            .key(format!("queued-{}", message.id))
+            .role("listitem")
+            .min_w(0.0)
+            .items_center()
+            .gap(4.0)
+            .py(2.0)
+            .radius(aiden_theme::generated::RADII.control)
+            .child(
+                row()
+                    .key(format!("queued-reorder-{}", message.id))
+                    .role("button")
+                    .label(format!("Reorder queued message {ordinal}"))
+                    .help("Drag to reorder, or use Alt+Arrow Up/Down")
+                    .focusable(true)
+                    .focus_default(p)
+                    .w(32.0)
+                    .h(32.0)
+                    .items_center()
+                    .justify_center()
+                    .radius(aiden_theme::generated::RADII.control)
+                    .hover_fill(p.list_hover)
+                    .child(icon(&lucide::GRIP_VERTICAL, 14.0).color(p.text3).a11y_hidden())
+                    .on_key(move |h: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
+                        if ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) {
+                            let delta = if ev.key == Key::Up { -1 } else { 1 };
+                            if (idx as isize + delta) >= 0 && ((idx as isize + delta) as usize) < count {
+                                h.reorder_queued(&id_move, delta);
+                            }
+                            return true;
+                        }
+                        false
+                    }),
+            );
+        if let Some(first) = message.attachments.first() {
+            let leading = if first.kind == aiden_protocol::AttachmentKind::Image && first.data.is_some() {
+                let thumb = el()
+                    .w(32.0)
+                    .h(32.0)
+                    .radius(6.0)
+                    .clip_rounded(6.0)
+                    .fill(p.control)
+                    .role("image")
+                    .label(first.name.as_str().to_owned());
+                match host.attachment_thumbnail(first) {
+                    Some(image) => thumb.pixels(image.pixels()),
+                    None => thumb,
+                }
+            } else {
+                icon(&lucide::FILE_TEXT, 20.0).color(p.text3).a11y_hidden()
+            };
+            item = item.child(leading);
+        }
+        item = item
+            .child(text(shown).font(t.regular).color(p.text).help(message.text.clone()).truncate().min_w(0.0).grow(1.0))
+            .child(
+                Button::<H>::new(
+                    format!("queued-steer-{}", message.id),
+                    format!("Steer with queued message {ordinal}"),
+                )
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::CORNER_DOWN_RIGHT)
+                .icon_only()
+                .disabled(!can_steer || editing == Some(message.id.as_str()) || !can_steer_queued_message(message))
+                .on_press(move |h: &mut H, tx| {
+                    h.steer_queued(&id_steer);
+                    tx.focus(COMPOSER_INPUT_KEY, false);
+                })
+                .build(p, t)
+                .press_on_return()
+                .help(if can_steer_queued_message(message) {
+                    "Steer · Add as guidance to the running response"
+                } else {
+                    "Steer accepts text only"
+                }),
+            )
+            .child(
+                Button::<H>::new(format!("queued-remove-{}", message.id), format!("Delete queued message {ordinal}"))
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .icon(&lucide::TRASH_2)
+                    .icon_only()
+                    .on_press(move |h: &mut H, tx| {
+                        h.remove_queued(&id_remove);
+                        tx.focus(COMPOSER_INPUT_KEY, false);
+                    })
+                    .build(p, t)
+                    .press_on_return(),
+            )
+            .child(
+                Button::<H>::new(format!("queued-edit-{}", message.id), format!("Edit queued message {ordinal}"))
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .icon(&lucide::ELLIPSIS)
+                    .icon_only()
+                    .on_press(move |h: &mut H, tx: &mut Tx| {
+                        // `queue.edit`: the host holds this row back while it is being edited.
+                        if !h.begin_queued_edit(&id_edit) {
+                            return;
+                        }
+                        let st = h.composer_mut();
+                        st.queued_editing_id = Some(id_edit.clone());
+                        st.queued_edit_text = rune::TextEdit::new(&edit_initial);
+                        st.queued_edit_text.set_caret(edit_initial.len());
+                        tx.focus(QUEUED_EDIT_INPUT_KEY, false);
+                    })
+                    .build(p, t)
+                    .press_on_return()
+                    .has_popup(rune::HasPopup::Dialog),
+            );
+        list = list.child(item);
+    }
+
+    // `mx-3 rounded-t-xl bg-context-bar px-2 py-1.5`.
+    col()
+        .key("queued-messages")
+        .role("region")
+        .label("Queued messages")
+        .mx(12.0)
+        .px(8.0)
+        .py(6.0)
+        .corners([aiden_theme::generated::RADII.card, aiden_theme::generated::RADII.card, 0.0, 0.0])
+        .fill(p.context_bar)
+        .child(header)
+        .child(list)
+        .child(
+            text("Unsent messages stay in this window until it closes. Open this chat to continue its queue.")
+                .font(t.small)
+                .color(p.text3)
+                .wrap()
+                .px(4.0)
+                .pt(4.0),
+        )
+}
+
+fn close_queued_edit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+    let editing_id = h.composer_mut().queued_editing_id.take();
+    h.composer_mut().queued_edit_focused = false;
+    h.end_queued_edit();
+    if let Some(id) = editing_id
+        && h.snapshot().queued.iter().any(|q| q.id == id)
+    {
+        tx.focus(format!("queued-edit-{id}"), false);
+    } else {
+        tx.focus(COMPOSER_INPUT_KEY, false);
+    }
+}
+
+/// The "Edit queued message" `Dialog`: its own text field (the composer draft stays separate),
+/// Move up / Move down, Cancel and Save changes.
+fn queued_edit_dialog<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
+    let state = host.composer();
+    let Some(editing_id) = state.queued_editing_id.as_deref() else {
+        return el();
+    };
+    let queued = &host.snapshot().queued;
+    let Some(pos) = queued.iter().position(|q| q.id == editing_id) else {
+        return el();
+    };
+    let can_save = !state.queued_edit_text.text.trim().is_empty() || !queued[pos].attachments.is_empty();
+    let id_up = editing_id.to_owned();
+    let id_down = editing_id.to_owned();
+    let id_save = editing_id.to_owned();
+
+    // `Textarea` (`ui.tsx`). It is inline-block inside `space-y-3`, so the line box holding it
+    // (the dialog's 21 pt line height) leaves the strut's descent, 5 pt, under it.
+    let editor = textarea(
+        QUEUED_EDIT_INPUT_KEY,
+        "Queued message text",
+        &state.queued_edit_text,
+        |h: &mut H| &mut h.composer_mut().queued_edit_text,
+        "",
+        (false, false),
+        Density::Default,
+        Focus {
+            focused: state.queued_edit_focused,
+            set: |h: &mut H, on: bool| h.composer_mut().queued_edit_focused = on,
+        },
+        p,
+        t,
+    )
+    .w_full()
+    .max_h(192.0)
+    .mb(TEXTAREA_LINE_STRUT);
+
+    let reorder_row = row()
+        .gap(8.0)
+        .child(
+            Button::<H>::new("queued-edit-move-up", "Move up")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::ARROW_UP)
+                .disabled(pos == 0)
+                .on_press(move |h: &mut H, _| h.reorder_queued(&id_up, -1))
+                .build(p, t),
+        )
+        .child(
+            Button::<H>::new("queued-edit-move-down", "Move down")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::ARROW_DOWN)
+                .disabled(pos + 1 >= queued.len())
+                .on_press(move |h: &mut H, _| h.reorder_queued(&id_down, 1))
+                .build(p, t),
+        );
+    let body = col().gap(12.0).child(editor).child(reorder_row);
+
+    let mut dialog_state = DialogState::new();
+    dialog_state.open = true;
+    let footer = dialog_footer(
+        DialogActions {
+            key: QUEUED_EDIT_DIALOG_KEY,
+            cancel_label: None,
+            confirm_label: Some("Save changes"),
+            confirm_hidden: false,
+            confirm_disabled: !can_save,
+            confirm_destructive: false,
+            on_cancel: Box::new(|h: &mut H, tx: &mut Tx| close_queued_edit(h, tx)),
+            on_confirm: Box::new(move |h: &mut H, tx: &mut Tx| {
+                let next = h.composer().queued_edit_text.text.clone();
+                h.edit_queued(&id_save, &next);
+                close_queued_edit(h, tx);
+            }),
+        },
+        &dialog_state,
+        p,
+        t,
+    );
+    // The `Dialog` (`ui.tsx`), centred in the window as Radix centres it. The composer is not a
+    // window-sized parent, so the dialog's window-sized overlay is anchored to the composer instead
+    // of sitting at its own (0, 0): an anchored overlay 16 points short of the window on both axes
+    // has nowhere to go but the 8-point window margin, which puts its centre at the window's.
+    let [vw, vh] = state.viewport;
+    let frame = DialogFrame {
+        key: QUEUED_EDIT_DIALOG_KEY,
+        title: "Edit queued message",
+        description: Some("Save changes to the queued message. Your composer draft stays separate."),
+        size: DialogSize::Default,
+        layer: DialogLayer::Modal,
+        viewport: (vw, vh),
+    };
+    dialog(frame, &dialog_state, body, Some(footer), |h: &mut H, tx: &mut Tx| close_queued_edit(h, tx), m, p, t)
+        .size((vw - 16.0).max(0.0), (vh - 16.0).max(0.0))
+        .anchored(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 0.0)
 }
 
 /// `mb-1.5 flex flex-wrap gap-2 px-1.5`; each chip `min-h-10 gap-1.5 rounded-control
@@ -415,13 +1028,12 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
         return el();
     }
     let radius = aiden_theme::generated::RADII.control;
-    let mut chips =
-        row().key("composer-attachments").role("list").label("Attachments").flex_wrap().gap(8.0).px(6.0).mb(6.0);
+    let mut chips = row().key("composer-attachments").w_full().flex_wrap().gap(8.0).px(6.0).mb(6.0);
     for (index, a) in attachments.iter().enumerate() {
         let name = a.name.as_str().to_owned();
         let leading = if a.kind == aiden_protocol::AttachmentKind::Image && a.data.is_some() {
             let thumb =
-                el().w(28.0).h(28.0).radius(4.0).clip_rounded(4.0).fill(p.control).role("img").label(name.clone());
+                el().w(28.0).h(28.0).radius(4.0).clip_rounded(4.0).fill(p.control).role("image").label(name.clone());
             match host.attachment_thumbnail(a) {
                 Some(image) => thumb.pixels(image.pixels()),
                 None => thumb,
@@ -432,8 +1044,6 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
         chips = chips.child(
             row()
                 .key(format!("attachment-{}", a.id))
-                .role("listitem")
-                .label(name.clone())
                 .items_center()
                 .gap(6.0)
                 .min_h(40.0)
@@ -460,6 +1070,9 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
                         .no_focus_ring()
                         .child(icon(&lucide::X, 14.0).color(p.text3).a11y_hidden())
                         .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                            if h.composer().sending {
+                                return;
+                            }
                             let list = &mut h.composer_mut().attachments;
                             if index < list.len() {
                                 list.remove(index);
@@ -499,7 +1112,7 @@ fn steer_eligible<H: ComposerHost>(h: &H) -> bool {
 fn busy_can_submit<H: ComposerHost>(h: &H) -> bool {
     let snap = h.snapshot();
     let state = h.composer();
-    let has_draft = !state.edit.text.trim().is_empty() || !state.attachments.is_empty();
+    let has_draft = !state.edit.text.trim().is_empty() || !state.attachments.is_empty() || !state.mentions.is_empty();
     has_draft && !snap.stopping && !state.sending
 }
 
@@ -583,8 +1196,10 @@ fn busy_menu<H: ComposerHost + 'static>(host: &H, mode: BusySendMode, m: &Motion
         .fill(p.popover)
         .padding(4.0)
         .anchored(BUSY_GROUP_KEY.to_owned(), Side::Top, Align::End, 6.0)
-        .modal_tx(true, |h: &mut H, tx: &mut Tx| close_busy_menu(h, tx))
         .on_key(busy_menu_keys::<H>);
+    if !host.composer().busy_hold_opened {
+        content = content.modal_tx(true, |h: &mut H, tx: &mut Tx| close_busy_menu(h, tx));
+    }
     for (i, (entry, label, detail, _)) in BUSY_SEND_MODES.iter().enumerate() {
         let entry = *entry;
         let disabled = entry == BusySendMode::Steer && !steer_ok;
@@ -620,6 +1235,7 @@ fn busy_menu<H: ComposerHost + 'static>(host: &H, mode: BusySendMode, m: &Motion
                 .child(text(*label).font(t.regular).color(ink))
                 .child(text(*detail).font(t.small).color(detail_ink)),
         );
+        item = item.on_layout(move |h: &mut H, rect: [f32; 4]| h.composer_mut().busy_item_rects[i] = Some(rect));
         if disabled {
             item = item.opacity(aiden_ui::components::DISABLED_OPACITY).aria_disabled(true);
         } else {
@@ -632,6 +1248,13 @@ fn busy_menu<H: ComposerHost + 'static>(host: &H, mode: BusySendMode, m: &Motion
         content = content.child(item);
     }
     popup_motion(shadows(content, p.elevation.popover), PopupMotion::Popover(Side::Top), m)
+}
+
+fn busy_menu_hit_at(rects: &[Option<[f32; 4]>; 2], wx: f32, wy: f32) -> Option<usize> {
+    rects.iter().enumerate().find_map(|(idx, slot)| {
+        let [x, y, w, h] = (*slot)?;
+        (wx >= x && wx <= x + w && wy >= y && wy <= y + h).then_some(idx)
+    })
 }
 
 /// `BusySendButton`: one accent pill (`squircle-action-group`) whose label sends in the current
@@ -673,14 +1296,39 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
         .pl(10.0)
         .pr(4.0)
         .help("Click to send · hold for options")
+        .on_layout(|h: &mut H, rect: [f32; 4]| h.composer_mut().busy_send_rect = rect)
         .on_drag(|h: &mut H, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
             rune::Phase::Down => {
                 h.composer_mut().busy_hold_opened = false;
                 tx.drag_repeat_after(BUSY_SEND_HOLD);
             }
-            rune::Phase::Move if tx.drag_repeat() && !h.composer().busy_menu_open => {
-                h.composer_mut().busy_hold_opened = true;
-                open_busy_menu(h, tx);
+            rune::Phase::Move => {
+                if tx.drag_repeat() && !h.composer().busy_menu_open {
+                    h.composer_mut().busy_hold_opened = true;
+                    open_busy_menu(h, tx);
+                }
+                if h.composer().busy_menu_open && h.composer().busy_hold_opened {
+                    let sr = h.composer().busy_send_rect;
+                    let (wx, wy) = (sr[0] + d.x, sr[1] + d.y);
+                    if let Some(hit) = busy_menu_hit_at(&h.composer().busy_item_rects, wx, wy) {
+                        let enabled = BUSY_SEND_MODES[hit].0 != BusySendMode::Steer || steer_eligible(h);
+                        h.composer_mut().busy_menu_highlight = enabled.then_some(hit);
+                    }
+                }
+            }
+            rune::Phase::Up if !d.cancelled() && h.composer().busy_menu_open && h.composer().busy_hold_opened => {
+                let sr = h.composer().busy_send_rect;
+                let (wx, wy) = (sr[0] + d.x, sr[1] + d.y);
+                let in_send = wx >= sr[0] && wx <= sr[0] + sr[2] && wy >= sr[1] && wy <= sr[1] + sr[3];
+                if let Some(hit) = busy_menu_hit_at(&h.composer().busy_item_rects, wx, wy) {
+                    h.composer_mut().busy_hold_opened = false;
+                    let entry = BUSY_SEND_MODES[hit].0;
+                    if entry != BusySendMode::Steer || steer_eligible(h) {
+                        pick_busy_mode(h, entry, tx);
+                    }
+                } else if !in_send {
+                    h.composer_mut().busy_hold_opened = false;
+                }
             }
             _ => {}
         })
@@ -729,8 +1377,8 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
 fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let snap = host.snapshot();
     let state = host.composer();
-    let has_draft = !state.edit.text.trim().is_empty() || !state.attachments.is_empty();
-    let mut out = row().items_center().gap(4.0);
+    let has_draft = !state.edit.text.trim().is_empty() || !state.attachments.is_empty() || !state.mentions.is_empty();
+    let mut out = row().items_center().gap(6.0);
     if snap.is_generating {
         let ink = aiden_ui::components::button::look(p, Variant::Filled, false).ink;
         out = out.child(busy_send_button(host, m, p, t)).child(
@@ -765,32 +1413,47 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
 pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let snap = host.snapshot();
     let state = host.composer();
-    let mut out = col().key("composer-dock").w_full().gap(6.0);
-
-    out = out.child(todo_panel::<H>(snap.todo.as_ref(), state.todo_open, m, p, t));
+    // The blocks docked above the message box: in React each is its own `aiden-dock-inset
+    // chat-content-column pb-2` block stacked over the composer, whose own `pt-3` then
+    // separates the last block from the shell (8 + 12 pt).
+    let mut docked: Vec<El> = Vec::new();
+    if let Some(card) = host.slot(ComposerSlot::ApprovalCard, p, t) {
+        docked.push(col().w_full().pb(8.0).child(card));
+    }
+    if snap.todo.is_some() {
+        docked.push(col().w_full().pb(6.0).child(todo_panel::<H>(snap.todo.as_ref(), state.todo_open, m, p, t)));
+    }
     if let Some(spending) = &snap.spending {
-        out = out.child(spending_notice::<H>(spending, state.spending_allowing, p, t));
+        docked.push(col().w_full().pb(8.0).child(spending_notice::<H>(spending, state.spending_allowing, p, t)));
     }
     if let Some(expiry) = snap.expiry {
-        out = out.child(expiry_notice::<H>(
+        docked.push(col().w_full().pb(8.0).child(expiry_notice::<H>(
             ExpiryNotice { state: expiry, queued: snap.is_generating, sending: state.late_sending },
             p,
             t,
-        ));
+        )));
     }
-    if let Some(card) = host.slot(ComposerSlot::ApprovalCard, p, t) {
-        out = out.child(card);
+    if snap.question.is_some() {
+        // `AskUserQuestionCountdown` (`pb-1` of its own) sits right above the questionnaire.
+        docked.push(ask_user_question_countdown(snap.question_ms_left.unwrap_or(0), p, t));
     }
-    out = out.child(queued_row(host, p, t));
+    let mut out = col().key("composer-dock").w_full().gap(6.0);
+    if !snap.queued.is_empty() {
+        // The queue strip sits 4 pt over the shell's top edge, as the stack's bar does
+        // (`-mb-1` on top of the dock's 6 pt gap).
+        out = out.child(queued_row(host, p, t).mb(-10.0));
+    }
 
     if let Some(prompt) = &snap.question {
-        return out.child(focus_proxy::<H>()).child(ask_user_question_composer::<H>(
+        let out = out.child(focus_proxy::<H>()).child(ask_user_question_composer::<H>(
             prompt,
             &state.question,
-            snap.question_ms_left,
+            state.focused,
             p,
             t,
         ));
+        // The card carries its own `-mt-1`.
+        return dock(docked, out, 12.0);
     }
 
     let placeholder = composer_placeholder(PlaceholderInput {
@@ -801,22 +1464,72 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     });
     let editor = text_input(&state.edit, t.regular)
         .key(COMPOSER_INPUT_KEY)
-        .label("Message")
+        // React's textarea has no `aria-label`: its accessible name is the placeholder.
+        .label(placeholder)
         .description("Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.")
-        .placeholder(placeholder, p.text3)
+        .placeholder(placeholder, p.text2)
         .spellcheck(true)
         .color(p.text)
         .w_full()
-        .min_h(24.0)
+        .min_h(64.0)
         .max_h(192.0)
         .px(6.0)
-        .py(4.0)
-        .on_edit(|h: &mut H| {
-            let state = h.composer_mut();
-            state.send_error = None;
-            &mut state.edit
+        .py(8.0)
+        // React's textarea is an inline-block in a block shell: its line box leaves ~5 pt
+        // below the 64 pt field before the footer's `mt-1.5`.
+        .mb(5.0)
+        .on_edit(|h: &mut H| &mut h.composer_mut().edit)
+        .on_focus_change(|h: &mut H, focused: bool, _tx: &mut Tx| {
+            if !focused {
+                detach_history(h);
+            }
+        })
+        .on_input_change(|h: &mut H, _tx: &mut Tx| {
+            let text_now = {
+                let state = h.composer_mut();
+                state.send_error = None;
+                state.client_send_blocked_reason = None;
+                if state.history_palette_suppress.as_deref() != Some(state.edit.text.as_str()) {
+                    state.history_palette_suppress = None;
+                }
+                state.edit.text.clone()
+            };
+            refresh_mention_dismissal(h);
+            if h.composer().history.open {
+                detach_history(h);
+            } else {
+                h.persist_draft(&text_now);
+            }
+        })
+        .on_input_paste(|h: &mut H, clip, _tx| {
+            if clip.image().is_some() || !clip.files().is_empty() {
+                if h.composer().sending || h.composer().attach_op.is_busy() || attachment_intake_blocked(h) {
+                    return true;
+                }
+                if !clip.files().is_empty() {
+                    receive_dropped_paths(h, clip.files());
+                }
+                if let Some(img) = clip.image() {
+                    h.paste_image(img.png());
+                }
+                return clip.text().is_empty();
+            }
+            false
         })
         .on_submit(|h: &mut H, tx: &mut Tx| submit(h, tx));
+    // The textarea owns whichever listbox is open (`aria-controls` + `aria-activedescendant`).
+    let editor = if let Some(option) = active_history_option_key(host) {
+        editor.controls(HISTORY_LIST_KEY).active_descendant(option)
+    } else if let Some((_, candidates)) = mention_session(host).filter(|(_, c)| !c.is_empty()) {
+        let selected = state
+            .mention_selected
+            .as_deref()
+            .and_then(|path| candidates.iter().find(|c| c.path == path))
+            .unwrap_or(&candidates[0]);
+        editor.controls(MENTION_LIST_KEY).active_descendant(mention_option_key(&selected.path))
+    } else {
+        editor
+    };
 
     let mut status = col().gap(2.0);
     if !snap.ready && snap.readiness_message.as_deref().is_some_and(|m| !m.is_empty()) {
@@ -831,7 +1544,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 .wrap(),
         );
     }
-    if let Some(reason) = &snap.send_blocked_reason {
+    if let Some(reason) = state.client_send_blocked_reason.as_ref().or(snap.send_blocked_reason.as_ref()) {
         status = status.child(
             text(reason.clone())
                 .key("composer-send-blocked")
@@ -883,22 +1596,30 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         status = status.child(line);
     }
 
-    let leading = row().items_center().gap(4.0).child(
-        Button::<H>::new("composer-attach", "Attach files or images")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&lucide::PLUS)
-            .icon_only()
-            .on_press(|h: &mut H, tx| h.pick_files(tx))
-            .build(p, t),
-    );
-    let mut trailing = row().items_center().gap(4.0);
+    let leading = row()
+        .items_center()
+        .gap(4.0)
+        .child(
+            Button::<H>::new("composer-attach", "Attach files or images")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::PLUS)
+                .icon_only()
+                .disabled(state.sending || state.attach_op.is_busy())
+                .on_press(|h: &mut H, tx| request_attach(h, tx))
+                .build(p, t),
+        )
+        .child(approvals_chip(host, m, p, t));
+    let meter_compact = state.shell_width > 0.0 && state.shell_width <= 460.0;
+    let footer_wrap = state.shell_width > 0.0 && state.shell_width <= 420.0;
+    let mut trailing = row().items_center().gap(6.0);
     if snap.show_context_meter {
-        trailing = trailing.child(context_meter::<H>(
+        trailing = trailing.child(context_meter_with_compact::<H>(
             snap.context.as_ref(),
             snap.compacting,
             snap.recently_compacted,
             state.meter_open,
+            meter_compact,
             m,
             p,
             t,
@@ -910,8 +1631,11 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         }
     }
     trailing = trailing.child(send_controls(host, m, p, t));
-    let footer =
+    let mut footer =
         row().key("composer-footer").items_center().justify_between().gap(6.0).mt(6.0).child(leading).child(trailing);
+    if footer_wrap {
+        footer = footer.flex_wrap();
+    }
 
     let mut shell = col()
         .key(COMPOSER_KEY)
@@ -926,13 +1650,26 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .on_drop_hover(|h: &mut H, over: bool, _tx: &mut Tx| h.composer_mut().drop_hover = over)
         .on_drop_files(|h: &mut H, paths: &[std::path::PathBuf], _tx: &mut Tx| {
             h.composer_mut().drop_hover = false;
-            h.attach_paths(paths);
-        })
-        .child(attachment_chips(host, p, t))
+            receive_dropped_paths(h, paths);
+        });
+    if !state.mentions.is_empty() {
+        shell = shell.child(mention_chips(host, p, t));
+    }
+    if !state.attachments.is_empty() {
+        shell = shell.child(attachment_chips(host, p, t));
+    }
+    // The out-of-flow overlays come before the editor in DOM order (React renders the palette,
+    // mention picker and history popover at the top of the composer root).
+    shell = shell
+        .child(slash_palette(host, p, t))
+        .child(mention_picker(host, m, p, t))
+        .child(history_popover(host, m, p, t))
         .child(editor)
         .child(status)
-        .child(footer)
-        .child(slash_palette(host, p, t));
+        .child(footer);
+    if state.queued_editing_id.is_some() {
+        out = out.child(queued_edit_dialog(host, m, p, t));
+    }
     if state.drop_hover {
         shell = shell.child(
             row()
@@ -960,10 +1697,26 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     }
     // The context bar sits directly on the card, which overlaps it by 4 (`-mt-1`, `z-10`).
     let card = shadows(shell, p.elevation.composer);
-    match context_bar(host, m, p, t) {
-        Some(bar) => out.child(col().key("composer-stack").w_full().child(bar).child(card.mt(-4.0))),
-        None => out.child(card),
+    // The shell's `-mt-1` pulls it 4 pt into the composer's `pt-3` when nothing sits above it.
+    let lead = if snap.queued.is_empty() { 8.0 } else { 12.0 };
+    let (out, lead) = match context_bar(host, m, p, t) {
+        Some(bar) => (out.child(col().key("composer-stack").w_full().child(bar).child(card.mt(-4.0))), 12.0),
+        None => (out.child(card), lead),
+    };
+    dock(docked, out, lead)
+}
+
+/// The docked blocks over the composer: with any, the composer's own `pt-3` (12 pt, `lead`
+/// once the shell's `-mt-1` is taken off) separates the last one from the composer.
+fn dock(docked: Vec<El>, composer: El, lead: f32) -> El {
+    if docked.is_empty() {
+        return composer;
     }
+    let mut out = col().key("composer-docked").w_full();
+    for block in docked {
+        out = out.child(block);
+    }
+    out.child(composer.mt(lead))
 }
 
 /// `composerContextChips(...).barMode` with the v0.1 chips (workspace only: no branch, pull
@@ -1039,5 +1792,21 @@ pub fn view<H: ComposerHost + 'static>(host: &H, cx: &Cx<H>) -> El {
             &t,
         )));
     }
-    page.child(composer(host, &m, &p, &t))
+    // `.aiden-dock-inset chat-content-column`: the composer and headline share one centered
+    // column, capped at 52rem with `clamp(1rem, 50% - 26rem + 6rem, 6rem)` inline padding.
+    let window_w = host.composer().viewport[0];
+    let parent_w = (window_w - 32.0).max(0.0);
+    let inset = if window_w > 0.0 { (parent_w / 2.0 - 416.0 + 96.0).clamp(16.0, 96.0) } else { 16.0 };
+    page.child(
+        col()
+            .key("composer-column")
+            .w_full()
+            .max_w(832.0)
+            .self_center()
+            .px(inset)
+            // `aiden-dock-inset ... pb-4 pt-3 sm:pb-5`: the dock's own vertical padding.
+            .pt(12.0)
+            .pb(20.0)
+            .child(composer(host, &m, &p, &t)),
+    )
 }

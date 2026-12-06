@@ -2,49 +2,55 @@
 //! keeps in it. [`App::new`] reads the profile once; [`App::start`] starts the tokio runtime and
 //! the generation service (`AppSpec::setup`); [`poll`] drains background events each frame.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use aiden_agent_runtime::effects::EffectStore;
 use aiden_approvals::rules::ToolApprovalRuleBook;
-use aiden_chat_orchestration::{CommandSender, GenerationService, ServiceDeps, open_rule_book};
-use aiden_chats::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
+use aiden_chat_orchestration::{
+    ChatTurnAdmission, ChatTurnAdmissionOptions, CommandSender, GenerationService, ServiceDeps, open_rule_book,
+};
+use aiden_chats::{ChatStore, ChatStoreOptions};
 use aiden_compaction::ProviderRetry;
-use aiden_composer_core::queue::QueuedChatMessage;
-use aiden_composer_core::submission::BusySendMode;
 use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
 use aiden_core::{Clock, IdSource, Platform};
-use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
+use aiden_feature_approvals::ApprovalsState;
 use aiden_feature_composer::{ComposerSnapshot, ComposerState, WorkspaceEntry};
 use aiden_feature_models::{ModelSelection, ModelsUi};
 use aiden_feature_onboarding::OnboardingUi;
 use aiden_feature_providers::ProvidersUi;
 use aiden_feature_settings::SettingsUi;
 use aiden_feature_transcript::{TranscriptSnapshot, TranscriptUi};
-use aiden_generation_core::contracts::{
-    AgentCommand, AgentCommandError, ApprovalDecision, GenerationEventBody, GenerationOwner, GenerationOwnerKind,
-    LimitNotice, StartTurnParams, StatusPhase,
-};
-use aiden_json::{JsString, Object, Value};
+use aiden_generation_core::contracts::{GenerationOwner, GenerationOwnerKind, MemoryFactsPort};
+use aiden_generation_core::prompt_cache::StableHeadRegistry;
+use aiden_json::{Object, Value};
 use aiden_kernel::Kernel;
 use aiden_profile::WriteAllowlist;
-use aiden_protocol::ChatMessage;
-use aiden_provider_prefs::types::Provider;
 use aiden_providers::discovery::ModelDiscovery;
 use aiden_settings_core::{AppSettings, SettingsSection};
 use aiden_settings_service::{NoEffects, OnboardingService, ProfileService, SettingsService};
 use aiden_shell::host::{ChipData, LoadState, ShellUi, SidebarChat, SidebarData, TopBarData};
+use aiden_shell::top_bar_presence::TitleReveal;
 use aiden_shell_core::route::Route;
 use aiden_shell_core::sidebar::SidebarWorkspace;
+use aiden_shell_core::title_reveal::{CHAT_TITLE_FADE_OUT_MS, CHAT_TITLE_REVEAL_DURATION_MS};
 use aiden_theme::{AppearanceConfig, AppliedAppearance, SystemAppearance};
 use aiden_ui::platform::Host;
 
-use crate::generation::{
-    AskPolicy, PiRuntime, Prompt, ProviderBook, Sessions, UiEvent, UiSender, WakeSlot, WorkspaceTools,
+use crate::core::external_editors::{
+    ExternalEditorsState, PREFERRED_EDITOR_STORAGE_KEY, ResolvedExternalEditor, discover_external_editors,
+    open_folder_in_editor,
 };
-use crate::limits::Limits;
+use crate::providers::ProvidersState;
+use crate::turns::DesktopOwedTurnHost;
+use crate::turns::generation::{
+    AskPolicy, CoalescingSink, DesktopMemoryFacts, PiRuntime, Prompt, ProviderBook, Sessions,
+};
+use crate::turns::limits::Limits;
+use crate::turns::tools::WorkspaceTools;
 
 /// `modelReadinessMessage` when no usable chat model is chosen (chat-pane.tsx).
 pub const CHOOSE_MODEL: &str = "Choose a chat model, or add one in Settings → Providers.";
@@ -67,6 +73,8 @@ pub struct AppPaths {
 #[derive(Clone)]
 pub struct LaunchEnv {
     pub platform: Platform,
+    /// The environment captured at launch (the one snapshot; never re-read).
+    pub env_snapshot: aiden_core::EnvSnapshot,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdSource>,
     /// The environment `run_command` children see.
@@ -81,6 +89,87 @@ pub struct LaunchEnv {
     pub opener: Arc<dyn aiden_core::Opener>,
     /// Tests only: send one loopback origin's requests to the fake provider.
     pub redirect: Option<crate::generation::OriginRedirect>,
+    /// Tests only: override transcript-image address checks (e.g. loopback counting fake).
+    pub transcript_image_allow_address: Option<aiden_web::transport::AllowAddress>,
+}
+
+/// What background work hands the UI thread.
+#[derive(Debug)]
+pub enum UiEvent {
+    /// A turn event (generation, start and approve replies).
+    Turns(crate::turns::Event),
+    /// A Providers request finished.
+    Providers(crate::providers::Event),
+    /// App-level work; the menu and window-state hooks add theirs.
+    App(AppEvent),
+}
+
+/// App-level background events (the menu and window-state work lands here).
+#[derive(Debug)]
+pub enum AppEvent {
+    /// A transcript image load requested by clicking "Load image" finished.
+    TranscriptImageLoaded { src: String, result: Result<rune::Image, Option<String>> },
+    /// A stored chat's title changed (`chats:metadata-updated` reveal trigger).
+    ChatTitleChanged { chat_id: String },
+    /// Background external editor discovery finished (`workspaces:externalEditors`).
+    ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
+}
+
+/// State of the `⌘/` Keyboard shortcuts modal dialog (`KeyboardShortcutsDialog`).
+#[derive(Debug, Clone, Default)]
+pub struct ShortcutsDialogState {
+    pub query: rune::TextEdit,
+    pub query_focused: bool,
+    pub dialog_state: aiden_ui::components::overlay::DialogState,
+}
+
+/// Wakes the UI thread; set once the event loop exists (`AppSpec::setup`).
+#[derive(Clone, Default)]
+pub struct WakeSlot(Arc<Mutex<Option<rune::Waker>>>);
+
+impl WakeSlot {
+    /// Installs the event loop's waker.
+    pub fn set(&self, waker: rune::Waker) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
+    }
+
+    /// Wakes the event loop, if there is one.
+    pub fn wake(&self) {
+        let waker = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+}
+
+/// The sending half: queues an event and wakes the UI thread.
+#[derive(Clone)]
+pub struct UiSender {
+    tx: Sender<UiEvent>,
+    wake: WakeSlot,
+}
+
+impl UiSender {
+    /// A channel and its sender.
+    pub fn channel(wake: WakeSlot) -> (Self, Receiver<UiEvent>) {
+        let (tx, rx) = channel();
+        (Self { tx, wake }, rx)
+    }
+
+    /// Queues `event` (dropped once the app is gone) and wakes the loop.
+    pub fn send(&self, event: UiEvent) {
+        let _ = self.try_send(event);
+    }
+
+    /// Queues `event` and wakes the loop, returning `false` once the receiver is dropped.
+    pub fn try_send(&self, event: UiEvent) -> bool {
+        if self.tx.send(event).is_ok() {
+            self.wake.wake();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub use aiden_ui::toast::ToastKind;
@@ -93,29 +182,17 @@ fn toast_height(description: bool) -> f32 {
     if description { title + 6.0 + font * 1.4 } else { title }
 }
 
-/// The reply that is streaming now.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct LiveTurn {
-    pub chat_id: String,
-    pub stream_id: Option<String>,
-    pub text: String,
-    pub reasoning: String,
-    pub provider_id: String,
-    pub model: String,
-    /// The run sent something back (before that it is starting).
-    pub received: bool,
-    /// A local model is loading (`chat:status` `model_loading`).
-    pub model_loading: bool,
-    /// The failed request about to be sent again (`chat:status` `retrying`).
-    pub retry: Option<aiden_transcript_core::model_call_retry::ModelCallRetryView>,
-    /// Stop was pressed and is settling.
-    pub stopping: bool,
-}
-
 /// The background half: services that run off the UI thread.
 pub struct Background {
     pub runtime: tokio::runtime::Runtime,
     pub commands: CommandSender,
+    pub service: GenerationService,
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.service.shut_down_owed_turns();
+    }
 }
 
 /// The headless services the window runs on.
@@ -125,17 +202,28 @@ pub struct Services {
     pub onboarding: OnboardingService,
     pub profile: ProfileService,
     pub chats: Arc<ChatStore>,
+    _title_subscription: aiden_chats::Subscription,
     pub rules: Arc<ToolApprovalRuleBook>,
     pub providers: ProviderBook,
+    /// The provider key store, the models.dev catalog service and the pi.dev refresher.
+    pub provider_services: crate::providers::services::ProviderServices,
     pub discovery: Arc<ModelDiscovery>,
     pub sessions: Arc<Sessions>,
+    pub effects: Arc<EffectStore>,
+    pub memory_facts: Arc<dyn MemoryFactsPort>,
+    pub stable_heads: Arc<Mutex<StableHeadRegistry>>,
+    pub deleting_chats: Arc<Mutex<BTreeSet<String>>>,
     pub tool_folders: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub chat_workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     pub wake: WakeSlot,
     pub ui: UiSender,
     pub events: Receiver<UiEvent>,
+    /// TS `chatTurnAdmission` (`llm-turn-gates-main.ts`): the one process-wide append-to-
+    /// generation lease owner the send path admits through.
+    pub admission: ChatTurnAdmission,
     pub background: Option<Background>,
     pub limits: Limits,
+    pub web_tools: Arc<crate::turns::tools::WebToolsRuntime>,
 }
 
 /// The desktop app's state.
@@ -153,44 +241,41 @@ pub struct App {
     pub settings: Option<AppSettings>,
     pub appearance: AppearanceConfig,
     pub applied: AppliedAppearance,
-    pub providers: Vec<Provider>,
-    pub providers_loaded: bool,
+    /// The provider list, the chat model in force and the Providers requests.
+    pub providers: ProvidersState,
+    /// The Agent Slider projected from the portable config (`agentSlider`), validated on read.
+    pub agent_slider: Option<aiden_provider_prefs::agent_slider_view::AgentSliderSettings>,
     pub workspaces: Vec<WorkspaceEntry>,
-    pub selection: ModelSelection,
-    /// The replies streaming now, by chat: each chat generates on its own, as in Electron.
-    pub live: BTreeMap<String, LiveTurn>,
-    /// Messages queued behind each chat's running reply (`chat-message-queue`).
-    pub queued: HashMap<String, Vec<QueuedChatMessage>>,
-    /// "Send behavior while busy" chosen in the busy send button's menu (this session).
-    pub busy_mode: BusySendMode,
-    /// Each chat's last turn error, shown under its transcript until it sends again.
-    turn_errors: HashMap<String, String>,
+    /// Every chat's live reply, queue and busy mode.
+    pub turns: crate::turns::TurnsState,
+    /// The unsent follow-up queues, their pause and compaction holds (DT-queue).
+    pub queue: crate::turns::queue::QueueState,
     /// The open chat could not be read from disk (`chat.isError` in chat-pane.tsx): the page
     /// shows "This chat couldn’t be loaded" with Try again instead of an empty transcript.
     pub chat_load_failed: bool,
     /// Sonner's toaster.
     pub toasts: aiden_ui::toast::ToastStack,
-    next_request: u64,
     // Feature UI state.
     pub shell: ShellUi,
     pub sidebar: SidebarData,
     pub top: TopBarData,
     pub transcript_ui: TranscriptUi,
+    /// The transcript deadline `poll` last asked a frame for (a reveal release, a fold landing,
+    /// Copied expiring, the jump button showing): reaching it redraws even when no state changed.
+    pub transcript_due: Option<f64>,
     pub transcript: TranscriptSnapshot,
     pub composer: ComposerState,
     pub composer_snap: ComposerSnapshot,
     /// The open chat's approvals (the card above the composer).
     pub approvals: ApprovalsState,
     /// Every other chat's approvals: a pending card belongs to its chat and comes back with it.
-    approvals_by_chat: HashMap<String, ApprovalsState>,
+    pub(crate) approvals_by_chat: HashMap<String, ApprovalsState>,
     /// The chat [`Self::approvals`] belongs to.
-    approvals_owner: String,
+    pub(crate) approvals_owner: String,
     pub settings_ui: SettingsUi,
     pub onboarding_ui: OnboardingUi,
     pub models_ui: ModelsUi,
     pub providers_ui: ProvidersUi,
-    pub models_info: Option<aiden_provider_prefs::model_picker_data::InfoByProvider>,
-    pub provider_requests: HashMap<u64, aiden_feature_providers::ProvidersRequest>,
     /// The ready-to-show gate passed (`ready-to-show`).
     pub ready: bool,
     /// Writes the app made (debug write guard).
@@ -204,10 +289,15 @@ pub struct App {
     /// Unsent text and attachments of the chats the person left.
     composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
     /// Drafts the person left with unsent text, by id → workspace (session only, never on disk).
-    draft_workspaces: HashMap<String, String>,
+    pub(crate) draft_workspaces: HashMap<String, String>,
     /// The system appearance the last frame saw (`nativeTheme.shouldUseDarkColors`); the view
     /// records it and `poll` applies a change.
     pub system_dark_seen: std::cell::Cell<Option<bool>>,
+    /// The system's `prefers-reduced-motion` the last frame saw; `poll` applies a change, so a
+    /// "System" Reduce Motion preference follows the OS as the TS appearance engine does.
+    pub system_reduced_motion_seen: std::cell::Cell<Option<bool>>,
+    /// The system reduced-motion state `apply_appearance` resolves "System" against.
+    pub system_reduced_motion: bool,
     /// The window's size now (starts at the launch size).
     viewport: (f32, f32),
     /// The keyboard shortcuts in force: the profile's `keybindings` (with the legacy global
@@ -217,10 +307,27 @@ pub struct App {
     keybinding_overrides: aiden_keymap::overrides::KeybindingOverrides,
     /// The root's size the last frame laid out at; `poll` applies a change.
     viewport_seen: std::cell::Cell<Option<(f32, f32)>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Wired shell/composer/transcript pure cores (lifecycle, window controls, navigation,
+    /// readiness, guarded history, drafts, broadcasts, transcript image handler).
+    pub shell_cores: crate::shell_wiring::ShellCores,
+    /// The native menu, the global-shortcut registrations and the keybinding transaction queue.
+    pub menu: crate::menu::Menu,
+    /// The tracked `main-window-state.json` state and its pending debounced write.
+    pub window_state: crate::window_state::WindowState,
+    /// Pending in-window fallback popup menu for platforms without native popups (`on_popup_menu`).
+    pub popup_menu: Option<rune::PopupMenuRequest>,
+    /// Last seen stored chat titles, to emit [`TitleReveal`] only on changes after startup.
+    pub(crate) known_titles: HashMap<String, String>,
+    /// Active generated-title reveal animation for the sidebar row and header host.
+    pub title_reveal: Option<TitleReveal>,
+    /// Host clock (ms) when `title_reveal` expires.
+    pub title_reveal_until_ms: Option<f64>,
+    /// Discovered external editors and preferred editor choice (`Open` top-bar control).
+    pub external_editors: ExternalEditorsState,
+    /// State of the "Choose editor" menu in the top bar while open.
+    pub editor_menu: Option<aiden_ui::components::overlay::MenuState>,
+    /// State of the `⌘/` "Keyboard shortcuts" modal dialog while open.
+    pub shortcuts_dialog: Option<ShortcutsDialogState>,
 }
 
 fn str_of<'a>(o: &'a Object, key: &str) -> Option<&'a str> {
@@ -279,6 +386,10 @@ impl Services {
         let rules = Arc::new(open_rule_book(paths.user_data.clone(), env.clock.clone(), env.ids.clone()));
         let wake = WakeSlot::default();
         let (ui, events) = UiSender::channel(wake.clone());
+        let title_ui = ui.clone();
+        let title_subscription = chats.on_title_changed(move |chat_id| {
+            title_ui.send(UiEvent::App(AppEvent::ChatTitleChanged { chat_id: chat_id.to_owned() }));
+        });
         let discovery = Arc::new(ModelDiscovery::new(
             Arc::new(crate::generation::RedirectFetch {
                 inner: aiden_providers::http::UreqFetch,
@@ -286,23 +397,46 @@ impl Services {
             }),
             env.clock.clone(),
         ));
+        let provider_book = ProviderBook::default();
+        limits.set_providers(provider_book.clone());
+        let provider_services = crate::providers::services::ProviderServices::new(
+            paths,
+            env,
+            stores.clone(),
+            provider_book.clone(),
+            ui.clone(),
+        );
+        let effects = Arc::new(EffectStore::open(&paths.user_data, env.clock.clone()));
+        if let Err(err) = effects.initialize() {
+            eprintln!("aiden: runtime effect store initialization failed: {err}");
+        }
+        let memory_facts: Arc<dyn MemoryFactsPort> =
+            Arc::new(DesktopMemoryFacts::new(&paths.config_dir, env.clock.clone()));
         Self {
             stores,
             settings,
             onboarding,
             profile,
             chats,
+            _title_subscription: title_subscription,
             rules,
-            providers: ProviderBook::default(),
+            providers: provider_book,
+            provider_services,
             discovery,
-            sessions: Arc::new(Sessions::new(env.clock.clone(), env.ids.clone())),
+            sessions: Arc::new(Sessions::persistent(&paths.user_data, env.clock.clone(), env.ids.clone())),
+            effects,
+            memory_facts,
+            stable_heads: Arc::new(Mutex::new(StableHeadRegistry::new())),
+            deleting_chats: Arc::default(),
             tool_folders: Arc::default(),
             chat_workspaces: Arc::default(),
             wake,
             ui,
             events,
+            admission: ChatTurnAdmission::new(ChatTurnAdmissionOptions::default()),
             background: None,
             limits,
+            web_tools: Arc::default(),
         }
     }
 }
@@ -321,31 +455,46 @@ impl App {
             aiden_theme::apply(&appearance, SystemAppearance { dark: env.dark, ..SystemAppearance::default() });
         let mut shell = ShellUi::new(host, env.viewport, false, 272.0);
         shell.dark = env.dark;
-        crate::ui_state::restore_sidebar(&mut shell, &crate::ui_state::load_from(&paths.user_data));
+        let saved_ui_state = crate::ui_state::load_from(&paths.user_data);
+        crate::ui_state::restore_sidebar(&mut shell, &saved_ui_state);
+        let external_editors = ExternalEditorsState {
+            preferred_id: saved_ui_state.get(PREFERRED_EDITOR_STORAGE_KEY).and_then(Value::as_str).map(str::to_owned),
+            ..ExternalEditorsState::default()
+        };
         let draft_id = env.ids.uuid();
+        let shell_cores = crate::shell_wiring::ShellCores::new(&env, services.wake.clone());
+        let window_state = crate::window_state::WindowState::load(&paths.user_data, env.viewport);
+        // The Settings route reuses the chat sidebar's width and collapsed flag so the chrome
+        // does not jump (REVIEW-W1-16).
+        let settings_ui = SettingsUi::with_sidebar(
+            SettingsSection::Providers,
+            env.viewport.0,
+            shell.split.state().collapsed,
+            shell.split.width(),
+        );
+        // The v0.1 command table plus the Agent Slider's two step commands (REVIEW-W1-13).
+        let mut kernel = crate::commands::kernel();
+        crate::providers::register_slider_commands(&mut kernel);
         let mut app = Self {
-            kernel: Rc::new(crate::commands::kernel()),
+            kernel: Rc::new(kernel),
             history: vec![Route::Home],
             history_index: 0,
             draft_id,
             settings: None,
             appearance,
             applied,
-            providers: Vec::new(),
-            providers_loaded: false,
+            providers: ProvidersState::default(),
+            agent_slider: None,
             workspaces: Vec::new(),
-            selection: ModelSelection::default(),
-            live: BTreeMap::new(),
-            queued: HashMap::new(),
-            busy_mode: BusySendMode::default(),
-            turn_errors: HashMap::new(),
+            turns: crate::turns::TurnsState::default(),
+            queue: crate::turns::queue::QueueState::default(),
             chat_load_failed: false,
             toasts: aiden_ui::toast::ToastStack::new(),
-            next_request: 0,
             shell,
             sidebar: SidebarData::default(),
             top: TopBarData::default(),
             transcript_ui: TranscriptUi::default(),
+            transcript_due: None,
             transcript: TranscriptSnapshot::default(),
             // The slash palette sizes to the window (`App::set_viewport` keeps it current).
             composer: ComposerState { viewport: [env.viewport.0, env.viewport.1], ..ComposerState::default() },
@@ -353,12 +502,10 @@ impl App {
             approvals: ApprovalsState::default(),
             approvals_by_chat: HashMap::new(),
             approvals_owner: String::new(),
-            settings_ui: SettingsUi::new(SettingsSection::Providers, env.viewport.0),
+            settings_ui,
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             providers_ui: ProvidersUi::default(),
-            models_info: None,
-            provider_requests: HashMap::new(),
             ready: false,
             writes: Vec::new(),
             expanded_for_draft: None,
@@ -367,70 +514,111 @@ impl App {
             composer_drafts: HashMap::new(),
             draft_workspaces: HashMap::new(),
             system_dark_seen: std::cell::Cell::new(None),
+            system_reduced_motion_seen: std::cell::Cell::new(None),
+            system_reduced_motion: false,
             viewport: env.viewport,
             bindings: aiden_keymap::overrides::effective_bindings(aiden_keymap::overrides::Undefined, None),
             keybinding_overrides: aiden_keymap::overrides::normalize_keybinding_overrides(
                 aiden_keymap::overrides::Undefined,
             ),
             viewport_seen: std::cell::Cell::new(None),
+            shell_cores,
+            menu: crate::menu::Menu::default(),
+            window_state,
+            popup_menu: None,
+            known_titles: HashMap::new(),
+            title_reveal: None,
+            title_reveal_until_ms: None,
+            external_editors,
+            editor_menu: None,
+            shortcuts_dialog: None,
             paths,
             env,
             services,
         };
+        app.shell_cores.readiness.reset();
         app.reload_settings();
         app.reload_providers();
+        crate::workspaces::prepare_no_workspace_chats(&app);
         app.reload_workspaces();
         app.reload_chats();
+        app.reconcile_runtime_chats();
         app.open_latest_chat_on_launch();
+        app.sync_current_draft(None);
         app.open_onboarding_if_needed();
         app.sync();
-        app.ready = true;
+        app.shell_cores.readiness.mark_ready();
+        app.ready = app.shell_cores.readiness.is_ready();
         app
     }
 
     /// `AppSpec::setup`: the tokio runtime and the generation service, woken through `waker`.
     pub fn start(&mut self, waker: rune::Waker) {
         self.services.wake.set(waker);
+        // `applyShortcutFromSettings` runs once at startup: legacy keys migrate, the canonical
+        // document is persisted, and the global registrations reconcile (v0.1 registers none).
+        crate::menu::apply_shortcuts(self);
         if self.services.background.is_some() {
             return;
         }
+        // The one allowed launch network call (AGENTS.md): hydrate the pinned pi.dev catalogs
+        // offline, then refresh only stale overlays whose auth resolves, hourly after that.
+        self.services.provider_services.start_launch_refresh();
         let Ok(runtime) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {
             self.toast_error_now("Aiden could not start its background work.", None);
             return;
         };
         let s = &self.services;
-        let tools = WorkspaceTools {
-            folders: s.tool_folders.clone(),
-            env: self.env.child_env.clone(),
-            clock: self.env.clock.clone(),
-        };
+        let tools: Arc<WorkspaceTools> = Arc::new(crate::turns::tools::workspace_tools(s, &self.env));
+        let deleting_chats = s.deleting_chats.clone();
         let service = GenerationService::new(ServiceDeps {
-            runtime: Arc::new(PiRuntime::new(
-                self.env.clock.clone(),
-                s.providers.clone(),
-                Arc::new(|_| None),
-                self.env.redirect.clone(),
-            )),
+            runtime: Arc::new(
+                PiRuntime::new(
+                    self.env.clock.clone(),
+                    s.providers.clone(),
+                    crate::providers::credential_source(s.provider_services.clone()),
+                    self.env.redirect.clone(),
+                )
+                .with_stable_heads(s.stable_heads.clone()),
+            ),
             models: Arc::new(s.providers.clone()),
-            tools: Arc::new(tools),
-            prompts: Arc::new(Prompt),
-            approvals: Arc::new(AskPolicy { workspaces: s.chat_workspaces.clone() }),
+            tools: tools.clone(),
+            prompts: Arc::new(Prompt {
+                stores: s.stores.clone(),
+                chats: s.chats.clone(),
+                tools,
+                workspaces: s.chat_workspaces.clone(),
+                memory: s.memory_facts.clone(),
+                stable_heads: s.stable_heads.clone(),
+            }),
+            approvals: Arc::new(AskPolicy { stores: s.stores.clone(), workspaces: s.chat_workspaces.clone() }),
             rules: Some(s.rules.clone()),
             limits: Arc::new(s.limits.clone()),
-            usage: Some(s.limits.usage.clone()),
+            usage: Some(s.limits.usage_port()),
             spending: Some(s.limits.spending.clone()),
             sessions: s.sessions.clone(),
-            sink: Arc::new(s.ui.clone()),
+            sink: Arc::new(CoalescingSink::new(s.ui.clone(), owner(), self.env.clock.clone())),
             provider_retry: ProviderRetry::default(),
             show_local_model_reasoning: None,
             clock: self.env.clock.clone(),
             ids: self.env.ids.clone(),
-        });
+        })
+        .with_usage_recorder(s.limits.usage_recorder(s.providers.clone()))
+        .with_memory_facts(s.memory_facts.clone())
+        .with_effect_store(s.effects.clone())
+        .with_chat_store(s.chats.clone())
+        .with_is_chat_deleting(Arc::new(move |chat_id| {
+            deleting_chats.lock().unwrap_or_else(PoisonError::into_inner).contains(chat_id)
+        }))
+        .with_owed_turn_host(Arc::new(DesktopOwedTurnHost {
+            ui: s.ui.clone(),
+            deleting_chats: s.deleting_chats.clone(),
+        }));
         let commands = {
             let _entered = runtime.enter();
             service.start()
         };
-        self.services.background = Some(Background { runtime, commands });
+        self.services.background = Some(Background { runtime, commands, service });
     }
 
     // ---------------------------------------------------------------------------------------
@@ -464,7 +652,7 @@ impl App {
                 if let Some(appearance) = &settings.appearance {
                     self.appearance = appearance.clone();
                 }
-                self.selection = ModelSelection {
+                self.providers.selection = ModelSelection {
                     provider_id: settings.last_provider_id.clone().unwrap_or_default(),
                     model: settings.last_model.clone().unwrap_or_default(),
                     thinking_level: settings.last_thinking_level.clone(),
@@ -502,6 +690,8 @@ impl App {
             .unwrap_or_else(|_| normalize_keybinding_overrides(Undefined));
         self.bindings = effective_bindings(&overrides, None);
         self.keybinding_overrides = overrides;
+        // `setupApplicationMenu` reruns on a settings change: the menu shows the new chords.
+        self.menu.refresh_native(self);
     }
 
     /// The keyboard shortcuts in force.
@@ -514,47 +704,27 @@ impl App {
         self.keybinding_overrides.command_entry(id.as_str()).is_some()
     }
 
+    /// The keybinding transaction applied a new canonical document (menu.rs).
+    pub(crate) fn set_bindings(
+        &mut self,
+        bindings: aiden_keymap::overrides::EffectiveBindings,
+        overrides: aiden_keymap::overrides::KeybindingOverrides,
+    ) {
+        self.bindings = bindings;
+        self.keybinding_overrides = overrides;
+    }
+
     pub fn apply_appearance(&mut self) {
         self.applied = aiden_theme::apply(
             &self.appearance,
-            SystemAppearance { dark: self.env.dark, ..SystemAppearance::default() },
+            SystemAppearance {
+                dark: self.env.dark,
+                reduced_motion: self.system_reduced_motion,
+                ..SystemAppearance::default()
+            },
         );
         self.shell.appearance = Some(self.applied.clone());
         self.shell.dark = self.applied.scheme == aiden_theme::Scheme::Dark;
-    }
-
-    pub fn reload_providers(&mut self) {
-        match crate::providers::load_providers(&self.services.stores) {
-            Ok(list) => {
-                self.services.providers.set(list.clone());
-                self.models_info = Some(crate::providers::model_info(&list));
-                self.providers = list;
-                self.providers_loaded = true;
-            }
-            Err(e) => self.toast_error_now("Providers could not be read.", Some(&e)),
-        }
-        self.ensure_selection();
-    }
-
-    /// A usable chat model: keep the saved one while its provider lists it, else the first
-    /// provider's default or first model.
-    fn ensure_selection(&mut self) {
-        let valid = self
-            .providers
-            .iter()
-            .any(|p| p.id == self.selection.provider_id && p.models.contains(&self.selection.model));
-        if valid {
-            return;
-        }
-        if let Some((provider, model)) = self.providers.iter().find_map(|p| {
-            p.default_model
-                .clone()
-                .filter(|m| p.models.contains(m))
-                .or_else(|| p.models.first().cloned())
-                .map(|m| (p.id.clone(), m))
-        }) {
-            self.selection = ModelSelection { provider_id: provider, model, thinking_level: None };
-        }
     }
 
     pub fn reload_workspaces(&mut self) {
@@ -601,13 +771,28 @@ impl App {
                             num_of(m, "createdAt"),
                         );
                         chat.last_activity_at = num_of(m, "updatedAt").max(chat.created_at);
-                        if self.live.contains_key(id) {
+                        if self.turns.live.contains_key(id) {
                             chat.state = aiden_shared::chat_row_state::ChatRowState::Working;
                         }
                         Some(chat)
                     })
                     .collect();
                 self.sidebar.load = LoadState::Ready;
+                if self.ready {
+                    let duration_ms = f64::from(CHAT_TITLE_FADE_OUT_MS + CHAT_TITLE_REVEAL_DURATION_MS + 50);
+                    let until = self.now() as f64 + duration_ms;
+                    for chat in &self.sidebar.chats {
+                        if let Some(previous) = self.known_titles.get(&chat.id)
+                            && *previous != chat.title
+                        {
+                            self.title_reveal = Some(TitleReveal::new(&chat.id, previous, &chat.title));
+                            self.title_reveal_until_ms = Some(until);
+                        }
+                    }
+                }
+                for chat in &self.sidebar.chats {
+                    self.known_titles.insert(chat.id.clone(), chat.title.clone());
+                }
             }
             // A profile that never saved a chat has no `chats/` folder yet: that is an empty list,
             // and reading it must not create the folder.
@@ -620,12 +805,14 @@ impl App {
     }
 
     /// Whether a modal layer is open (TS `hasOpenLayer(isModalLayer)`): a shell dialog,
-    /// onboarding, or a provider dialog (API key, local server, built-in sign-in, editor,
-    /// remove confirmation). Commands other than the palette toggle are suppressed while one is.
+    /// onboarding, Keyboard shortcuts sheet, or a provider dialog (API key, local server,
+    /// built-in sign-in, editor, remove confirmation). Commands other than the palette toggle are
+    /// suppressed while one is.
     pub fn modal_open(&self) -> bool {
         let providers = &self.providers_ui;
         self.shell.dialog.is_some()
             || self.onboarding_ui.open
+            || self.shortcuts_dialog.is_some()
             || providers.key_dialog.is_some()
             || providers.local_dialog.is_some()
             || providers.builtin.is_some()
@@ -643,13 +830,13 @@ impl App {
         let Some(workspace) = self.composer_snap.active_workspace_id.clone() else { return };
         let Ok(rows) = self.services.chats.list_regular(Some(&workspace)) else { return };
         if let Some(chat_id) = rows.first().and_then(|m| str_of(m, "id")) {
-            self.history[self.history_index] = Route::Chat { chat_id: chat_id.to_owned() };
+            self.replace_route_in_history(Route::Chat { chat_id: chat_id.to_owned() });
         }
     }
 
     fn open_onboarding_if_needed(&mut self) {
         let profile_ready = self.services.profile.ready().unwrap_or(false);
-        let providers = crate::onboarding::onboarding_providers(&self.providers);
+        let providers = crate::providers::onboarding::onboarding_providers(&self.providers.list);
         if let Ok(snapshot) = self.services.onboarding.snapshot(profile_ready, &providers) {
             self.onboarding_ui.open = aiden_settings_core::onboarding::should_open_onboarding(snapshot.state.outcome);
             self.onboarding_ui.state_ready = true;
@@ -701,8 +888,23 @@ impl App {
                     }),
                 }
             }
-            None => TopBarData::default(),
+            None => {
+                let workspace = crate::hosts::active_workspace(self);
+                TopBarData {
+                    chat_id: None,
+                    title: "New agent".to_owned(),
+                    persisted: false,
+                    workspace: workspace.map(|w| ChipData {
+                        name: w.name.clone(),
+                        folder_path: w.folder_path.clone(),
+                        access: true,
+                        git: None,
+                        no_workspace: w.no_workspace,
+                    }),
+                }
+            }
         };
+        self.maybe_discover_external_editors();
         // Transcript.
         let chat_id = self.composer_chat_id();
         // The transcript is read from disk when the open chat changes; everything else that
@@ -712,10 +914,13 @@ impl App {
             self.transcript.chat_id.clone_from(&chat_id);
             self.reload_transcript();
         }
-        self.transcript.error = self.turn_errors.get(&chat_id).cloned();
-        let live = self.live.get(&chat_id);
+        self.transcript.error = self.turns.turn_errors.get(&chat_id).cloned();
+        let live = self.turns.live.get(&chat_id);
         self.transcript.streaming_text = live.map(|l| l.text.clone());
         self.transcript.streaming_reasoning = live.filter(|l| !l.reasoning.is_empty()).map(|l| l.reasoning.clone());
+        self.transcript.timeline = live
+            .and_then(|l| l.live_timeline.clone())
+            .or_else(|| self.turns.manual_compacting.get(&chat_id).and_then(Clone::clone));
         self.transcript.stream_complete = false;
         // `resolveAgentActivity`: the live edge's one line (Preparing, Thinking, Trying again…).
         self.transcript.agent_activity = live.and_then(|l| {
@@ -725,9 +930,9 @@ impl App {
                     is_stopping: l.stopping,
                     is_model_loading: l.model_loading,
                     streaming_text: Some(l.text.clone()),
-                    text_streaming: !l.text.is_empty() && l.retry.is_none(),
+                    text_streaming: l.text_streaming(now as f64) && l.retry.is_none(),
                     pending_approval: self.approvals.pending.is_some(),
-                    tool_activity: None,
+                    tool_activity: l.tool_activity.clone(),
                     usage_limit_wait: None,
                     model_call_retry: l.retry,
                     now: now as f64,
@@ -737,16 +942,26 @@ impl App {
         // Composer.
         let busy = live.is_some();
         self.composer_snap.stopping = live.is_some_and(|l| l.stopping);
-        self.composer_snap.queued = self.queued.get(&chat_id).cloned().unwrap_or_default();
+        self.composer_snap.steer_available = live.is_some_and(|l| !l.stopping);
+        // A manual compaction keeps the chat busy for sending (Queue) and shows its status row.
+        let compacting = self.turns.manual_compacting.contains_key(&chat_id);
+        crate::turns::queue::track_composer(self, &chat_id);
+        self.composer_snap.queued = self.queue.rows(&chat_id);
+        self.composer_snap.context = self.project_composer_context(&chat_id, now);
+        self.composer_snap.show_context_meter =
+            self.appearance.show_composer_context_usage && self.composer_snap.context.is_some();
         self.composer_snap.chat_id = chat_id;
         self.composer_snap.has_messages = !self.transcript.messages.is_empty() || busy;
-        self.composer_snap.is_generating = busy;
+        self.composer_snap.compacting = compacting;
+        self.composer_snap.queue_during_compaction = compacting;
+        self.composer_snap.can_cancel_compaction = false;
+        self.composer_snap.is_generating = busy || compacting;
         self.composer_snap.workspaces = self.workspaces.clone();
-        self.composer_snap.busy_mode = self.busy_mode;
-        self.composer_snap.ready = !self.selection.model.is_empty();
+        self.composer_snap.busy_mode = self.turns.busy_mode;
+        self.composer_snap.ready = !self.providers.selection.model.is_empty();
         // `modelReadinessMessage` (chat-pane.tsx).
         self.composer_snap.readiness_message = (!self.composer_snap.ready)
-            .then(|| if self.providers_loaded { CHOOSE_MODEL } else { "Loading chat models…" }.to_owned());
+            .then(|| if self.providers.loaded { CHOOSE_MODEL } else { "Loading chat models…" }.to_owned());
         let mut activity: Vec<(String, i64)> = Vec::new();
         for c in &self.sidebar.chats {
             let at = c.last_activity_at as i64;
@@ -779,6 +994,8 @@ impl App {
         self.viewport = size;
         self.composer.viewport = [size.0, size.1];
         aiden_shell::split::set_viewport(self, size, tx);
+        aiden_feature_settings::shell::set_viewport(self, size.0, tx);
+        self.sync_window_controls("resize", tx);
     }
 
     /// Re-reads the open chat into the transcript. A chat that is not stored yet (a draft) is
@@ -813,7 +1030,7 @@ impl App {
     }
 
     /// The stored messages of `chat_id` as raw JSON (empty when the chat is not stored yet).
-    fn read_chat_messages(&self, chat_id: &str) -> Result<Vec<Value>, String> {
+    pub(crate) fn read_chat_messages(&self, chat_id: &str) -> Result<Vec<Value>, String> {
         let chat = match self.services.chats.get(chat_id) {
             Ok(chat) => chat,
             // A profile with no `chats/` yet holds no chat: that is a draft, not a failure.
@@ -835,36 +1052,35 @@ impl App {
         if *self.route() == route {
             return;
         }
-        self.history.truncate(self.history_index + 1);
-        self.history.push(route);
-        self.history_index = self.history.len() - 1;
+        self.push_route_to_history(route);
         self.after_navigation();
     }
 
     /// Back (`-1`) or forward (`1`).
     pub fn traverse_history(&mut self, direction: i32) {
-        let next = self.history_index as i64 + i64::from(direction);
-        if next < 0 || next as usize >= self.history.len() {
-            return;
-        }
-        self.history_index = next as usize;
-        self.after_navigation();
+        self.traverse_guarded_history(direction);
     }
 
-    fn after_navigation(&mut self) {
+    pub(crate) fn after_navigation(&mut self) {
+        if let Route::Settings { section } = self.route().clone() {
+            self.adopt_chat_sidebar();
+            if let Some(requested) = section.as_deref().and_then(aiden_settings_core::section::parse_settings_section) {
+                let resolved = aiden_settings_core::section::resolve_settings_section(
+                    Some(requested),
+                    &aiden_settings_core::SettingsCapabilities::v0_1(),
+                );
+                let location = aiden_settings_core::section::settings_location(resolved, true, self.now());
+                self.settings_ui.section = resolved;
+                self.settings_ui.anchor = location.anchor;
+                self.settings_ui.open_select = None;
+            }
+        }
         if matches!(self.route(), Route::Home) && self.services.chats.get(&self.draft_id).ok().flatten().is_some() {
             self.draft_id = self.env.ids.uuid();
+            self.sync_current_draft(None);
         }
+        crate::workspaces::sync_active_workspace_for_open_chat(self);
         self.sync();
-    }
-
-    /// The approvals of `chat_id`, wherever they are kept.
-    fn approvals_of(&mut self, chat_id: &str) -> &mut ApprovalsState {
-        if chat_id == self.approvals_owner {
-            &mut self.approvals
-        } else {
-            self.approvals_by_chat.entry(chat_id.to_owned()).or_default()
-        }
     }
 
     /// The approval card is keyed by chat like the composer: leaving a chat keeps its pending
@@ -880,6 +1096,15 @@ impl App {
             self.approvals_by_chat.insert(previous, state);
         }
         self.approvals = self.approvals_by_chat.remove(&owner).unwrap_or_default();
+    }
+
+    /// Keeps `text` as `chat_id`'s unsent draft (`persistComposerDraft`): typing in a history
+    /// recall or a queued-edit close leaves the draft store in step with the composer.
+    pub(crate) fn remember_draft(&mut self, chat_id: &str, text: &str) {
+        let attachments = self.composer.attachments.clone();
+        if chat_id == self.composer_owner {
+            self.composer_drafts.insert(chat_id.to_owned(), (rune::TextEdit::new(text), attachments));
+        }
     }
 
     /// `<Composer key={chatId}>`: each chat keeps its own unsent text and attachments, so a
@@ -909,7 +1134,7 @@ impl App {
     /// collapse either afterwards.
     fn expand_active_workspaces(&mut self, open: Option<&str>) {
         let draft = if open.is_none() && matches!(self.route(), Route::Home) {
-            self.composer_snap.active_workspace_id.clone()
+            self.composer_snap.active_workspace_id.as_deref().map(|id| crate::workspaces::sidebar_group_id(self, id))
         } else {
             None
         };
@@ -923,7 +1148,8 @@ impl App {
             let active = match open {
                 Some(id) => self.sidebar.chats.iter().find(|c| c.id == id).map(|c| c.workspace_id.clone()),
                 None => self.composer_snap.active_workspace_id.clone(),
-            };
+            }
+            .map(|id| crate::workspaces::sidebar_group_id(self, &id));
             if let Some(id) = active.filter(|id| !id.is_empty()) {
                 self.shell.expanded.insert(id);
                 self.expansion_initialized = true;
@@ -940,10 +1166,25 @@ impl App {
             let workspace = self.composer_snap.active_workspace_id.clone().unwrap_or_default();
             self.draft_workspaces.insert(self.draft_id.clone(), workspace);
             self.draft_id = self.env.ids.uuid();
+        } else if on_draft
+            && let Some(ws) = workspace_id
+            && self.composer_snap.active_workspace_id.as_deref() != Some(ws)
+        {
+            // TS `findReusableChatDraft(workspaceId)` reuses an empty draft only in the same workspace.
+            let old = std::mem::replace(&mut self.draft_id, self.env.ids.uuid());
+            self.draft_workspaces.remove(&old);
+            self.composer_drafts.remove(&old);
+            self.shell_cores.drafts.discard(&old);
+        }
+        if workspace_id.is_none()
+            && let Some(ws_id) = crate::workspaces::open_chat_workspace_id(self)
+        {
+            self.composer_snap.active_workspace_id = Some(ws_id);
         }
         if let Some(id) = workspace_id {
             self.composer_snap.active_workspace_id = Some(id.to_owned());
         }
+        self.sync_current_draft(workspace_id);
         if matches!(self.route(), Route::Home) {
             self.after_navigation();
         } else {
@@ -1000,7 +1241,8 @@ impl App {
         }
         rows.sort();
         for (id, workspace) in rows {
-            let mut chat = SidebarChat::new(&id, &workspace, "New chat", now);
+            let group_workspace = crate::workspaces::sidebar_group_id(self, &workspace);
+            let mut chat = SidebarChat::new(&id, &group_workspace, "New chat", now);
             chat.draft = true;
             self.sidebar.chats.push(chat);
         }
@@ -1035,396 +1277,197 @@ impl App {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Sending.
-
-    fn workspace_of(&self, id: Option<&str>) -> Option<&WorkspaceEntry> {
-        id.and_then(|id| self.workspaces.iter().find(|w| w.id == id))
-    }
-
-    /// Sends `text` in the composer's chat: creates the draft chat on its first message,
-    /// saves the message, and starts a turn.
-    pub fn send_message(&mut self, text: &str) -> Result<(), String> {
-        let chat_id = self.composer_chat_id();
-        self.start_turn(&chat_id, text)?;
-        if self.open_chat_id() != Some(chat_id.as_str()) {
-            self.history.truncate(self.history_index + 1);
-            self.history.push(Route::Chat { chat_id });
-            self.history_index = self.history.len() - 1;
-            self.draft_id = self.env.ids.uuid();
-        }
-        self.transcript.chat_id = self.composer_chat_id();
-        self.reload_transcript();
-        self.sync();
-        Ok(())
-    }
-
-    /// Queues `text` behind `chat_id`'s running reply; it is sent when that reply finishes.
-    pub fn queue_message(&mut self, chat_id: &str, text: &str) {
-        let id = self.env.ids.uuid();
-        self.queued.entry(chat_id.to_owned()).or_default().push(QueuedChatMessage::text(id, text));
-        self.sync();
-    }
-
-    /// Removes a queued message of the composer's chat.
-    pub fn remove_queued(&mut self, id: &str) {
-        let chat_id = self.composer_chat_id();
-        if let Some(queue) = self.queued.get_mut(&chat_id) {
-            queue.retain(|m| m.id != id);
-            if queue.is_empty() {
-                self.queued.remove(&chat_id);
-            }
-        }
-        self.sync();
-    }
-
-    /// Saves `text` in `chat_id` (creating the chat on its first message) and starts a turn.
-    /// Each chat runs its own reply; only a chat that is already replying refuses.
-    fn start_turn(&mut self, chat_id: &str, text: &str) -> Result<(), String> {
-        let Some(background) = &self.services.background else {
-            return Err("Aiden is still starting. Try again in a moment.".to_owned());
-        };
-        if self.selection.model.is_empty() {
-            return Err(CHOOSE_MODEL.to_owned());
-        }
-        if self.live.contains_key(chat_id) {
-            return Err("A reply is already running in this chat.".to_owned());
-        }
-        let commands = background.commands.clone();
-        let chat_id = chat_id.to_owned();
-        self.turn_errors.remove(&chat_id);
-        let workspace_id = match self.services.chats.get_meta(&chat_id) {
-            Ok(Some(meta)) => str_of(&meta, "workspaceId").map(str::to_owned),
-            _ => self.composer_snap.active_workspace_id.clone(),
-        };
-        let provider_id = self.selection.provider_id.clone();
-        let model = self.selection.model.clone();
-        let history = self.read_chat_messages(&chat_id)?;
-        if self.services.chats.get_meta(&chat_id).ok().flatten().is_none() {
-            // The first chat of a profile creates `chats/` (0700), as the TS store's first write does.
-            crate::write_guard::check(&self.paths.user_data.join("chats").join("index.json"), &self.paths);
-            let chats_dir = self.paths.user_data.join("chats");
-            aiden_fs::ensure_private_directory(
-                &chats_dir,
-                aiden_fs::Existing::Harden,
-                &self.paths.home,
-                &self.paths.user_data,
-            )
-            .map_err(|e| e.to_string())?;
-            self.services
-                .chats
-                .create(NewChat {
-                    id: Some(chat_id.clone()),
-                    workspace_id: workspace_id.clone(),
-                    provider_id: Some(provider_id.clone()),
-                    model: Some(model.clone()),
-                    ..NewChat::default()
-                })
-                .map_err(|e| e.to_string())?;
-        }
-        let message_id = self.env.ids.uuid();
-        let message = aiden_json::json!({
-            "id": message_id,
-            "role": "user",
-            "content": text,
-            "createdAt": self.now() as f64,
-        });
-        self.services
-            .chats
-            .append_message(
-                &chat_id,
-                &message,
-                AppendMeta {
-                    provider_id: Some(provider_id.clone()),
-                    model: Some(model.clone()),
-                    auto_title: true,
-                    ..AppendMeta::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        // The journal starts from the saved history (D11).
-        // Hook-blocked prompts never reach the model; the projection is shared with `aiden serve`.
-        let seed = aiden_chat_orchestration::history::history_seed(&history);
-        lock(&self.services.sessions.seeds).insert(chat_id.clone(), seed);
-        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
-            && let Some(folder) = workspace.folder_path.as_deref().filter(|_| !workspace.no_workspace)
-        {
-            lock(&self.services.tool_folders).insert(chat_id.clone(), PathBuf::from(folder));
-            lock(&self.services.chat_workspaces).insert(chat_id.clone(), (workspace.id.clone(), PathBuf::from(folder)));
-        }
-        let stream_id = self.env.ids.uuid();
-        self.live.insert(
-            chat_id.clone(),
-            LiveTurn {
-                chat_id: chat_id.clone(),
-                stream_id: Some(stream_id.clone()),
-                provider_id: provider_id.clone(),
-                model: model.clone(),
-                ..LiveTurn::default()
-            },
-        );
-        let ui = self.services.ui.clone();
-        let reply_chat = chat_id.clone();
-        let params = StartTurnParams {
-            chat_id: chat_id.clone(),
-            provider_id,
-            model,
-            thinking_level: self.selection.thinking_level.clone(),
-            content: JsString::from(text),
-            attachments: Vec::new(),
-            turn_id: Some(message_id),
-            extra: Object::new(),
-        };
-        commands.send(AgentCommand::StartTurn {
-            stream_id,
-            owner: owner(),
-            params: Box::new(params),
-            reply: Box::new(move |result| ui.send(UiEvent::Started { chat_id: reply_chat, result })),
-        });
-        self.reload_chats();
-        Ok(())
-    }
-
-    /// Stop (`chat.stop`): stops the open chat's reply, never another chat's.
-    pub fn stop(&mut self) {
-        let chat_id = self.composer_chat_id();
-        let Some(background) = &self.services.background else { return };
-        let Some(live) = self.live.get_mut(&chat_id) else { return };
-        if let Some(stream_id) = &live.stream_id {
-            background.commands.send(AgentCommand::Cancel {
-                stream_id: stream_id.clone(),
-                owner: owner(),
-                origin: aiden_generation_core::contracts::CancelOrigin::UserStop,
-            });
-        }
-        live.stopping = true;
-        self.composer_snap.stopping = true;
-    }
-
-    /// The open chat is replying.
-    pub fn open_chat_busy(&self) -> bool {
-        self.live.contains_key(&self.composer_chat_id())
-    }
-
-    /// Sends the approval card's decision to the gate.
-    pub fn decide(&mut self, reply: &ApprovalReply) {
-        let Some(background) = &self.services.background else { return };
-        let decision = match reply.decision {
-            Decision::Allow => ApprovalDecision::Allow {
-                scope: reply.scope.unwrap_or(aiden_shared::tool_approval_scope::ToolApprovalScope::Once),
-            },
-            Decision::Deny => ApprovalDecision::Deny,
-        };
-        let ui = self.services.ui.clone();
-        let approval_id = reply.approval_id.clone();
-        background.commands.send(AgentCommand::Approve {
-            approval_id: reply.approval_id.clone(),
-            owner: owner(),
-            decision,
-            reply: Box::new(move |settled| ui.send(UiEvent::Approved { approval_id, settled })),
-        });
-    }
-
-    // ---------------------------------------------------------------------------------------
     // Events.
 
     /// Applies one background event.
     pub fn apply_event(&mut self, event: UiEvent, tx: &mut rune::Tx) {
         match event {
-            UiEvent::Started { chat_id, result } => {
-                if let Err(error) = result {
-                    self.live.remove(&chat_id);
-                    let message = match error {
-                        AgentCommandError::Busy => "A reply is already running in this chat.".to_owned(),
-                        AgentCommandError::Limited(LimitNotice::Spending(_)) => {
-                            "This chat reached its spending limit.".to_owned()
-                        }
-                        AgentCommandError::Limited(LimitNotice::UsageLimit(_)) => {
-                            "This model reached its usage limit. Try again later.".to_owned()
-                        }
-                        AgentCommandError::NotOwner => "This reply belongs to another window.".to_owned(),
-                        AgentCommandError::Failed(m) => m,
-                    };
-                    self.turn_errors.insert(chat_id, message);
+            UiEvent::Turns(event) => crate::turns::apply_event(self, event),
+            UiEvent::Providers(event) => crate::providers::apply_event(self, event, tx),
+            UiEvent::App(event) => match event {
+                AppEvent::TranscriptImageLoaded { src, result } => {
+                    self.transcript_ui.image_fetched_src(&src, result);
                 }
-            }
-            UiEvent::Approved { approval_id, settled } => {
-                let result = if settled { Ok(()) } else { Err("This approval is no longer waiting.".to_owned()) };
-                let holds =
-                    |state: &ApprovalsState| state.pending.as_ref().is_some_and(|p| p.approval_id == approval_id);
-                if holds(&self.approvals) || self.approvals_by_chat.values().all(|state| !holds(state)) {
-                    self.approvals.settle(&approval_id, result);
-                } else if let Some(state) = self.approvals_by_chat.values_mut().find(|state| holds(state)) {
-                    state.settle(&approval_id, result);
+                AppEvent::ChatTitleChanged { .. } => {
+                    self.reload_chats();
                 }
-            }
-            UiEvent::Providers { id, reply } => {
-                let request = self.provider_requests.remove(&id);
-                if matches!(
-                    request,
-                    Some(
-                        aiden_feature_providers::ProvidersRequest::Save { .. }
-                            | aiden_feature_providers::ProvidersRequest::Remove { .. }
-                    )
-                ) {
-                    self.reload_providers();
-                    self.save_selection();
+                AppEvent::ExternalEditorsLoaded { editors } => {
+                    self.external_editors.editors = editors;
+                    self.external_editors.discovered = true;
+                    self.external_editors.discovering = false;
                 }
-                let saved = match (&request, reply.as_ref()) {
-                    (
-                        Some(aiden_feature_providers::ProvidersRequest::Save { .. }),
-                        aiden_feature_providers::ProvidersReply::Provider(Ok(provider)),
-                    ) => Some(provider.id.clone()),
-                    _ => None,
-                };
-                aiden_feature_providers::deliver(self, id, *reply, tx);
-                // The onboarding chooser's `onChoose` (`chooseConnection`): a connection made
-                // during setup is the one setup continues with.
-                if let Some(saved) = saved
-                    && self.onboarding_ui.open
-                    && aiden_feature_onboarding::machine::step(self) == aiden_feature_onboarding::Step::Provider
-                    && let Some(provider) = self.providers.iter().find(|p| p.id == saved).cloned()
-                {
-                    aiden_feature_onboarding::machine::use_connection(self, &provider);
-                }
-            }
-            UiEvent::Generation(event) => self.apply_generation(*event),
+            },
         }
         self.sync();
     }
 
-    fn apply_generation(&mut self, event: aiden_generation_core::contracts::GenerationEvent) {
-        let Some(live) = self.live.values_mut().find(|l| l.stream_id.as_deref() == Some(event.stream_id.as_str()))
-        else {
-            return;
-        };
-        live.received = true;
-        let chat_id = live.chat_id.clone();
-        match event.body {
-            GenerationEventBody::Delta { delta, reset } => {
-                if reset {
-                    live.text.clear();
-                }
-                live.text.push_str(delta.as_ref());
-                live.retry = None;
-            }
-            GenerationEventBody::Status { phase, fields } => match phase {
-                StatusPhase::Retrying => {
-                    live.retry =
-                        aiden_transcript_core::model_call_retry::parse_model_call_retry_view(fields.get("retry"));
-                }
-                StatusPhase::ModelLoading => live.model_loading = true,
-                StatusPhase::ModelReady => live.model_loading = false,
-                _ => {}
-            },
-            GenerationEventBody::ReasoningDelta { delta } => live.reasoning.push_str(delta.as_ref()),
-            GenerationEventBody::Approval(prompt) => {
-                let mut pending = PendingApproval::new(&prompt.approval_id, &prompt.tool_name, prompt.summary.as_ref());
-                pending.scopes = prompt.scopes.clone().unwrap_or_default();
-                pending.preview = prompt
-                    .preview
-                    .as_ref()
-                    .or(prompt.details.as_ref())
-                    .and_then(aiden_shared::tool_approval_preview::parse_tool_approval_preview);
-                self.approvals_of(&chat_id).present(pending, 1);
-            }
-            GenerationEventBody::ApprovalWithdrawn { approval_id, .. } => {
-                self.approvals_of(&chat_id).withdraw(&approval_id);
-            }
-            GenerationEventBody::Done(mut end) => {
-                if end.content.is_none() {
-                    end.content = Some(JsString::from(live.text.as_str()));
-                }
-                self.finish_turn(&chat_id, &end, None);
-                if !end.cancelled {
-                    self.send_next_queued(&chat_id);
-                }
-            }
-            GenerationEventBody::Error { message, end } => {
-                self.finish_turn(&chat_id, &end, Some(message));
-            }
-            _ => {}
+    /// The workspace currently shown in the chat top bar (open chat's workspace, else active draft workspace).
+    pub fn top_bar_workspace_entry(&self) -> Option<&WorkspaceEntry> {
+        if let Some(id) = self.open_chat_id()
+            && let Some(chat) = self.sidebar.chats.iter().find(|c| c.id == id)
+        {
+            return self.workspaces.iter().find(|w| w.id == chat.workspace_id);
         }
+        crate::hosts::active_workspace(self)
     }
 
-    /// Sends the first message queued behind `chat_id`'s finished reply.
-    fn send_next_queued(&mut self, chat_id: &str) {
-        let Some(queue) = self.queued.get_mut(chat_id) else { return };
-        if queue.is_empty() {
-            self.queued.remove(chat_id);
+    /// Discovers installed external editors lazily on a background thread once a workspace with a folder mounts.
+    fn maybe_discover_external_editors(&mut self) {
+        if self.external_editors.record_only
+            || self.external_editors.discovered
+            || self.external_editors.discovering
+            || self.services.background.is_none()
+        {
             return;
         }
-        let next = queue.remove(0);
-        if queue.is_empty() {
-            self.queued.remove(chat_id);
-        }
-        if let Err(error) = self.start_turn(chat_id, &next.text) {
-            // Put it back at the head so nothing typed is lost.
-            self.queued.entry(chat_id.to_owned()).or_default().insert(0, next);
-            self.toast_error_now(&error, None);
-        }
-    }
-
-    /// Saves the settled reply (`persistAssistant`: model, timeline, `providerFailure`,
-    /// `turnStats`; nothing when the run left nothing to show) and shows its error, if any.
-    fn finish_turn(
-        &mut self,
-        chat_id: &str,
-        end: &aiden_generation_core::contracts::GenerationEnd,
-        error: Option<String>,
-    ) {
-        let Some(live) = self.live.remove(chat_id) else { return };
-        let failure = aiden_shared::provider_failure::parse_provider_failure_v1(end.provider_failure.as_ref());
-        if aiden_chat_orchestration::reply::should_save_reply(end) {
-            let message = aiden_chat_orchestration::reply::assistant_reply(
-                &self.env.ids.uuid(),
-                end,
-                Some(live.model.as_str()),
-                self.now() as f64,
-            );
-            if let Err(e) = self.services.chats.append_message(&live.chat_id, &message, AppendMeta::default()) {
-                self.toast_error_now("The reply could not be saved.", Some(&e.to_string()));
-            }
-        }
-        // A persisted provider failure replaces the transient stream error.
-        match error.filter(|_| failure.is_none()) {
-            Some(error) => {
-                self.turn_errors.insert(chat_id.to_owned(), error);
-            }
-            None => {
-                self.turn_errors.remove(chat_id);
-            }
-        }
-        let approvals = self.approvals_of(chat_id);
-        if approvals.pending.is_some() {
-            *approvals = ApprovalsState::default();
-        }
-        self.reload_chats();
-        if self.transcript.chat_id == chat_id {
-            self.reload_transcript();
-        }
-    }
-
-    /// Saves the model selection to settings (`lastProviderId`, `lastModel`).
-    pub fn save_selection(&mut self) {
-        if self.selection.model.is_empty() {
+        let has_folder = self.top_bar_workspace_entry().is_some_and(|w| !w.no_workspace && w.folder_path.is_some());
+        if !has_folder {
             return;
         }
-        let patch = aiden_json::json!({
-            "lastProviderId": self.selection.provider_id,
-            "lastModel": self.selection.model,
+        self.external_editors.discovering = true;
+        let platform = self.env.platform;
+        let env = self.env.env_snapshot.clone();
+        let ui = self.services.ui.clone();
+        std::thread::spawn(move || {
+            let editors = discover_external_editors(platform, &env);
+            ui.send(UiEvent::App(AppEvent::ExternalEditorsLoaded { editors }));
         });
-        if let Err(e) = self.services.settings.set(&patch) {
-            self.toast_error_now("The model choice could not be saved.", Some(&e.to_string()));
+    }
+
+    /// Tests only: sets installed external editors and keeps opens in-memory (`ExternalEditorsState::opened`).
+    pub fn set_external_editors_for_test(&mut self, editors: Vec<ResolvedExternalEditor>) {
+        self.external_editors.editors = editors;
+        self.external_editors.discovered = true;
+        self.external_editors.discovering = false;
+        self.external_editors.record_only = true;
+        self.sync();
+    }
+
+    /// Opens `workspace_id`'s folder in `editor_id` and remembers `editor_id` as preferred (`openWorkspaceInEditor`).
+    pub fn open_workspace_in_editor(&mut self, editor_id: &str, workspace_id: &str) -> Result<(), String> {
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|w| w.id == workspace_id)
+            .ok_or_else(|| "Workspace could not be found.".to_owned())?;
+        let folder = workspace
+            .folder_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| "Workspace has no folder.".to_owned())?;
+        let editor = self
+            .external_editors
+            .editors
+            .iter()
+            .find(|e| e.id == editor_id)
+            .cloned()
+            .ok_or_else(|| format!("Selected editor is not available: {editor_id}"))?;
+        self.external_editors.preferred_id = Some(editor.id.clone());
+        crate::ui_state::persist(self, PREFERRED_EDITOR_STORAGE_KEY, &editor.id);
+        if self.external_editors.record_only {
+            self.external_editors.opened.push((editor.id, folder));
+            return Ok(());
         }
-        if let Ok(settings) = self.services.settings.get() {
-            self.settings = Some(settings);
+        open_folder_in_editor(&editor, &folder, &*self.env.opener)
+    }
+
+    /// Opens the `⌘/` Keyboard shortcuts modal dialog, returning focus on close.
+    pub fn open_shortcuts_dialog(&mut self, tx: &mut rune::Tx) {
+        self.shell.close_menu();
+        self.close_editor_menu(tx);
+        let opener = tx.focused().map(str::to_owned);
+        let mut dialog_state = aiden_ui::components::overlay::DialogState::new();
+        dialog_state.open(&mut self.shell.layers, opener.as_deref());
+        self.shortcuts_dialog =
+            Some(ShortcutsDialogState { query: rune::TextEdit::default(), query_focused: true, dialog_state });
+        tx.focus_when_shown("shortcuts-dialog-search-input", false);
+    }
+
+    /// Closes the `⌘/` Keyboard shortcuts modal dialog.
+    pub fn close_shortcuts_dialog(&mut self, tx: &mut rune::Tx) {
+        let Some(mut state) = self.shortcuts_dialog.take() else { return };
+        let opener = state.dialog_state.opener.clone();
+        let closing = state.dialog_state.closing.clone();
+        let ring = tx.focus_visible();
+        state.dialog_state.close(&mut self.shell.layers);
+        aiden_ui::focus_return::return_closing_focus(opener.as_deref(), &closing, ring, tx);
+    }
+
+    /// Opens the top-bar "Choose editor" menu.
+    pub fn open_editor_menu(&mut self, tx: &mut rune::Tx) {
+        self.shell.close_menu();
+        let keyboard = tx.focus_visible();
+        let mut menu = aiden_ui::components::overlay::MenuState::new();
+        menu.set_open(&mut self.shell.layers, true, keyboard);
+        self.editor_menu = Some(menu);
+        if let (true, Some(first)) = (keyboard, self.external_editors.editors.first()) {
+            tx.focus_when_shown(format!("editor-menu-{}", first.id), true);
+        } else {
+            tx.focus_when_shown("editor-menu", false);
         }
     }
 
-    /// A new Providers request id.
-    pub fn next_request_id(&mut self) -> u64 {
-        self.next_request += 1;
-        self.next_request
+    /// Closes the top-bar "Choose editor" menu without changing editor preference.
+    pub fn close_editor_menu(&mut self, tx: &mut rune::Tx) {
+        if let Some(mut menu) = self.editor_menu.take() {
+            menu.set_open(&mut self.shell.layers, false, false);
+            tx.return_focus(aiden_shell::top_bar_presence::CHOOSE_EDITOR_KEY, tx.focus_visible());
+        }
+    }
+
+    /// Deletes a draft or persisted chat (rejecting live replies, compactions, or active durable effects).
+    pub(crate) fn delete_chat_entry(&mut self, id: &str) -> Result<(), String> {
+        if self.turns.live.contains_key(id) || self.turns.manual_compacting.contains_key(id) {
+            return Err("Finish or stop the current run before deleting this chat.".to_owned());
+        }
+        if self.is_draft(id) && self.services.chats.get(id).ok().flatten().is_none() {
+            self.draft_workspaces.remove(id);
+            if self.draft_id == id {
+                self.draft_id = self.env.ids.uuid();
+            }
+            self.cleanup_deleted_chat_state(id);
+            self.sync();
+            return Ok(());
+        }
+        let deleted_workspace = crate::workspaces::chat_workspace_id(self, id);
+        self.delete_chat_runtime_state(id)?;
+        self.services.chats.remove(id).map_err(|e| e.to_string())?;
+        self.cleanup_deleted_chat_state(id);
+        crate::workspaces::after_chat_deleted(self, deleted_workspace.as_deref());
+        if self.open_chat_id() == Some(id) {
+            self.replace_route_in_history(Route::Home);
+            self.reload_chats();
+            self.after_navigation();
+        } else {
+            self.reload_chats();
+            self.sync();
+        }
+        Ok(())
+    }
+
+    /// Cleans up in-memory chat state after removing `chat_id` from storage and runtime journals.
+    pub(crate) fn cleanup_deleted_chat_state(&mut self, chat_id: &str) {
+        crate::turns::queue::forget_chat(self, chat_id);
+        self.turns.turn_errors.remove(chat_id);
+        self.approvals_by_chat.remove(chat_id);
+        if self.approvals_owner == chat_id {
+            self.approvals = ApprovalsState::default();
+            self.approvals_owner.clear();
+        }
+        self.composer_drafts.remove(chat_id);
+        self.draft_workspaces.remove(chat_id);
+        self.known_titles.remove(chat_id);
+        if self.title_reveal.as_ref().is_some_and(|r| r.chat_id == chat_id) {
+            self.title_reveal = None;
+            self.title_reveal_until_ms = None;
+        }
+        if let Ok(mut folders) = self.services.tool_folders.lock() {
+            folders.remove(chat_id);
+        }
+        if let Ok(mut workspaces) = self.services.chat_workspaces.lock() {
+            workspaces.remove(chat_id);
+        }
     }
 
     /// The write allowlist this app runs under.
@@ -1445,6 +1488,13 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         s.apply_event(event, tx);
         changed = true;
     }
+    // Queued follow-ups deliver when their chat is idle; Steer receipts settle the composer
+    // (DT-queue). Runs after the events above so a just-finished reply is already saved.
+    if crate::turns::queue::tick(s) {
+        changed = true;
+    }
+    changed |= crate::turns::queue::tick_steer(s, tx);
+    changed |= crate::turns::tick_text_streaming(s, tx);
     if let Some(size) = s.viewport_seen.get().filter(|size| *size != s.viewport) {
         s.set_viewport(size, tx);
         s.sync();
@@ -1454,10 +1504,31 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         // The system switched light/dark: "System" appearance follows it.
         s.env.dark = dark;
         s.apply_appearance();
+        let config = s.appearance.clone();
+        s.broadcast_notification(crate::shell_wiring::APPEARANCE_CHANGED_CHANNEL, &config.to_value());
         s.sync();
         changed = true;
     }
+    if let Some(reduced) = s.system_reduced_motion_seen.get().filter(|r| *r != s.system_reduced_motion) {
+        // The system's Reduce Motion changed: a "System" preference follows it.
+        s.system_reduced_motion = reduced;
+        s.apply_appearance();
+        s.sync();
+        changed = true;
+    }
+    if tx.window_maximized() != s.shell_cores.window.maximized {
+        let ev = if tx.window_maximized() { "maximize" } else { "unmaximize" };
+        s.sync_window_controls(ev, tx);
+    }
+    let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
+    // `mainWindowState.save`: a size or maximized change is written after its debounce, and a
+    // close writes at once (`window_state::close`).
+    crate::window_state::tick(s, tx, now);
+    // The Appearance page saves its edits after the TS 220 ms debounce (settings.md 5.1).
+    if s.settings.is_some() {
+        aiden_feature_settings::appearance::tick(s);
+    }
     let before = s.toasts.clone();
     s.toasts.tick(now as f64);
     changed |= s.toasts != before;
@@ -1465,67 +1536,67 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         // Sonner's timers are coarse; a quarter second keeps exits on time without busy frames.
         tx.wake_after(std::time::Duration::from_millis(250));
     }
-    if s.live.values().any(|l| l.retry.is_some()) {
+    if s.turns.live.values().any(|l| l.retry.is_some()) {
         // The retry countdown ticks in whole seconds.
         s.sync();
         changed = true;
         tx.wake_after(std::time::Duration::from_millis(250));
     }
     // The transcript's layout effects: the live reply's reveal gates and handed-over rows.
-    if let Some(next) = aiden_feature_transcript::sync(s) {
+    let reveal_before: Vec<(String, usize, usize)> =
+        s.transcript_ui.reveal.iter().map(|(k, r)| (k.clone(), r.gate.text.len(), r.gate.flushed)).collect();
+    let reasoning_before = s.transcript_ui.reasoning.clone();
+    let copied_before = s.transcript_ui.copied.clone();
+    let handed_off_before = s.transcript_ui.handed_off.clone();
+    let next = aiden_feature_transcript::sync(s);
+    // A deadline that came due redraws: the view reads the clock (the jump button's show delay)
+    // without any state changing. Only a due deadline does, so an idle window stays idle.
+    if s.transcript_due.take().is_some_and(|due| s.now() as f64 >= due) {
+        changed = true;
+    }
+    if !s
+        .transcript_ui
+        .reveal
+        .iter()
+        .map(|(k, r)| (k, r.gate.text.len(), r.gate.flushed))
+        .eq(reveal_before.iter().map(|(k, l, f)| (k, *l, *f)))
+        || s.transcript_ui.reasoning != reasoning_before
+        || s.transcript_ui.copied != copied_before
+        || s.transcript_ui.handed_off != handed_off_before
+    {
+        changed = true;
+    }
+    if let Some(next) = next {
         let wait = (next - s.now() as f64).clamp(1.0, 1_000.0);
         tx.wake_after(std::time::Duration::from_millis(wait as u64));
-        changed = true;
+        s.transcript_due = Some(next);
     }
     if let Some(left) = s.approvals.tick(now) {
         tx.wake_after(std::time::Duration::from_millis(u64::try_from(left.max(1)).unwrap_or(1)));
     }
+    let mod_now_ms = tx.clock() * 1000.0;
+    let revealed_before = s.shell.shortcuts_revealed;
+    aiden_shell::sidebar::tick_shortcut_reveal(s, mod_now_ms);
+    if s.shell.shortcuts_revealed != revealed_before {
+        changed = true;
+    }
+    if let Some(due) = s.shell.shortcut_reveal_due_ms {
+        let wait_ms = (due - mod_now_ms).clamp(1.0, 1_000.0);
+        tx.wake_after(std::time::Duration::from_millis(wait_ms as u64));
+    }
+    if let Some(until) = s.title_reveal_until_ms {
+        let now_ms = s.now() as f64;
+        if now_ms >= until {
+            s.title_reveal = None;
+            s.title_reveal_until_ms = None;
+            changed = true;
+        } else {
+            let wait = (until - now_ms).clamp(1.0, 1_000.0);
+            tx.wake_after(std::time::Duration::from_millis(wait as u64));
+        }
+    }
     changed
 }
 
-/// One stored message for the transcript, normalized on read as the TS store's `readChat` does
-/// (`parseStoredMessageFields`, `parseStoredAssistantProtocol`): an invalid attachment list or
-/// timeline is dropped on its own and the message stays. As a backstop, a message the typed model
-/// still rejects keeps its id, role, text and time rather than disappearing.
-pub fn stored_message(raw: &Value) -> Option<ChatMessage> {
-    if let Ok(message) = aiden_json::from_value::<ChatMessage>(raw.clone()) {
-        return Some(message);
-    }
-    let mut object = raw.as_object()?.clone();
-    match aiden_chats::message_fields::safe_stored_attachments(object.get("attachments")) {
-        Some(list) => {
-            object.insert("attachments", Value::Array(list));
-        }
-        None => {
-            object.remove("attachments");
-        }
-    }
-    let content_len = object.get("content").and_then(Value::as_str).map(|c| c.encode_utf16().count() as f64);
-    let reasoning_len = object.get("reasoning").and_then(Value::as_str).map(|c| c.encode_utf16().count() as f64);
-    let timeline = object.get("timeline").and_then(|t| {
-        aiden_generation_core::timeline::parse_generation_timeline_value(
-            t,
-            content_len,
-            reasoning_len,
-            &aiden_generation_core::recaps::NoRecaps,
-        )
-    });
-    match timeline {
-        Some(t) => {
-            object.insert("timeline", t);
-        }
-        None => {
-            object.remove("timeline");
-        }
-    }
-    if let Ok(message) = aiden_json::from_value::<ChatMessage>(Value::Object(object.clone())) {
-        return Some(message);
-    }
-    let mut minimal = aiden_json::Object::new();
-    for key in ["id", "role", "content", "createdAt", "reasoning"] {
-        if let Some(v) = object.get(key) {
-            minimal.insert(key, v.clone());
-        }
-    }
-    aiden_json::from_value::<ChatMessage>(Value::Object(minimal)).ok()
-}
+/// One stored message for the transcript, normalized on read (moved to `turns`).
+pub use crate::turns::{LiveTurn, stored_message};

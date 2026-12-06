@@ -1,0 +1,27 @@
+{
+  "comment": "Consumed by rust/features/approvals/tests/golden/main.rs (approval_card_diff).",
+  "story": "approval-card-diff",
+  "viewport": "560x520",
+  "rune": {
+    "story": "approval-card-diff",
+    "test": "rust/features/approvals/tests/golden/main.rs"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "card": {
+      "selector": "section.approval-shell",
+      "rune": "approval-card"
+    },
+    "summary": {
+      "selector": "#approval-summary-a2",
+      "rune": "approval-summary",
+      "text": true
+    }
+  }
+}

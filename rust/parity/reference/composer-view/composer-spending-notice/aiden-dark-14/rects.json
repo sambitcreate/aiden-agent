@@ -1,0 +1,20 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 720,
+    "height": 640
+  },
+  "notice": {
+    "x": 40,
+    "y": 365,
+    "width": 640,
+    "height": 100
+  },
+  "composer": {
+    "x": 40,
+    "y": 481,
+    "width": 640,
+    "height": 123
+  }
+}

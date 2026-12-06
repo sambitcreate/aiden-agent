@@ -33,6 +33,20 @@ pub fn context_meter<H: ComposerHost + 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    context_meter_with_compact::<H>(pressure, compacting, recently_compacted, open, false, m, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "adds footer responsive compact toggle")]
+pub(crate) fn context_meter_with_compact<H: ComposerHost + 'static>(
+    pressure: Option<&ChatContextPressure>,
+    compacting: bool,
+    recently_compacted: bool,
+    open: bool,
+    compact: bool,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let Some(pressure) = pressure else { return el() };
     let percent = context_pressure_percent(pressure.percent_of_usable_input);
     let phase = context_meter_phase(pressure, compacting, recently_compacted);
@@ -55,6 +69,15 @@ pub fn context_meter<H: ComposerHost + 'static>(
         };
         pips = pips.child(el().w(2.0).h(10.0).circle().fill(fill));
     }
+    let mut inner = row().items_center().gap(4.0).child(pips);
+    if !compact {
+        inner = inner.child(
+            text(context_percent_label(percent, pressure.context_tokens))
+                .key("context-meter-percent")
+                .font(t.mini)
+                .color(ink),
+        );
+    }
     let trigger = Button::<H>::new(METER_KEY, label.clone())
         .variant(Variant::Transparent)
         .size(Size::Small)
@@ -66,14 +89,7 @@ pub fn context_meter<H: ComposerHost + 'static>(
         .build(p, t)
         .label(label)
         .help("Projected context for the next request")
-        .child(
-            row().items_center().gap(4.0).child(pips).child(
-                text(context_percent_label(percent, pressure.context_tokens))
-                    .key("context-meter-percent")
-                    .font(t.mini)
-                    .color(ink),
-            ),
-        );
+        .child(inner);
     let mut out = row().child(trigger);
     if open {
         let content = shadows(

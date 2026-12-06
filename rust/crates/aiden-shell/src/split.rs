@@ -91,8 +91,8 @@ fn leading_cluster<H: ShellHost>(h: &H, look: &Look) -> El {
             })
             .build(&look.p, &look.t)
             .help(label.to_owned());
-        // `aria-disabled`: reaching an end leaves the button focusable but quiet.
-        if available { b } else { b.opacity(aiden_ui::components::DISABLED_OPACITY).hover_fill(aiden_ui::pal::CLEAR) }
+        // `aria-disabled`: reaching an end leaves the button focusable but quiet, as the web does.
+        if available { b } else { b.opacity(aiden_ui::components::DISABLED_OPACITY).aria_disabled(true) }
     };
     row()
         .key(LEADING_KEY)
@@ -111,7 +111,9 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
     let ui = h.ui();
     let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
     let state = ui.split.state();
-    let inset = (state.collapsed || state.compact()).then(|| collapsed_header_inset(look.host));
+    // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
+    // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
+    let inset = state.collapsed.then(|| collapsed_header_inset(look.host));
     let main = col()
         .key("chat-page")
         .w_full()
@@ -119,8 +121,15 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
         .min_h(0.0)
         .child(chat_top_bar(h, inset, &look))
         .child(page.grow(1.0).min_h(0.0));
+    shell_root(h, cx, &look, main)
+}
+
+/// The shell root around the split view: command bridge, F6 areas, the leading cluster, the open
+/// menus and the dialog.
+fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
+    let ui = h.ui();
     let on_event: SplitHandler<H> = std::rc::Rc::new(|s: &mut H, e: SplitEvent, tx: &mut Tx| split_event(s, e, tx));
-    let split = ui.split.view(SHELL_KEY, sidebar(h, cx, &look), main, on_event, &look.m, &look.p);
+    let split = ui.split.view(SHELL_KEY, sidebar(h, cx, look), main, on_event, &look.m, &look.p);
     let mut root = col()
         .key("chat-shell")
         .w_full()
@@ -129,6 +138,12 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
         // The command bridge, then F6 area navigation, before any element sees the key (the web
         // runs both in the capture phase).
         .on_key_preview(|s: &mut H, ev, tx| {
+            // Where the app opts in to modifier keys, a held ⌘ arms the row hints from here too
+            // (the same transition `App::on_modifiers` reports; applying it twice is a no-op).
+            if matches!(ev.key, Key::Modifier { .. }) {
+                crate::sidebar::modifiers_changed(s, ev.mods, tx);
+                return false;
+            }
             let overlay = s.ui().overlay_open();
             if !overlay && s.command_key(ev, tx) {
                 return true;
@@ -146,15 +161,30 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
             false
         })
         .child(split)
-        .child(leading_cluster(h, &look));
-    if let Some(m) = sidebar_menu(h, cx, &look) {
+        .child(leading_cluster(h, look));
+    if let Some(m) = sidebar_menu(h, cx, look) {
         root = root.child(m);
     }
-    if let Some(m) = title_menu(h, cx, &look) {
+    if let Some(m) = title_menu(h, cx, look) {
         root = root.child(m);
     }
-    if let Some(d) = shell_dialog(h, &look) {
+    if let Some(d) = shell_dialog(h, look) {
         root = root.child(d);
     }
     root
+}
+
+/// [`chat_shell`] with the top bar handed to `build_page` instead of stacked above the page:
+/// the transcript draws the header itself as its translucent overlay
+/// (`TranscriptChrome { toolbar: Some(top_bar) }`), as React's `ScrollArea`.
+pub fn chat_shell_with_top_bar<H: ShellHost>(h: &H, cx: &Cx<H>, build_page: impl FnOnce(El) -> El) -> El {
+    let ui = h.ui();
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let state = ui.split.state();
+    // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
+    // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
+    let inset = state.collapsed.then(|| collapsed_header_inset(look.host));
+    let top_bar = chat_top_bar(h, inset, &look);
+    let page = build_page(top_bar).key("chat-page").w_full().h_full().min_h(0.0);
+    shell_root(h, cx, &look, page)
 }

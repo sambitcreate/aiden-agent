@@ -19,6 +19,7 @@ aiden-generation-core.workspace = true
 aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
 aiden-compaction.workspace = true
+aiden-chats.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
@@ -31,6 +32,7 @@ thiserror.workspace = true
 [dev-dependencies]
 aiden-agent-testkit.workspace = true
 aiden-testkit.workspace = true
+aiden-composer-core.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

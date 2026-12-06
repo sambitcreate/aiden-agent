@@ -7,15 +7,16 @@ use std::rc::Rc;
 use aiden_core::Platform;
 use aiden_settings_core::copy::{self, settings_description};
 use aiden_settings_core::section::{
-    SettingsLocation, available_settings_pages, first_matching_settings_section, page_for, settings_location,
-    settings_tab_for, settings_tab_label,
+    SettingsLocation, available_settings_pages, declared_page_tabs, first_matching_settings_section, page_for,
+    settings_location, settings_tab_for, settings_tab_label,
 };
 use aiden_settings_core::{SETTINGS_GROUPS, SettingsPage, SettingsPageId, SettingsSection};
 use aiden_theme::generated::RADII;
+use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
-use aiden_ui::components::shell::{SplitEvent, scroll_area};
+use aiden_ui::components::shell::{SplitEffect, SplitEvent};
 use aiden_ui::{FocusExt, ShapeExt};
-use rune::{Cx, El, Key, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
@@ -23,14 +24,33 @@ use crate::widgets::{SelectSection, option_key, page_heading};
 
 /// Element keys.
 pub const SPLIT_KEY: &str = "settings";
+/// The window root (fills the window base) and the leading cluster portaled past the traffic
+/// lights (`SplitView`'s `data-leading-cluster`).
+pub const SHELL_KEY: &str = "settings-shell";
+pub const LEADING_KEY: &str = "settings-leading-cluster";
+pub const TOGGLE_KEY: &str = "settings-sidebar-toggle";
+pub const HISTORY_BACK_KEY: &str = "settings-history-back";
+pub const HISTORY_FORWARD_KEY: &str = "settings-history-forward";
 pub const BACK_KEY: &str = "settings-back";
 pub const SEARCH_KEY: &str = "settings-search";
 pub const NAV_KEY: &str = "settings-nav";
 pub const CONTENT_KEY: &str = "settings-content";
+pub const HEADER_KEY: &str = "settings-header";
 pub const PAGE_KEY: &str = "settings-page";
 pub const TABS_KEY: &str = "settings-tabs";
 pub const PANEL_KEY: &str = "settings-tabpanel";
 pub const EMPTY_KEY: &str = "settings-no-match";
+
+/// The top band every column shares (`h-13`).
+const HEADER_BAND: f32 = 52.0;
+
+/// `scrollbar-gutter: stable` with `scrollbar-width: thin`: the reserved gutter Chromium leaves
+/// in a `ScrollArea` (`aiden-ui::components::shell::SCROLLBAR_GUTTER` measures 10; the reference
+/// captures the 11 a `thin` scrollbar takes).
+const SCROLL_GUTTER: f32 = 11.0;
+/// Shared split storage keys (`storageKey="aiden-agent"` in `settings-view.tsx` and `chat-layout.tsx`).
+pub const SIDEBAR_WIDTH_KEY: &str = "aiden-agent.sidebar-width";
+pub const SIDEBAR_COLLAPSED_KEY: &str = "aiden-agent.sidebar-collapsed";
 
 /// A nav row's key.
 pub fn nav_key(page: SettingsPageId) -> String {
@@ -119,6 +139,27 @@ fn set_search_focus<H: SettingsHost>(host: &mut H, on: bool) {
     host.settings_ui_mut().search_focused = on;
 }
 
+/// Applies a split event and its effects: persistence through the host, focus moves.
+pub fn split_event<H: SettingsHost>(s: &mut H, event: SplitEvent, tx: &mut Tx) {
+    let ui = s.settings_ui_mut();
+    let effects = ui.split.step(&mut ui.layers, event);
+    for effect in effects {
+        match effect {
+            SplitEffect::PersistCollapsed(c) => {
+                s.persist_sidebar(SIDEBAR_COLLAPSED_KEY, if c { "1" } else { "0" }.to_owned());
+            }
+            SplitEffect::PersistWidth(w) => s.persist_sidebar(SIDEBAR_WIDTH_KEY, format!("{}", w.round())),
+            SplitEffect::FocusToggle | SplitEffect::FocusFirstControl => tx.focus_when_shown(SEARCH_KEY, true),
+            SplitEffect::RestoreFocus => tx.return_focus(BACK_KEY, tx.focus_visible()),
+        }
+    }
+}
+
+/// The window resized: updates the Settings split view's compact breakpoint.
+pub fn set_viewport<H: SettingsHost>(s: &mut H, viewport_w: f32, tx: &mut Tx) {
+    split_event(s, SplitEvent::Viewport(viewport_w), tx);
+}
+
 /// The shell: `view(host, cx)` for the app's root.
 pub fn view<H: SettingsHost + 'static>(host: &H, _cx: &Cx<H>) -> El {
     let look = host.settings_look();
@@ -129,11 +170,53 @@ pub fn view<H: SettingsHost + 'static>(host: &H, _cx: &Cx<H>) -> El {
 pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let ui = host.settings_ui();
     let on_event: aiden_ui::components::shell::SplitHandler<H> =
-        Rc::new(|s: &mut H, event: SplitEvent, _tx: &mut Tx| {
-            let ui = s.settings_ui_mut();
-            let _ = ui.split.step(&mut ui.layers, event);
-        });
-    ui.split.view(SPLIT_KEY, sidebar(host, look), content(host, look), on_event, &look.m, &look.p)
+        Rc::new(|s: &mut H, event: SplitEvent, tx: &mut Tx| split_event(s, event, tx));
+    let split = ui.split.view(SPLIT_KEY, sidebar(host, look), content(host, look), on_event, &look.m, &look.p);
+    // The window base under the split (`html, body { background: var(--window-base) }`), and the
+    // leading cluster `SplitView` portals after the page: sidebar toggle, back and forward.
+    col().key(SHELL_KEY).w_full().h_full().fill(look.p.window_base).child(split).child(leading_cluster(host, look))
+}
+
+/// The leading cluster past the traffic lights: the sidebar toggle (`aria-pressed` while open),
+/// then history back/forward. Reaching an end leaves the button disabled, as React's router
+/// history does.
+fn leading_cluster<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let collapsed = host.settings_ui().split.state().collapsed;
+    let (back, forward) = host.history();
+    let label = if collapsed { "Show sidebar" } else { "Hide sidebar" };
+    let (p, t) = (&look.p, &look.t);
+    let toggle = Button::<H>::new(TOGGLE_KEY, label)
+        .variant(Variant::Bar)
+        .size(Size::Small)
+        .icon(&aiden_icons::lucide::PANEL_LEFT)
+        .icon_only()
+        .reduced(look.m.reduced)
+        .on_press(|s: &mut H, tx: &mut Tx| split_event(s, SplitEvent::Toggle, tx))
+        .build(p, t)
+        .checked(!collapsed)
+        .help(format!("Toggle sidebar ({})", if host.platform() == Platform::MacOs { "⌘B" } else { "Ctrl+B" }));
+    let history = |key: &str, label: &str, glyph: &'static rune::Icon, available: bool, direction: i32| {
+        Button::<H>::new(key.to_owned(), label)
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(glyph)
+            .icon_only()
+            .reduced(look.m.reduced)
+            .disabled(!available)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.traverse(direction, tx))
+            .build(p, t)
+            .help(label.to_owned())
+    };
+    row()
+        .key(LEADING_KEY)
+        .absolute(if host.platform() == Platform::MacOs { 90.0 } else { 12.0 }, 0.0)
+        .h(HEADER_BAND)
+        .items_center()
+        .gap(2.0)
+        .paint_order(40)
+        .child(toggle)
+        .child(history(HISTORY_BACK_KEY, "Go back", &aiden_icons::lucide::ARROW_LEFT, back, -1))
+        .child(history(HISTORY_FORWARD_KEY, "Go forward", &aiden_icons::lucide::ARROW_RIGHT, forward, 1))
 }
 
 /// The sidebar column (`px-3 pb-4`).
@@ -186,7 +269,7 @@ pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     .build(p, t);
     // Escape inside the field clears the query and blurs it (`settings-view.tsx:323-334`).
-    let search = col().mb(24.0).child(search).on_key(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+    let search = col().mb(24.0).child(search).on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
         if ev.key != Key::Escape {
             return false;
         }
@@ -210,18 +293,32 @@ pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         );
     }
     if rows.is_empty() {
+        // React's `<p role="status">`: the role node has no accessible name of its own (its text
+        // is a StaticText child), so the tree shows no named status.
         nav = nav.child(
-            text(copy::shell::no_match(ui.search.text.trim()))
-                .key(EMPTY_KEY)
-                .role("status")
-                .font(t.small.lh(t.small.size * 1.625))
-                .color(p.text3)
-                .px(12.0)
-                .py(8.0)
-                .wrap(),
+            col().key(EMPTY_KEY).role("status").w_full().px(12.0).py(8.0).child(
+                text(copy::shell::no_match(ui.search.text.trim()))
+                    .font(t.small.lh(t.small.size * 1.625))
+                    .color(p.text3)
+                    .wrap(),
+            ),
         );
     }
-    col().w_full().px(12.0).pb(16.0).child(back).child(header).child(search).child(nav)
+    col()
+        .w_full()
+        .h_full()
+        // The empty `h-13` actions band: `SplitView.SidebarToggle` portals its buttons past the
+        // traffic lights, so the sidebar keeps the band's height and starts below it.
+        .child(row().h(HEADER_BAND).w_full())
+        // The sidebar's scroll viewport; `scrollbar-gutter: stable` reserves the thin bar.
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pr(SCROLL_GUTTER)
+                .child(col().w_full().px(12.0).pb(16.0).child(back).child(header).child(search).child(nav)),
+        )
 }
 
 fn nav_row<H: SettingsHost + 'static>(item: &NavRow, selected: bool, look: &Look) -> El {
@@ -253,8 +350,10 @@ fn nav_row<H: SettingsHost + 'static>(item: &NavRow, selected: bool, look: &Look
     r
 }
 
-/// The content scroll area (`max-w-5xl px-5 py-6`, scroll title “Settings”).
+/// The content scroll area (`max-w-5xl px-5 py-6`, scroll title “Settings”): the `h-13` toolbar
+/// with the “Settings” heading over a `ScrollArea` that reserves the thin scrollbar's gutter.
 pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
     let caps = host.settings_capabilities();
     let pages = available_settings_pages(&caps);
     let section = host.settings_ui().section;
@@ -262,11 +361,26 @@ pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         Some(page) => settings_page(host, page, section, look),
         None => el(),
     };
-    scroll_area(
-        CONTENT_KEY,
-        col().w_full().items_center().child(col().key(PAGE_KEY).w_full().max_w(1024.0).px(20.0).py(24.0).child(body)),
-    )
-    .label(copy::shell::SCROLL_TITLE)
+    // `px-4 gap-3` with the (empty) leading slot first, so the title starts 16 + 12 in; the
+    // `<h1 className="text-strong text-primary">` takes the strong size at the reset weight (400).
+    let header = row().key(HEADER_KEY).h(HEADER_BAND).w_full().items_center().gap(12.0).px(16.0).child(row()).child(
+        text(copy::shell::SCROLL_TITLE)
+            .role("heading")
+            .level(1)
+            .label(copy::shell::SCROLL_TITLE)
+            .font(t.strong_plain)
+            .color(p.text)
+            .truncate(),
+    );
+    let scroll = col()
+        .key(CONTENT_KEY)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .pr(SCROLL_GUTTER)
+        .child(col().w_full().items_center().child(col().w_full().max_w(1024.0).px(20.0).py(24.0).child(body)));
+    col().w_full().h_full().child(header).child(scroll)
 }
 
 /// `SettingsPage`: the shared heading (unless the page draws its own), the tab strip, the page.
@@ -276,7 +390,7 @@ pub fn settings_page<H: SettingsHost + 'static>(
     section: SettingsSection,
     look: &Look,
 ) -> El {
-    let mut column = col().w_full().min_w(0.0).pb(28.0);
+    let mut column = col().key(PAGE_KEY).w_full().min_w(0.0).pb(28.0);
     if !copy::draws_own_heading(page.id) {
         let description = settings_description(section, host.platform());
         column = column.child(page_heading("settings-page-heading", page.title, Some(&description), look));
@@ -312,12 +426,26 @@ pub fn page_tabs<S: 'static>(
     look: &Look,
 ) -> El {
     if page.tabs.len() < 2 {
+        // A page `SETTINGS_PAGES` declares as merged still renders its `tabpanel` in React when
+        // the host can show only one tab: the tab strip is hidden but the panel stays.
+        if declared_page_tabs(page.id).len() > 1 {
+            return col().key(PANEL_KEY).role("tabpanel").label(settings_tab_label(page.tabs[0])).w_full().child(body);
+        }
         return body;
     }
     let (p, t) = (&look.p, &look.t);
     let tab = settings_tab_for(&page.tabs, section);
     let tabs: Rc<[SettingsSection]> = page.tabs.iter().copied().collect();
-    let mut list = row().key(TABS_KEY).role("tablist").label(page.title).gap(4.0).mb(28.0).wrap().focus_group();
+    let mut list = row()
+        .key(TABS_KEY)
+        .role("tablist")
+        .label(page.title)
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0)
+        .mb(28.0)
+        .flex_wrap()
+        .focus_group();
     for (i, item) in page.tabs.iter().copied().enumerate() {
         let selected = item == tab;
         let sel = select.clone();
