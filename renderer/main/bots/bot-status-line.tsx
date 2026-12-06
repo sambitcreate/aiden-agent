@@ -22,6 +22,7 @@ import {
 import type { BotLiveActivity } from "../../shared/bot-live";
 import type { BotChatActivityWording } from "../../shared/bots";
 import { pauseWhenUnseen } from "../../lib/offscreen-pause";
+import { getBotLastProgressAt, subscribeBotLiveProgress } from "../../lib/use-bot-live";
 
 export const BOT_STILL_GOING_TEXT = "Still going. I'll message you when it's done.";
 export const BOT_TAKING_LONGER_TEXT =
@@ -97,12 +98,15 @@ export function BotStatusLine({
   wording,
   now: fixedNow,
   quietSince,
+  liveProgressBotId,
   onLayoutChange,
 }: {
   activity: BotLiveActivity;
   wording: BotChatActivityWording;
   /** When the turn last showed any progress (an entry, streamed text, a step). Defaults to its start. */
   quietSince?: number;
+  /** Live Bot ID whose progress clock arms `BOT_TAKING_LONGER_AFTER_MS` locally via a ref + timer. */
+  liveProgressBotId?: string;
   /** A fixed clock (tests and previews); otherwise the line ticks each second. */
   now?: number;
   /** Reports which optional parts are showing, so a pinned scroll view can follow the height change. */
@@ -114,11 +118,46 @@ export function BotStatusLine({
   const elapsed = botElapsedLabel(activity.startedAt, now);
   // Waiting on the person, or already stopping: "I'll message you when it's done" would mislead.
   const working = display.phase !== "waiting" && display.phase !== "stopping";
+  const lastProgressAtRef = React.useRef(activity.startedAt);
+  const [takingLongerElapsed, setTakingLongerElapsed] = React.useState(false);
+  React.useEffect(() => {
+    if (!liveProgressBotId || fixedNow !== undefined || !working) {
+      setTakingLongerElapsed(false);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      const base = Math.max(lastProgressAtRef.current, activity.startedAt);
+      const remaining = base + BOT_TAKING_LONGER_AFTER_MS - Date.now();
+      if (remaining <= 0) {
+        setTakingLongerElapsed(true);
+      } else {
+        setTakingLongerElapsed(false);
+        timer = setTimeout(() => setTakingLongerElapsed(true), remaining);
+      }
+    };
+    lastProgressAtRef.current = Math.max(
+      getBotLastProgressAt(liveProgressBotId),
+      activity.startedAt,
+    );
+    schedule();
+    const unsubscribe = subscribeBotLiveProgress(liveProgressBotId, (at) => {
+      lastProgressAtRef.current = Math.max(at, activity.startedAt);
+      schedule();
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [activity.startedAt, fixedNow, liveProgressBotId, working]);
   const stillGoing = working && now - activity.startedAt >= BOT_STILL_GOING_AFTER_MS;
   const takingLonger =
     stillGoing &&
-    now - Math.max(quietSince ?? activity.startedAt, activity.startedAt) >=
-      BOT_TAKING_LONGER_AFTER_MS;
+    (liveProgressBotId && fixedNow === undefined
+      ? takingLongerElapsed
+      : now - Math.max(quietSince ?? activity.startedAt, activity.startedAt) >=
+        BOT_TAKING_LONGER_AFTER_MS);
   const layoutKey = `${elapsed ? "e" : ""}${stillGoing ? "s" : ""}${takingLonger ? "l" : ""}`;
   React.useEffect(() => {
     onLayoutChange?.(layoutKey);

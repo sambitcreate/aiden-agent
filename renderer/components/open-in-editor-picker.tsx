@@ -15,7 +15,7 @@ import {
 } from "../lib/editor-preference";
 import { workspacesApi } from "../lib/ipc";
 import type { ExternalEditor } from "../lib/types";
-import { useCommandHandler, useCommandSystem } from "../lib/command-system";
+import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
 import { ToolbarPresence } from "./toolbar-presence";
 
@@ -164,7 +164,7 @@ export function usePreferredEditor(
 }
 
 export function OpenInEditorPicker({ workspaceId, folderPath }: OpenInEditorPickerProps) {
-  const { binding } = useCommandSystem();
+  const { binding } = useCommandActions();
   const shortcutBinding = binding("workspace.openPreferredEditor");
   const shortcut = prettyAccelerator(shortcutBinding);
   const {

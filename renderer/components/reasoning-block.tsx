@@ -30,7 +30,7 @@ function disclosureMotionAllowed(): boolean {
  * thoughts never moves the transcript. Opening it is the reader's choice, and
  * the reasoning then flows at full height under a sticky header.
  */
-export function ReasoningBlock({
+export const ReasoningBlock = React.memo(function ReasoningBlock({
   content,
   streaming = false,
   active = false,
@@ -150,4 +150,4 @@ export function ReasoningBlock({
       ) : null}
     </section>
   );
-}
+});

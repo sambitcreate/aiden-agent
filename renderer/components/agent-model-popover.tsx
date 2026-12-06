@@ -90,12 +90,14 @@ export interface AgentModelPopoverProps {
 
 type View = { kind: "slider" } | { kind: "list" } | { kind: "reassign"; stopId: string };
 
-export function AgentModelPopover(props: AgentModelPopoverProps) {
+export const AgentModelPopover = React.memo(function AgentModelPopover(
+  props: AgentModelPopoverProps,
+) {
   if (props.onOpenSettings) {
     return <AgentModelPopoverInner {...props} openSettings={props.onOpenSettings} />;
   }
   return <AgentModelPopoverWithRouter {...props} />;
-}
+});
 
 function AgentModelPopoverWithRouter(props: AgentModelPopoverProps) {
   const navigate = useNavigate();

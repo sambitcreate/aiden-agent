@@ -164,7 +164,7 @@ import {
   acceptComposerAttachments,
 } from "../lib/composer-attachment-operation";
 import { composerPlaceholder } from "../lib/composer-placeholder";
-import { useCommandHandler, useCommandSystem } from "../lib/command-system";
+import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import {
   consumeSlashToken,
   completeSlashCommandToken,
@@ -544,12 +544,19 @@ interface ComposerDraftState {
 
 type ComposerDraftAction =
   | { type: "update"; value: React.SetStateAction<string> }
-  | { type: "dismiss-slash" };
+  | { type: "dismiss-slash" }
+  | { type: "reset"; text: string };
 
 function composerDraftReducer(
   state: ComposerDraftState,
   action: ComposerDraftAction,
 ): ComposerDraftState {
+  if (action.type === "reset") {
+    return {
+      text: action.text,
+      slashTracker: updateSlashSessionTracker({ epoch: 0, active: false }, action.text),
+    };
+  }
   if (action.type === "dismiss-slash") {
     return {
       ...state,
@@ -566,7 +573,7 @@ function composerDraftReducer(
   };
 }
 
-export function Composer({
+export const Composer = React.memo(function Composer({
   ready,
   readinessMessage,
   readinessSettingsSection,
@@ -982,7 +989,7 @@ export function Composer({
   React.useLayoutEffect(() => {
     const operation = attachmentOperationRef.current;
     return () => operation.cancel();
-  }, []);
+  }, [chatId]);
   const attachmentDescriptionId = React.useId();
   const sendBlockedId = React.useId();
   const [sending, setSending] = React.useState(false);
@@ -1028,9 +1035,10 @@ export function Composer({
     (next: { start: number; end: number }, options?: { forceState?: boolean }) => {
       const prev = selectionRef.current;
       const unchanged = prev.start === next.start && prev.end === next.end;
-      if (unchanged && !options?.forceState) return;
-      selectionRef.current = next;
-      if (!unchanged) markSlashInteraction();
+      if (!unchanged) {
+        selectionRef.current = next;
+        markSlashInteraction();
+      }
       const { text: currentText, slashTracker: currentTracker } = draftRef.current;
       const shouldUpdateState =
         options?.forceState ||
@@ -1051,7 +1059,7 @@ export function Composer({
     },
     [],
   );
-  const commandSystem = useCommandSystem();
+  const commandSystem = useCommandActions();
   const submissionAllowed =
     composerSubmissionAllowed({
       ready,
@@ -1166,7 +1174,7 @@ export function Composer({
       );
       if (!firstSendPendingRef.current) insertDictation(transcript);
     },
-    { model: settings.data?.voiceModel },
+    { model: settings.data?.voiceModel, resetKey: chatId },
   );
   React.useLayoutEffect(() => {
     if (!voice.recording) return;
@@ -1595,6 +1603,74 @@ export function Composer({
   }, [mentionWorkspaceId]);
   const [activeMentionIndex, setActiveMentionIndex] = React.useState(0);
   const [mentionAnnouncement, setMentionAnnouncement] = React.useState("");
+  const [activeChatId, setActiveChatId] = React.useState(chatId);
+  const committedChatIdRef = React.useRef(chatId);
+  const chatEpochRef = React.useRef(0);
+  const typedRef = React.useRef(false);
+  if (activeChatId !== chatId) {
+    setActiveChatId(chatId);
+    dispatchDraft({ type: "reset", text: restoredText });
+    setBusyMode(null);
+    setHistoryState(CLOSED_COMPOSER_HISTORY);
+    setMentionDismissedAt(null);
+    setAttachments([]);
+    setGrabbedElements(loadComposerDraftGrabbedElements(chatId));
+    setMentions([]);
+    dispatchSkillSelection({ type: "remove" });
+    setBlockedSend(null);
+    setAttaching(false);
+    setAttachmentStatus("");
+    setFileDragActive(false);
+    setSending(false);
+    setPermissionSaving(false);
+    setPermissionMenuOpen(false);
+    setRenameDialogOpen(false);
+    setRenameTitle("");
+    setRenaming(false);
+    setForkDialogOpen(false);
+    setForkQuery("");
+    setSessionDialogOpen(false);
+    setLogoutChooserOpen(false);
+    setLogoutConfirmOpen(false);
+    setLogoutProvider(undefined);
+    setSessionCommandStatus(null);
+    setCompactionBusy(false);
+    setWorktreeRequest(0);
+    setSelection({ start: 0, end: 0 });
+    setComposing(false);
+    setActiveSlashId(undefined);
+    setDictationAnchor(null);
+    setActiveMentionIndex(0);
+    setMentionAnnouncement("");
+  }
+  React.useLayoutEffect(() => {
+    if (committedChatIdRef.current === chatId) return;
+    committedChatIdRef.current = chatId;
+    chatEpochRef.current += 1;
+    draftRef.current = {
+      text: restoredText,
+      slashTracker: updateSlashSessionTracker({ epoch: 0, active: false }, restoredText),
+    };
+    historyStateRef.current = CLOSED_COMPOSER_HISTORY;
+    cancelHistoryCaretRaf();
+    cancelPermissionFocusRaf();
+    permissionPointerInsideRef.current = false;
+    permissionHoverSuppressedRef.current = false;
+    attachmentsRef.current = [];
+    grabbedElementsRef.current = loadComposerDraftGrabbedElements(chatId);
+    selectionRef.current = { start: 0, end: 0 };
+    dictationAnchorRef.current = null;
+    sendPendingRef.current = false;
+    commentSendPendingRef.current = false;
+    firstSendPendingRef.current = false;
+    slashActionPendingRef.current = false;
+    sessionCommandBusyRef.current = false;
+    typedRef.current = false;
+    slashInteractionRevisionRef.current += 1;
+    textRevisionRef.current += 1;
+    attachmentRevisionRef.current += 1;
+    grabbedElementsRevisionRef.current += 1;
+  }, [cancelHistoryCaretRaf, cancelPermissionFocusRaf, chatId, restoredText]);
   const mentionTrigger = React.useMemo(() => {
     if (
       !mentionWorkspaceId ||
@@ -1695,29 +1771,35 @@ export function Composer({
 
   const cloneChat = React.useCallback(async () => {
     if (!onCloneChat || sessionCommandBusy) return;
+    const sourceChatEpoch = chatEpochRef.current;
     sessionCommandBusyRef.current = true;
     setSessionCommandStatus("Cloning chat…");
     try {
       await onCloneChat();
       toast.success("Chat cloned");
     } finally {
-      sessionCommandBusyRef.current = false;
-      setSessionCommandStatus(null);
-      requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+      if (chatEpochRef.current === sourceChatEpoch) {
+        sessionCommandBusyRef.current = false;
+        setSessionCommandStatus(null);
+        requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+      }
     }
   }, [inputRef, onCloneChat, sessionCommandBusy]);
 
   const exportChat = React.useCallback(async () => {
     if (!onExportChat || sessionCommandBusy) return;
+    const sourceChatEpoch = chatEpochRef.current;
     sessionCommandBusyRef.current = true;
     setSessionCommandStatus("Exporting chat…");
     try {
       const status = await onExportChat();
       if (status === "saved") toast.success("Aiden chat exported");
     } finally {
-      sessionCommandBusyRef.current = false;
-      setSessionCommandStatus(null);
-      requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+      if (chatEpochRef.current === sourceChatEpoch) {
+        sessionCommandBusyRef.current = false;
+        setSessionCommandStatus(null);
+        requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+      }
     }
   }, [inputRef, onExportChat, sessionCommandBusy]);
 
@@ -1730,6 +1812,7 @@ export function Composer({
       ) {
         return;
       }
+      const sourceChatEpoch = chatEpochRef.current;
       setCompactionBusy(true);
       let ran = false;
       setSessionCommandStatus(
@@ -1767,13 +1850,15 @@ export function Composer({
         }
       } finally {
         // Any compaction answers an expired cache window, so it is not offered again.
-        if (ran) settleExpiredCacheRef.current();
-        sessionCommandBusyRef.current = false;
-        setCompactionBusy(false);
-        setSessionCommandStatus(null);
-        // An automatic compaction never pulls focus from wherever the user went.
-        if (!options?.cacheExpired)
-          requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+        if (chatEpochRef.current === sourceChatEpoch) {
+          if (ran) settleExpiredCacheRef.current();
+          sessionCommandBusyRef.current = false;
+          setCompactionBusy(false);
+          setSessionCommandStatus(null);
+          // An automatic compaction never pulls focus from wherever the user went.
+          if (!options?.cacheExpired)
+            requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+        }
       }
     },
     [compactionActive, inputRef, onCompactChat, sessionCommandBusy],
@@ -1812,7 +1897,6 @@ export function Composer({
     },
   });
   settleExpiredCacheRef.current = expiredCacheReturn.settle;
-  const typedRef = React.useRef(false);
   React.useEffect(() => {
     // Starting to type is a return too, unless it is a slash command or transient history browsing.
     if (historyOpen) return;
@@ -1834,6 +1918,7 @@ export function Composer({
         return;
       }
       if (!onCreateGitWorktree || sessionCommandBusy) return;
+      const sourceChatEpoch = chatEpochRef.current;
       sessionCommandBusyRef.current = true;
       setSessionCommandStatus("Creating worktree…");
       onGitOperationBusyChange?.(true);
@@ -1842,9 +1927,11 @@ export function Composer({
         toast.success("Isolated worktree created");
       } finally {
         onGitOperationBusyChange?.(false);
-        sessionCommandBusyRef.current = false;
-        setSessionCommandStatus(null);
-        requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+        if (chatEpochRef.current === sourceChatEpoch) {
+          sessionCommandBusyRef.current = false;
+          setSessionCommandStatus(null);
+          requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+        }
       }
     },
     [
@@ -1859,19 +1946,22 @@ export function Composer({
   const forkFromTurn = React.useCallback(
     async (messageId: string, position: ChatForkPosition = "after") => {
       if (!onForkChat || sessionCommandBusy) return;
+      const sourceChatEpoch = chatEpochRef.current;
       sessionCommandBusyRef.current = true;
       setSessionCommandStatus("Forking chat…");
       try {
         await onForkChat(messageId, position);
-        setForkDialogOpen(false);
+        if (chatEpochRef.current === sourceChatEpoch) setForkDialogOpen(false);
         toast.success(
           position === "before" ? "Forked — edit your message and send" : "Chat forked",
         );
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Couldn't fork this chat.");
       } finally {
-        sessionCommandBusyRef.current = false;
-        setSessionCommandStatus(null);
+        if (chatEpochRef.current === sourceChatEpoch) {
+          sessionCommandBusyRef.current = false;
+          setSessionCommandStatus(null);
+        }
       }
     },
     [onForkChat, sessionCommandBusy],
@@ -1879,12 +1969,15 @@ export function Composer({
 
   const logoutSelectedProvider = React.useCallback(async () => {
     if (!logoutProvider || !onLogoutProvider || sessionCommandBusy) return;
+    const sourceChatEpoch = chatEpochRef.current;
     sessionCommandBusyRef.current = true;
     setSessionCommandStatus("Signing out…");
     try {
       const result = await onLogoutProvider(logoutProvider.id);
-      setLogoutConfirmOpen(false);
-      setLogoutProvider(undefined);
+      if (chatEpochRef.current === sourceChatEpoch) {
+        setLogoutConfirmOpen(false);
+        setLogoutProvider(undefined);
+      }
       toast.success(
         result.remainingAuthenticated === true
           ? `Removed Aiden's saved ${logoutProvider.label} credential. Another system credential is still available.`
@@ -1897,8 +1990,10 @@ export function Composer({
         error instanceof Error ? error.message : "Provider sign-out did not complete. Try again.",
       );
     } finally {
-      sessionCommandBusyRef.current = false;
-      setSessionCommandStatus(null);
+      if (chatEpochRef.current === sourceChatEpoch) {
+        sessionCommandBusyRef.current = false;
+        setSessionCommandStatus(null);
+      }
     }
   }, [logoutProvider, onLogoutProvider, sessionCommandBusy]);
 
@@ -1929,6 +2024,7 @@ export function Composer({
       // React state does not close the same-tick Enter + click window. Claim
       // the send synchronously before making any optimistic UI changes.
       if (sendPendingRef.current || firstSendPendingRef.current) return false;
+      const sourceChatEpoch = chatEpochRef.current;
       sendPendingRef.current = true;
       firstSendPendingRef.current = freezeWhileSending;
       setSending(true);
@@ -2004,9 +2100,20 @@ export function Composer({
                 : "Follow-up queued. It will run after the current response.",
           );
         }
-        settleComposerSubmission(chatId, true, draftRef.current.text);
+        if (chatEpochRef.current === sourceChatEpoch) {
+          settleComposerSubmission(chatId, true, draftRef.current.text);
+        } else {
+          settleComposerSubmission(chatId, true, loadComposerDraft(chatId).text);
+        }
         return true;
       } catch (error) {
+        if (chatEpochRef.current !== sourceChatEpoch) {
+          saveComposerDraftText(
+            chatId,
+            failedSendDraft(payload.draftText, loadComposerDraft(chatId).text),
+          );
+          throw error;
+        }
         // Keep the submitted text after a rejected or uncertain acknowledgment.
         // An uncertain append is reconciled by ChatPane; it is never replayed here.
         const currentDraft = draftRef.current.text;
@@ -2056,9 +2163,11 @@ export function Composer({
         // Keep the marker until another deliberate submission settles it.
         throw error;
       } finally {
-        sendPendingRef.current = false;
-        firstSendPendingRef.current = false;
-        setSending(false);
+        if (chatEpochRef.current === sourceChatEpoch) {
+          sendPendingRef.current = false;
+          firstSendPendingRef.current = false;
+          setSending(false);
+        }
       }
     },
     [
@@ -2165,6 +2274,7 @@ export function Composer({
           ? text.slice(0, session.tokenStart)
           : consumeSlashToken(text, session);
       const nextCaret = session.tokenStart;
+      const sourceChatEpoch = chatEpochRef.current;
       const expectedCommit = {
         draft: text,
         epoch: slashTracker.epoch,
@@ -2342,6 +2452,7 @@ export function Composer({
       }
       if (asyncAction) slashActionPendingRef.current = true;
       const attempt = asyncAction ? await attempted.completion : attempted;
+      if (chatEpochRef.current !== sourceChatEpoch) return;
       if (asyncAction) slashActionPendingRef.current = false;
       if (attempt.error) {
         toast.error(
@@ -2427,15 +2538,16 @@ export function Composer({
   const saveRename = React.useCallback(async () => {
     const title = renameTitle.trim();
     if (!title || !onRenameChat || renaming) return;
+    const sourceChatEpoch = chatEpochRef.current;
     setRenaming(true);
     try {
       await onRenameChat(title);
-      setRenameDialogOpen(false);
+      if (chatEpochRef.current === sourceChatEpoch) setRenameDialogOpen(false);
       toast.success("Chat renamed");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn't rename this chat.");
     } finally {
-      setRenaming(false);
+      if (chatEpochRef.current === sourceChatEpoch) setRenaming(false);
     }
   }, [onRenameChat, renameTitle, renaming]);
 
@@ -4528,4 +4640,4 @@ export function Composer({
       />
     </>
   );
-}
+});

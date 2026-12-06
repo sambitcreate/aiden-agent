@@ -179,7 +179,11 @@ test("floating Environment remains non-modal across every app-level interaction 
 
   assert.match(root, /<CommandSystemProvider>/u);
   assert.doesNotMatch(root, /applicationModal=|compactModalOpen/u);
-  assert.match(root, /<AssistantDock rightInset=\{environmentPanel\.dockRightInset\} \/>/u);
+  assert.match(root, /<DockedAssistantDock \/>/u);
+  assert.match(
+    root,
+    /function DockedAssistantDock\(\) \{\s*const dockRightInset = useEnvironmentDockInset\(\);\s*return <AssistantDock rightInset=\{dockRightInset\} \/>;/u,
+  );
   assert.doesNotMatch(layout, /contentModalOpen=/u);
 
   assert.match(assistant, /Math\.max\(0, rightInset\)/u);
@@ -249,13 +253,13 @@ test("the Environment work surface owns one mounted Subagents destination", () =
 
   assert.match(
     environment,
-    /availableEnvironmentPanelTabs\(panel\.subagentsEnabled, panel\.devicesEnabled\)/u,
+    /availableEnvironmentPanelTabs\(\s*surface\.subagentsEnabled,\s*surface\.devicesEnabled,?\s*\)/u,
   );
-  assert.match(environment, /active=\{presented && panel\.tab === "subagents"\}/u);
+  assert.match(environment, /active=\{presented && surface\.tab === "subagents"\}/u);
   assert.match(environment, /compact=\{width < 620\}/u);
-  assert.match(environment, /chatId=\{panel\.subagents\.chatId\}/u);
-  assert.match(environment, /workspaceId=\{panel\.subagents\.workspaceId\}/u);
-  assert.match(environment, /detailRequestVersion=\{panel\.subagentFocusDetailVersion\}/u);
+  assert.match(environment, /chatId=\{subagents\.subagents\.chatId\}/u);
+  assert.match(environment, /workspaceId=\{subagents\.subagents\.workspaceId\}/u);
+  assert.match(environment, /detailRequestVersion=\{subagents\.subagentFocusDetailVersion\}/u);
   assert.match(
     environment,
     /ownerReplacementFallbackFocusTarget=\{\(\) => activeTabRef\.current\}/u,
@@ -303,6 +307,7 @@ test("main-derived capabilities gate every renderer entry and repair disabled na
 test("live snapshots are owner-checked, revisioned, and released across route transitions", () => {
   const pane = source("../main/chat-pane.tsx");
   const environment = source("./environment-panel.tsx");
+  const liveStore = source("../lib/live-turn-store.ts");
 
   assert.match(pane, /environmentPanel\.subagentsEnabled\s+\?\s+\{\s+onSubagents:/u);
   assert.match(pane, /onSubagents: \(snapshot: SubagentRunSnapshot\) => \{/u);
@@ -313,10 +318,14 @@ test("live snapshots are owner-checked, revisioned, and released across route tr
   assert.match(pane, /selectWorkspace\(effectiveWorkspaceId\)/u);
   assert.match(pane, /snapshot\.chatId !== chatId/u);
   assert.match(pane, /snapshot\.workspaceId !== (?:effectiveWorkspaceId|targetWorkspaceId)/u);
-  assert.match(pane, /mergeSubagentSnapshots\(current, \[snapshot\]/u);
+  assert.match(pane, /mergeSubagentSnapshots\(prev\.liveSubagents, \[snapshot\]/u);
   assert.match(
     pane,
-    /environmentPanel\.syncSubagents\(\s*chatId,\s*effectiveWorkspaceId,\s*subagentReferences,\s*displayedLiveSubagents/u,
+    /mergeSubagentSnapshots\(\s*liveTurnStore\.getSubagentsSnapshot\(\)\.liveSubagents,/u,
+  );
+  assert.match(
+    pane,
+    /environmentPanel\.syncSubagents\(chatId, effectiveWorkspaceId, subagentReferences, \[\.\.\.shown\]\)/u,
   );
   assert.match(
     pane,
@@ -332,7 +341,9 @@ test("live snapshots are owner-checked, revisioned, and released across route tr
   assert.match(environment, /\.\.\.subagents\.handoffSnapshots/u);
   assert.match(environment, /buildSubagentRunViews\([\s\S]*subagents\.workspaceId,[\s\S]*\)/u);
   assert.match(environment, /captureSubagentDetailRequest\([\s\S]*workspaceId,[\s\S]*\)/u);
-  assert.match(pane, /setLiveSubagents\(\[\]\)/u);
+  assert.match(pane, /liveTurnStore\.resetLiveTurnCore\(/u);
+  assert.match(pane, /liveTurnStore\.resetForChat\(\)/u);
+  assert.match(liveStore, /liveSubagents: NO_LIVE_SUBAGENTS/u);
 });
 
 test("saved detail failures expose a versioned retry path", () => {
@@ -343,7 +354,7 @@ test("saved detail failures expose a versioned retry path", () => {
   assert.match(environment, /subagentDetailRequestVersion,/u);
   assert.match(environment, /retrySubagentDetail/u);
   assert.match(environment, /setSubagentDetailLoading\(true\)/u);
-  assert.match(environment, /handoffSnapshots=\{panel\.subagents\.handoffSnapshots\}/u);
+  assert.match(environment, /handoffSnapshots=\{subagents\.subagents\.handoffSnapshots\}/u);
   assert.match(panel, /onRetryDetail/u);
   assert.match(panel, /refreshing=\{savedDetailRefreshing\}/u);
   assert.match(panel, /\sRetry\s*<\/Button>/u);
@@ -359,8 +370,8 @@ test("production V2 detail wires Stop without advertising unavailable retry", ()
   assert.match(environment, /beginSubagentStopPending/u);
   assert.match(environment, /clearSubagentStopPending/u);
   assert.match(environment, /failSubagentStopPending/u);
-  assert.match(environment, /stopPendingRunIds=\{panel\.subagentStopPendingRunIds\}/u);
-  assert.match(environment, /stopErrorsByRunId=\{panel\.subagentStopErrorsByRunId\}/u);
+  assert.match(environment, /stopPendingRunIds=\{subagents\.subagentStopPendingRunIds\}/u);
+  assert.match(environment, /stopErrorsByRunId=\{subagents\.subagentStopErrorsByRunId\}/u);
   assert.match(environment, /onStopRun=\{panel\.stopSubagent\}/u);
   assert.match(panel, /stopPending=\{selectedStopPending\}/u);
   assert.match(detail, /disabled=\{stopPending\}/u);
@@ -554,6 +565,7 @@ test("the composed Subagents UI routes activity and detail lifecycle through one
 test("the shell reconciles lifecycle-detached terminal chats without per-stream listeners", () => {
   const root = source("../main/root-view.tsx");
   const pane = source("../main/chat-pane.tsx");
+  const messages = source("./message-list.tsx");
 
   assert.match(root, /subscribeDetachedTerminalChats\(\s+onNotification/u);
   assert.match(root, /await queryClient\.cancelQueries\(\{ queryKey: chatKey, exact: true \}\)/u);
@@ -564,7 +576,13 @@ test("the shell reconciles lifecycle-detached terminal chats without per-stream 
   );
   assert.match(pane, /React\.useSyncExternalStore\(\s+subscribeDetachedLifecycleStreams/u);
   assert.match(pane, /detachedLifecycleChatProjection\(chatId, effectiveWorkspaceId\)/u);
-  assert.match(pane, /streamingText=\{displayedStreamingText\}/u);
+  assert.match(pane, /detachedContent: visibleDetachedProjection\?\.content/u);
+  assert.match(pane, /liveTurnStore=\{liveTurnStore\}/u);
+  assert.match(pane, /liveTurnContext=\{liveTurnContext\}/u);
+  assert.match(
+    messages,
+    /storeLive!\.streamingText \?\? liveTurnContext\?\.detachedContent \?\? ""/u,
+  );
   assert.match(
     pane,
     /if \(detachedGenerationDraining\) \{\s+throw new Error\("Wait for the previous response to finish saving before sending again\."\)/u,

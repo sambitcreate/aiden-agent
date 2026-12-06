@@ -41,7 +41,12 @@ import {
   WorkspaceTerminalProvider,
   useWorkspaceTerminal,
 } from "../components/workspace-terminal-provider";
-import { EnvironmentPanelProvider, useEnvironmentPanelCore } from "../components/environment-panel";
+import {
+  EnvironmentPanelProvider,
+  useEnvironmentActions,
+  useEnvironmentDockInset,
+  useEnvironmentGuards,
+} from "../components/environment-panel";
 import { toast } from "../components/ui";
 import { RoutedBotPanelProvider, useBotPanelActions } from "./bots/bot-panel-context";
 import {
@@ -60,7 +65,12 @@ import {
   consumeRendererLifecycleUnloadApproval,
   rendererLifecycleGuarded,
 } from "../lib/lifecycle-guard";
-import { CommandSystemProvider, useCommandHandler, useCommandSystem } from "../lib/command-system";
+import {
+  CommandSystemProvider,
+  useCommandActions,
+  useCommandHandler,
+  useCommandPalette,
+} from "../lib/command-system";
 import { NewChatActionsProvider, type NewChatActions } from "../lib/new-chat-actions";
 import {
   chatIdFromPath,
@@ -123,25 +133,31 @@ export function RootView() {
   );
 }
 
+function DockedAssistantDock() {
+  const dockRightInset = useEnvironmentDockInset();
+  return <AssistantDock rightInset={dockRightInset} />;
+}
+
 function RootContent() {
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const environmentPanel = useEnvironmentPanelCore();
+  const environmentGuards = useEnvironmentGuards();
+  const environmentPanel = useEnvironmentActions();
   const botPanel = useBotPanelActions();
   const terminal = useWorkspaceTerminal();
   const capabilities = useAppCapabilities();
   const { activeId, select: selectWorkspace } = useActiveWorkspace();
-  const { palette } = useCommandSystem();
+  const { openMode } = useCommandActions();
   const appendReconciliationRequired = useAppendReconciliationRequired();
   useDesignModeBroadcasts();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const workspaceCommands = workspaceCommandVisibility(pathname);
-  const navigationBlockedReason = environmentPanel.gitOperationBusy
+  const navigationBlockedReason = environmentGuards.gitOperationBusy
     ? "Wait for the current Git operation to finish before leaving the chat."
-    : environmentPanel.editorState.saving
+    : environmentGuards.editorState.saving
       ? "Wait for the open file to finish saving before leaving the chat."
-      : environmentPanel.editorState.dirty
+      : environmentGuards.editorState.dirty
         ? "Save or discard the open file's edits before leaving the chat."
         : null;
   React.useEffect(() => {
@@ -227,7 +243,7 @@ function RootContent() {
         return;
       }
       if (target === "none") return;
-      if (environmentPanel.gitOperationBusy) {
+      if (environmentGuards.gitOperationBusy) {
         toast.info("Wait for the current Git operation to finish before changing panels.");
         return;
       }
@@ -240,7 +256,7 @@ function RootContent() {
     () => {
       // Quick View is suppressed on Bots pages; toggling it there would change hidden state.
       if (isBotsPath(pathname)) return;
-      if (environmentPanel.gitOperationBusy) {
+      if (environmentGuards.gitOperationBusy) {
         toast.info("Wait for the current Git operation to finish before changing panels.");
         return;
       }
@@ -331,7 +347,9 @@ function RootContent() {
         initialText || hasAttachments || options.ephemeral
           ? undefined
           : findReusableChatDraft(workspaceId);
-      if (workspaceId !== activeId && environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+      if (workspaceId !== activeId && environmentGuards.agentBusy) {
+        environmentGuards.cancelAgent?.();
+      }
       const chat =
         reusable?.chat ??
         createChatDraft(workspaceId, undefined, initialText, {
@@ -365,8 +383,8 @@ function RootContent() {
     [
       activeId,
       appendReconciliationRequired,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
+      environmentGuards.agentBusy,
+      environmentGuards.cancelAgent,
       navigate,
       navigationBlockedReason,
       selectWorkspace,
@@ -459,7 +477,7 @@ function RootContent() {
   );
   const newChatAvailable = Boolean(activeId) && !appendReconciliationRequired;
   useCommandHandler("chat.new", () => openNewChat(), newChatAvailable);
-  useCommandHandler("chat.newIn", () => palette.openMode("newChatIn"), newChatAvailable);
+  useCommandHandler("chat.newIn", () => openMode("newChatIn"), newChatAvailable);
   React.useEffect(
     () =>
       onAssistantAutomationComposerRequested((draft) => {
@@ -469,16 +487,16 @@ function RootContent() {
   );
   React.useEffect(() => {
     void appApi.setCloseGuard({
-      dirty: environmentPanel.editorState.dirty,
-      gitBusy: environmentPanel.gitOperationBusy,
-      path: environmentPanel.editorState.path ?? undefined,
-      saving: environmentPanel.editorState.saving,
+      dirty: environmentGuards.editorState.dirty,
+      gitBusy: environmentGuards.gitOperationBusy,
+      path: environmentGuards.editorState.path ?? undefined,
+      saving: environmentGuards.editorState.saving,
     });
   }, [
-    environmentPanel.editorState.dirty,
-    environmentPanel.editorState.path,
-    environmentPanel.editorState.saving,
-    environmentPanel.gitOperationBusy,
+    environmentGuards.editorState.dirty,
+    environmentGuards.editorState.path,
+    environmentGuards.editorState.saving,
+    environmentGuards.gitOperationBusy,
   ]);
 
   React.useEffect(
@@ -919,7 +937,7 @@ function RootContent() {
         <OnboardingGate
           onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
         />
-        <AssistantDock rightInset={environmentPanel.dockRightInset} />
+        <DockedAssistantDock />
         <LiveSessionHosts navigationBlockedReason={navigationBlockedReason} />
         <DeferredCommandPalette navigationBlockedReason={navigationBlockedReason} />
         <WindowControls />
@@ -1079,7 +1097,7 @@ function DeferredCommandPalette({
 }: {
   navigationBlockedReason: string | null;
 }) {
-  const { palette } = useCommandSystem();
+  const palette = useCommandPalette();
   const capabilities = useAppCapabilities();
   const [loaded, setLoaded] = React.useState(palette.open);
   const [mounted, setMounted] = React.useState(false);

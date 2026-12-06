@@ -38,6 +38,8 @@ export interface VoiceRecorderOptions {
   model?: string;
   /** The longest on-device recording kept, in 16 kHz samples. Defaults to main's on-device limit. */
   maxRecordingSamples?: number;
+  /** Cancels in-flight recording/transcription when the owning chat changes without remounting. */
+  resetKey?: string;
 }
 
 export function useVoiceRecorder(
@@ -418,10 +420,16 @@ export function useVoiceRecorder(
       transcriptionControllerRef.current?.abort();
       transcriptionControllerRef.current = null;
       if (operationId && batchProvider) void cancelTranscription(batchProvider, operationId);
+      pendingStopRef.current = false;
+      endSlowLoad();
+      setAwaitingRecordedRetryConsent(false);
+      setRecording(false);
+      setTranscribing(false);
+      setLastError(null);
       setLiveTranscript({ committed: "", tentative: "" });
       stopTracks();
     },
-    [operationGate, recordedRetryConsent, stopTracks],
+    [endSlowLoad, operationGate, options.resetKey, recordedRetryConsent, stopTracks],
   );
 
   return {

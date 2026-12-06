@@ -1,7 +1,7 @@
 // Renders the transcript: persisted messages + the in-progress streaming reply.
 
 import * as React from "react";
-import { Button, Callout, Text } from "./ui";
+import { Button, Callout, Text, useScrollAreaContentGrowth } from "./ui";
 import { cn } from "../lib/ui-utils";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { ActivityFeed } from "./activity-feed";
@@ -67,11 +67,18 @@ import {
   uiVisualSlots,
   type UiDrafts,
 } from "../lib/ui-visual-transcript";
-import { chatsApi } from "../lib/ipc";
+import { chatsApi, type ApprovalPrompt } from "../lib/ipc";
 import { ImageScanPlaceholder, useImageGenerationSlots } from "./image-generation-placeholder";
 import { imageGenerationRowSlots, type ImageGenerationSlot } from "../lib/image-generation-slots";
 import { withInferredImagePlacements } from "../shared/image-placements";
-import { activityPresentationDelay, type AgentActivity } from "../lib/agent-activity";
+import {
+  activityPresentationDelay,
+  livePresentationActivityVisibility,
+  resolveAgentActivity,
+  resolveVisibleAgentActivity,
+  type AgentActivity,
+  type ToolActivity,
+} from "../lib/agent-activity";
 import {
   captureSubagentChipFocus,
   resolveSubagentChipFocusHandoff,
@@ -81,11 +88,26 @@ import {
 } from "../lib/subagent-panel-state";
 import {
   hasActiveThinkingStep,
+  hasActiveToolStep,
   isToolStep,
+  latestActiveAgentStep,
   type AgentStep,
   type GenerationTimeline,
 } from "../shared/generation-timeline";
 import type { SubagentRunSnapshot } from "../shared/subagent-runs";
+import { mergeSubagentSnapshots } from "../lib/subagent-view-state";
+import {
+  withSubagentApprovalWaitSnapshots,
+  type SubagentHelperPeer,
+} from "../lib/subagent-helper-chat-state";
+import { RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME } from "../shared/generative-ui";
+import { useUsageLimitNow } from "../lib/use-usage-limit-wait";
+import type { UsageLimitWaitView } from "../shared/usage-limits";
+import {
+  useLiveTurnListLayout,
+  useLiveTurnSnapshot,
+  type LiveTurnStore,
+} from "../lib/live-turn-store";
 import {
   PROVIDER_FAILURE_ACTION_LABELS,
   providerFailureAction,
@@ -103,16 +125,51 @@ import {
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 
 const EMPTY_CHAT_ARTIFACTS: readonly ChatArtifactV1[] = [];
+const EMPTY_LIVE_SUBAGENTS: readonly SubagentRunSnapshot[] = [];
+
+export interface LiveTurnMessageListContext {
+  workspaceId?: string;
+  detachedContent?: string | null;
+  detachedReasoning?: string | null;
+  detachedArtifacts?: readonly ChatArtifactV1[];
+  detachedUiVisuals?: readonly ChatUiVisualV1[];
+  detachedTimeline?: GenerationTimeline | null;
+  detachedSubagents?: readonly SubagentRunSnapshot[];
+  detachedStreamComplete?: boolean;
+  detachedDraining?: boolean;
+  detachedActive?: boolean;
+  approvals?: readonly ApprovalPrompt[];
+  chatSubagentViews?: readonly SubagentHelperPeer[] | null;
+  chatSubagentEscalations?: ReadonlyArray<{ readonly runId: string; readonly activity: string }>;
+  pendingApproval?: boolean;
+  usageLimitWait?: UsageLimitWaitView | null;
+}
+
+interface LiveSubagentRenderConfig {
+  chatId: string;
+  subagentsEnabled: boolean;
+  onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
+  workspaceId?: string;
+  detachedSubagents?: readonly SubagentRunSnapshot[];
+  approvals?: readonly ApprovalPrompt[];
+  chatSubagentViews?: readonly SubagentHelperPeer[] | null;
+  chatSubagentEscalations?: ReadonlyArray<{ readonly runId: string; readonly activity: string }>;
+}
+
 interface MessageListProps {
   chatId: string;
   /** For a chat another chat started: the label under messages that chat sent ("From “Release prep”"). */
   leadChatLabel?: string;
   messages: ChatMessage[];
+  /** Per-pane live stream store (subscribes live rows directly without re-rendering ChatPane/SettledTranscript). */
+  liveTurnStore?: LiveTurnStore;
+  /** Low-frequency external overlays for liveTurnStore (detached streams, approvals, usage limit). */
+  liveTurnContext?: LiveTurnMessageListContext;
   /** Text of the assistant reply currently streaming, or null when idle. */
-  streamingText: string | null;
+  streamingText?: string | null;
   replayedTextLength?: number;
   /** Reasoning explicitly emitted by the current supported provider. */
-  streamingReasoning: string | null;
+  streamingReasoning?: string | null;
   /** Versioned GUI artifacts emitted by Pi extensions during this response. */
   streamingArtifacts?: readonly ChatArtifactV1[];
   /**
@@ -136,17 +193,17 @@ interface MessageListProps {
   /** Persisted assistant message that duplicates the completed streaming row during handoff. */
   persistedHandoffMessageId?: string | null;
   onStreamHandoffComplete?: () => void;
-  timeline: GenerationTimeline | null;
-  liveSubagents: readonly SubagentRunSnapshot[];
+  timeline?: GenerationTimeline | null;
+  liveSubagents?: readonly SubagentRunSnapshot[];
   /** Live/retained background snapshots overlaid onto persisted message subagent cards. */
   backgroundSubagents?: readonly SubagentRunSnapshot[];
   subagentsEnabled: boolean;
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
   /** Current active generation phase, derived from real stream/tool state. */
-  agentActivity: AgentActivity | null;
+  agentActivity?: AgentActivity | null;
   /** Retry now while the reply waits for a provider usage limit. */
   onRetryUsageLimit?: () => void;
-  error: string | null;
+  error?: string | null;
   /** Message id whose whole response may host the read-aloud action. */
   readAloudMessageId?: string;
   /** The latest failed reply's next steps; older failure cards show none. */
@@ -197,6 +254,14 @@ interface AssistantResponseProps {
   streaming?: boolean;
   streamComplete?: boolean;
   onStreamHandoffComplete?: () => void;
+  /** Live external store binding when this row is the active live/handoff response. */
+  liveTurnStore?: LiveTurnStore;
+  liveActive?: boolean;
+  liveTurnContext?: LiveTurnMessageListContext;
+  persistedAttachmentIds?: ReadonlySet<string>;
+  handoffMessageAttachments?: readonly Attachment[];
+  liveSubagentConfig?: LiveSubagentRenderConfig;
+  renderLiveUiVisual?: RenderUiVisual;
   /** Read-aloud action for the latest eligible whole response. */
   readAloud?: ReadAloudActionProps;
   /** Settled turn facts; joins the tail action row, or stands alone without prose. */
@@ -285,33 +350,170 @@ type RenderVisual = (
   layout?: HtmlArtifactLayout,
 ) => React.ReactNode;
 
+let cachedLiveRowsEntry: {
+  content: string;
+  timeline: GenerationTimeline | null | undefined;
+  reasoning: string;
+  rows: ReturnType<typeof liveAssistantPresentationRows>;
+} | null = null;
+
+function resolveCachedLiveRows(
+  content: string,
+  timeline: GenerationTimeline | null | undefined,
+  reasoning: string,
+): ReturnType<typeof liveAssistantPresentationRows> {
+  if (
+    cachedLiveRowsEntry &&
+    cachedLiveRowsEntry.content === content &&
+    cachedLiveRowsEntry.timeline === timeline &&
+    cachedLiveRowsEntry.reasoning === reasoning
+  ) {
+    return cachedLiveRowsEntry.rows;
+  }
+  const rows = liveAssistantPresentationRows(content, timeline, reasoning);
+  cachedLiveRowsEntry = { content, timeline, reasoning, rows };
+  return rows;
+}
+
+function resolveShownLiveSubagents(
+  liveSubagents: readonly SubagentRunSnapshot[],
+  config: LiveSubagentRenderConfig,
+): readonly SubagentRunSnapshot[] {
+  const merged = mergeSubagentSnapshots(liveSubagents, config.detachedSubagents ?? [], {
+    chatId: config.chatId,
+    workspaceId: config.workspaceId,
+  });
+  return withSubagentApprovalWaitSnapshots(
+    merged,
+    config.approvals ?? [],
+    config.chatSubagentViews ?? merged,
+    config.chatSubagentEscalations ?? [],
+  );
+}
+
 function AssistantResponse({
   imageScope,
   workDetails = "standard",
   retainWorkDetails = false,
-  content,
+  content: contentProp,
   replayedTextLength = 0,
-  timeline,
-  reasoning,
-  attachments,
-  subagentChips,
+  timeline: timelineProp,
+  reasoning: reasoningProp,
+  attachments: attachmentsProp,
+  subagentChips: subagentChipsProp,
   streaming = false,
-  streamComplete,
+  streamComplete: streamCompleteProp,
   onStreamHandoffComplete,
+  liveTurnStore,
+  liveActive = false,
+  liveTurnContext,
+  persistedAttachmentIds,
+  handoffMessageAttachments,
+  liveSubagentConfig,
+  renderLiveUiVisual,
   readAloud,
   footer,
   fork,
   imageActions,
-  imagePlacements = EMPTY_PLACEMENTS,
-  visuals = EMPTY_VISUALS,
-  visualPlacements = EMPTY_PLACEMENTS,
-  wideVisuals = EMPTY_WIDE_VISUALS,
+  imagePlacements: imagePlacementsProp = EMPTY_PLACEMENTS,
+  visuals: visualsProp = EMPTY_VISUALS,
+  visualPlacements: visualPlacementsProp = EMPTY_PLACEMENTS,
+  wideVisuals: wideVisualsProp = EMPTY_WIDE_VISUALS,
   renderVisual,
-  visualDrafts,
-  uiVisuals = EMPTY_UI_VISUALS,
-  uiDrafts = EMPTY_UI_DRAFTS,
-  renderUiVisual,
+  visualDrafts: visualDraftsProp,
+  uiVisuals: uiVisualsProp = EMPTY_UI_VISUALS,
+  uiDrafts: uiDraftsProp = EMPTY_UI_DRAFTS,
+  renderUiVisual: renderUiVisualProp,
 }: AssistantResponseProps) {
+  const storeLive = useLiveTurnSnapshot(liveActive ? liveTurnStore : undefined);
+  const usingStore = Boolean(liveActive && liveTurnStore && storeLive);
+  const content = usingStore
+    ? (storeLive!.streamingText ?? liveTurnContext?.detachedContent ?? "")
+    : contentProp;
+  const reasoning = usingStore
+    ? (storeLive!.streamingReasoning ??
+      (liveTurnContext?.detachedReasoning?.trim() ? liveTurnContext.detachedReasoning : null))
+    : reasoningProp;
+  const timeline = usingStore
+    ? (storeLive!.generationTimeline ?? liveTurnContext?.detachedTimeline ?? null)
+    : timelineProp;
+  const streamComplete = usingStore
+    ? storeLive!.streamComplete || Boolean(liveTurnContext?.detachedStreamComplete)
+    : streamCompleteProp;
+  const storeHasArtifacts = Boolean(storeLive && storeLive.streamingArtifacts.length > 0);
+  const displayedArtifacts = usingStore
+    ? storeHasArtifacts
+      ? storeLive!.streamingArtifacts
+      : (liveTurnContext?.detachedArtifacts ?? EMPTY_CHAT_ARTIFACTS)
+    : EMPTY_CHAT_ARTIFACTS;
+  const visualPlacements = usingStore
+    ? storeHasArtifacts
+      ? storeLive!.streamingArtifactPlacements
+      : EMPTY_PLACEMENTS
+    : visualPlacementsProp;
+  const imagePlacements = usingStore ? visualPlacements : imagePlacementsProp;
+  const wideVisuals = usingStore
+    ? storeHasArtifacts
+      ? storeLive!.streamingWideVisuals
+      : EMPTY_WIDE_VISUALS
+    : wideVisualsProp;
+  const visualDrafts = usingStore ? storeLive!.visualDrafts : visualDraftsProp;
+  const uiVisuals = usingStore
+    ? storeLive!.streamingUiVisuals.length > 0
+      ? storeLive!.streamingUiVisuals
+      : (liveTurnContext?.detachedUiVisuals ?? EMPTY_UI_VISUALS)
+    : uiVisualsProp;
+  const uiDrafts = usingStore ? storeLive!.uiDrafts : uiDraftsProp;
+  const renderUiVisual = usingStore && renderLiveUiVisual ? renderLiveUiVisual : renderUiVisualProp;
+  const visuals = React.useMemo(() => {
+    if (!usingStore || !visualsProp.length || !displayedArtifacts.length) return visualsProp;
+    const latestHtmlByMediaId = new Map<string, ChatHtmlArtifactV1>();
+    for (const artifact of displayedArtifacts) {
+      if (isChatHtmlArtifact(artifact)) latestHtmlByMediaId.set(artifact.mediaId, artifact);
+    }
+    return visualsProp.map((artifact) => latestHtmlByMediaId.get(artifact.mediaId) ?? artifact);
+  }, [displayedArtifacts, usingStore, visualsProp]);
+  const attachments = React.useMemo(() => {
+    if (!usingStore) return attachmentsProp;
+    const list: Attachment[] = [];
+    const seen = new Set<string>();
+    for (const artifact of displayedArtifacts) {
+      if (!isChatImageArtifact(artifact)) continue;
+      if (!persistedAttachmentIds?.has(artifact.attachment.id)) {
+        list.push(artifact.attachment);
+        seen.add(artifact.attachment.id);
+      }
+    }
+    for (const attachment of handoffMessageAttachments ?? []) {
+      if (!seen.has(attachment.id)) {
+        list.push(attachment);
+        seen.add(attachment.id);
+      }
+    }
+    return list;
+  }, [
+    attachmentsProp,
+    displayedArtifacts,
+    handoffMessageAttachments,
+    persistedAttachmentIds,
+    usingStore,
+  ]);
+  const storeSubagents = React.useMemo(() => {
+    if (!usingStore || !liveSubagentConfig?.subagentsEnabled) return EMPTY_LIVE_SUBAGENTS;
+    return resolveShownLiveSubagents(storeLive!.liveSubagents, liveSubagentConfig);
+  }, [liveSubagentConfig, storeLive, usingStore]);
+  const subagentChips = usingStore ? (
+    storeSubagents.length > 0 && liveSubagentConfig ? (
+      <SubagentChips
+        runs={storeSubagents}
+        chatId={liveSubagentConfig.chatId}
+        onOpen={liveSubagentConfig.onOpenSubagent}
+      />
+    ) : undefined
+  ) : (
+    subagentChipsProp
+  );
+
   const imageGeneration = useImageGenerationSlots(
     timeline,
     attachments,
@@ -328,7 +530,7 @@ function AssistantResponse({
     [attachments, imageGeneration.hiddenAttachmentIds],
   );
   const rows = streaming
-    ? liveAssistantPresentationRows(content, timeline, reasoning ?? "")
+    ? resolveCachedLiveRows(content, timeline, reasoning ?? "")
     : assistantPresentationRows(content, timeline, reasoning ?? "");
   // Images and generate_image placeholders sit at their producing call's row.
   const imageSlots = imageGenerationRowSlots(
@@ -581,13 +783,22 @@ interface SettledMessageRowProps {
   retainWorkDetails?: boolean;
   chatId: string;
   deferOffscreenLayout?: boolean;
-  /** Absent only for the in-flight reply, which passes `live` instead. */
+  /** Absent only for the in-flight reply, which passes `live` or `liveTurnStore` instead. */
   message?: ChatMessage;
   /**
    * The in-flight reply. It renders in the same row component, under the key
    * its persisted message will take, so the finished reply settles in place.
    */
   live?: AssistantResponseProps;
+  /** Store-driven live/handoff row binding so SettledTranscript skips 60 Hz deltas. */
+  liveActive?: boolean;
+  liveTurnStore?: LiveTurnStore;
+  liveTurnContext?: LiveTurnMessageListContext;
+  persistedAttachmentIds?: ReadonlySet<string>;
+  liveSubagentConfig?: LiveSubagentRenderConfig;
+  replayedTextLength?: number;
+  onStreamHandoffComplete?: () => void;
+  renderLiveUiVisual?: RenderUiVisual;
   readAloud?: ReadAloudActionProps;
   /** Present only on the latest failed reply. */
   failureActions?: ProviderFailureActions;
@@ -629,6 +840,14 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   deferOffscreenLayout,
   message,
   live,
+  liveActive = false,
+  liveTurnStore,
+  liveTurnContext,
+  persistedAttachmentIds,
+  liveSubagentConfig,
+  replayedTextLength,
+  onStreamHandoffComplete,
+  renderLiveUiVisual,
   readAloud,
   failureActions,
   subagentsEnabled,
@@ -674,7 +893,8 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
         : {}),
     };
   }, [message, onFork, onForkWithSummary]);
-  const assistant = Boolean(live) || message?.role === "assistant";
+  const isLive = Boolean(live) || Boolean(liveActive && liveTurnStore);
+  const assistant = isLive || message?.role === "assistant";
   const imageActions = React.useMemo(
     () => (storedImageActions ? { chatId } : undefined),
     [chatId, storedImageActions],
@@ -713,50 +933,58 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
           retainWorkDetails={retainWorkDetails}
           streaming
         />
+      ) : liveActive && liveTurnStore ? (
+        <AssistantResponse
+          imageScope={imageScope}
+          workDetails={workDetails}
+          retainWorkDetails={retainWorkDetails}
+          content=""
+          replayedTextLength={replayedTextLength}
+          timeline={null}
+          streaming
+          onStreamHandoffComplete={onStreamHandoffComplete}
+          liveTurnStore={liveTurnStore}
+          liveActive
+          liveTurnContext={liveTurnContext}
+          persistedAttachmentIds={persistedAttachmentIds}
+          handoffMessageAttachments={message?.attachments}
+          liveSubagentConfig={liveSubagentConfig}
+          visuals={visuals}
+          renderVisual={renderVisual}
+          renderLiveUiVisual={renderLiveUiVisual}
+        />
       ) : !message ? null : message.role === "assistant" ? (
-        <>
-          <AssistantResponse
-            imageScope={imageScope}
-            workDetails={workDetails}
-            retainWorkDetails={retainWorkDetails}
-            content={message.content}
-            timeline={message.timeline}
-            reasoning={message.reasoning}
-            // Snapshots exist for phones; Aiden Agent draws the visual itself.
-            attachments={attachmentsShownWithVisuals(message)}
-            readAloud={readAloud}
-            footer={settledTurnFooter(message)}
-            fork={fork}
-            imageActions={imageActions}
-            imagePlacements={imagePlacements}
-            subagentChips={
-              subagentsEnabled && message.subagents ? (
-                <SubagentChips
-                  reference={message.subagents}
-                  runs={subagentRuns}
-                  chatId={chatId}
-                  onOpen={onOpenSubagent}
-                />
-              ) : undefined
-            }
-            visuals={visuals}
-            visualPlacements={visualPlacements}
-            wideVisuals={wideVisuals}
-            renderVisual={renderVisual}
-            uiVisuals={uiVisuals}
-            renderUiVisual={renderSettledUiVisual ? renderUiVisual : undefined}
-          />
-          {message.appPanels && message.appPanels.length > 0 ? (
-            <React.Suspense fallback={null}>
-              {message.appPanels.map((panel) => (
-                <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
-              ))}
-            </React.Suspense>
-          ) : null}
-          {message.providerFailure ? (
-            <ProviderFailureCallout failure={message.providerFailure} actions={failureActions} />
-          ) : null}
-        </>
+        <AssistantResponse
+          imageScope={imageScope}
+          workDetails={workDetails}
+          retainWorkDetails={retainWorkDetails}
+          content={message.content}
+          timeline={message.timeline}
+          reasoning={message.reasoning}
+          // Snapshots exist for phones; Aiden Agent draws the visual itself.
+          attachments={attachmentsShownWithVisuals(message)}
+          readAloud={readAloud}
+          footer={settledTurnFooter(message)}
+          fork={fork}
+          imageActions={imageActions}
+          imagePlacements={imagePlacements}
+          subagentChips={
+            subagentsEnabled && message.subagents ? (
+              <SubagentChips
+                reference={message.subagents}
+                runs={subagentRuns}
+                chatId={chatId}
+                onOpen={onOpenSubagent}
+              />
+            ) : undefined
+          }
+          visuals={visuals}
+          visualPlacements={visualPlacements}
+          wideVisuals={wideVisuals}
+          renderVisual={renderVisual}
+          uiVisuals={uiVisuals}
+          renderUiVisual={renderSettledUiVisual ? renderUiVisual : undefined}
+        />
       ) : message.notice ? (
         <AgentNoticeCard
           notice={message.notice}
@@ -783,6 +1011,19 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
           ) : null}
         </>
       )}
+      {!isLive &&
+      message?.role === "assistant" &&
+      message.appPanels &&
+      message.appPanels.length > 0 ? (
+        <React.Suspense fallback={null}>
+          {message.appPanels.map((panel) => (
+            <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
+          ))}
+        </React.Suspense>
+      ) : null}
+      {!isLive && message?.role === "assistant" && message.providerFailure ? (
+        <ProviderFailureCallout failure={message.providerFailure} actions={failureActions} />
+      ) : null}
     </div>
   );
   // A reply (and a pending draft prompt that will settle with fork enabled)
@@ -961,13 +1202,17 @@ function transcriptRowKey(message: ChatMessage, previous: ChatMessage | undefine
   return message.role === "assistant" ? replyRowKey(previous) : `message:${message.id}`;
 }
 
-export function MessageList({
+const EMPTY_STRING_ARRAY: readonly string[] = [];
+
+export const MessageList = React.memo(function MessageList({
   chatId,
   leadChatLabel,
   messages,
-  streamingText,
+  liveTurnStore,
+  liveTurnContext,
+  streamingText = null,
   replayedTextLength,
-  streamingReasoning,
+  streamingReasoning = null,
   streamingArtifacts = EMPTY_CHAT_ARTIFACTS,
   streamingArtifactPlacements = EMPTY_PLACEMENTS,
   streamingWideVisuals = EMPTY_WIDE_VISUALS,
@@ -979,14 +1224,14 @@ export function MessageList({
   streamComplete,
   persistedHandoffMessageId = null,
   onStreamHandoffComplete,
-  timeline,
-  liveSubagents,
+  timeline = null,
+  liveSubagents = EMPTY_LIVE_SUBAGENTS,
   backgroundSubagents,
   subagentsEnabled,
   onOpenSubagent,
-  agentActivity,
+  agentActivity = null,
   onRetryUsageLimit,
-  error,
+  error = null,
   readAloudMessageId,
   failureActions,
   interruptedReply,
@@ -1004,6 +1249,8 @@ export function MessageList({
   const workDetails = useAppearancePreference("workDetails");
   const collapseTiming = useAppearancePreference("workDetailsCollapseTiming");
   const latestExchangeStart = React.useMemo(() => latestWorkDetailsStart(messages), [messages]);
+  const listLayout = useLiveTurnListLayout(liveTurnStore);
+  const usingLiveStore = Boolean(liveTurnStore && listLayout);
   const onForkRef = React.useRef(onFork);
   const onForkWithSummaryRef = React.useRef(onForkWithSummary);
   React.useLayoutEffect(() => {
@@ -1035,12 +1282,31 @@ export function MessageList({
     }
     return ids;
   }, [messages]);
+  const storeArtifactIdsKey = listLayout?.liveHtmlArtifactIdsKey ?? "";
+  const storeImageIdsKey = listLayout?.liveImageArtifactIdsKey ?? "";
+  const resolvedStreamingArtifacts = React.useMemo(() => {
+    if (!usingLiveStore) return streamingArtifacts;
+    const fromStore = liveTurnStore!.getSnapshot().streamingArtifacts;
+    return fromStore.length > 0
+      ? fromStore
+      : (liveTurnContext?.detachedArtifacts ?? EMPTY_CHAT_ARTIFACTS);
+  }, [
+    liveTurnContext?.detachedArtifacts,
+    liveTurnStore,
+    storeArtifactIdsKey,
+    storeImageIdsKey,
+    streamingArtifacts,
+    usingLiveStore,
+  ]);
+  const resolvedPersistedHandoffMessageId = usingLiveStore
+    ? listLayout!.persistedHandoffMessageId
+    : persistedHandoffMessageId;
   const liveAttachments = React.useMemo(() => {
     const attachments: Attachment[] = [];
     const seenIds = new Set<string>();
 
     // Add attachments from streaming artifacts that aren't persisted elsewhere
-    for (const artifact of streamingArtifacts) {
+    for (const artifact of resolvedStreamingArtifacts) {
       if (!isChatImageArtifact(artifact)) continue;
       if (!persistedAttachmentIds.has(artifact.attachment.id)) {
         attachments.push(artifact.attachment);
@@ -1050,8 +1316,8 @@ export function MessageList({
 
     // During handoff, include attachments from the persisted message that's being suppressed
     // so they're shown exactly once in the live row instead of disappearing
-    if (persistedHandoffMessageId) {
-      const persistedMessage = messages.find((m) => m.id === persistedHandoffMessageId);
+    if (resolvedPersistedHandoffMessageId) {
+      const persistedMessage = messages.find((m) => m.id === resolvedPersistedHandoffMessageId);
       if (persistedMessage?.attachments) {
         for (const attachment of persistedMessage.attachments) {
           // Only add if not already included from streaming artifacts
@@ -1064,24 +1330,50 @@ export function MessageList({
     }
 
     return attachments;
-  }, [persistedAttachmentIds, streamingArtifacts, persistedHandoffMessageId, messages]);
+  }, [
+    persistedAttachmentIds,
+    resolvedStreamingArtifacts,
+    resolvedPersistedHandoffMessageId,
+    messages,
+  ]);
   // While the streaming row is still mounted its live HTML cards stay exactly
   // where they appeared; the persisted copies wait hidden so the handoff is a
   // single atomic swap instead of an unmount/remount flash in two frames.
   const liveHtmlArtifacts = React.useMemo(
-    () => streamingArtifacts.filter(isChatHtmlArtifact),
-    [streamingArtifacts],
+    () => resolvedStreamingArtifacts.filter(isChatHtmlArtifact),
+    [resolvedStreamingArtifacts],
   );
-  const streamingRowVisible = Boolean(
-    timeline ||
-    liveSubagents.length > 0 ||
-    streamingReasoning ||
-    streamingText ||
-    liveAttachments.length > 0 ||
-    liveHtmlArtifacts.length > 0 ||
-    streamingUiVisuals.length > 0 ||
-    streamingUiDrafts.size > 0,
-  );
+  const storeUiIdsKey = listLayout?.liveUiVisualIdsKey ?? "";
+  const resolvedStreamingUiVisuals = React.useMemo(() => {
+    if (!usingLiveStore) return streamingUiVisuals;
+    const fromStore = liveTurnStore!.getSnapshot().streamingUiVisuals;
+    return fromStore.length > 0
+      ? fromStore
+      : (liveTurnContext?.detachedUiVisuals ?? EMPTY_UI_VISUALS);
+  }, [
+    liveTurnContext?.detachedUiVisuals,
+    liveTurnStore,
+    storeUiIdsKey,
+    streamingUiVisuals,
+    usingLiveStore,
+  ]);
+  const streamingRowVisible = usingLiveStore
+    ? Boolean(
+        listLayout!.streamingRowVisibleBase ||
+        liveAttachments.length > 0 ||
+        liveHtmlArtifacts.length > 0 ||
+        liveTurnContext?.detachedActive,
+      )
+    : Boolean(
+        timeline ||
+        liveSubagents.length > 0 ||
+        streamingReasoning ||
+        streamingText ||
+        liveAttachments.length > 0 ||
+        liveHtmlArtifacts.length > 0 ||
+        streamingUiVisuals.length > 0 ||
+        streamingUiDrafts.size > 0,
+      );
   const htmlArtifactPlan = React.useMemo(
     () => htmlArtifactTranscriptPlan(messages, liveHtmlArtifacts, streamingRowVisible),
     [liveHtmlArtifacts, messages, streamingRowVisible],
@@ -1104,8 +1396,8 @@ export function MessageList({
     previousArtifactsByAnchor.current = htmlArtifactsByAnchor;
   }, [htmlArtifactsByAnchor]);
   const liveUiIds = React.useMemo(
-    () => new Set(streamingUiVisuals.map((visual) => visual.id)),
-    [streamingUiVisuals],
+    () => new Set(resolvedStreamingUiVisuals.map((visual) => visual.id)),
+    [resolvedStreamingUiVisuals],
   );
   const previousUiByMessage = React.useRef<Map<string, ChatUiVisualV1[]> | undefined>(undefined);
   const uiByMessage = React.useMemo(
@@ -1228,7 +1520,6 @@ export function MessageList({
     }
   });
 
-  const transcriptRows: React.ReactNode[] = [];
   // Streaming frames re-render the list without changing saved messages.
   const summaryRows = React.useMemo(
     () => (forkWithSummaryEnabled ? forkSummaryRows(messages) : null),
@@ -1243,7 +1534,7 @@ export function MessageList({
   );
   // The persisted copy of the reply still on screen waits until the live row
   // hands over, then takes the live row's key: one reply, settled in place.
-  const settlingMessageId = streamingRowVisible ? persistedHandoffMessageId : null;
+  const settlingMessageId = streamingRowVisible ? resolvedPersistedHandoffMessageId : null;
   const settlingIndex = settlingMessageId
     ? messages.findIndex((message) => message.id === settlingMessageId)
     : -1;
@@ -1263,8 +1554,11 @@ export function MessageList({
   const promptMessageForLiveRow =
     startedFrom ??
     (settlingIndex >= 0 ? messages[settlingIndex - 1] : messages[messages.length - 1]);
+  const hasAnyStreamingText = usingLiveStore
+    ? listLayout!.hasStreamingText || Boolean(liveTurnContext?.detachedActive)
+    : streamingText !== null;
   const showDraftWorktreeSend =
-    messages.length === 0 && streamingText === null && Boolean(draftWorktreeSend);
+    messages.length === 0 && !hasAnyStreamingText && Boolean(draftWorktreeSend);
   if (showDraftWorktreeSend) {
     draftPromptKeyActiveRef.current = true;
   } else if (
@@ -1323,42 +1617,255 @@ export function MessageList({
   } else {
     liveKeyRef.current = null;
   }
+
+  const liveSubagentConfig = React.useMemo<LiveSubagentRenderConfig | undefined>(
+    () =>
+      usingLiveStore
+        ? {
+            chatId,
+            subagentsEnabled,
+            onOpenSubagent,
+            workspaceId: liveTurnContext?.workspaceId,
+            detachedSubagents: liveTurnContext?.detachedSubagents,
+            approvals: liveTurnContext?.approvals,
+            chatSubagentViews: liveTurnContext?.chatSubagentViews,
+            chatSubagentEscalations: liveTurnContext?.chatSubagentEscalations,
+          }
+        : undefined,
+    [
+      chatId,
+      liveTurnContext?.approvals,
+      liveTurnContext?.chatSubagentEscalations,
+      liveTurnContext?.chatSubagentViews,
+      liveTurnContext?.detachedSubagents,
+      liveTurnContext?.workspaceId,
+      onOpenSubagent,
+      subagentsEnabled,
+      usingLiveStore,
+    ],
+  );
+  const storeSubagentIdsKey = listLayout?.liveSubagentRunIdsKey ?? "";
+  const liveSubagentRunIds = React.useMemo(() => {
+    if (!streamingRowVisible) return EMPTY_STRING_ARRAY;
+    if (usingLiveStore) {
+      return storeSubagentIdsKey ? storeSubagentIdsKey.split("\0") : EMPTY_STRING_ARRAY;
+    }
+    return liveSubagents.length > 0 ? liveSubagents.map((run) => run.runId) : EMPTY_STRING_ARRAY;
+  }, [liveSubagents, storeSubagentIdsKey, streamingRowVisible, usingLiveStore]);
+
   const liveRow = streamingRowVisible ? (
-    <SettledMessageRow
-      key={liveKey}
-      imageScope={`${chatId}:${liveKey}`}
-      workDetails={workDetails}
-      retainWorkDetails={
-        collapseTiming === "next-input" &&
-        (settlingIndex < 0 || settlingIndex >= latestExchangeStart)
-      }
-      live={{
-        content: streamingText ?? "",
-        replayedTextLength,
-        timeline,
-        reasoning: streamingReasoning,
-        attachments: liveAttachments,
-        subagentChips:
-          subagentsEnabled && liveSubagents.length > 0 ? (
-            <SubagentChips runs={liveSubagents} chatId={chatId} onOpen={onOpenSubagent} />
-          ) : undefined,
-        streamComplete,
-        onStreamHandoffComplete,
-        visuals: htmlArtifactsByAnchor.get("streaming"),
-        visualPlacements: streamingArtifactPlacements,
-        imagePlacements: streamingArtifactPlacements,
-        wideVisuals: streamingWideVisuals,
-        visualDrafts: streamingVisualDrafts,
-        renderVisual,
-        uiVisuals: streamingUiVisuals,
-        uiDrafts: streamingUiDrafts,
-        renderUiVisual: renderLiveUiVisual,
-      }}
-      chatId={chatId}
-      subagentsEnabled={subagentsEnabled}
-      onOpenSubagent={onOpenSubagent}
-    />
+    usingLiveStore ? (
+      <SettledMessageRow
+        key={liveKey}
+        imageScope={`${chatId}:${liveKey}`}
+        workDetails={workDetails}
+        retainWorkDetails={
+          collapseTiming === "next-input" &&
+          (settlingIndex < 0 || settlingIndex >= latestExchangeStart)
+        }
+        message={settlingIndex >= 0 ? messages[settlingIndex] : undefined}
+        liveActive
+        liveTurnStore={liveTurnStore}
+        liveTurnContext={liveTurnContext}
+        persistedAttachmentIds={persistedAttachmentIds}
+        liveSubagentConfig={liveSubagentConfig}
+        replayedTextLength={replayedTextLength}
+        onStreamHandoffComplete={onStreamHandoffComplete}
+        visuals={htmlArtifactsByAnchor.get("streaming")}
+        renderVisual={renderVisual}
+        renderLiveUiVisual={renderLiveUiVisual}
+        chatId={chatId}
+        subagentsEnabled={subagentsEnabled}
+        onOpenSubagent={onOpenSubagent}
+      />
+    ) : (
+      <SettledMessageRow
+        key={liveKey}
+        imageScope={`${chatId}:${liveKey}`}
+        workDetails={workDetails}
+        retainWorkDetails={
+          collapseTiming === "next-input" &&
+          (settlingIndex < 0 || settlingIndex >= latestExchangeStart)
+        }
+        live={{
+          content: streamingText ?? "",
+          replayedTextLength,
+          timeline,
+          reasoning: streamingReasoning,
+          attachments: liveAttachments,
+          subagentChips:
+            subagentsEnabled && liveSubagents.length > 0 ? (
+              <SubagentChips runs={liveSubagents} chatId={chatId} onOpen={onOpenSubagent} />
+            ) : undefined,
+          streamComplete,
+          onStreamHandoffComplete,
+          visuals: htmlArtifactsByAnchor.get("streaming"),
+          visualPlacements: streamingArtifactPlacements,
+          imagePlacements: streamingArtifactPlacements,
+          wideVisuals: streamingWideVisuals,
+          visualDrafts: streamingVisualDrafts,
+          renderVisual,
+          uiVisuals: streamingUiVisuals,
+          uiDrafts: streamingUiDrafts,
+          renderUiVisual: renderLiveUiVisual,
+        }}
+        chatId={chatId}
+        subagentsEnabled={subagentsEnabled}
+        onOpenSubagent={onOpenSubagent}
+      />
+    )
   ) : null;
+
+  React.useLayoutEffect(() => {
+    settledReplyKeysRef.current = settledReplyKeys;
+  });
+
+  return (
+    <MessageAttachmentPreviewProvider>
+      <VisualFollowUpBusyContext.Provider value={visualFollowUpBusy}>
+        <ForkDisabledReasonContext.Provider value={forkDisabledReason}>
+          <div
+            ref={transcriptRef}
+            className={
+              compact
+                ? "flex flex-col gap-4 px-4 py-4"
+                : "aiden-dock-inset chat-content-column flex flex-col gap-5 py-6"
+            }
+            data-subagent-chip-focus-scope="true"
+            // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
+            data-live-content="chat"
+            data-draft-worktree-send={
+              showDraftWorktreeSend ? draftWorktreeSend!.view.status : undefined
+            }
+          >
+            <SettledTranscript
+              chatId={chatId}
+              leadChatLabel={leadChatLabel}
+              messages={messages}
+              workDetails={workDetails}
+              collapseTiming={collapseTiming}
+              latestExchangeStart={latestExchangeStart}
+              showDraftWorktreeSend={showDraftWorktreeSend}
+              draftWorktreeSend={draftWorktreeSend}
+              draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+              onOpenSubagent={onOpenSubagent}
+              subagentsEnabled={subagentsEnabled}
+              backgroundSubagents={backgroundSubagents}
+              storedImageActions={storedImageActions}
+              forkEnabled={forkEnabled}
+              forkBeforeFirstPrompt={forkBeforeFirstPrompt}
+              unforkablePromptId={unforkablePromptId}
+              summaryRows={summaryRows}
+              stableOnFork={stableOnFork}
+              stableOnForkWithSummary={stableOnForkWithSummary}
+              forkSummary={forkSummary}
+              readAloudMessageId={readAloudMessageId}
+              readAloud={readAloud}
+              failureActions={failureActions}
+              htmlArtifactsByAnchor={htmlArtifactsByAnchor}
+              renderVisual={renderVisual}
+              uiByMessage={uiByMessage}
+              renderSettledUiVisual={renderSettledUiVisual}
+              interruptedReply={interruptedReply}
+              settlingMessageId={settlingMessageId}
+              settledRowKeys={settledRowKeys}
+              liveRow={liveRow}
+              streamingRowVisible={streamingRowVisible}
+              settlingIndex={settlingIndex}
+              liveSubagentRunIds={liveSubagentRunIds}
+            />
+
+            <LiveTurnSlot
+              liveTurnStore={liveTurnStore}
+              liveTurnContext={liveTurnContext}
+              agentActivity={agentActivity}
+              hasStreamingText={streamingText !== null}
+              error={error}
+              showDraftWorktreeSend={showDraftWorktreeSend}
+              draftWorktreeSend={draftWorktreeSend}
+              onRetryUsageLimit={onRetryUsageLimit}
+            />
+          </div>
+        </ForkDisabledReasonContext.Provider>
+      </VisualFollowUpBusyContext.Provider>
+    </MessageAttachmentPreviewProvider>
+  );
+});
+
+interface SettledTranscriptProps {
+  chatId: string;
+  leadChatLabel?: string;
+  messages: ChatMessage[];
+  workDetails: WorkDetailsMode;
+  collapseTiming: ReturnType<typeof useAppearancePreference<"workDetailsCollapseTiming">>;
+  latestExchangeStart: number;
+  showDraftWorktreeSend: boolean;
+  draftWorktreeSend?: ActiveWorktreeSend;
+  draftWorktreeGrabbedElements?: readonly GrabbedElementContextV1[];
+  onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
+  subagentsEnabled: boolean;
+  backgroundSubagents?: readonly SubagentRunSnapshot[];
+  storedImageActions: boolean;
+  forkEnabled: boolean;
+  forkBeforeFirstPrompt: boolean;
+  unforkablePromptId?: string;
+  summaryRows: ReadonlySet<string> | null;
+  stableOnFork: (messageId: string, position: ChatForkPosition) => void;
+  stableOnForkWithSummary: (messageId: string, position: ChatForkPosition) => void;
+  forkSummary?: { afterMessageId: string; node: React.ReactNode };
+  readAloudMessageId?: string;
+  readAloud?: ReadAloudActionProps;
+  failureActions?: ProviderFailureActions & { messageId: string };
+  htmlArtifactsByAnchor: Map<string, ChatHtmlArtifactV1[]>;
+  renderVisual: RenderVisual;
+  uiByMessage: Map<string, ChatUiVisualV1[]>;
+  renderSettledUiVisual: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
+  interruptedReply?: InterruptedReplyActions;
+  settlingMessageId: string | null;
+  settledRowKeys: ReadonlyMap<string, string>;
+  liveRow: React.ReactNode;
+  streamingRowVisible: boolean;
+  settlingIndex: number;
+  liveSubagentRunIds: readonly string[];
+}
+
+const SettledTranscript = React.memo(function SettledTranscript({
+  chatId,
+  leadChatLabel,
+  messages,
+  workDetails,
+  collapseTiming,
+  latestExchangeStart,
+  showDraftWorktreeSend,
+  draftWorktreeSend,
+  draftWorktreeGrabbedElements,
+  onOpenSubagent,
+  subagentsEnabled,
+  backgroundSubagents,
+  storedImageActions,
+  forkEnabled,
+  forkBeforeFirstPrompt,
+  unforkablePromptId,
+  summaryRows,
+  stableOnFork,
+  stableOnForkWithSummary,
+  forkSummary,
+  readAloudMessageId,
+  readAloud,
+  failureActions,
+  htmlArtifactsByAnchor,
+  renderVisual,
+  uiByMessage,
+  renderSettledUiVisual,
+  interruptedReply,
+  settlingMessageId,
+  settledRowKeys,
+  liveRow,
+  streamingRowVisible,
+  settlingIndex,
+  liveSubagentRunIds,
+}: SettledTranscriptProps) {
+  const transcriptRows: React.ReactNode[] = [];
 
   if (showDraftWorktreeSend && draftWorktreeSend) {
     const pendingMessage: ChatMessage = {
@@ -1395,10 +1902,11 @@ export function MessageList({
       transcriptRows.push(liveRow);
       continue;
     }
+    const rowKey = settledRowKeys.get(message.id);
     transcriptRows.push(
       <SettledMessageRow
-        key={settledRowKeys.get(message.id)}
-        imageScope={`${chatId}:${settledRowKeys.get(message.id)}`}
+        key={rowKey}
+        imageScope={`${chatId}:${rowKey}`}
         leadChatLabel={leadChatLabel}
         workDetails={workDetails}
         retainWorkDetails={collapseTiming === "next-input" && messageIndex >= latestExchangeStart}
@@ -1433,7 +1941,7 @@ export function MessageList({
       for (const runId of message.subagents?.runIds ?? []) referencedRunIds.add(runId);
     }
     if (streamingRowVisible) {
-      for (const run of liveSubagents) referencedRunIds.add(run.runId);
+      for (const runId of liveSubagentRunIds) referencedRunIds.add(runId);
     }
     const byGeneration = new Map<string, SubagentRunSnapshot[]>();
     for (const snapshot of backgroundSubagents) {
@@ -1458,63 +1966,156 @@ export function MessageList({
       <InterruptedReplyCallout key="interrupted-reply" actions={interruptedReply} />,
     );
   }
+  return <>{transcriptRows}</>;
+});
+
+const LiveTurnSlot = React.memo(function LiveTurnSlot({
+  liveTurnStore,
+  liveTurnContext,
+  agentActivity: agentActivityProp,
+  hasStreamingText: hasStreamingTextProp,
+  error: errorProp,
+  showDraftWorktreeSend,
+  draftWorktreeSend,
+  onRetryUsageLimit,
+}: {
+  liveTurnStore?: LiveTurnStore;
+  liveTurnContext?: LiveTurnMessageListContext;
+  agentActivity: AgentActivity | null;
+  hasStreamingText: boolean;
+  error: string | null;
+  showDraftWorktreeSend: boolean;
+  draftWorktreeSend?: ActiveWorktreeSend;
+  onRetryUsageLimit?: () => void;
+}) {
+  const storeLive = useLiveTurnSnapshot(liveTurnStore);
+  const usageLimitNow = useUsageLimitNow(liveTurnContext?.usageLimitWait ?? undefined);
+  const [modelCallRetryNow, setModelCallRetryNow] = React.useState(() => Date.now());
+  const modelCallRetry = storeLive?.modelCallRetry ?? null;
+  React.useEffect(() => {
+    if (!modelCallRetry) return;
+    setModelCallRetryNow(Date.now());
+    const timer = window.setInterval(() => setModelCallRetryNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [modelCallRetry]);
+
+  const notifyContentGrew = useScrollAreaContentGrowth();
+
+  let agentActivity = agentActivityProp;
+  let reserve = hasStreamingTextProp;
+  let error = errorProp;
+  let growthSignal: readonly unknown[] | null = null;
+
+  if (storeLive) {
+    const displayedStreamingText =
+      storeLive.streamingText ?? liveTurnContext?.detachedContent ?? null;
+    const displayedStreamingReasoning =
+      storeLive.streamingReasoning ??
+      (liveTurnContext?.detachedReasoning?.trim() ? liveTurnContext.detachedReasoning : null);
+    const displayedGenerationTimeline =
+      storeLive.generationTimeline ?? liveTurnContext?.detachedTimeline ?? null;
+    const activeStep = latestActiveAgentStep(displayedGenerationTimeline);
+    const toolActivity: ToolActivity | null = activeStep
+      ? { state: "running", label: activeStep.label, toolName: activeStep.toolName }
+      : null;
+    const baseActivity = resolveAgentActivity({
+      isStarting: storeLive.isStartingGeneration,
+      isStopping: storeLive.isStoppingGeneration,
+      isModelLoading: storeLive.isModelLoading,
+      usageLimitWait: liveTurnContext?.usageLimitWait ?? null,
+      streamingText:
+        storeLive.canStopGeneration ||
+        storeLive.isStoppingGeneration ||
+        liveTurnContext?.detachedDraining
+          ? displayedStreamingText
+          : null,
+      textStreaming: storeLive.textStreaming,
+      pendingApproval: Boolean(liveTurnContext?.pendingApproval),
+      toolActivity,
+      modelCallRetry,
+      now: liveTurnContext?.usageLimitWait ? usageLimitNow : modelCallRetryNow,
+    });
+    const streamComplete =
+      storeLive.streamComplete || Boolean(liveTurnContext?.detachedStreamComplete);
+    const visualizingLive =
+      (hasActiveToolStep(displayedGenerationTimeline, RENDER_ARTIFACT_TOOL_NAME) ||
+        hasActiveToolStep(displayedGenerationTimeline, RENDER_UI_TOOL_NAME)) &&
+      !streamComplete &&
+      !liveTurnContext?.detachedActive;
+    const timelineActivity =
+      visualizingLive && baseActivity?.phase !== "waiting" && baseActivity?.phase !== "stopping"
+        ? { phase: "visualizing" as const, label: "Visualizing", mark: "scan-grid" as const }
+        : baseActivity;
+    const chronologicalLiveRows = resolveCachedLiveRows(
+      displayedStreamingText ?? "",
+      displayedGenerationTimeline,
+      displayedStreamingReasoning ?? "",
+    );
+    agentActivity = resolveVisibleAgentActivity(
+      timelineActivity,
+      livePresentationActivityVisibility(chronologicalLiveRows),
+    );
+    reserve = displayedStreamingText !== null;
+    error = storeLive.error ?? errorProp ?? null;
+    growthSignal = [
+      displayedStreamingReasoning !== null,
+      displayedGenerationTimeline?.steps.length ?? 0,
+      streamComplete,
+      agentActivity?.phase ?? null,
+      storeLive.streamingArtifacts.length,
+      error,
+    ];
+  }
+
+  const prevGrowthRef = React.useRef<readonly unknown[] | null>(null);
   React.useLayoutEffect(() => {
-    settledReplyKeysRef.current = settledReplyKeys;
+    if (!growthSignal) {
+      prevGrowthRef.current = null;
+      return;
+    }
+    const prev = prevGrowthRef.current;
+    prevGrowthRef.current = growthSignal;
+    if (!prev) return;
+    for (let i = 0; i < growthSignal.length; i += 1) {
+      if (!Object.is(prev[i], growthSignal[i])) {
+        notifyContentGrew?.();
+        break;
+      }
+    }
   });
 
   return (
-    <MessageAttachmentPreviewProvider>
-      <VisualFollowUpBusyContext.Provider value={visualFollowUpBusy}>
-        <ForkDisabledReasonContext.Provider value={forkDisabledReason}>
-          <div
-            ref={transcriptRef}
-            className={
-              compact
-                ? "flex flex-col gap-4 px-4 py-4"
-                : "aiden-dock-inset chat-content-column flex flex-col gap-5 py-6"
-            }
-            data-subagent-chip-focus-scope="true"
-            // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
-            data-live-content="chat"
-            data-draft-worktree-send={
-              showDraftWorktreeSend ? draftWorktreeSend!.view.status : undefined
-            }
-          >
-            {transcriptRows}
+    <>
+      {showDraftWorktreeSend && draftWorktreeSend ? (
+        <DraftWorktreeSendStatus
+          view={draftWorktreeSend.view}
+          onDecide={draftWorktreeSend.decide}
+        />
+      ) : (
+        <AgentActivityTransition
+          activity={agentActivity}
+          // A reply still arriving keeps the line's place while a tool or reasoning row
+          // owns the phase, so each hand-off between steps leaves the transcript's height alone.
+          reserve={reserve}
+          onRetryUsageLimit={onRetryUsageLimit}
+        />
+      )}
 
-            {showDraftWorktreeSend && draftWorktreeSend ? (
-              <DraftWorktreeSendStatus
-                view={draftWorktreeSend.view}
-                onDecide={draftWorktreeSend.decide}
-              />
-            ) : (
-              <AgentActivityTransition
-                activity={agentActivity}
-                // A reply still arriving keeps the line's place while a tool or reasoning row
-                // owns the phase, so each hand-off between steps leaves the transcript's height alone.
-                reserve={streamingText !== null}
-                onRetryUsageLimit={onRetryUsageLimit}
-              />
-            )}
-
-            <EventPresence present={Boolean(error)}>
-              {error ? (
-                <Callout color="red" role="alert" aria-atomic="true">
-                  <Text variant="small-strong" color="red">
-                    Generation failed
-                  </Text>
-                  <Text variant="small" color="secondary" className="mt-0.5 block">
-                    {error}
-                  </Text>
-                </Callout>
-              ) : null}
-            </EventPresence>
-          </div>
-        </ForkDisabledReasonContext.Provider>
-      </VisualFollowUpBusyContext.Provider>
-    </MessageAttachmentPreviewProvider>
+      <EventPresence present={Boolean(error)}>
+        {error ? (
+          <Callout color="red" role="alert" aria-atomic="true">
+            <Text variant="small-strong" color="red">
+              Generation failed
+            </Text>
+            <Text variant="small" color="secondary" className="mt-0.5 block">
+              {error}
+            </Text>
+          </Callout>
+        ) : null}
+      </EventPresence>
+    </>
   );
-}
+});
 
 function AgentActivityTransition({
   activity,

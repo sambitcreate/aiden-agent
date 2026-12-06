@@ -751,3 +751,86 @@ test("closed composer dialogs stay unmounted and typing skips duplicate selectio
   flushComposerDrafts();
   localStorage.clear();
 });
+
+test("Composer switches chatId in place without remounting textarea or leaking drafts/UI state", async () => {
+  flushComposerDrafts();
+  localStorage.clear();
+  installBotTestIpc({
+    "settings:get": () => ({ approvalModeOrigin: "fresh" }),
+    "providers:list": () => [USABLE_MODEL],
+  });
+
+  saveComposerDraftText("switch-chat-a", "Draft for A");
+  saveComposerDraftText("switch-chat-b", "Draft for B");
+
+  const queryClient = createBotTestQueryClient();
+  const baseProps = {
+    ready: true,
+    hasMessages: true,
+    isGenerating: false,
+    onSend: async () => undefined,
+    onStop: () => undefined,
+    sessionChat: {
+      id: "switch-chat-a",
+      title: "Chat A",
+      workspaceId: "ws-1",
+      model: USABLE_MODEL.models[0],
+      createdAt: 1,
+      updatedAt: 1,
+      messages: [],
+    },
+    authenticatedProviders: [{ id: "openai", label: "OpenAI", detail: "API key" }],
+  };
+
+  let rendered!: ReturnType<typeof render>;
+  await act(async () => {
+    rendered = render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <Composer {...baseProps} chatId="switch-chat-a" />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  const beforeTextarea = rendered.getByRole("textbox") as HTMLTextAreaElement;
+  assert.equal(beforeTextarea.value, "Draft for A");
+
+  await act(async () => {
+    fireEvent.change(beforeTextarea, { target: { value: "Edited A" } });
+  });
+  assert.equal(beforeTextarea.value, "Edited A");
+
+  await act(async () => {
+    rendered.rerender(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <Composer
+            {...baseProps}
+            chatId="switch-chat-b"
+            sessionChat={{ ...baseProps.sessionChat, id: "switch-chat-b", title: "Chat B" }}
+          />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  const afterTextarea = rendered.getByRole("textbox") as HTMLTextAreaElement;
+  assert.equal(afterTextarea, beforeTextarea, "Composer must preserve its textarea DOM node");
+  assert.equal(afterTextarea.value, "Draft for B");
+
+  await act(async () => {
+    rendered.rerender(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <Composer {...baseProps} chatId="switch-chat-a" />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  assert.equal((rendered.getByRole("textbox") as HTMLTextAreaElement).value, "Edited A");
+
+  flushComposerDrafts();
+  localStorage.clear();
+});

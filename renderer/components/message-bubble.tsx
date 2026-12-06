@@ -56,7 +56,7 @@ export interface MessageBubbleProps {
 }
 
 /** Isolate untrusted model-formatting failures to the individual message. */
-export function SafeMessageBubble(props: MessageBubbleProps) {
+export const SafeMessageBubble = React.memo(function SafeMessageBubble(props: MessageBubbleProps) {
   return (
     <ErrorBoundary
       fallback={<UnrenderableMessage content={props.content} />}
@@ -65,9 +65,9 @@ export function SafeMessageBubble(props: MessageBubbleProps) {
       <MessageBubble {...props} />
     </ErrorBoundary>
   );
-}
+});
 
-export function MessageBubble({
+export const MessageBubble = React.memo(function MessageBubble({
   imageScope,
   role,
   content,
@@ -170,7 +170,7 @@ export function MessageBubble({
       </div>
     </RichLinkBudget>
   );
-}
+});
 
 /** A small, quiet mark under a message the chat that started this one sent. */
 function LeadChatLabel({ label }: { label: string }) {

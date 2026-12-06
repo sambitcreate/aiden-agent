@@ -46,8 +46,10 @@ import {
 } from "../shared/keybindings";
 import {
   COMMAND_PALETTE_LAYER,
+  useCommandActions,
+  useCommandAvailability,
   useCommandHandler,
-  useCommandSystem,
+  useCommandPalette,
   type CommandPaletteMode,
 } from "../lib/command-system";
 import {
@@ -142,7 +144,7 @@ const CATEGORY_ICON: Record<CommandCategory, React.ComponentType<{ className?: s
 };
 
 function Shortcut({ commandId }: { commandId: CommandId }) {
-  const { binding } = useCommandSystem();
+  const { binding } = useCommandActions();
   const value = binding(commandId);
   if (!value) return null;
   return <Kbd className="ml-auto shrink-0 bg-control/55">{prettyAccelerator(value)}</Kbd>;
@@ -200,7 +202,9 @@ export function AppCommandPalette({
   const router = useRouter();
   const queryClient = useQueryClient();
   const { activeId, workspaces } = useActiveWorkspace();
-  const { binding, canExecute, execute, palette } = useCommandSystem();
+  const { binding, execute } = useCommandActions();
+  const palette = useCommandPalette();
+  const { canExecute } = useCommandAvailability(palette.open);
   useLayer(palette.open, "modal", { name: COMMAND_PALETTE_LAYER });
   const chats = useChats(activeId);
   const newChat = useNewChatActions();

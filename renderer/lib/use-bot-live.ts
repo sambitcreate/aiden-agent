@@ -57,6 +57,28 @@ export function resetBotLiveViewsForTests(): void {
   rememberedViews.clear();
 }
 
+function isCommittedSnapshotEquivalent(
+  a: BotLiveSnapshot | null,
+  b: BotLiveSnapshot | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.botId === b.botId &&
+    a.epoch === b.epoch &&
+    (a.partial !== null) === (b.partial !== null) &&
+    (a.partial?.trim().length ?? 0) > 0 === (b.partial?.trim().length ?? 0) > 0 &&
+    a.entries === b.entries &&
+    a.state === b.state &&
+    a.question === b.question &&
+    a.handoff === b.handoff &&
+    a.accessRequest === b.accessRequest &&
+    a.plan === b.plan &&
+    a.activity === b.activity &&
+    a.queued === b.queued
+  );
+}
+
 /**
  * One Bot's live subscription, shared by every consumer in this window. Main
  * keeps a single subscription per window and Bot (a second `bots:live:subscribe`
@@ -70,7 +92,12 @@ export function resetBotLiveViewsForTests(): void {
  */
 class BotLiveStore {
   private state: LiveState = EMPTY_STATE;
+  private committedState: LiveState = EMPTY_STATE;
   private readonly listeners = new Set<() => void>();
+  private readonly committedListeners = new Set<() => void>();
+  private readonly partialListeners = new Set<() => void>();
+  private readonly progressListeners = new Set<(at: number) => void>();
+  private lastProgressAt = Date.now();
   private stopRun: (() => void) | null = null;
 
   constructor(
@@ -81,12 +108,23 @@ class BotLiveStore {
     // Reopening a Bot starts from its remembered view, so the first render shows
     // the conversation, not a skeleton, while the fresh snapshot is read.
     this.state = this.remembered();
+    this.committedState = this.state;
   }
 
   getState = (): LiveState => this.state;
 
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
+  getCommittedState = (): LiveState => this.committedState;
+
+  getPartial = (): string | null => this.state.snapshot?.partial ?? null;
+
+  getLastProgressAt = (): number => this.lastProgressAt;
+
+  private subscriberCount(): number {
+    return this.listeners.size + this.committedListeners.size + this.partialListeners.size;
+  }
+
+  private addSubscription(set: Set<() => void>, listener: () => void): () => void {
+    set.add(listener);
     // A same-commit remount tears a store down before any new consumer
     // subscribes; make sure the next `storeFor` finds this one, not a second.
     this.adopt(this);
@@ -96,16 +134,39 @@ class BotLiveStore {
     // joins or `reload` is called, never in a loop.
     else if (this.state.failed) this.restart(true);
     return () => {
-      this.listeners.delete(listener);
-      if (this.listeners.size > 0) return;
+      set.delete(listener);
+      if (this.subscriberCount() > 0) return;
       // React runs every cleanup of a commit before any subscribe, so a
       // remount in the same commit must find this store, and main's
       // subscription, still open. Settle after the commit.
       queueMicrotask(() => {
-        if (this.listeners.size > 0 || this.stopRun === null) return;
+        if (this.subscriberCount() > 0 || this.stopRun === null) return;
         this.stop();
         this.release(this);
       });
+    };
+  }
+
+  subscribe = (listener: () => void): (() => void) =>
+    this.addSubscription(this.listeners, listener);
+
+  subscribeCommitted = (listener: () => void): (() => void) =>
+    this.addSubscription(this.committedListeners, listener);
+
+  subscribePartial = (listener: () => void): (() => void) =>
+    this.addSubscription(this.partialListeners, listener);
+
+  subscribeProgress = (listener: (at: number) => void): (() => void) => {
+    this.progressListeners.add(listener);
+    return () => {
+      this.progressListeners.delete(listener);
+      if (
+        this.subscriberCount() === 0 &&
+        this.progressListeners.size === 0 &&
+        this.stopRun === null
+      ) {
+        this.release(this);
+      }
     };
   };
 
@@ -118,8 +179,27 @@ class BotLiveStore {
     if (this.stopRun !== null) this.restart(true, false);
   };
 
-  private publish(next: LiveState): void {
+  private recordProgress(): void {
+    this.lastProgressAt = Date.now();
+    for (const listener of [...this.progressListeners]) listener(this.lastProgressAt);
+  }
+
+  private publish(next: LiveState, forceCommitted = false): void {
+    const prevPartial = this.state.snapshot?.partial ?? null;
     this.state = next;
+    const committedChanged =
+      forceCommitted ||
+      this.committedState.failed !== next.failed ||
+      this.committedState.stale !== next.stale ||
+      !isCommittedSnapshotEquivalent(this.committedState.snapshot, next.snapshot);
+    if (committedChanged) {
+      this.committedState = next;
+      for (const listener of [...this.committedListeners]) listener();
+    }
+    const nextPartial = next.snapshot?.partial ?? null;
+    if (prevPartial !== nextPartial) {
+      for (const listener of [...this.partialListeners]) listener();
+    }
     for (const listener of [...this.listeners]) listener();
   }
 
@@ -131,7 +211,10 @@ class BotLiveStore {
   private restart(keepView = false, flagFailed = true): void {
     const kept = keepView ? this.state.snapshot : null;
     this.stop();
-    this.publish(kept ? { snapshot: kept, failed: flagFailed, stale: true } : this.remembered());
+    this.publish(
+      kept ? { snapshot: kept, failed: flagFailed, stale: true } : this.remembered(),
+      true,
+    );
     this.start(kept);
   }
 
@@ -146,6 +229,7 @@ class BotLiveStore {
     this.stopRun = null;
     stopRun?.();
     this.state = EMPTY_STATE;
+    this.committedState = EMPTY_STATE;
   }
 
   private start(kept: BotLiveSnapshot | null = null): void {
@@ -157,6 +241,20 @@ class BotLiveStore {
     let shown = false;
     let retries = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let partialRafId: number | null = null;
+    let pendingPartial: BotLiveSnapshot | null = null;
+
+    const cancelPendingPartial = () => {
+      if (partialRafId !== null) {
+        if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(partialRafId);
+        } else if (typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(partialRafId);
+        }
+        partialRafId = null;
+      }
+      pendingPartial = null;
+    };
 
     const accept = (next: BotLiveSnapshot) => {
       current = next;
@@ -166,8 +264,34 @@ class BotLiveStore {
       this.publish({ snapshot: next, failed: false, stale: false });
     };
 
+    const flushPendingPartial = () => {
+      partialRafId = null;
+      const pending = pendingPartial;
+      pendingPartial = null;
+      if (!active || pending === null) return;
+      accept(pending);
+    };
+
+    const schedulePartial = (next: BotLiveSnapshot) => {
+      pendingPartial = next;
+      const scheduleRaf =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame.bind(window)
+          : typeof requestAnimationFrame === "function"
+            ? requestAnimationFrame
+            : null;
+      if (!scheduleRaf) {
+        flushPendingPartial();
+        return;
+      }
+      if (partialRafId === null) {
+        partialRafId = scheduleRaf(flushPendingPartial);
+      }
+    };
+
     const subscribe = () => {
       const request = ++latestRequest;
+      cancelPendingPartial();
       current = null;
       buffered = [];
       botsApi
@@ -181,7 +305,10 @@ class BotLiveStore {
           }
           buffered = [];
           if (view === null) subscribe();
-          else accept(view);
+          else {
+            this.recordProgress();
+            accept(view);
+          }
         })
         .catch(() => {
           if (!active || request !== latestRequest) return;
@@ -189,7 +316,10 @@ class BotLiveStore {
           if (!shown) {
             // Nothing new to show: say so, keeping any view a join retry kept
             // (or the remembered one), and let the person retry (`reload`).
-            this.publish({ snapshot: kept ?? this.state.snapshot, failed: true, stale: true });
+            this.publish(
+              { snapshot: kept ?? this.state.snapshot, failed: true, stale: true },
+              true,
+            );
             return;
           }
           // A re-subscribe after a gap failed: keep the last view and try again
@@ -200,7 +330,7 @@ class BotLiveStore {
               if (active && request === latestRequest) subscribe();
             }, RESUBSCRIBE_DELAY_MS * retries);
           } else {
-            this.publish({ snapshot: this.state.snapshot, failed: true, stale: true });
+            this.publish({ snapshot: this.state.snapshot, failed: true, stale: true }, true);
           }
         });
     };
@@ -209,6 +339,8 @@ class BotLiveStore {
       if (!active || event.botId !== botId) return;
       if (event.type === "snapshot") {
         latestRequest += 1;
+        cancelPendingPartial();
+        this.recordProgress();
         accept(event.snapshot);
         return;
       }
@@ -217,12 +349,29 @@ class BotLiveStore {
         return;
       }
       const next = applyBotLiveEvent(current, event);
-      if (next === null) subscribe();
-      else if (next !== current) accept(next);
+      if (next === null) {
+        cancelPendingPartial();
+        subscribe();
+        return;
+      }
+      if (next === current) return;
+      this.recordProgress();
+      // Coalesce high-frequency partial text chunks per animation frame while
+      // keeping `current` up to date for monotonic `(epoch, seq)` checks.
+      // Terminal / non-partial / null-partial events flush synchronously so
+      // completion, errors, entries, and state changes never lag a frame.
+      if (event.type === "partial" && event.text !== null) {
+        current = next;
+        schedulePartial(next);
+      } else {
+        cancelPendingPartial();
+        accept(next);
+      }
     });
 
     this.stopRun = () => {
       active = false;
+      cancelPendingPartial();
       clearTimeout(retryTimer);
       unsubscribeEvents();
       void botsApi.liveUnsubscribe(botId).catch(() => undefined);
@@ -252,7 +401,11 @@ function storeFor(botId: string): BotLiveStore {
 
 const NO_BOT_STORE = {
   getState: () => EMPTY_STATE,
+  getCommittedState: () => EMPTY_STATE,
+  getPartial: () => null,
   subscribe: () => () => undefined,
+  subscribeCommitted: () => () => undefined,
+  subscribePartial: () => () => undefined,
   reload: () => undefined,
 };
 
@@ -271,4 +424,37 @@ export function useBotLive(botId: string | undefined): BotLiveView {
     () => ({ snapshot, failed, stale, reload }),
     [snapshot, failed, stale, reload],
   );
+}
+
+/**
+ * Subscribes to committed Bot live snapshot changes, ignoring repeated
+ * non-empty partial delta ticks so container views and composers skip
+ * 60 Hz token re-renders while partial text streams inside a leaf row.
+ */
+export function useBotLiveCommitted(botId: string | undefined): BotLiveView {
+  const store = botId ? storeFor(botId) : NO_BOT_STORE;
+  const state = React.useSyncExternalStore(store.subscribeCommitted, store.getCommittedState);
+  const { snapshot, failed, stale } = state;
+  const reload = store.reload;
+  return React.useMemo(
+    () => ({ snapshot, failed, stale, reload }),
+    [snapshot, failed, stale, reload],
+  );
+}
+
+/** Subscribes only to the active partial reply text for a Bot. */
+export function useBotLivePartial(botId: string | undefined): string | null {
+  const store = botId ? storeFor(botId) : NO_BOT_STORE;
+  return React.useSyncExternalStore(store.subscribePartial, store.getPartial);
+}
+
+export function getBotLastProgressAt(botId: string): number {
+  return stores.get(botId)?.getLastProgressAt() ?? Date.now();
+}
+
+export function subscribeBotLiveProgress(
+  botId: string,
+  listener: (at: number) => void,
+): () => void {
+  return storeFor(botId).subscribeProgress(listener);
 }

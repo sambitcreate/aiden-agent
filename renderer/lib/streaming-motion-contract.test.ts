@@ -47,12 +47,17 @@ test("local deployments receive a presentation-only reasoning switch", () => {
 
 test("a persistence error retains the only rendered partial response", () => {
   const pane = source("../main/chat-pane.tsx");
-  assert.match(pane, /const isGenerating = streamingText !== null && !hasUnpersistedResponse/u);
-  const errorCleanup = between(pane, "const partial = resolvedPartialContent.trim();", "setError(");
-  assert.match(errorCleanup, /if \(!partial \|\| updatedChat\) \{\s*setStreamingText\(null\)/u);
+  assert.match(pane, /const isGenerating = hasStreamingText && !hasUnpersistedResponse/u);
+  const errorCleanup = between(
+    pane,
+    "const partial = resolvedPartialContent.trim();",
+    "setApprovals(",
+  );
+  assert.match(errorCleanup, /const clearStreaming = !partial \|\| Boolean\(updatedChat\);/u);
+  assert.match(errorCleanup, /streamingText:\s*null/u);
+  assert.match(errorCleanup, /generationTimeline:\s*null/u);
   assert.match(
     errorCleanup,
-    /if \(!partial \|\| updatedChat\) \{\s*setGenerationTimeline\(null\)/u,
+    /hasUnpersistedResponse:\s*Boolean\(\s*\(partial \|\| hasUnpersistedArtifact\) && !updatedChat,?\s*\)/u,
   );
-  assert.match(errorCleanup, /Boolean\(\(partial \|\| hasUnpersistedArtifact\) && !updatedChat\)/u);
 });

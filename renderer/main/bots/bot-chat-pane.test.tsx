@@ -4212,3 +4212,131 @@ test("the approval keyboard shortcut stays one-time on an offered card, respects
   );
   await act(async () => release({ decided: true }));
 });
+
+test("streaming partial bursts coalesce per frame, flush synchronously on completion, isolate settled rows, and contain long transcripts", async (t) => {
+  const manyEntries: BotTranscriptEntry[] = [];
+  for (let index = 0; index < 36; index += 1) {
+    manyEntries.push(
+      index % 2 === 0
+        ? userEntry(`e-${index}`, `Turn ${index}`)
+        : assistantEntry(`e-${index}`, `Earlier bot reply ${index}`),
+    );
+  }
+  await mountChat({
+    "bots:live:subscribe": () =>
+      snapshot({
+        epoch: "epoch-1",
+        seq: 1,
+        entries: manyEntries,
+        partial: "Opening line.\n\n",
+        state: { kind: "running", submissionId: "sub-1" },
+        activity: { phase: "writing", startedAt: Date.now() },
+      }),
+  });
+  await screen.findByText("Opening line.");
+  const settledNodes = Array.from(document.querySelectorAll(".transcript-settled-contained"));
+  assert.ok(
+    settledNodes.length > 0,
+    "older rows beyond the recent window use transcript-settled-contained",
+  );
+
+  // Preserve draft in Composer across many streamed partial chunks and verify rAF coalescing.
+  const composerBox = screen.getByPlaceholderText("Message Planner") as HTMLTextAreaElement;
+  fireEvent.change(composerBox, { target: { value: "Follow-up draft" } });
+
+  let settledMutationCount = 0;
+  const observer = new MutationObserver((records) => {
+    settledMutationCount += records.length;
+  });
+  for (const node of settledNodes) {
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
+  }
+
+  const rafQueue = new Map<number, FrameRequestCallback>();
+  let nextRafId = 100;
+  t.mock.method(window, "requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  });
+  t.mock.method(window, "cancelAnimationFrame", (id: number) => {
+    rafQueue.delete(id);
+  });
+
+  // Burst 20 partial chunks inside one animation frame.
+  act(() => {
+    for (let i = 1; i <= 20; i += 1) {
+      emitBotTestNotification("bots:live:event", {
+        botId: "bot-1",
+        epoch: "epoch-1",
+        seq: 1 + i,
+        type: "partial",
+        text: `Opening line.\n\nChunk ${i}.\n\n`,
+      });
+    }
+  });
+  // Still waiting for rAF: only 1 rAF scheduled, not rendered 20 times yet.
+  assert.equal(rafQueue.size, 1);
+  assert.equal(screen.queryByText("Chunk 20."), null);
+
+  const container = document.querySelector("[data-live-content='chat']")!;
+  act(() => {
+    for (const [id, cb] of [...rafQueue]) {
+      rafQueue.delete(id);
+      cb(performance.now());
+    }
+  });
+  await waitFor(
+    () => {
+      assert.ok(container.textContent?.includes("Chunk 20."));
+    },
+    { timeout: 2500 },
+  );
+  assert.equal(
+    settledMutationCount,
+    0,
+    "settled transcript rows did not mutate during partial burst",
+  );
+  assert.equal(composerBox.value, "Follow-up draft");
+
+  // Schedule another partial chunk, then send a terminal entry+state flush that supersedes rAF synchronously.
+  act(() => {
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-1",
+      epoch: "epoch-1",
+      seq: 22,
+      type: "partial",
+      text: "Superseded partial",
+    });
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-1",
+      epoch: "epoch-1",
+      seq: 23,
+      type: "entry",
+      entry: assistantEntry("e-final", "Final synced reply"),
+    });
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-1",
+      epoch: "epoch-1",
+      seq: 24,
+      type: "partial",
+      text: null,
+    });
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-1",
+      epoch: "epoch-1",
+      seq: 25,
+      type: "state",
+      state: { kind: "idle" },
+    });
+  });
+  observer.disconnect();
+  assert.equal(rafQueue.size, 0, "pending partial rAF cancelled on synchronous flush");
+  assert.ok(screen.getByText("Final synced reply"));
+  assert.equal(screen.queryByText("Superseded partial"), null);
+});

@@ -268,7 +268,7 @@ export interface EnvironmentPanelContextValue {
   /** The Artifacts tab is offered (launcher, ⌘K): the active workspace's list has loaded. */
   artifactsOffered: boolean;
   selectedArtifactId: string | null;
-  selectArtifact: (artifactId: string) => void;
+  selectArtifact: (artifactId: string | null) => void;
   reviewMode: EnvironmentReviewMode;
   fileRequest: EnvironmentFileRequest | null;
   closeAll: () => void;
@@ -366,6 +366,112 @@ export const GIT_BUSY_DIM_DELAY_MS = 300;
 export const EnvironmentPanelContext = React.createContext<EnvironmentPanelContextValue | null>(
   null,
 );
+
+export type EnvironmentActionsContextValue = Pick<
+  EnvironmentPanelContextValue,
+  | "subagentsEnabled"
+  | "devicesEnabled"
+  | "closeTab"
+  | "setContextDetails"
+  | "setActiveChat"
+  | "closeAll"
+  | "openTools"
+  | "closeTools"
+  | "closeQuickView"
+  | "reportSurfaceLayout"
+  | "reportDesignDockInset"
+  | "setTab"
+  | "showTools"
+  | "showQuickView"
+  | "activateSurface"
+  | "toggleTools"
+  | "toggleQuickView"
+  | "openFile"
+  | "openReview"
+  | "announceSubagentDetail"
+  | "syncSubagents"
+  | "releaseSubagents"
+  | "openSubagent"
+  | "openSubagentForChat"
+  | "selectSubagent"
+  | "retrySubagentDetail"
+  | "refetchSubagentTranscript"
+  | "retrySubagentTranscript"
+  | "stopSubagent"
+  | "steerSubagent"
+  | "detachSubagent"
+  | "retrySubagent"
+  | "discardSubagentWorktree"
+  | "readSubagentWorktreeDiff"
+  | "answerSubagentEscalation"
+  | "reportEditorState"
+  | "setAgentBusy"
+  | "setCancelAgentHandler"
+  | "setGitOperationBusy"
+  | "setCreateWorktreeHandler"
+>;
+
+export type EnvironmentGuardsContextValue = Pick<
+  EnvironmentPanelContextValue,
+  | "editorState"
+  | "agentBusy"
+  | "gitOperationBusy"
+  | "gitOperationDimmed"
+  | "gitMutationBlockedReason"
+  | "cancelAgent"
+  | "createWorktree"
+>;
+
+export type EnvironmentSurfaceContextValue = Pick<
+  EnvironmentPanelContextValue,
+  | "toolsOpen"
+  | "toolsPresented"
+  | "openTabs"
+  | "activeChat"
+  | "navigationOwner"
+  | "quickViewOpen"
+  | "frontSurface"
+  | "surfaceMode"
+  | "tab"
+  | "subagentsEnabled"
+  | "devicesEnabled"
+  | "reviewMode"
+  | "fileRequest"
+>;
+
+export type EnvironmentSubagentsContextValue = Pick<
+  EnvironmentPanelContextValue,
+  | "subagentsEnabled"
+  | "subagents"
+  | "subagentViews"
+  | "selectedSubagentRunId"
+  | "subagentFocusDetailVersion"
+  | "subagentDetailLoading"
+  | "subagentDetailError"
+  | "subagentDetailEffects"
+  | "subagentStopPendingRunIds"
+  | "subagentStopErrorsByRunId"
+  | "subagentTranscriptRefetchFailures"
+  | "subagentEscalations"
+>;
+
+const EnvironmentActionsContext = React.createContext<EnvironmentActionsContextValue | undefined>(
+  undefined,
+);
+const EnvironmentGuardsContext = React.createContext<EnvironmentGuardsContextValue | undefined>(
+  undefined,
+);
+const EnvironmentDockInsetContext = React.createContext<number | undefined>(undefined);
+const EnvironmentSurfaceContext = React.createContext<EnvironmentSurfaceContextValue | undefined>(
+  undefined,
+);
+const EnvironmentSubagentsContext = React.createContext<
+  EnvironmentSubagentsContextValue | undefined
+>(undefined);
+const EnvironmentContextDetailsContext = React.createContext<ChatContextDetails | null | undefined>(
+  undefined,
+);
+const EnvironmentArtifactsOfferedContext = React.createContext<boolean | undefined>(undefined);
 
 interface EnvironmentArtifactsContextValue {
   artifacts: WorkspaceArtifactsState;
@@ -465,9 +571,11 @@ function EnvironmentArtifactsProvider({
     [artifacts, artifactsOffered, selectedArtifactId],
   );
   return (
-    <EnvironmentArtifactsContext.Provider value={value}>
-      {children}
-    </EnvironmentArtifactsContext.Provider>
+    <EnvironmentArtifactsOfferedContext.Provider value={artifactsOffered}>
+      <EnvironmentArtifactsContext.Provider value={value}>
+        {children}
+      </EnvironmentArtifactsContext.Provider>
+    </EnvironmentArtifactsOfferedContext.Provider>
   );
 }
 const TABS_STORAGE_KEY = ENVIRONMENT_TABS_STORAGE_KEY;
@@ -731,6 +839,29 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const selectedSubagentGenerationId = selectedSubagentView?.generationId;
   const selectedSubagentReferenceMessageId = selectedSubagentView?.referenceMessageId;
 
+  const surfaceStateRef = React.useRef(surfaceState);
+  const surfaceLayoutRef = React.useRef(surfaceLayout);
+  const navigationOwnerRef = React.useRef(navigationOwner);
+  const activeIdRef = React.useRef(activeId);
+  const activeChatRef = React.useRef(activeChat);
+  const terminalHideRef = React.useRef(terminal.hide);
+  const subagentViewsRef = React.useRef(subagentViews);
+  const selectedSubagentRunIdRef = React.useRef(selectedSubagentRunId);
+  const selectedSubagentReferenceMessageIdRef = React.useRef(selectedSubagentReferenceMessageId);
+  const transcriptRefetchFailuresRef = React.useRef(transcriptRefetchFailures);
+  React.useLayoutEffect(() => {
+    surfaceStateRef.current = surfaceState;
+    surfaceLayoutRef.current = surfaceLayout;
+    navigationOwnerRef.current = navigationOwner;
+    activeIdRef.current = activeId;
+    activeChatRef.current = activeChat;
+    terminalHideRef.current = terminal.hide;
+    subagentViewsRef.current = subagentViews;
+    selectedSubagentRunIdRef.current = selectedSubagentRunId;
+    selectedSubagentReferenceMessageIdRef.current = selectedSubagentReferenceMessageId;
+    transcriptRefetchFailuresRef.current = transcriptRefetchFailures;
+  });
+
   const rememberFocus = React.useCallback((surface: EnvironmentSurface) => {
     if (!(document.activeElement instanceof HTMLElement)) return;
     const target = surface === "tools" ? toolsReturnFocusRef : quickViewReturnFocusRef;
@@ -772,10 +903,10 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
         activeElement instanceof HTMLElement &&
         !shouldRestoreEnvironmentFocus(activeElement, "tools");
       if (returnTarget?.isConnected) toolsReturnFocusRef.current = returnTarget;
-      else if (!surfaceState.toolsOpen || focusOutsideSurface) rememberFocus("tools");
+      else if (!surfaceStateRef.current.toolsOpen || focusOutsideSurface) rememberFocus("tools");
       dispatchSurface({ type: "show-tools", tab: resolvedTab });
     },
-    [devicesEnabled, rememberFocus, subagentsEnabled, surfaceState.toolsOpen],
+    [devicesEnabled, rememberFocus, subagentsEnabled],
   );
 
   const restoreSurfaceFocus = React.useCallback((surface: EnvironmentSurface) => {
@@ -812,30 +943,32 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   }, []);
 
   const closeTools = React.useCallback(() => {
-    if (gitOperationBusy) return;
+    if (gitBusyCountRef.current > 0) return;
     restoreSurfaceFocus("tools");
     dispatchSurface({ type: "close-tools" });
-  }, [gitOperationBusy, restoreSurfaceFocus]);
+  }, [restoreSurfaceFocus]);
 
   const closeQuickView = React.useCallback(() => {
-    if (gitOperationBusy) return;
+    if (gitBusyCountRef.current > 0) return;
     restoreSurfaceFocus("quick-view");
     dispatchSurface({ type: "close-quick-view" });
-  }, [gitOperationBusy, restoreSurfaceFocus]);
+  }, [restoreSurfaceFocus]);
 
   const closeAll = React.useCallback(() => {
-    if (gitOperationBusy) return;
+    if (gitBusyCountRef.current > 0) return;
     dispatchSurface({ type: "close-all" });
-  }, [gitOperationBusy]);
+  }, []);
 
   const showQuickView = React.useCallback(() => {
     const activeElement = document.activeElement;
     const focusOutsideSurface =
       activeElement instanceof HTMLElement &&
       !shouldRestoreEnvironmentFocus(activeElement, "quick-view");
-    if (!surfaceState.quickViewOpen || focusOutsideSurface) rememberFocus("quick-view");
+    if (!surfaceStateRef.current.quickViewOpen || focusOutsideSurface) {
+      rememberFocus("quick-view");
+    }
     dispatchSurface({ type: "show-quick-view" });
-  }, [rememberFocus, surfaceState.quickViewOpen]);
+  }, [rememberFocus]);
 
   const activateSurface = React.useCallback((surface: EnvironmentSurface) => {
     dispatchSurface({ type: "activate", surface });
@@ -850,24 +983,21 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   );
 
   const toggleTools = React.useCallback(() => {
-    if (gitOperationBusy) return;
-    if (surfaceState.toolsOpen) {
+    if (gitBusyCountRef.current > 0) return;
+    if (surfaceStateRef.current.toolsOpen) {
       restoreSurfaceFocus("tools");
     } else {
       rememberFocus("tools");
     }
     dispatchSurface({ type: "toggle-tools", tab: "new-tab" });
-  }, [gitOperationBusy, rememberFocus, restoreSurfaceFocus, surfaceState.toolsOpen]);
+  }, [rememberFocus, restoreSurfaceFocus]);
 
-  const closeTab = React.useCallback(
-    (closing: EnvironmentPanelTab) => {
-      if (gitOperationBusy) return;
-      // Closing this navigation tab hides the editor; its mounted owner retains unsaved edits.
-      if (closing === "terminal") terminal.hide();
-      dispatchSurface({ type: "close-tab", tab: closing });
-    },
-    [gitOperationBusy, terminal.hide],
-  );
+  const closeTab = React.useCallback((closing: EnvironmentPanelTab) => {
+    if (gitBusyCountRef.current > 0) return;
+    // Closing this navigation tab hides the editor; its mounted owner retains unsaved edits.
+    if (closing === "terminal") terminalHideRef.current();
+    dispatchSurface({ type: "close-tab", tab: closing });
+  }, []);
 
   React.useEffect(() => {
     const onTerminal = (event: Event) => {
@@ -875,35 +1005,36 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       if (action === "show") showTools("terminal");
       else {
         dispatchSurface({ type: "close-tab", tab: "terminal" });
-        if (action === "bottom" && !surfaceLayout.inline) closeTools();
+        if (action === "bottom" && !surfaceLayoutRef.current.inline) closeTools();
       }
     };
     window.addEventListener(TERMINAL_PANEL_EVENT, onTerminal);
     return () => window.removeEventListener(TERMINAL_PANEL_EVENT, onTerminal);
-  }, [showTools, surfaceLayout.inline, closeTools]);
+  }, [showTools, closeTools]);
 
   const toggleQuickView = React.useCallback(() => {
-    if (gitOperationBusy) return;
-    if (surfaceState.quickViewOpen) {
+    if (gitBusyCountRef.current > 0) return;
+    if (surfaceStateRef.current.quickViewOpen) {
       restoreSurfaceFocus("quick-view");
     } else {
       rememberFocus("quick-view");
     }
     dispatchSurface({ type: "toggle-quick-view" });
-  }, [gitOperationBusy, rememberFocus, restoreSurfaceFocus, surfaceState.quickViewOpen]);
+  }, [rememberFocus, restoreSurfaceFocus]);
 
   const openFile = React.useCallback(
     (path: string) => {
-      if (activeId && path) {
+      const ownerId = activeIdRef.current;
+      if (ownerId && path) {
         setFileRequest({
           id: ++fileRequestIdRef.current,
           path,
-          workspaceId: activeId,
+          workspaceId: ownerId,
         });
       }
       showTools("files");
     },
-    [activeId, showTools],
+    [showTools],
   );
 
   React.useLayoutEffect(
@@ -962,11 +1093,11 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const openReview = React.useCallback(
     (mode: EnvironmentReviewMode) => {
       setReviewMode(mode);
-      if (navigationOwner)
-        localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${navigationOwner}`, mode);
+      const owner = navigationOwnerRef.current;
+      if (owner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
       showTools("review");
     },
-    [navigationOwner, showTools],
+    [showTools],
   );
 
   const syncSubagents = React.useCallback(
@@ -1064,7 +1195,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       setSelectedSubagentRunId(runId);
       setSubagentDetailLoading(
         Boolean(
-          subagentViews.find(
+          subagentViewsRef.current.find(
             (entry) => entry.runId === runId && entry.referenceMessageId && !entry.snapshot,
           ),
         ),
@@ -1074,14 +1205,14 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       setSubagentDetailError(null);
       showTools("subagents", returnTarget);
     },
-    [showTools, subagentViews, subagentsEnabled],
+    [showTools, subagentsEnabled],
   );
 
   const openSubagentForChat = React.useCallback(
     (chatId: string, runId: string) => {
       if (!subagentsEnabled) return;
       if (subagentChatIdRef.current === chatId) {
-        if (isSubagentSelectionValid(runId, subagentViews)) {
+        if (isSubagentSelectionValid(runId, subagentViewsRef.current)) {
           openSubagent(runId);
           return;
         }
@@ -1097,7 +1228,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       }
       pendingSubagentDeepLinkRef.current = { chatId, runId };
     },
-    [openSubagent, showTools, subagentViews, subagentsEnabled],
+    [openSubagent, showTools, subagentsEnabled],
   );
 
   const selectSubagent = React.useCallback(
@@ -1109,7 +1240,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       setSubagentDetailLoading(
         Boolean(
           runId &&
-          subagentViews.find(
+          subagentViewsRef.current.find(
             (entry) => entry.runId === runId && entry.referenceMessageId && !entry.snapshot,
           ),
         ),
@@ -1117,7 +1248,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       setSubagentDetailRequestVersion((version) => version + 1);
       setSubagentDetailError(null);
     },
-    [subagentViews, subagentsEnabled],
+    [subagentsEnabled],
   );
 
   // A helper chat reads its saved copy again once per reason: a gap in its
@@ -1176,15 +1307,16 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const retrySubagentTranscript = React.useCallback(
     (runId: string) => {
       const chatId = subagentChatIdRef.current;
-      if (!subagentsEnabled || !chatId || transcriptRefetchFailures.chatId !== chatId) return;
-      const reason = transcriptRefetchFailures.byRunId[runId];
+      const failures = transcriptRefetchFailuresRef.current;
+      if (!subagentsEnabled || !chatId || failures.chatId !== chatId) return;
+      const reason = failures.byRunId[runId];
       if (reason) {
         transcriptReader.retry(chatId, runId, reason, {
           final: subagentHelperRefetchAwaitsFinal(reason),
         });
       }
     },
-    [subagentsEnabled, transcriptReader, transcriptRefetchFailures],
+    [subagentsEnabled, transcriptReader],
   );
 
   // Reads and failures belong to one chat. A read already started for the new
@@ -1226,12 +1358,18 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   }, [helperChatStore, withFailureFlag]);
 
   const retrySubagentDetail = React.useCallback(() => {
-    if (!subagentsEnabled || !selectedSubagentRunId || !selectedSubagentReferenceMessageId) return;
+    if (
+      !subagentsEnabled ||
+      !selectedSubagentRunIdRef.current ||
+      !selectedSubagentReferenceMessageIdRef.current
+    ) {
+      return;
+    }
     subagentDetailRequestRef.current = undefined;
     setSubagentDetailLoading(true);
     setSubagentDetailError(null);
     setSubagentDetailRequestVersion((version) => version + 1);
-  }, [selectedSubagentReferenceMessageId, selectedSubagentRunId, subagentsEnabled]);
+  }, [subagentsEnabled]);
 
   // Hydrate persisted/active background subagent runs on chat open or window
   // reload, and stay subscribed to cross-turn `chat:subagents` broadcasts for
@@ -1926,30 +2064,36 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const toolsPresented =
     surfaceState.toolsOpen && (!surfaceLayout.stacked || surfaceState.frontSurface === "tools");
 
-  const value = React.useMemo(
+  const activeContextDetails =
+    contextDetails?.chat.id === activeChat.chatId ? contextDetails : null;
+  const openTabs = React.useMemo(
+    () => surfaceState.openTabs ?? [surfaceState.toolsTab],
+    [surfaceState.openTabs, surfaceState.toolsTab],
+  );
+  const subagentOwnerKey = subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId);
+  const subagentDetailEffects =
+    subagentEffectDetail?.ownerKey === subagentOwnerKey &&
+    subagentEffectDetail.runId === displayedSubagentSelection.runId &&
+    subagentEffectDetail.generationId === displayedSubagentView?.generationId &&
+    subagentEffectDetail.revision === displayedSubagentView?.snapshot?.revision
+      ? subagentEffectDetail.effects
+      : [];
+  const subagentStopPendingRunIds =
+    subagentStopPending.ownerKey === subagentOwnerKey ? subagentStopPending.runIds : [];
+  const subagentStopErrorsByRunId =
+    subagentStopPending.ownerKey === subagentOwnerKey ? subagentStopPending.errors : {};
+  const subagentTranscriptRefetchFailures =
+    transcriptRefetchFailures.chatId === subagents.chatId
+      ? transcriptRefetchFailures.byRunId
+      : NO_TRANSCRIPT_REFETCH_FAILURES;
+
+  const actionsValue = React.useMemo<EnvironmentActionsContextValue>(
     () => ({
-      toolsOpen: surfaceState.toolsOpen,
-      toolsPresented,
-      openTabs: surfaceState.openTabs ?? [surfaceState.toolsTab],
-      closeTab,
-      contextDetails: contextDetails?.chat.id === activeChat.chatId ? contextDetails : null,
-      setContextDetails,
-      activeChat,
-      navigationOwner: surfaceState.navigationOwner ?? null,
-      setActiveChat,
-      quickViewOpen: surfaceState.quickViewOpen,
-      frontSurface: surfaceState.frontSurface,
-      surfaceMode,
-      dockRightInset,
-      tab,
       subagentsEnabled,
       devicesEnabled,
-      artifacts: EMPTY_ARTIFACTS_STATE,
-      artifactsOffered: false,
-      selectedArtifactId: null,
-      selectArtifact: NOOP_SELECT_ARTIFACT,
-      reviewMode,
-      fileRequest,
+      closeTab,
+      setContextDetails,
+      setActiveChat,
       closeAll,
       openTools,
       closeTools,
@@ -1964,167 +2108,213 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       toggleQuickView,
       openFile,
       openReview,
+      announceSubagentDetail,
+      syncSubagents,
+      releaseSubagents,
+      openSubagent,
+      openSubagentForChat,
+      selectSubagent,
+      retrySubagentDetail,
+      refetchSubagentTranscript,
+      retrySubagentTranscript,
+      stopSubagent,
+      steerSubagent,
+      detachSubagent,
+      retrySubagent,
+      discardSubagentWorktree,
+      readSubagentWorktreeDiff,
+      answerSubagentEscalation,
+      reportEditorState,
+      setAgentBusy,
+      setCancelAgentHandler,
+      setGitOperationBusy,
+      setCreateWorktreeHandler,
+    }),
+    [
+      activateSurface,
+      announceSubagentDetail,
+      answerSubagentEscalation,
+      closeAll,
+      closeQuickView,
+      closeTab,
+      closeTools,
+      detachSubagent,
+      devicesEnabled,
+      discardSubagentWorktree,
+      openFile,
+      openReview,
+      openSubagent,
+      openSubagentForChat,
+      openTools,
+      readSubagentWorktreeDiff,
+      refetchSubagentTranscript,
+      releaseSubagents,
+      reportDesignDockInset,
+      reportEditorState,
+      reportSurfaceLayout,
+      retrySubagent,
+      retrySubagentDetail,
+      retrySubagentTranscript,
+      selectSubagent,
+      setActiveChat,
+      setAgentBusy,
+      setCancelAgentHandler,
+      setCreateWorktreeHandler,
+      setGitOperationBusy,
+      setTab,
+      showQuickView,
+      showTools,
+      steerSubagent,
+      stopSubagent,
+      subagentsEnabled,
+      syncSubagents,
+      toggleQuickView,
+      toggleTools,
+    ],
+  );
+
+  const guardsValue = React.useMemo<EnvironmentGuardsContextValue>(
+    () => ({
+      editorState: activeEditorState,
+      agentBusy,
+      gitOperationBusy,
+      gitOperationDimmed,
+      gitMutationBlockedReason,
+      cancelAgent,
+      createWorktree,
+    }),
+    [
+      activeEditorState,
+      agentBusy,
+      cancelAgent,
+      createWorktree,
+      gitMutationBlockedReason,
+      gitOperationBusy,
+      gitOperationDimmed,
+    ],
+  );
+
+  const surfaceValue = React.useMemo<EnvironmentSurfaceContextValue>(
+    () => ({
+      toolsOpen: surfaceState.toolsOpen,
+      toolsPresented,
+      openTabs,
+      activeChat,
+      navigationOwner: surfaceState.navigationOwner ?? null,
+      quickViewOpen: surfaceState.quickViewOpen,
+      frontSurface: surfaceState.frontSurface,
+      surfaceMode,
+      tab,
+      subagentsEnabled,
+      devicesEnabled,
+      reviewMode,
+      fileRequest,
+    }),
+    [
+      activeChat,
+      devicesEnabled,
+      fileRequest,
+      openTabs,
+      reviewMode,
+      subagentsEnabled,
+      surfaceMode,
+      surfaceState.frontSurface,
+      surfaceState.navigationOwner,
+      surfaceState.quickViewOpen,
+      surfaceState.toolsOpen,
+      tab,
+      toolsPresented,
+    ],
+  );
+
+  const subagentsValue = React.useMemo<EnvironmentSubagentsContextValue>(
+    () => ({
+      subagentsEnabled,
       subagents,
       subagentViews,
       selectedSubagentRunId: displayedSubagentSelection.runId,
       subagentFocusDetailVersion,
       subagentDetailLoading: displayedSubagentSelection.loading,
       subagentDetailError,
-      subagentDetailEffects:
-        subagentEffectDetail?.ownerKey ===
-          subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId) &&
-        subagentEffectDetail.runId === displayedSubagentSelection.runId &&
-        subagentEffectDetail.generationId === displayedSubagentView?.generationId &&
-        subagentEffectDetail.revision === displayedSubagentView?.snapshot?.revision
-          ? subagentEffectDetail.effects
-          : [],
-      subagentStopPendingRunIds:
-        subagentStopPending.ownerKey ===
-        subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId)
-          ? subagentStopPending.runIds
-          : [],
-      subagentStopErrorsByRunId:
-        subagentStopPending.ownerKey ===
-        subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId)
-          ? subagentStopPending.errors
-          : {},
-      announceSubagentDetail,
-      syncSubagents,
-      releaseSubagents,
-      openSubagent,
-      openSubagentForChat,
-      selectSubagent,
-      retrySubagentDetail,
-      refetchSubagentTranscript,
-      subagentTranscriptRefetchFailures:
-        transcriptRefetchFailures.chatId === subagents.chatId
-          ? transcriptRefetchFailures.byRunId
-          : NO_TRANSCRIPT_REFETCH_FAILURES,
-      retrySubagentTranscript,
-      stopSubagent,
-      steerSubagent,
-      detachSubagent,
-      retrySubagent,
-      discardSubagentWorktree,
-      readSubagentWorktreeDiff,
+      subagentDetailEffects,
+      subagentStopPendingRunIds,
+      subagentStopErrorsByRunId,
+      subagentTranscriptRefetchFailures,
       subagentEscalations: visibleSubagentEscalations,
-      answerSubagentEscalation,
-      editorState: activeEditorState,
-      agentBusy,
-      gitOperationBusy,
-      gitOperationDimmed,
-      gitMutationBlockedReason,
-      reportEditorState,
-      setAgentBusy,
-      cancelAgent,
-      setCancelAgentHandler,
-      setGitOperationBusy,
-      createWorktree,
-      setCreateWorktreeHandler,
     }),
     [
-      activeChat,
-      surfaceState.navigationOwner,
-      contextDetails,
-      closeTab,
-      surfaceState.openTabs,
-      surfaceState.toolsTab,
-      setActiveChat,
-      activeEditorState,
-      agentBusy,
-      announceSubagentDetail,
-      cancelAgent,
-      activateSurface,
-      closeAll,
-      openTools,
-      closeQuickView,
-      closeTools,
-      createWorktree,
-      dockRightInset,
-      fileRequest,
-      gitOperationBusy,
-      gitOperationDimmed,
-      gitMutationBlockedReason,
-      openFile,
-      openReview,
-      openSubagent,
-      openSubagentForChat,
-      reportEditorState,
-      releaseSubagents,
-      reviewMode,
-      retrySubagentDetail,
-      refetchSubagentTranscript,
-      retrySubagentTranscript,
-      transcriptRefetchFailures,
-      reportSurfaceLayout,
-      reportDesignDockInset,
-      stopSubagent,
-      steerSubagent,
-      detachSubagent,
-      retrySubagent,
-      discardSubagentWorktree,
-      readSubagentWorktreeDiff,
-      visibleSubagentEscalations,
-      answerSubagentEscalation,
-      selectSubagent,
-      selectedSubagentRunId,
       displayedSubagentSelection.loading,
       displayedSubagentSelection.runId,
-      displayedSubagentView?.generationId,
-      displayedSubagentView?.snapshot?.revision,
-      subagentFocusDetailVersion,
-      setCancelAgentHandler,
-      setCreateWorktreeHandler,
-      setTab,
-      showQuickView,
-      showTools,
+      subagentDetailEffects,
       subagentDetailError,
-      subagentEffectDetail,
-      subagentStopPending,
-      subagentDetailLoading,
-      subagents,
+      subagentFocusDetailVersion,
+      subagentStopErrorsByRunId,
+      subagentStopPendingRunIds,
+      subagentTranscriptRefetchFailures,
       subagentViews,
+      subagents,
       subagentsEnabled,
-      devicesEnabled,
-      surfaceMode,
-      surfaceState.frontSurface,
-      surfaceState.quickViewOpen,
-      surfaceState.toolsOpen,
-      toolsPresented,
-      syncSubagents,
-      tab,
-      toggleQuickView,
-      toggleTools,
+      visibleSubagentEscalations,
     ],
   );
+
+  const value = React.useMemo<EnvironmentPanelContextValue>(
+    () => ({
+      ...surfaceValue,
+      ...subagentsValue,
+      ...guardsValue,
+      ...actionsValue,
+      contextDetails: activeContextDetails,
+      dockRightInset,
+      artifacts: EMPTY_ARTIFACTS_STATE,
+      artifactsOffered: false,
+      selectedArtifactId: null,
+      selectArtifact: NOOP_SELECT_ARTIFACT,
+    }),
+    [actionsValue, activeContextDetails, dockRightInset, guardsValue, subagentsValue, surfaceValue],
+  );
   return (
-    <EnvironmentPanelContext.Provider value={value}>
-      <SubagentHelperChatStoreContext.Provider value={helperChatStore}>
-        <LinkOpenerProvider
-          workspaceId={activeId ?? null}
-          presentationChatId={activeChat.workspaceId === activeId ? activeChat.chatId : null}
-          workspaceFolder={activeWorkspace?.folderPath ?? null}
-          onOpenWorkspaceFile={openFile}
-        >
-          {subagentsEnabled ? (
-            <SubagentLiveAnnouncer
-              ownerKey={subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId)}
-              runs={subagents.liveSnapshots}
-              detailRequest={subagentDetailAnnouncement}
-            />
-          ) : null}
-          <EnvironmentArtifactsProvider
-            activeId={activeId}
-            activeChat={activeChat}
-            artifactsTabOpen={artifactsTabOpen}
-            showTools={showTools}
-            closeArtifactsTab={closeArtifactsTab}
-          >
-            {children}
-          </EnvironmentArtifactsProvider>
-        </LinkOpenerProvider>
-      </SubagentHelperChatStoreContext.Provider>
-    </EnvironmentPanelContext.Provider>
+    <EnvironmentActionsContext.Provider value={actionsValue}>
+      <EnvironmentGuardsContext.Provider value={guardsValue}>
+        <EnvironmentDockInsetContext.Provider value={dockRightInset}>
+          <EnvironmentSurfaceContext.Provider value={surfaceValue}>
+            <EnvironmentSubagentsContext.Provider value={subagentsValue}>
+              <EnvironmentContextDetailsContext.Provider value={activeContextDetails}>
+                <EnvironmentPanelContext.Provider value={value}>
+                  <SubagentHelperChatStoreContext.Provider value={helperChatStore}>
+                    <LinkOpenerProvider
+                      workspaceId={activeId ?? null}
+                      presentationChatId={
+                        activeChat.workspaceId === activeId ? activeChat.chatId : null
+                      }
+                      workspaceFolder={activeWorkspace?.folderPath ?? null}
+                      onOpenWorkspaceFile={openFile}
+                    >
+                      {subagentsEnabled ? (
+                        <SubagentLiveAnnouncer
+                          ownerKey={subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId)}
+                          runs={subagents.liveSnapshots}
+                          detailRequest={subagentDetailAnnouncement}
+                        />
+                      ) : null}
+                      <EnvironmentArtifactsProvider
+                        activeId={activeId}
+                        activeChat={activeChat}
+                        artifactsTabOpen={artifactsTabOpen}
+                        showTools={showTools}
+                        closeArtifactsTab={closeArtifactsTab}
+                      >
+                        {children}
+                      </EnvironmentArtifactsProvider>
+                    </LinkOpenerProvider>
+                  </SubagentHelperChatStoreContext.Provider>
+                </EnvironmentPanelContext.Provider>
+              </EnvironmentContextDetailsContext.Provider>
+            </EnvironmentSubagentsContext.Provider>
+          </EnvironmentSurfaceContext.Provider>
+        </EnvironmentDockInsetContext.Provider>
+      </EnvironmentGuardsContext.Provider>
+    </EnvironmentActionsContext.Provider>
   );
 }
 
@@ -2139,6 +2329,94 @@ export function useEnvironmentPanelCore(): EnvironmentPanelContextValue {
   if (!context)
     throw new Error("useEnvironmentPanelCore must be used inside EnvironmentPanelProvider.");
   return context;
+}
+
+function useEnvironmentSlice<T>(
+  context: React.Context<T | undefined>,
+  hookName: string,
+  pickLegacy: (panel: EnvironmentPanelContextValue) => T,
+): T {
+  const slice = React.useContext(context);
+  if (slice !== undefined) return slice;
+  const legacy = React.use(EnvironmentPanelContext);
+  if (!legacy) throw new Error(`${hookName} must be used inside EnvironmentPanelProvider.`);
+  return pickLegacy(legacy);
+}
+
+export function useEnvironmentActions(): EnvironmentActionsContextValue {
+  return useEnvironmentSlice(
+    EnvironmentActionsContext,
+    "useEnvironmentActions",
+    (legacy) => legacy,
+  );
+}
+
+export function useEnvironmentGuards(): EnvironmentGuardsContextValue {
+  return useEnvironmentSlice(EnvironmentGuardsContext, "useEnvironmentGuards", (legacy) => legacy);
+}
+
+export function useEnvironmentDockInset(): number {
+  return useEnvironmentSlice(
+    EnvironmentDockInsetContext,
+    "useEnvironmentDockInset",
+    (legacy) => legacy.dockRightInset,
+  );
+}
+
+export function useEnvironmentSurface(): EnvironmentSurfaceContextValue {
+  return useEnvironmentSlice(
+    EnvironmentSurfaceContext,
+    "useEnvironmentSurface",
+    (legacy) => legacy,
+  );
+}
+
+export function useEnvironmentSubagents(): EnvironmentSubagentsContextValue {
+  return useEnvironmentSlice(
+    EnvironmentSubagentsContext,
+    "useEnvironmentSubagents",
+    (legacy) => legacy,
+  );
+}
+
+export function useEnvironmentContextDetails(): ChatContextDetails | null {
+  return useEnvironmentSlice(
+    EnvironmentContextDetailsContext,
+    "useEnvironmentContextDetails",
+    (legacy) => legacy.contextDetails,
+  );
+}
+
+export function useEnvironmentArtifacts(): EnvironmentArtifactsContextValue {
+  const artifacts = React.useContext(EnvironmentArtifactsContext);
+  if (artifacts !== null) return artifacts;
+  const legacy = React.use(EnvironmentPanelContext);
+  if (!legacy) {
+    throw new Error("useEnvironmentArtifacts must be used inside EnvironmentPanelProvider.");
+  }
+  return legacy;
+}
+
+export function useEnvironmentArtifactsOffered(): boolean {
+  const offered = React.useContext(EnvironmentArtifactsOfferedContext);
+  if (offered !== undefined) return offered;
+  const legacy = React.use(EnvironmentPanelContext);
+  if (!legacy) {
+    throw new Error("useEnvironmentArtifactsOffered must be used inside EnvironmentPanelProvider.");
+  }
+  return legacy.artifactsOffered;
+}
+
+export function useOptionalEnvironmentActions(): EnvironmentActionsContextValue | null {
+  const actions = React.useContext(EnvironmentActionsContext);
+  if (actions !== undefined) return actions;
+  return React.use(EnvironmentPanelContext);
+}
+
+export function useOptionalEnvironmentSubagents(): EnvironmentSubagentsContextValue | null {
+  const subagents = React.useContext(EnvironmentSubagentsContext);
+  if (subagents !== undefined) return subagents;
+  return React.use(EnvironmentPanelContext);
 }
 
 /**
@@ -2282,6 +2560,108 @@ export function useEnvironmentPanel(): EnvironmentPanelContextValue {
   );
 }
 
+function ActiveEnvironmentContextPanel() {
+  const contextDetails = useEnvironmentContextDetails();
+  return <ChatContextPanel details={contextDetails} active />;
+}
+
+function EnvironmentContextPanelTab({ active }: { active: boolean }) {
+  return active ? <ActiveEnvironmentContextPanel /> : null;
+}
+
+function EnvironmentSubagentsPanelTab({
+  compact,
+  active,
+  onMounted,
+  activeTabRef,
+}: {
+  compact: boolean;
+  active: boolean;
+  onMounted: () => void;
+  activeTabRef: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const panel = useEnvironmentActions();
+  const subagents = useEnvironmentSubagents();
+  return (
+    <HelperAwareSubagentsPanel
+      onClosePanel={panel.closeTools}
+      onTranscriptIncomplete={panel.refetchSubagentTranscript}
+      transcriptRefetchFailures={subagents.subagentTranscriptRefetchFailures}
+      onRetryTranscript={panel.retrySubagentTranscript}
+      onMounted={onMounted}
+      chatId={subagents.subagents.chatId}
+      workspaceId={subagents.subagents.workspaceId}
+      runs={subagents.subagentViews}
+      handoffSnapshots={subagents.subagents.handoffSnapshots}
+      selectedRunId={subagents.selectedSubagentRunId}
+      selectedRunSnapshot={
+        subagents.subagentViews.find((run) => run.runId === subagents.selectedSubagentRunId)
+          ?.snapshot
+      }
+      detailLoading={subagents.subagentDetailLoading}
+      detailError={subagents.subagentDetailError}
+      effectActivity={subagents.subagentDetailEffects}
+      onSelectedRunChange={panel.selectSubagent}
+      onRetryDetail={panel.retrySubagentDetail}
+      onStopRun={panel.stopSubagent}
+      onSteerRun={panel.steerSubagent}
+      onDetachRun={panel.detachSubagent}
+      onRetryRun={panel.retrySubagent}
+      onResumeWorkflow={
+        subagents.subagents.chatId
+          ? async (workflowId) => {
+              const targetChatId = subagents.subagents.chatId;
+              if (!targetChatId) return;
+              await subagentsApi.resumeWorkflow(targetChatId, workflowId);
+            }
+          : undefined
+      }
+      onDiscardWorktree={panel.discardSubagentWorktree}
+      onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
+      pendingEscalations={subagents.subagentEscalations}
+      onAnswerEscalation={panel.answerSubagentEscalation}
+      stopPendingRunIds={subagents.subagentStopPendingRunIds}
+      stopErrorsByRunId={subagents.subagentStopErrorsByRunId}
+      onDetailAnnouncement={panel.announceSubagentDetail}
+      detailRequestVersion={subagents.subagentFocusDetailVersion}
+      compact={compact}
+      active={active}
+      ownerReplacementFallbackFocusTarget={() => activeTabRef.current}
+    />
+  );
+}
+
+function SubagentsTabFocusWatcher({
+  surfaceRef,
+  activeTabRef,
+  handledVersionRef,
+  subagentsLoaded,
+}: {
+  surfaceRef: React.RefObject<HTMLElement | null>;
+  activeTabRef: React.RefObject<HTMLButtonElement | null>;
+  handledVersionRef: React.RefObject<number>;
+  subagentsLoaded: boolean;
+}) {
+  const { subagentFocusDetailVersion } = useEnvironmentSubagents();
+  React.useLayoutEffect(() => {
+    if (subagentFocusDetailVersion > handledVersionRef.current) {
+      if (subagentsLoaded) {
+        handledVersionRef.current = subagentFocusDetailVersion;
+      }
+      const frame = window.requestAnimationFrame(() => {
+        const heading = surfaceRef.current?.querySelector<HTMLElement>(
+          "[data-subagent-detail-heading]",
+        );
+        if (heading) handledVersionRef.current = subagentFocusDetailVersion;
+        (heading ?? activeTabRef.current)?.focus();
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+    activeTabRef.current?.focus();
+  }, [activeTabRef, handledVersionRef, subagentFocusDetailVersion, subagentsLoaded, surfaceRef]);
+  return null;
+}
+
 function EnvironmentPanelSurface({
   width,
   containerWidth,
@@ -2302,12 +2682,15 @@ function EnvironmentPanelSurface({
   /** Stores an already-clamped width under the workbench width key. */
   persistWidth: (value: number) => void;
 }) {
-  const panel = useEnvironmentPanel();
+  const actions = useEnvironmentActions();
+  const surface = useEnvironmentSurface();
+  const guards = useEnvironmentGuards();
+  const artifactsContext = useEnvironmentArtifacts();
   const { BrowserPanel, DevicesPanel } = React.useContext(EnvironmentPanelLazyViewsContext);
   const { active } = useActiveWorkspace();
-  const fullOpen = panel.toolsOpen;
+  const fullOpen = surface.toolsOpen;
   const terminal = useWorkspaceTerminal();
-  const chatId = panel.activeChat.workspaceId === active?.id ? panel.activeChat.chatId : null;
+  const chatId = surface.activeChat.workspaceId === active?.id ? surface.activeChat.chatId : null;
   const [browserState, setBrowserState] = React.useState<BrowserState | null>(null);
   const browserStateRef = React.useRef<BrowserState | null>(null);
   const browser = browserState?.workspaceId === active?.id ? browserState : null;
@@ -2341,19 +2724,22 @@ function EnvironmentPanelSurface({
   React.useLayoutEffect(() => {
     navigationIntentRef.current++;
     setBrowserFocusRequest(null);
-  }, [active?.id, chatId, fullOpen, panel.tab, panel.frontSurface, presented]);
+  }, [active?.id, chatId, fullOpen, surface.tab, surface.frontSurface, presented]);
   const handledSubagentFocusRef = React.useRef(0);
   const [subagentsLoaded, setSubagentsLoaded] = React.useState(false);
   const markSubagentsLoaded = React.useCallback(() => setSubagentsLoaded(true), []);
   const activeFileRequest =
-    panel.fileRequest?.workspaceId === active?.id ? panel.fileRequest : null;
+    surface.fileRequest?.workspaceId === active?.id ? surface.fileRequest : null;
   const mountedLazyTabsRef = React.useRef<Set<EnvironmentPanelTab>>(new Set());
-  if (fullOpen) mountedLazyTabsRef.current.add(panel.tab);
+  if (fullOpen) mountedLazyTabsRef.current.add(surface.tab);
   if (activeFileRequest) mountedLazyTabsRef.current.add("files");
-  if (panel.selectedArtifactId) mountedLazyTabsRef.current.add("artifacts");
-  const availableTabs = availableEnvironmentPanelTabs(panel.subagentsEnabled, panel.devicesEnabled);
+  if (artifactsContext.selectedArtifactId) mountedLazyTabsRef.current.add("artifacts");
+  const availableTabs = availableEnvironmentPanelTabs(
+    surface.subagentsEnabled,
+    surface.devicesEnabled,
+  );
   const panelTabs = [
-    ...new Set([...panel.openTabs.filter((tab) => availableTabs.includes(tab)), panel.tab]),
+    ...new Set([...surface.openTabs.filter((tab) => availableTabs.includes(tab)), surface.tab]),
   ];
   const runBrowser = async (command: Parameters<typeof browserApi.command>[1]) => {
     const owner = active?.id;
@@ -2369,7 +2755,7 @@ function EnvironmentPanelSurface({
   };
   const devices = useDeviceTabs(
     chatId,
-    panel.devicesEnabled && fullOpen && panelTabs.includes("devices"),
+    surface.devicesEnabled && fullOpen && panelTabs.includes("devices"),
   );
   const [renamingDevice, setRenamingDevice] = React.useState<string | null>(null);
   const openTool = (tool: EnvironmentPanelTab) => {
@@ -2379,7 +2765,7 @@ function EnvironmentPanelSurface({
     else {
       // "+ → Device" opens the picker; choosing a device there adds its tab.
       if (tool === "devices") devices.openPicker();
-      panel.setTab(tool);
+      actions.setTab(tool);
     }
   };
   type StripTab = WorkbenchTab & { kind: EnvironmentPanelTab; deviceKey?: string | null };
@@ -2393,7 +2779,7 @@ function EnvironmentPanelSurface({
           kind,
           icon: toolIcon(kind),
           label: page.title || "Browser",
-          selected: panel.tab === "browser" && browser.activeTabId === page.id,
+          selected: surface.tab === "browser" && browser.activeTabId === page.id,
         }))
       : kind === "devices"
         ? devices.entries.map((entry) => ({
@@ -2402,7 +2788,7 @@ function EnvironmentPanelSurface({
             kind,
             icon: toolIcon(kind),
             label: entry.label,
-            selected: panel.tab === "devices" && entry.selected,
+            selected: surface.tab === "devices" && entry.selected,
             deviceKey: entry.key,
           }))
         : [
@@ -2412,7 +2798,7 @@ function EnvironmentPanelSurface({
               kind,
               icon: toolIcon(kind),
               label: workspaceToolLabel(kind),
-              selected: panel.tab === kind,
+              selected: surface.tab === kind,
             },
           ],
   );
@@ -2420,7 +2806,7 @@ function EnvironmentPanelSurface({
     if (entry.deviceKey !== undefined) {
       navigationIntentRef.current++;
       devices.select(entry.deviceKey);
-      panel.setTab("devices");
+      actions.setTab("devices");
     } else if (entry.kind === "browser" && entry.id !== "browser") {
       const intent = ++navigationIntentRef.current;
       void runBrowser({ action: "select", tabId: entry.id })
@@ -2432,7 +2818,7 @@ function EnvironmentPanelSurface({
             !result.state.tabs.some((page) => page.id === entry.id)
           )
             return;
-          panel.setTab("browser");
+          actions.setTab("browser");
           setBrowserFocusRequest(entry.id);
         })
         .catch(() => toast.error("Could not select browser tab."));
@@ -2443,7 +2829,7 @@ function EnvironmentPanelSurface({
     focusStripTabNextFrame(activeTabRef);
     if (entry.deviceKey !== undefined) {
       // Closing a device tab ends its viewer session; the simulator keeps running.
-      if (devices.close(entry.deviceKey)) panel.closeTab("devices");
+      if (devices.close(entry.deviceKey)) actions.closeTab("devices");
     } else if (entry.kind === "browser" && entry.id !== "browser") {
       void runBrowser({ action: "close", tabId: entry.id })
         .then((result) => {
@@ -2453,11 +2839,11 @@ function EnvironmentPanelSurface({
             result.state.tabs.some((page) => page.id === entry.id)
           )
             return;
-          if (!result.state.tabs.length) panel.closeTab("browser");
-          else if (panel.tab === "browser") setBrowserFocusRequest(result.state.activeTabId);
+          if (!result.state.tabs.length) actions.closeTab("browser");
+          else if (surface.tab === "browser") setBrowserFocusRequest(result.state.activeTabId);
         })
         .catch(() => toast.error("Could not close browser tab."));
-    } else panel.closeTab(entry.kind);
+    } else actions.closeTab(entry.kind);
   };
   const finishRename = () => {
     setRenamingDevice(null);
@@ -2488,7 +2874,7 @@ function EnvironmentPanelSurface({
           onRename={() => setRenamingDevice(deviceKey)}
           onFloat={() => {
             devices.float(deviceKey);
-            panel.closeTools();
+            actions.closeTools();
           }}
           onClose={() => closeStripTab(entry)}
         >
@@ -2517,101 +2903,80 @@ function EnvironmentPanelSurface({
       !selected.state.tabs.some((page) => page.id === result.tabId)
     )
       return;
-    panel.setTab("browser");
+    actions.setTab("browser");
   };
 
+  const watchSubagentFocus =
+    fullOpen && presented && surface.frontSurface === "tools" && surface.tab === "subagents";
   React.useLayoutEffect(() => {
-    if (!fullOpen || !presented || panel.frontSurface !== "tools") return;
-    if (
-      panel.tab === "subagents" &&
-      panel.subagentFocusDetailVersion > handledSubagentFocusRef.current
-    ) {
-      if (subagentsLoaded) {
-        handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
-      }
-      const frame = window.requestAnimationFrame(() => {
-        const heading = surfaceRef.current?.querySelector<HTMLElement>(
-          "[data-subagent-detail-heading]",
-        );
-        if (heading) handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
-        (heading ?? activeTabRef.current)?.focus();
-      });
-      return () => window.cancelAnimationFrame(frame);
-    }
+    if (!fullOpen || !presented || surface.frontSurface !== "tools") return;
+    if (surface.tab === "subagents") return;
     activeTabRef.current?.focus();
-  }, [
-    fullOpen,
-    panel.frontSurface,
-    panel.subagentFocusDetailVersion,
-    panel.tab,
-    presented,
-    subagentsLoaded,
-  ]);
+  }, [fullOpen, surface.frontSurface, surface.tab, presented]);
 
   // Only a strip interaction requests this handoff. Wait for React to commit the
   // authoritative selection; a RAF after IPC can run before the new tab's ref.
   React.useLayoutEffect(() => {
-    if (!browserFocusRequest || !presented || panel.tab !== "browser") return;
+    if (!browserFocusRequest || !presented || surface.tab !== "browser") return;
     if (browser?.activeTabId === browserFocusRequest) {
       activeTabRef.current?.focus();
       setBrowserFocusRequest(null);
     } else if (!browser?.tabs.some((page) => page.id === browserFocusRequest)) {
       setBrowserFocusRequest(null);
     }
-  }, [browserFocusRequest, browser, panel.tab, presented]);
+  }, [browserFocusRequest, browser, surface.tab, presented]);
 
   /** The chat beside the Artifacts tab, when it belongs to the page's workspace. */
   const artifactChat = (view: WorkspaceArtifactView): string | null => {
-    const chatId =
-      panel.activeChat.workspaceId === view.artifact.workspaceId ? panel.activeChat.chatId : null;
-    if (!chatId) toast.error("Open a chat in this workspace first.");
-    return chatId;
+    const targetChatId =
+      surface.activeChat.workspaceId === view.artifact.workspaceId
+        ? surface.activeChat.chatId
+        : null;
+    if (!targetChatId) toast.error("Open a chat in this workspace first.");
+    return targetChatId;
   };
   // New page drafts into the chat beside the tab, which must belong to this workspace.
   const newPageChatId =
-    active && panel.activeChat.workspaceId === active.id ? panel.activeChat.chatId : null;
+    active && surface.activeChat.workspaceId === active.id ? surface.activeChat.chatId : null;
   const viewBodies: Record<EnvironmentPanelTab, () => React.ReactNode> = {
     "new-tab": () => (
       <WorkspaceToolLauncher
         hasWorkspace={Boolean(active)}
         hasFolderAccess={Boolean(active?.folderPath && active.permission !== "none")}
         canOpenTerminal={terminal.canOpen}
-        subagents={panel.subagentsEnabled}
-        devices={panel.devicesEnabled}
-        artifacts={panel.artifactsOffered}
-        busy={panel.gitOperationBusy}
+        subagents={surface.subagentsEnabled}
+        devices={surface.devicesEnabled}
+        artifacts={artifactsContext.artifactsOffered}
+        busy={guards.gitOperationBusy}
         onOpen={openTool}
-        onQuickView={panel.showQuickView}
+        onQuickView={actions.showQuickView}
         onUrl={openBrowserUrl}
       />
     ),
-    context: () => (
-      <ChatContextPanel
-        details={panel.contextDetails}
-        active={presented && panel.tab === "context"}
-      />
-    ),
+    context: () => <EnvironmentContextPanelTab active={presented && surface.tab === "context"} />,
     artifacts: () =>
       mountedLazyTabsRef.current.has("artifacts") ? (
         <React.Suspense fallback={null}>
           <ArtifactsPanel
             workspace={active ?? null}
-            active={presented && panel.tab === "artifacts"}
-            artifacts={panel.artifacts}
-            selectedId={panel.selectedArtifactId}
-            onSelect={panel.selectArtifact}
+            active={presented && surface.tab === "artifacts"}
+            artifacts={artifactsContext.artifacts}
+            selectedId={artifactsContext.selectedArtifactId}
+            onSelect={artifactsContext.selectArtifact}
             onAskAiden={(view) => {
-              const chatId = artifactChat(view);
-              if (chatId)
-                stageComposerText(chatId, workspaceArtifactChangeRequest(view), { notice: null });
+              const targetChatId = artifactChat(view);
+              if (targetChatId)
+                stageComposerText(targetChatId, workspaceArtifactChangeRequest(view), {
+                  notice: null,
+                });
             }}
             onAction={(view, action) => {
               if (action.kind !== "send" && action.kind !== "compose") return;
-              const chatId = artifactChat(view);
-              if (!chatId) return;
+              const targetChatId = artifactChat(view);
+              if (!targetChatId) return;
               // A confirmed follow-up sends through the chat's own path; compose only fills its composer.
-              if (action.kind === "compose" || !sendPromptToChat(chatId, action.text))
-                stageComposerText(chatId, action.text);
+              if (action.kind === "compose" || !sendPromptToChat(targetChatId, action.text))
+                stageComposerText(targetChatId, action.text);
             }}
             onDraftNewPage={(request) => {
               // Only ever staged: the person reads the request and sends it.
@@ -2625,65 +2990,27 @@ function EnvironmentPanelSurface({
           />
         </React.Suspense>
       ) : null,
-    terminal: () => <TerminalSideTarget presented={presented && panel.tab === "terminal"} />,
+    terminal: () => <TerminalSideTarget presented={presented && surface.tab === "terminal"} />,
     review: () =>
       mountedLazyTabsRef.current.has("review") ? (
         <React.Suspense fallback={null}>
           <ReviewPanel
             workspace={active}
-            chatId={panel.activeChat.chatId ?? undefined}
-            active={presented && panel.tab === "review"}
-            mode={panel.reviewMode}
-            onModeChange={panel.openReview}
-            onOpenFile={panel.openFile}
+            chatId={surface.activeChat.chatId ?? undefined}
+            active={presented && surface.tab === "review"}
+            mode={surface.reviewMode}
+            onModeChange={actions.openReview}
+            onOpenFile={actions.openFile}
           />
         </React.Suspense>
       ) : null,
     subagents: () =>
       mountedLazyTabsRef.current.has("subagents") ? (
-        <HelperAwareSubagentsPanel
-          onClosePanel={panel.closeTools}
-          onTranscriptIncomplete={panel.refetchSubagentTranscript}
-          transcriptRefetchFailures={panel.subagentTranscriptRefetchFailures}
-          onRetryTranscript={panel.retrySubagentTranscript}
-          onMounted={markSubagentsLoaded}
-          chatId={panel.subagents.chatId}
-          workspaceId={panel.subagents.workspaceId}
-          runs={panel.subagentViews}
-          handoffSnapshots={panel.subagents.handoffSnapshots}
-          selectedRunId={panel.selectedSubagentRunId}
-          selectedRunSnapshot={
-            panel.subagentViews.find((run) => run.runId === panel.selectedSubagentRunId)?.snapshot
-          }
-          detailLoading={panel.subagentDetailLoading}
-          detailError={panel.subagentDetailError}
-          effectActivity={panel.subagentDetailEffects}
-          onSelectedRunChange={panel.selectSubagent}
-          onRetryDetail={panel.retrySubagentDetail}
-          onStopRun={panel.stopSubagent}
-          onSteerRun={panel.steerSubagent}
-          onDetachRun={panel.detachSubagent}
-          onRetryRun={panel.retrySubagent}
-          onResumeWorkflow={
-            panel.subagents.chatId
-              ? async (workflowId) => {
-                  const targetChatId = panel.subagents.chatId;
-                  if (!targetChatId) return;
-                  await subagentsApi.resumeWorkflow(targetChatId, workflowId);
-                }
-              : undefined
-          }
-          onDiscardWorktree={panel.discardSubagentWorktree}
-          onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
-          pendingEscalations={panel.subagentEscalations}
-          onAnswerEscalation={panel.answerSubagentEscalation}
-          stopPendingRunIds={panel.subagentStopPendingRunIds}
-          stopErrorsByRunId={panel.subagentStopErrorsByRunId}
-          onDetailAnnouncement={panel.announceSubagentDetail}
-          detailRequestVersion={panel.subagentFocusDetailVersion}
+        <EnvironmentSubagentsPanelTab
           compact={width < 620}
-          active={presented && panel.tab === "subagents"}
-          ownerReplacementFallbackFocusTarget={() => activeTabRef.current}
+          active={presented && surface.tab === "subagents"}
+          onMounted={markSubagentsLoaded}
+          activeTabRef={activeTabRef}
         />
       ) : null,
     files: () =>
@@ -2692,14 +3019,14 @@ function EnvironmentPanelSurface({
           <FilesPanel
             presentationChatId={chatId}
             workspace={active}
-            active={presented && panel.tab === "files"}
+            active={presented && surface.tab === "files"}
             requestedPath={activeFileRequest?.path ?? null}
             requestedPathKey={activeFileRequest?.id ?? 0}
             compact={width < 540}
             interactionBlockedReason={
-              panel.gitOperationBusy ? "Wait for the current Git operation to finish." : null
+              guards.gitOperationBusy ? "Wait for the current Git operation to finish." : null
             }
-            onEditorStateChange={panel.reportEditorState}
+            onEditorStateChange={actions.reportEditorState}
           />
         </React.Suspense>
       ) : null,
@@ -2712,8 +3039,8 @@ function EnvironmentPanelSurface({
             workspaceId={active.id}
             integratedTabs
             onStateChange={commitBrowserState}
-            active={presented && panel.tab === "browser"}
-            onDock={() => panel.showTools("browser")}
+            active={presented && surface.tab === "browser"}
+            onDock={() => actions.showTools("browser")}
           />
         </React.Suspense>
       ) : null,
@@ -2722,8 +3049,8 @@ function EnvironmentPanelSurface({
         <React.Suspense fallback={null}>
           <DevicesPanel
             workspaceId={active.id}
-            chatId={panel.activeChat.chatId ?? undefined}
-            active={presented && panel.tab === "devices"}
+            chatId={surface.activeChat.chatId ?? undefined}
+            active={presented && surface.tab === "devices"}
             compact={width < 540}
             selected={devices.selected}
             floating={devices.floating}
@@ -2731,7 +3058,7 @@ function EnvironmentPanelSurface({
             onClosed={(session) => devices.dismiss(deviceTabKey(session))}
             onFloat={(session) => {
               devices.float(deviceTabKey(session));
-              panel.closeTools();
+              actions.closeTools();
             }}
             onDock={(session) => {
               if (chatId) deviceWorkspace.setFloating(chatId, null);
@@ -2742,40 +3069,50 @@ function EnvironmentPanelSurface({
       ) : null,
   };
   const views: WorkbenchView[] = environmentPanelViewOrder(
-    panel.subagentsEnabled,
-    panel.devicesEnabled,
+    surface.subagentsEnabled,
+    surface.devicesEnabled,
   ).map((id) => ({ id, render: viewBodies[id] }));
 
   return (
-    <WorkbenchPanel
-      id="environment-panel"
-      label="Environment work surface"
-      resizeLabel="Resize environment panel"
-      open={fullOpen}
-      presented={presented}
-      inline={inline}
-      width={width}
-      containerWidth={containerWidth}
-      resizing={resizing}
-      onResizingChange={setResizing}
-      onWidthChange={setWidth}
-      onWidthCommit={persistWidth}
-      onActivate={() => panel.activateSurface("tools")}
-      surfaceRef={surfaceRef}
-      activeTabRef={activeTabRef}
-      views={views}
-      selectedViewId={panel.tab}
-      tabs={decoratedTabs}
-      idPrefix="environment"
-      tabListLabel="Environment views"
-      busy={panel.gitOperationBusy}
-      onSelectTab={selectStripTab}
-      onCloseTab={closeStripTab}
-      newTab={{ label: "New workspace tab", onOpen: () => openTool("new-tab") }}
-      closeLabel="Close environment panel"
-      closeTitle="Close workspace panel"
-      onClose={panel.closeTools}
-    />
+    <>
+      {watchSubagentFocus ? (
+        <SubagentsTabFocusWatcher
+          surfaceRef={surfaceRef}
+          activeTabRef={activeTabRef}
+          handledVersionRef={handledSubagentFocusRef}
+          subagentsLoaded={subagentsLoaded}
+        />
+      ) : null}
+      <WorkbenchPanel
+        id="environment-panel"
+        label="Environment work surface"
+        resizeLabel="Resize environment panel"
+        open={fullOpen}
+        presented={presented}
+        inline={inline}
+        width={width}
+        containerWidth={containerWidth}
+        resizing={resizing}
+        onResizingChange={setResizing}
+        onWidthChange={setWidth}
+        onWidthCommit={persistWidth}
+        onActivate={() => actions.activateSurface("tools")}
+        surfaceRef={surfaceRef}
+        activeTabRef={activeTabRef}
+        views={views}
+        selectedViewId={surface.tab}
+        tabs={decoratedTabs}
+        idPrefix="environment"
+        tabListLabel="Environment views"
+        busy={guards.gitOperationBusy}
+        onSelectTab={selectStripTab}
+        onCloseTab={closeStripTab}
+        newTab={{ label: "New workspace tab", onOpen: () => openTool("new-tab") }}
+        closeLabel="Close environment panel"
+        closeTitle="Close workspace panel"
+        onClose={actions.closeTools}
+      />
+    </>
   );
 }
 
@@ -2840,8 +3177,12 @@ function gripOf(id: QuickViewSectionId): HTMLElement | null {
  * others appear once they have something to say, and every card starts collapsed.
  */
 export function QuickViewCards({ workspace, live }: { workspace: Workspace; live: boolean }) {
-  const panel = useEnvironmentPanel();
-  const chatId = panel.activeChat.chatId ?? undefined;
+  const actions = useEnvironmentActions();
+  const surface = useEnvironmentSurface();
+  const guards = useEnvironmentGuards();
+  const contextDetails = useEnvironmentContextDetails();
+  const subagents = useEnvironmentSubagents();
+  const chatId = surface.activeChat.chatId ?? undefined;
   const [layout, setLayout] = React.useState(readQuickViewLayout);
   const [dragPreview, setDragPreview] = React.useState<QuickViewDragPreview | null>(null);
   const [changesDialogOpen, setChangesDialogOpen] = React.useState(false);
@@ -2855,18 +3196,18 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
   const changesSummary = useChangesSummary(workspace.id, live);
   const environmentSummary = useEnvironmentSummary(workspace);
   const showFolder = useShowWorkspaceFolder(workspace);
-  const pressure = panel.contextDetails?.pressure ?? null;
-  const compacting = Boolean(panel.contextDetails?.compacting);
-  const subagentSummary = subagentOverviewSummary(panel.subagentViews);
+  const pressure = contextDetails?.pressure ?? null;
+  const compacting = Boolean(contextDetails?.compacting);
+  const subagentSummary = subagentOverviewSummary(subagents.subagentViews);
 
   const visible = quickViewVisibleSections(layout.order, {
     changesVisible,
     // An open commit or push dialog, or the Git operation it started, keeps the card that owns it.
-    changesHeld: changesDialogOpen || panel.gitOperationBusy,
+    changesHeld: changesDialogOpen || guards.gitOperationBusy,
     changesWasShown,
     hasContextPressure: Boolean(pressure),
-    subagentsEnabled: panel.subagentsEnabled,
-    subagentRunCount: panel.subagentViews.length,
+    subagentsEnabled: subagents.subagentsEnabled,
+    subagentRunCount: subagents.subagentViews.length,
   });
   const visibleKey = visible.join(" ");
 
@@ -2949,7 +3290,7 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
     return 0;
   };
 
-  const toolsBlocked = panel.gitOperationBusy;
+  const toolsBlocked = guards.gitOperationBusy;
   const sections: Record<
     QuickViewSectionId,
     Pick<
@@ -2965,10 +3306,10 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
         <EnvironmentRows
           workspace={workspace}
           active={live}
-          mutationBlockedReason={panel.gitMutationBlockedReason}
-          onGitOperationBusyChange={panel.setGitOperationBusy}
-          onCreateWorktree={panel.createWorktree}
-          onBrowseFiles={() => panel.showTools("files")}
+          mutationBlockedReason={guards.gitMutationBlockedReason}
+          onGitOperationBusyChange={actions.setGitOperationBusy}
+          onCreateWorktree={guards.createWorktree}
+          onBrowseFiles={() => actions.showTools("files")}
           toolsDisabled={toolsBlocked}
         />
       ),
@@ -2979,7 +3320,7 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
       headerAction: {
         kind: "sidebar",
         label: "Open Changes in sidebar",
-        onSelect: () => panel.openReview("changes"),
+        onSelect: () => actions.openReview("changes"),
         disabled: toolsBlocked,
       },
       children: (
@@ -2987,9 +3328,9 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
           workspace={workspace}
           chatId={chatId}
           active={live}
-          mutationBlockedReason={panel.gitMutationBlockedReason}
-          onGitOperationBusyChange={panel.setGitOperationBusy}
-          onOpenReview={panel.openReview}
+          mutationBlockedReason={guards.gitMutationBlockedReason}
+          onGitOperationBusyChange={actions.setGitOperationBusy}
+          onOpenReview={actions.openReview}
           toolsDisabled={toolsBlocked}
           onDialogOpenChange={setChangesDialogOpen}
         />
@@ -3003,7 +3344,7 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
       headerAction: {
         kind: "sidebar",
         label: "Open Context in sidebar",
-        onSelect: () => panel.showTools("context"),
+        onSelect: () => actions.showTools("context"),
         disabled: toolsBlocked,
       },
       children: pressure ? (
@@ -3020,18 +3361,18 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
       headerAction: {
         kind: "sidebar",
         label: "Open Subagents in sidebar",
-        onSelect: () => panel.showTools("subagents"),
+        onSelect: () => actions.showTools("subagents"),
         disabled: toolsBlocked,
       },
       // The run list ticks elapsed time, so it only exists while the card is open.
       bodyWhileOpen: true,
       children: (
         <SubagentStatusGroups
-          runs={panel.subagentViews}
-          stopPendingRunIds={panel.subagentStopPendingRunIds}
-          stopErrors={panel.subagentStopErrorsByRunId}
-          onOpen={panel.openSubagent}
-          onStop={panel.stopSubagent}
+          runs={subagents.subagentViews}
+          stopPendingRunIds={subagents.subagentStopPendingRunIds}
+          stopErrors={subagents.subagentStopErrorsByRunId}
+          onOpen={actions.openSubagent}
+          onStop={actions.stopSubagent}
         />
       ),
     },
@@ -3096,22 +3437,23 @@ function QuickViewCard({
   right: number;
   presented: boolean;
 }) {
-  const panel = useEnvironmentPanel();
+  const surface = useEnvironmentSurface();
+  const actions = useEnvironmentActions();
   const { active } = useActiveWorkspace();
-  const open = panel.quickViewOpen;
+  const open = surface.quickViewOpen;
   const stackRef = React.useRef<HTMLElement | null>(null);
   const { rendered: present } = usePresence(open, stackRef);
   const available = Boolean(active?.folderPath) && active?.permission !== "none";
 
   React.useLayoutEffect(() => {
-    if (open && present && presented && panel.frontSurface === "quick-view") {
+    if (open && present && presented && surface.frontSurface === "quick-view") {
       // Keep focus that is already inside Quick View (a card the user just pressed).
       if (stackRef.current?.contains(document.activeElement)) return;
       stackRef.current
         ?.querySelector<HTMLButtonElement>("[data-quick-view-section] button[aria-expanded]")
         ?.focus();
     }
-  }, [open, panel.frontSurface, present, presented]);
+  }, [open, surface.frontSurface, present, presented]);
 
   return (
     <aside
@@ -3124,8 +3466,8 @@ function QuickViewCard({
       aria-hidden={!open || !presented ? true : undefined}
       data-state={open ? (presented ? "open" : "covered") : "closed"}
       aria-label="Quick View"
-      onFocusCapture={() => panel.activateSurface("quick-view")}
-      onPointerDownCapture={() => panel.activateSurface("quick-view")}
+      onFocusCapture={() => actions.activateSurface("quick-view")}
+      onPointerDownCapture={() => actions.activateSurface("quick-view")}
       className={cn(
         "quick-view-card no-drag absolute top-14 z-30 -m-1.5 flex max-h-[calc(100%-3.5rem)] flex-col gap-2 overflow-y-auto p-2 text-primary transition-[right,width,opacity,transform] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none",
         (!open || !presented) && "translate-x-[calc(100%+0.75rem)] opacity-0",
@@ -3237,21 +3579,12 @@ export type WorkbenchDesignState = "active" | "inactive" | "pending";
 function useDesignWorkbenchSuspension(
   design: WorkbenchDesignState,
   chatId: string | undefined,
-  panel: EnvironmentPanelContextValue,
+  surface: EnvironmentSurfaceContextValue,
+  actions: EnvironmentActionsContextValue,
   panelWidth: WorkbenchWidthState,
 ): void {
-  const {
-    tab,
-    activeChat,
-    navigationOwner,
-    toolsOpen,
-    quickViewOpen,
-    openTools,
-    showTools,
-    closeTools,
-    showQuickView,
-    closeQuickView,
-  } = panel;
+  const { tab, activeChat, navigationOwner, toolsOpen, quickViewOpen } = surface;
+  const { openTools, showTools, closeTools, showQuickView, closeQuickView } = actions;
   const { preferredWidth, commitPreferredWidth } = panelWidth;
   const currentChatId = chatId ?? activeChat.chatId;
   React.useLayoutEffect(() => {
@@ -3332,13 +3665,15 @@ export function EnvironmentWorkbench({
   /** Active local chat ID so design-mode suspension preserves per-chat tabs. */
   chatId?: string;
 }>) {
-  const panel = useEnvironmentPanel();
+  const surface = useEnvironmentSurface();
+  const actions = useEnvironmentActions();
+  const guards = useEnvironmentGuards();
   useBrowserSurface(!suppressed);
-  const toolsOpen = panel.toolsOpen && !suppressed;
-  const quickViewOpen = panel.quickViewOpen && !suppressed;
+  const toolsOpen = surface.toolsOpen && !suppressed;
+  const quickViewOpen = surface.quickViewOpen && !suppressed;
   const containerRef = React.useRef<HTMLDivElement>(null);
   const panelWidth = useWorkbenchWidth(WIDTH_STORAGE_KEY);
-  useDesignWorkbenchSuspension(design, chatId, panel, panelWidth);
+  useDesignWorkbenchSuspension(design, chatId, surface, actions, panelWidth);
   const containerWidth = useContainerWidth(containerRef);
   const resizing = panelWidth.resizing;
   const fullOpen = toolsOpen;
@@ -3347,8 +3682,8 @@ export function EnvironmentWorkbench({
   const inline = layout.inline && design !== "active";
   const quickViewLayout = resolveQuickViewLayout(containerWidth, toolsOpen, renderedWidth, inline);
   const stacked = quickViewOpen && toolsOpen && !quickViewLayout.alongsideTools;
-  const toolsPresented = toolsOpen && (!stacked || panel.frontSurface === "tools");
-  const quickViewPresented = quickViewOpen && (!stacked || panel.frontSurface === "quick-view");
+  const toolsPresented = toolsOpen && (!stacked || surface.frontSurface === "tools");
+  const quickViewPresented = quickViewOpen && (!stacked || surface.frontSurface === "quick-view");
   const inlineToolsWidth = fullOpen && inline ? renderedWidth : 0;
   const chatColumn = useChatColumnMetrics();
   // Quick View docks beside the chat when it is the visible card and no floating
@@ -3362,20 +3697,20 @@ export function EnvironmentWorkbench({
           contentGutter: chatColumn.gutter,
         })
       : 0;
-  const floatingDevice = useFloatingDevice(panel.activeChat.chatId);
+  const floatingDevice = useFloatingDevice(surface.activeChat.chatId);
   const dockDevice = React.useCallback(
-    (chatId: string, key: string) => {
-      deviceWorkspace.setFloating(chatId, null);
-      deviceWorkspace.updateTabs(chatId, (tabs) => selectDeviceTab(tabs, key));
-      panel.showTools("devices");
+    (deviceChatId: string, key: string) => {
+      deviceWorkspace.setFloating(deviceChatId, null);
+      deviceWorkspace.updateTabs(deviceChatId, (tabs) => selectDeviceTab(tabs, key));
+      actions.showTools("devices");
     },
-    [panel.showTools],
+    [actions.showTools],
   );
 
   // A dialog, menu or the compact sidebar above the panel takes Escape first.
   useLayer(toolsOpen || quickViewOpen, "panel", {
     onEscape: (event) => {
-      if (panel.gitOperationBusy) return;
+      if (guards.gitOperationBusy) return;
       const activeElement = document.activeElement;
       const focusedSurface =
         activeElement instanceof HTMLElement &&
@@ -3384,15 +3719,15 @@ export function EnvironmentWorkbench({
           : activeElement instanceof HTMLElement &&
               shouldRestoreEnvironmentFocus(activeElement, "tools")
             ? "tools"
-            : panel.frontSurface;
+            : surface.frontSurface;
       if (!focusedSurface) return;
       event.preventDefault();
-      if (focusedSurface === "quick-view") panel.closeQuickView();
-      else panel.closeTools();
+      if (focusedSurface === "quick-view") actions.closeQuickView();
+      else actions.closeTools();
     },
   });
 
-  const reportSurfaceLayout = panel.reportSurfaceLayout;
+  const reportSurfaceLayout = actions.reportSurfaceLayout;
   React.useLayoutEffect(() => {
     reportSurfaceLayout(fullOpen ? { inline, width: renderedWidth, stacked } : null);
     return () => reportSurfaceLayout(null);
@@ -3401,7 +3736,7 @@ export function EnvironmentWorkbench({
   return (
     <div
       ref={containerRef}
-      data-environment-surface-mode={panel.surfaceMode}
+      data-environment-surface-mode={surface.surfaceMode}
       data-quick-view-open={quickViewOpen ? "true" : "false"}
       data-environment-stacked={stacked ? "true" : "false"}
       // Offscreen panels are clipped at the workbench boundary. A scrollport
@@ -3426,9 +3761,9 @@ export function EnvironmentWorkbench({
       >
         {children}
       </div>
-      {panel.devicesEnabled && floatingDevice && !suppressed ? (
+      {surface.devicesEnabled && floatingDevice && !suppressed ? (
         <React.Suspense fallback={null}>
-          <DeviceMiniPlayerHost chatId={panel.activeChat.chatId} enabled onDock={dockDevice} />
+          <DeviceMiniPlayerHost chatId={surface.activeChat.chatId} enabled onDock={dockDevice} />
         </React.Suspense>
       ) : null}
       <QuickViewCard
@@ -3459,17 +3794,19 @@ export function EnvironmentWorkbench({
 }
 
 export function EnvironmentPanelToggle({ disabled = false }: { disabled?: boolean }) {
-  const panel = useEnvironmentPanel();
+  const surface = useEnvironmentSurface();
+  const guards = useEnvironmentGuards();
+  const panel = useEnvironmentActions();
   const toggleShortcut = useShortcutLabel("environment.toggle");
   const toggleShortcutBinding = useShortcutBinding("environment.toggle");
-  const active = panel.toolsOpen;
+  const active = surface.toolsOpen;
   return (
     <Button
       iconOnly
       variant="bar"
       size="small"
       onClick={panel.toggleTools}
-      disabled={disabled || panel.gitOperationDimmed}
+      disabled={disabled || guards.gitOperationDimmed}
       aria-label={active ? "Hide Environment" : "Show Environment"}
       aria-keyshortcuts={ariaKeyShortcut(toggleShortcutBinding)}
       aria-pressed={active}
@@ -3503,15 +3840,17 @@ export function QuickViewIcon({ className }: { className?: string }) {
 }
 
 export function QuickViewToggle({ disabled = false }: { disabled?: boolean }) {
-  const panel = useEnvironmentPanel();
-  const active = panel.quickViewOpen;
+  const surface = useEnvironmentSurface();
+  const guards = useEnvironmentGuards();
+  const panel = useEnvironmentActions();
+  const active = surface.quickViewOpen;
   return (
     <Button
       iconOnly
       variant="bar"
       size="small"
       onClick={panel.toggleQuickView}
-      disabled={disabled || panel.gitOperationDimmed}
+      disabled={disabled || guards.gitOperationDimmed}
       aria-label={active ? "Hide Quick View" : "Show Quick View"}
       aria-pressed={active}
       aria-controls="quick-view-card"

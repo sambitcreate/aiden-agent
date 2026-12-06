@@ -641,22 +641,30 @@ test("a late refusal from the previous chat cannot restore its side question int
 
 test("chat pane owns its own per-chat reset instead of relying on a remount", () => {
   const pane = source("./chat-pane.tsx");
+  const storeSource = source("../lib/live-turn-store.ts");
 
   // Detaches only the outgoing chat's generation; main continues the work.
   assert.match(pane, /generationChatIdRef\.current === departingChatId/u);
   assert.match(pane, /generationRef\.current\?\.cancel\("lifecycle"\)/u);
 
-  const reset = between(pane, "// Reset transient state when switching chats.", "}, [chatId]);");
-  for (const setter of [
-    "setStreamingText(null)",
-    "setStreamingReasoning(null)",
-    "setStreamComplete(false)",
-    "setGenerationTimeline(null)",
-    "setLiveSubagents([])",
-    "setError(null)",
-    "setApprovals([])",
+  const reset = between(
+    pane,
+    "// Reset transient state when switching chats.",
+    "}, [chatId, liveTurnStore]);",
+  );
+  assert.match(reset, /liveTurnStore\.resetForChat\(\)/u);
+  assert.match(reset, /setApprovals\(NO_APPROVALS\)/u);
+  const storeReset = between(storeSource, "resetForChat(): void {", "dispose(): void {");
+  assert.match(storeReset, /\.\.\.INITIAL_LIVE_TURN_STATE/u);
+  for (const field of [
+    "streamingText: null",
+    "streamingReasoning: null",
+    "streamComplete: false",
+    "generationTimeline: null",
+    "liveSubagents: NO_LIVE_SUBAGENTS",
+    "error: null",
   ]) {
-    assert.ok(reset.includes(setter), `chatId reset must clear ${setter}`);
+    assert.ok(storeSource.includes(field), `INITIAL_LIVE_TURN_STATE must reset ${field}`);
   }
 });
 
@@ -669,7 +677,11 @@ test("chat-scoped transcript UI remounts so previews cannot cross navigation", (
 
 test("per-chat reset runs before paint so no frame carries the outgoing chat", () => {
   const pane = source("./chat-pane.tsx");
-  const reset = between(pane, "// Reset transient state when switching chats.", "}, [chatId]);");
+  const reset = between(
+    pane,
+    "// Reset transient state when switching chats.",
+    "}, [chatId, liveTurnStore]);",
+  );
 
   assert.match(
     reset,
@@ -700,10 +712,10 @@ test("a stale send cannot clear the next chat's starting-generation guard", () =
     handleSend,
     /mountedRef\.current &&\s*chatIdRef\.current === chatId &&\s*generationIntentRef\.current === generationIntent/u,
   );
-  assert.match(handleSend, /setIsStartingGeneration\(false\)/u);
+  assert.match(handleSend, /liveTurnStore\.update\(\{\s*isStartingGeneration:\s*false\s*\}\)/u);
   assert.doesNotMatch(
     handleSend,
-    /finally \{\s*setIsStartingGeneration\(false\)/u,
+    /finally \{\s*liveTurnStore\.update\(\{\s*isStartingGeneration:\s*false\s*\}\)/u,
     "An obsolete append must not clear a newer chat's busy ownership.",
   );
 });
@@ -748,7 +760,10 @@ test("a committed append is not presented as unsent when generation start later 
   const append = handleSend.indexOf("await chatsApi.appendMessage(");
   const start = handleSend.indexOf("runGeneration(messageTurnId)");
   assert.ok(append >= 0 && start > append);
-  assert.match(handleSend, /if \(!started\.ok && mountedRef\.current[^)]*\)\s*\{\s*setError/u);
+  assert.match(
+    handleSend,
+    /if \(!started\.ok && mountedRef\.current[^)]*\)\s*\{\s*liveTurnStore\.update\(\{\s*error:\s*started\.error\.message\s*\}\)/u,
+  );
   assert.doesNotMatch(handleSend, /if \(!started\.ok\) throw/u);
 });
 
@@ -857,22 +872,22 @@ test("append reconciliation is surfaced across route remounts and chat creation 
   );
 });
 
-test("composer stays keyed so drafts and attachments do not leak between chats", () => {
+test("composer resets state in place across chat switches without remounting", () => {
   const pane = source("./chat-pane.tsx");
   const composer = between(pane, "<Composer", "readinessMessage=");
-  assert.match(composer, /key=\{chatId\}/u);
+  assert.doesNotMatch(composer, /\bkey=\{chatId\}/u);
   assert.match(pane, /slashPaletteBlocked=\{Boolean\(pending\)\}/u);
 
-  // The key is load-bearing: Composer holds this state with no chatId reset,
-  // including a one-time seed owned by that exact renderer draft.
   const composerSource = source("../components/composer.tsx");
   assert.match(composerSource, /const \[draft, dispatchDraft\] = React\.useReducer/u);
-  assert.match(composerSource, /text: restoredText/u);
+  assert.match(composerSource, /if \(activeChatId !== chatId\)/u);
+  assert.match(composerSource, /type: "reset", text: restoredText/u);
   assert.match(composerSource, /loadComposerDraft\(chatId\)\.text/u);
   assert.match(
     composerSource,
     /const \[attachments, setAttachments\] = React\.useState<Attachment\[\]>\(\[\]\)/u,
   );
+  assert.match(composerSource, /resetKey: chatId/u);
 });
 
 test("sidebar prefetches a chat before the click so the pane does not blank", () => {
@@ -889,11 +904,17 @@ test("sidebar prefetches a chat before the click so the pane does not blank", ()
 
 test("a revisited detached stream restores the responding window from its last text delta", () => {
   const pane = source("./chat-pane.tsx");
+  const storeSource = source("../lib/live-turn-store.ts");
+  const messageListSource = source("../components/message-list.tsx");
   assert.match(pane, /detachedTextStreamingRemaining\(\s*detachedLastTextDeltaAt/u);
-  assert.match(pane, /setTextStreaming\(true\)[\s\S]{0,240}setTextStreaming\(false\)/u);
+  assert.match(pane, /liveTurnStore\.scheduleTextStreamingExpiry\(remaining\)/u);
   assert.match(
-    pane,
-    /streamingText:[\s\S]{0,180}detachedGenerationDraining[\s\S]{0,120}displayedStreamingText/u,
+    storeSource,
+    /scheduleTextStreamingExpiry[\s\S]{0,260}textStreaming:\s*true[\s\S]{0,200}textStreaming:\s*false/u,
+  );
+  assert.match(
+    messageListSource,
+    /streamingText:[\s\S]{0,220}detachedDraining[\s\S]{0,120}displayedStreamingText/u,
   );
 });
 
@@ -935,7 +956,7 @@ test("revisited generations expose Stop and queue/steer without admitting a seco
   assert.match(stop, /chatControl\s*\.cancel\(streamId\)/u);
   assert.match(
     pane,
-    /if \(\s*!detachedGenerationDraining &&\s*!generationRef\.current\s*\)\s*setIsStoppingGeneration\(false\)/u,
+    /if \(\s*!detachedGenerationDraining &&\s*!generationRef\.current\s*\)\s*liveTurnStore\.update\(\{\s*isStoppingGeneration:\s*false\s*\}\)/u,
   );
   assert.match(send, /if \(detachedGenerationDraining\) \{\s*throw new Error/u);
   assert.match(
@@ -1600,6 +1621,86 @@ test("ChatPane buffered chat:done during claimHandoff does not leave a stale han
     });
     assert.equal(isDetachedLifecycleChatDraining("chat-handoff-done", "default"), false);
     assert.deepEqual(cancels, []);
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("ChatPane leaves Header, Composer, and settled rows untouched across multi-frame streaming delta ticks", async () => {
+  notifyPendingChatHandoff("chat-perf-stream");
+  const { queryClient } = await mountRoutedChatPane("chat-perf-stream", {
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId: "chat-perf-stream",
+      liveStream: {
+        streamId: "stream-perf-1",
+        chatId: "chat-perf-stream",
+        workspaceId: "default",
+        content: "Initial prose.\n\n",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+  });
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Initial prose."));
+    });
+    const header = document.querySelector("[data-toolbar='true']");
+    const composerBox = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const settledPrompt = screen
+      .getByText("Hello from chat chat-perf-stream")
+      .closest("[data-live-item]")!;
+    assert.ok(header && composerBox && settledPrompt);
+    fireEvent.change(composerBox, { target: { value: "Draft stays untouched" } });
+
+    let nonLiveMutations = 0;
+    const observer = new MutationObserver((records) => {
+      nonLiveMutations += records.length;
+    });
+    for (const target of [header, composerBox, settledPrompt]) {
+      observer.observe(target, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      });
+    }
+
+    for (let i = 1; i <= 10; i += 1) {
+      await act(async () => {
+        emitBotTestNotification("chat:delta", {
+          streamId: "stream-perf-1",
+          delta: `Paragraph ${i}.\n\n`,
+        });
+        emitBotTestNotification("chat:reasoning-delta", {
+          streamId: "stream-perf-1",
+          delta: `Thought ${i}.\n`,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+    }
+    await waitFor(
+      () => {
+        assert.ok((document.body.textContent ?? "").includes("Paragraph 10."));
+      },
+      { timeout: 2_000 },
+    );
+    observer.disconnect();
+    assert.equal(
+      nonLiveMutations,
+      0,
+      "Header, Composer, and settled transcript rows did not mutate across streaming frames",
+    );
+    assert.equal(composerBox.value, "Draft stays untouched");
   } finally {
     cleanup();
     queryClient.clear();

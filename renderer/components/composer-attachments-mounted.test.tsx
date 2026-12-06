@@ -42,7 +42,7 @@ async function loadComposer() {
     "./workspace-settings-dialog": "export const openWorkspaceSettings=()=>{};",
     "../lib/workspace-settings-dialog-state": "export const openWorkspaceSettings=()=>{};",
     "../lib/command-system":
-      "export const useCommandSystem=()=>({canExecute:()=>false,execute:()=>false,binding:()=>null}); export const useCommandHandler=()=>{};",
+      "export const useCommandActions=()=>({canExecute:()=>false,execute:()=>false,binding:()=>null,register:()=>()=>{},openMode:()=>{},setPaletteOpen:()=>{}}); export const useCommandSystem=useCommandActions; export const useCommandHandler=()=>{};",
     "../lib/ipc":
       "export const attachmentsApi=globalThis.__composerAttachmentFixture.api; export const browserApi={onEvent: callback => { globalThis.__composerAttachmentFixture.browserEvent=callback; return ()=>{}; }}; export const chatsApi={setGoalCheck: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['until', ...args]); }, followPullRequest: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['follow', ...args]); }};",
     "./git-branch-picker": "export const GitBranchPicker=()=>null;",

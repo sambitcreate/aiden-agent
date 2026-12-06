@@ -95,9 +95,9 @@ import { MAX_SIDEBAR_PULL_REQUEST_CHATS } from "../shared/chat-pull-requests";
 import type { ChatTriageEntry } from "../shared/chat-triage";
 import { localComputerNoun } from "../shared/computer-noun";
 import { useActiveWorkspace } from "../lib/workspace-context";
-import { useEnvironmentPanelCore } from "./environment-panel";
+import { useEnvironmentActions, useEnvironmentGuards } from "./environment-panel";
 import type { ChatMeta, Workspace } from "../lib/types";
-import { useCommandHandler, useCommandSystem } from "../lib/command-system";
+import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import type { CommandId } from "../shared/keybindings";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
 import { removeDeletedChatFromCache } from "../lib/chat-deletion-cache";
@@ -532,7 +532,8 @@ function WorkspaceChatSidebar({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const qc = useQueryClient();
   const { workspaces, activeId, select, isReady: workspaceRegistryReady } = useActiveWorkspace();
-  const environmentPanel = useEnvironmentPanelCore();
+  const environmentGuards = useEnvironmentGuards();
+  const environmentActions = useEnvironmentActions();
   const chatActivity = useChatActivityState();
   const readMarkers = useChatReadMarkers();
   const appendReconciliationRequired = useAppendReconciliationRequired();
@@ -823,7 +824,7 @@ function WorkspaceChatSidebar({
           chatRowStateFor(
             chatActivity,
             chatId,
-            chatId === activeChatId && environmentPanel.agentBusy,
+            chatId === activeChatId && environmentGuards.agentBusy,
           ),
         unread: (chat) =>
           chat.id !== activeChatId &&
@@ -855,7 +856,7 @@ function WorkspaceChatSidebar({
     capabilities.platform,
     chatActivity,
     chats.data,
-    environmentPanel.agentBusy,
+    environmentGuards.agentBusy,
     inboxActive,
     peerHosts.hosts,
     pendingAttention.data,
@@ -991,7 +992,7 @@ function WorkspaceChatSidebar({
     () => sidebarChatNavigationTargets(orderedChats, activeChatId),
     [activeChatId, orderedChats],
   );
-  const { binding: commandBinding, execute, register: registerCommand } = useCommandSystem();
+  const { binding: commandBinding, execute, register: registerCommand } = useCommandActions();
   const chatJumpBindings = Array.from({ length: 9 }, (_, index) =>
     commandBinding(`chat.jump.${index + 1}` as CommandId),
   );
@@ -1009,15 +1010,15 @@ function WorkspaceChatSidebar({
     ? "Checking Apple Foundation Models availability."
     : (foundationModels.data?.detail ?? "Apple Foundation Models are unavailable.");
   const workspaceActionBlocked =
-    environmentPanel.editorState.saving || environmentPanel.gitOperationBusy;
-  const workspaceSwitchBlocked = workspaceActionBlocked || environmentPanel.editorState.dirty;
+    environmentGuards.editorState.saving || environmentGuards.gitOperationBusy;
+  const workspaceSwitchBlocked = workspaceActionBlocked || environmentGuards.editorState.dirty;
   const settingsBlockedReason = environmentWorkBlockedReason({
-    gitBusy: environmentPanel.gitOperationBusy,
-    saving: environmentPanel.editorState.saving,
-    dirty: environmentPanel.editorState.dirty,
+    gitBusy: environmentGuards.gitOperationBusy,
+    saving: environmentGuards.editorState.saving,
+    dirty: environmentGuards.editorState.dirty,
   });
   const updateRestartBlockedReason = environmentWorkBlockedReason(
-    { gitBusy: environmentPanel.gitOperationBusy, saving: environmentPanel.editorState.saving },
+    { gitBusy: environmentGuards.gitOperationBusy, saving: environmentGuards.editorState.saving },
     "restarting",
   );
   const openChat = React.useCallback(
@@ -1035,7 +1036,7 @@ function WorkspaceChatSidebar({
         targetWorkspaceId !== activeId &&
         workspacesById.has(targetWorkspaceId)
       ) {
-        if (environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+        if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
         select(targetWorkspaceId);
       }
       try {
@@ -1049,8 +1050,8 @@ function WorkspaceChatSidebar({
     },
     [
       activeId,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
+      environmentGuards.agentBusy,
+      environmentGuards.cancelAgent,
       navigate,
       select,
       settingsBlockedReason,
@@ -1365,9 +1366,9 @@ function WorkspaceChatSidebar({
     async (id: string, allowDirtyDiscard = false) => {
       const blocked = environmentWorkBlockedReason(
         {
-          gitBusy: environmentPanel.gitOperationBusy,
-          saving: environmentPanel.editorState.saving,
-          dirty: environmentPanel.editorState.dirty && !allowDirtyDiscard,
+          gitBusy: environmentGuards.gitOperationBusy,
+          saving: environmentGuards.editorState.saving,
+          dirty: environmentGuards.editorState.dirty && !allowDirtyDiscard,
         },
         "switching workspaces",
       );
@@ -1375,7 +1376,7 @@ function WorkspaceChatSidebar({
         toast.info(blocked);
         return false;
       }
-      if (environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+      if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
       const list = await chatsApi.list(id);
       if (list.length === 0 && appendReconciliationRequired) {
         toast.error("Reload Aiden before creating a chat in this workspace.");
@@ -1396,11 +1397,11 @@ function WorkspaceChatSidebar({
     [
       activeId,
       appendReconciliationRequired,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
-      environmentPanel.editorState.dirty,
-      environmentPanel.editorState.saving,
-      environmentPanel.gitOperationBusy,
+      environmentGuards.agentBusy,
+      environmentGuards.cancelAgent,
+      environmentGuards.editorState.dirty,
+      environmentGuards.editorState.saving,
+      environmentGuards.gitOperationBusy,
       navigate,
       qc,
       select,
@@ -1425,7 +1426,7 @@ function WorkspaceChatSidebar({
   const commitRemoveWorkspace = async () => {
     if (!removingWorkspace || removingWorkspaceBusy) return;
     const blocked = environmentWorkBlockedReason(
-      { gitBusy: environmentPanel.gitOperationBusy, saving: environmentPanel.editorState.saving },
+      { gitBusy: environmentGuards.gitOperationBusy, saving: environmentGuards.editorState.saving },
       "removing this workspace",
     );
     if (blocked) {
@@ -1455,7 +1456,7 @@ function WorkspaceChatSidebar({
     const target = deletingWorktree;
     if (!target || deletingWorktreeBusy) return;
     const blocked = environmentWorkBlockedReason(
-      { gitBusy: environmentPanel.gitOperationBusy, saving: environmentPanel.editorState.saving },
+      { gitBusy: environmentGuards.gitOperationBusy, saving: environmentGuards.editorState.saving },
       "deleting this worktree",
     );
     if (blocked) {
@@ -1468,11 +1469,11 @@ function WorkspaceChatSidebar({
     let gitBusy = false;
     try {
       if (target.id === activeId) {
-        if (environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+        if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
         const switched = await enterWorkspace(remaining[0].id, true);
         if (!switched) return;
       }
-      environmentPanel.setGitOperationBusy(true);
+      environmentActions.setGitOperationBusy(true);
       gitBusy = true;
       const result = await gitApi.deleteManagedWorktree(target.id);
       discardRefusedDesignCanvas(target.id);
@@ -1486,7 +1487,7 @@ function WorkspaceChatSidebar({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn't delete that worktree.");
     } finally {
-      if (gitBusy) environmentPanel.setGitOperationBusy(false);
+      if (gitBusy) environmentActions.setGitOperationBusy(false);
       setDeletingWorktreeBusy(false);
     }
   };
@@ -1575,8 +1576,8 @@ function WorkspaceChatSidebar({
 
   const commitDelete = async () => {
     if (!deleting) return;
-    if (deleting.id === activeChatId && environmentPanel.agentBusy) {
-      environmentPanel.cancelAgent?.();
+    if (deleting.id === activeChatId && environmentGuards.agentBusy) {
+      environmentGuards.cancelAgent?.();
     }
     const deletingWorkspaceId = persistedChatWorkspaceId(deleting.workspaceId);
     await chatsApi.remove(deleting.id);
@@ -1618,7 +1619,7 @@ function WorkspaceChatSidebar({
     const result = await runInOrder(
       ordered.map((chat) => chat.id),
       async (id) => {
-        if (id === activeChatId && environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+        if (id === activeChatId && environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
         await chatsApi.remove(id);
         deletedIds.add(id);
         const removedChat = orderedById.get(id);
@@ -1879,7 +1880,7 @@ function WorkspaceChatSidebar({
     const rowState = chatRowStateFor(
       chatActivity,
       chat.id,
-      chat.id === activeChatId && environmentPanel.agentBusy,
+      chat.id === activeChatId && environmentGuards.agentBusy,
     );
     // The open chat is being viewed, so its own output never reads as unread.
     const unread =
@@ -3013,9 +3014,9 @@ function WorkspaceChatSidebar({
               deleted only if it has no commits beyond where Aiden created it. Chats stay on disk.
               Dirty worktrees are refused. Target:{" "}
               {deletingWorktree.folderPath ?? deletingWorktree.name}.
-              {environmentPanel.editorState.workspaceId === deletingWorktree.id &&
-              environmentPanel.editorState.dirty
-                ? ` The unsaved edit to ${environmentPanel.editorState.path ?? "the open file"} will be discarded.`
+              {environmentGuards.editorState.workspaceId === deletingWorktree.id &&
+              environmentGuards.editorState.dirty
+                ? ` The unsaved edit to ${environmentGuards.editorState.path ?? "the open file"} will be discarded.`
                 : ""}
               {refusedDesignVersion >= 0 && hasRefusedDesignCanvas(deletingWorktree.id)
                 ? " Unsaved Design canvas edits that couldn't be saved will be discarded."
@@ -3040,9 +3041,9 @@ function WorkspaceChatSidebar({
               “{removingWorkspace.name}” will be removed. Its chats stay on disk but won’t be
               listed. The folder itself is not touched. Target:{" "}
               {removingWorkspace.folderPath ?? removingWorkspace.name}.
-              {environmentPanel.editorState.workspaceId === removingWorkspace.id &&
-              environmentPanel.editorState.dirty
-                ? ` The unsaved edit to ${environmentPanel.editorState.path ?? "the open file"} will be discarded.`
+              {environmentGuards.editorState.workspaceId === removingWorkspace.id &&
+              environmentGuards.editorState.dirty
+                ? ` The unsaved edit to ${environmentGuards.editorState.path ?? "the open file"} will be discarded.`
                 : ""}
               {refusedDesignVersion >= 0 && hasRefusedDesignCanvas(removingWorkspace.id)
                 ? " Unsaved Design canvas edits that couldn't be saved will be discarded."
