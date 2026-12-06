@@ -1125,20 +1125,37 @@ test("CLI Composio offers one service and follows vendor operations while revoke
   assert.deepEqual(calls, ["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
 });
 
-test("MCP presets that need an API key are refused and point to the desktop app", async (t) => {
+test("MCP presets that need an API key are refused with a server file to add instead", async (t) => {
   const dir = temporary(t);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("Adding a connector must not contact it.");
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
   for (const [id, key] of [
     ["github", /GitHub personal access token/],
     ["composio", /Composio API key/],
     ["umami", /Umami Cloud API key/],
   ]) {
+    let template;
     await assert.rejects(api.mcpCommand(dir, ["preset", id]), (error) => {
       assert.match(error.message, key);
-      assert.match(error.message, /Settings → Connectors in Aiden Agent/);
+      assert.match(error.message, /aiden mcp add <file>/);
+      template = error.message.slice(error.message.indexOf("{"));
       return true;
     });
+    assert.deepEqual(await api.mcpCommand(dir, ["list"]), []);
+    // The printed file, with a key filled in, is what `mcp add` takes.
+    const file = join(dir, `${id}.json`);
+    writeFileSync(file, template.replace("<key>", `synthetic-${id}-key`));
+    await api.mcpCommand(dir, ["add", file]);
+    const saved = (await api.mcpCommand(dir, ["list"])).find((server) => server.presetId === id);
+    assert.ok(saved, `${id} was added from its file`);
+    assert.ok(!JSON.stringify(saved).includes(`synthetic-${id}-key`), "list never shows the key");
+    await api.mcpCommand(dir, ["remove", saved.id]);
   }
-  assert.deepEqual(await api.mcpCommand(dir, ["list"]), []);
   // A preset that signs in with OAuth is still added from the CLI.
   const oauth = (await api.mcpCommand(dir, ["presets"])).find(
     (preset) => preset.auth.kind === "oauth",
