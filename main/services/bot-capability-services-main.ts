@@ -10,6 +10,8 @@ import type { DiscoveredSkill } from "./types.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { app, logger } from "../platform.js";
+import { isSubsystemLoaded } from "../loaded-subsystems.js";
+import { readPersistedApprovedRoots } from "./aiden-remote-startup-restore.js";
 import { createBotCapabilityCatalogMainService } from "./bot-capability-catalog-main.js";
 import { createBotCapabilityInventoryPorts } from "./bot-capability-inventory-ports.js";
 import { createBotCapabilityIncarnationStore } from "./bot-capability-incarnation-store.js";
@@ -265,9 +267,18 @@ export const botCapabilityCatalog = createBotCapabilityCatalogMainService(
         discover: (workspaceRoot) => discoverSkillCandidates(workspaceRoot),
       }),
     listApprovedLocations: async () => {
-      // Dynamic import avoids coupling Bot storage initialization to Remote startup.
-      const { getAidenRemoteRuntime } = await import("./aiden-remote-service-main.js");
-      const roots = (await (await getAidenRemoteRuntime()).state.snapshot()).approvedRoots;
+      // Read persisted roots directly when Remote is not loaded so Bot
+      // capability checks never pull Remote initialization into startup.
+      const persistedRoots = isSubsystemLoaded("aidenRemote")
+        ? null
+        : await readPersistedApprovedRoots(app.getPath("userData"));
+      const roots =
+        persistedRoots ??
+        (
+          await (
+            await (await import("./aiden-remote-service-main.js")).getAidenRemoteRuntime()
+          ).state.snapshot()
+        ).approvedRoots;
       return roots.map((root) => ({
         sourceId: root.id,
         label: root.label,

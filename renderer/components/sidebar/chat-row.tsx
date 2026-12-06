@@ -146,6 +146,8 @@ export interface ChatRowProps {
   ariaKeyShortcuts?: string;
   /** The row's actions. Without it the row has no context menu and no ••• button. */
   menu?: ChatRowMenu;
+  /** Fires when the row's context or overflow menu opens. */
+  onMenuOpen?: () => void;
   /** The Inbox row's parts, with `layout="inbox"`. */
   inbox?: ChatRowInbox;
   /** Makes a standard row selectable in its list (`use-row-selection.ts`) under this id. */
@@ -181,6 +183,7 @@ export function ChatRow({
   shortcutsRevealed = false,
   ariaKeyShortcuts,
   menu,
+  onMenuOpen,
   inbox,
   selectId,
   inSelection = false,
@@ -201,6 +204,7 @@ export function ChatRow({
         shortcutsRevealed={shortcutsRevealed}
         ariaKeyShortcuts={ariaKeyShortcuts}
         menu={menu}
+        onMenuOpen={onMenuOpen}
         onOpen={onOpen}
         onPointerEnter={onPointerEnter}
         onFocus={onFocus}
@@ -289,7 +293,15 @@ export function ChatRow({
   return (
     <div data-roving-row className="group/chat-row relative">
       {menu ? (
-        <ContextMenu>
+        <ContextMenu
+          onOpenChange={
+            onMenuOpen
+              ? (open) => {
+                  if (open) onMenuOpen();
+                }
+              : undefined
+          }
+        >
           <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
             {item}
           </ContextMenuTrigger>
@@ -305,6 +317,13 @@ export function ChatRow({
           ariaLabel={`More for ${title}`}
           triggerClassName={OVERFLOW_TRIGGER_CLASS}
           contentClassName="w-56"
+          onOpenChange={
+            onMenuOpen
+              ? (open) => {
+                  if (open) onMenuOpen();
+                }
+              : undefined
+          }
         >
           {menu(DropdownMenuItem, DropdownMenuSeparator, DROPDOWN_SUB)}
         </SidebarOverflowMenu>
@@ -403,6 +422,7 @@ function InboxChatRow({
   shortcutsRevealed,
   ariaKeyShortcuts,
   menu,
+  onMenuOpen,
   onOpen,
   onPointerEnter,
   onFocus,
@@ -417,6 +437,7 @@ function InboxChatRow({
   shortcutsRevealed: boolean;
   ariaKeyShortcuts?: string;
   menu?: ChatRowMenu;
+  onMenuOpen?: () => void;
   onOpen: () => void;
   onPointerEnter?: () => void;
   onFocus?: () => void;
@@ -497,7 +518,15 @@ function InboxChatRow({
   const withTooltip = (trigger: React.ReactElement) =>
     inbox.description ? <Tooltip content={inbox.description}>{trigger}</Tooltip> : trigger;
   const row = menu ? (
-    <ContextMenu>
+    <ContextMenu
+      onOpenChange={
+        onMenuOpen
+          ? (open) => {
+              if (open) onMenuOpen();
+            }
+          : undefined
+      }
+    >
       {withTooltip(
         <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
           {item}
@@ -535,6 +564,13 @@ function InboxChatRow({
           ariaLabel={`More for ${title}`}
           triggerClassName={OVERFLOW_TRIGGER_CLASS}
           contentClassName="w-56"
+          onOpenChange={
+            onMenuOpen
+              ? (open) => {
+                  if (open) onMenuOpen();
+                }
+              : undefined
+          }
         >
           {menu(DropdownMenuItem, DropdownMenuSeparator, DROPDOWN_SUB)}
         </SidebarOverflowMenu>

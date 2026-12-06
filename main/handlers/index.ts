@@ -1175,16 +1175,29 @@ export function registerHandlers(
     }),
   );
 
+  const ensureBotsStarted = async (): Promise<void> => {
+    if (!capabilities.bots) return;
+    const { ensureBotApplicationStarted } =
+      await import("../services/bot-application-service-main.js");
+    await ensureBotApplicationStarted();
+  };
+
   groups.push(
     ...registerBotSurfaceLazyGroups<IpcMainInvokeEvent>({
       capabilities,
       registerGroup: registerLazyIpcGroup,
       botRoutines: async () => {
-        const { registerBotRoutineHandlers } = await import("./bot-routines.js");
+        const [{ registerBotRoutineHandlers }] = await Promise.all([
+          import("./bot-routines.js"),
+          ensureBotsStarted(),
+        ]);
         return () => registerBotRoutineHandlers();
       },
       bots: async () => {
-        const { registerBotHandlers } = await import("./bots.js");
+        const [{ registerBotHandlers }] = await Promise.all([
+          import("./bots.js"),
+          ensureBotsStarted(),
+        ]);
         return () => registerBotHandlers();
       },
       botBubbles: async () => {
@@ -1200,6 +1213,7 @@ export function registerHandlers(
           import("../services/bot-bubbles/bot-bubbles-main.js"),
           import("../windows/bot-bubbles-window.js"),
           import("../windows/bot-bubbles-overlay-access.js"),
+          ensureBotsStarted(),
         ]);
         return () =>
           registerBotBubbleHandlers<IpcMainInvokeEvent>({
@@ -1228,6 +1242,7 @@ export function registerHandlers(
           await Promise.all([
             import("./bot-computers.js"),
             import("../services/bot-computers/bot-computers-main.js"),
+            ensureBotsStarted(),
           ]);
         return () => registerBotComputerHandlers(botComputerHandlerDependencies());
       },

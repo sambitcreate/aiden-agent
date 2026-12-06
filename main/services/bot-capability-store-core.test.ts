@@ -954,3 +954,55 @@ test("an app's revoke skips Bot notices only while Bot storage waits for repair"
   assert.equal(cleared, 1);
   assert.equal(skipped, 1, "a revoke that clears its notices reports no skip");
 });
+
+test("sealed legacy migration skips catalog revision requirement while preserving inventory and authority checks", () => {
+  const { state, editor } = fixture();
+  assert.throws(
+    () =>
+      editor.migrateLegacyBotsToFull({
+        botIds: ["bot:legacy-a"],
+        confirmedExplicitFull: true,
+      }),
+    /Invalid Bot catalog revision/u,
+    "unsealed migration still requires catalogRevision",
+  );
+
+  editor.migrateLegacyBotsToFull({
+    botIds: ["bot:legacy-a"],
+    chats: [{ botId: "bot:legacy-a", chatId: "chat:legacy-a" }],
+    catalogRevision,
+    confirmedExplicitFull: true,
+  });
+  assert.ok(state.legacyMigration);
+
+  const views = editor.migrateLegacyBotsToFull({
+    botIds: ["bot:legacy-a"],
+    chats: [{ botId: "bot:legacy-a", chatId: "chat:legacy-a" }],
+    confirmedExplicitFull: true,
+  });
+  assert.equal(views.length, 1);
+  assert.equal(views[0]?.botId, "bot:legacy-a");
+
+  assert.throws(
+    () =>
+      editor.migrateLegacyBotsToFull({
+        botIds: ["bot:legacy-a", "bot:missing"],
+        chats: [{ botId: "bot:legacy-a", chatId: "chat:legacy-a" }],
+        confirmedExplicitFull: true,
+      }),
+    /already sealed/u,
+  );
+
+  assert.throws(
+    () =>
+      editor.migrateLegacyBotsToFull({
+        botIds: ["bot:legacy-a"],
+        chats: [
+          { botId: "bot:legacy-a", chatId: "chat:legacy-a" },
+          { botId: "bot:legacy-a", chatId: "chat:missing" },
+        ],
+        confirmedExplicitFull: true,
+      }),
+    /already sealed/u,
+  );
+});

@@ -555,7 +555,13 @@ function WorkspaceChatSidebar({
     return { chatTitle: (id) => chatTitlesById.get(id), botName: (id) => botNames.get(id) };
   }, [bots.data, chatTitlesById]);
   const workspacesById = React.useMemo(() => indexWorkspacesById(workspaces), [workspaces]);
-  const foundationModels = useFoundationModelsConnection(capabilities.appleFoundationModels);
+  const [hasOpenedChatMenu, setHasOpenedChatMenu] = React.useState(false);
+  const handleChatMenuOpen = React.useCallback(() => {
+    setHasOpenedChatMenu(true);
+  }, []);
+  const foundationModels = useFoundationModelsConnection(
+    capabilities.appleFoundationModels && hasOpenedChatMenu,
+  );
   const [search, setSearch] = React.useState("");
   const initialPreferences = React.useMemo(readSidebarPreferences, []);
   const { view, setView } = useSidebarView();
@@ -2006,6 +2012,7 @@ function WorkspaceChatSidebar({
         shortcutsRevealed={chatShortcutsVisible}
         ariaKeyShortcuts={ariaKeyShortcut(shortcutBinding)}
         menu={menuItems}
+        onMenuOpen={handleChatMenuOpen}
         {...(inbox ? {} : { selectId: chat.id, inSelection: rowSelection.has(chat.id) })}
         onPointerEnter={() => prefetchChat(chat.id)}
         onFocus={() => prefetchChat(chat.id)}

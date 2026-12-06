@@ -17,6 +17,7 @@ import {
   MAX_DIAGNOSTIC_LOG_BYTES,
   MAX_DIAGNOSTIC_LOG_FILES,
   pruneDiagnosticJournalRetention,
+  pruneExpiredDiagnosticJournal,
   snapshotDiagnosticJournalFiles,
   writeDiagnosticEvent,
   writeDiagnosticEventSync,
@@ -1147,6 +1148,50 @@ test("the observer sees events the journal drops, and its failures stay out of t
     assert.deepEqual(seen, ["child-process-gone", "uncaught-exception"]);
   } finally {
     observeDiagnosticEvents(undefined);
+    await flushDiagnosticJournal();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("deferPrune skips synchronous init pruning until pruneExpiredDiagnosticJournal runs", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-diagnostic-defer-prune-"));
+  const target = path.join(dir, "aiden.log");
+  const rotated1 = `${target}.1`;
+  try {
+    const expiredAt = new Date("2026-08-01T00:00:00.000Z");
+    const nowAt = new Date(expiredAt.getTime() + MAX_DIAGNOSTIC_LOG_AGE_MS + 60_000);
+    await fs.writeFile(
+      rotated1,
+      `${JSON.stringify({ v: 1, at: expiredAt.toISOString(), level: "info", area: "app", event: "old" })}\n`,
+    );
+
+    initDiagnosticJournal({
+      targetPath: target,
+      profile: "production",
+      deferPrune: true,
+      now: () => nowAt,
+    });
+    const keptAfterInit = await fs.stat(rotated1).then(
+      () => true,
+      () => false,
+    );
+    assert.equal(
+      keptAfterInit,
+      true,
+      "deferPrune keeps initDiagnosticJournal from pruning synchronously",
+    );
+
+    await pruneExpiredDiagnosticJournal();
+    const existsAfterDeferredPrune = await fs.stat(rotated1).then(
+      () => true,
+      () => false,
+    );
+    assert.equal(
+      existsAfterDeferredPrune,
+      false,
+      "pruneExpiredDiagnosticJournal removes expired rotated segments asynchronously",
+    );
+  } finally {
     await flushDiagnosticJournal();
     await fs.rm(dir, { recursive: true, force: true });
   }

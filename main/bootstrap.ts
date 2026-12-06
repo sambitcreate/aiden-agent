@@ -38,6 +38,7 @@ if (desktopVersionRequested(process.argv, process.defaultApp === true)) {
     ),
     profile: runtimeProfile.id,
     writeMode: productionDiagnosticsDisabled ? "fatal-only" : "all",
+    deferPrune: true,
   });
   installProcessDiagnostics();
   void pruneExpiredDiagnosticCrashDumps(runtimeProfile.crashDumpsPath).catch(() => undefined);

@@ -8,7 +8,7 @@ import {
 import {
   generativeUiDraftDocumentHead,
   type GenerativeUiThemeTokens,
-} from "./generative-ui-html.js";
+} from "./generative-ui-document-head.js";
 
 /**
  * One-time `aiden-genui://preview/<token>` documents. Kept free of Electron

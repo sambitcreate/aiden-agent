@@ -205,7 +205,10 @@ import {
 import { botHandoffs } from "./bot-runtime/bot-handoffs-main.js";
 import { botRunStarts, botTurnIntents } from "./bot-runtime/bot-turn-intents-main.js";
 import { botMutationGate } from "./bot-mutation-gate.js";
-import { botApplicationService } from "./bot-application-service-main.js";
+import {
+  botApplicationService,
+  ensureBotApplicationStarted,
+} from "./bot-application-service-main.js";
 import {
   revokeBotNoticeAudience,
   type BotNoticeRevokePolicy,
@@ -353,9 +356,67 @@ function writeRemoteLog(entry: AidenRemoteServiceLogEntry): void {
   else logger.info("aiden-remote", entry.event, details);
 }
 
+type RemoteBotApplicationPort = ConstructorParameters<
+  typeof AidenRemoteBotService
+>[0]["application"];
+
+function createLazyBotApplicationPort(): RemoteBotApplicationPort {
+  return {
+    list: async () => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.list();
+    },
+    get: async (botId) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.get(botId);
+    },
+    createBot: async (input) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.createBot(input);
+    },
+    updateBot: async (input) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.updateBot(input);
+    },
+    createChat: async (input) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.createChat(input);
+    },
+    getCanonicalChat: async (botId) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.getCanonicalChat(botId);
+    },
+    capabilityCatalog: async (audienceId, botId) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.capabilityCatalog(audienceId, botId);
+    },
+    getBotAccess: async (botId) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.getBotAccess(botId);
+    },
+    modelSelection: async (audienceId, botId) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.modelSelection(audienceId, botId);
+    },
+    visionModelSelection: async (audienceId, botId) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.visionModelSelection(audienceId, botId);
+    },
+    updateBotAccess: async (input) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.updateBotAccess(input);
+    },
+    withBotMutation: async (botId, action) => {
+      await ensureBotApplicationStarted();
+      return botApplicationService.withBotMutation(botId, action);
+    },
+  };
+}
+
 async function authorizeRemoteRetainedBotChat(
   request: Readonly<AidenRemoteRetainedBotChatAuthorizationRequest>,
 ): Promise<boolean> {
+  await ensureBotApplicationStarted();
   return botApplicationService.authorizeRetainedChat({
     // A paired desktop reading host-wide sees Bot chats as the host owner does.
     audienceId:
@@ -560,6 +621,9 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     activeInboxHints?.revokeDevice(deviceId);
     activeHostRuns?.revokeDevice(deviceId);
     activeBotSessions?.revokeDevice(deviceId);
+    if (hostPlatformCapabilities().bots) {
+      await ensureBotApplicationStarted();
+    }
     const revoked = await revokeAidenRemoteRuntimeDevice(
       {
         state,
@@ -1031,6 +1095,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           botId: string,
           fullReady?: boolean,
         ): Promise<"ready" | "degraded" | "unavailable"> => {
+          await ensureBotApplicationStarted();
           const policy = await botCapabilityStore.getBotPolicy(botId);
           if (policy.accessMode === "full") {
             if (fullReady !== undefined) return fullReady ? "ready" : "unavailable";
@@ -1061,16 +1126,17 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             return "unavailable";
           }
         };
+        const remoteBotApplication = botsSupported ? createLazyBotApplicationPort() : undefined;
         const bots = botsSupported
           ? new AidenRemoteBotService({
-              application: botApplicationService,
+              application: remoteBotApplication!,
               chatStore,
               log: (message, error) => logger.warn("aiden-remote", message, error),
               avatar: createMainBotAvatarApplicationAdapter(instanceId),
               inbox: {
                 list: (deviceId, input) =>
                   createBotInboxProjectionService({
-                    listBots: () => botApplicationService.list(),
+                    listBots: () => remoteBotApplication!.list(),
                     listChatMetadata: () => chatStore.list(),
                     projectBatch: async (request) => {
                       const activities = await streams.projectChatActivities(
@@ -1082,12 +1148,15 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                   }).list(input),
               },
               deleteBot: async (botId) => {
+                await ensureBotApplicationStarted();
                 const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
                 await (await botSessionRuntime()).deleteBot(botId);
               },
               // The holder's view (revision 37: a person's pause is `paused`); the
               // router and the host feed project it for every other device.
               sessionStates: async (botIds) => {
+                if (botIds.length === 0) return new Map();
+                await ensureBotApplicationStarted();
                 const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
                 const runtime = await botSessionRuntime();
                 const rows = await mapWithConcurrency(
@@ -1108,6 +1177,8 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 openCount: async (botId) => (await botIssues.list(botId, { open: true })).length,
               },
               healthBatch: async (botIds) => {
+                if (botIds.length === 0) return new Map();
+                await ensureBotApplicationStarted();
                 const snapshot = await botCapabilityCatalog.snapshot({
                   audienceId: instanceId,
                 });
@@ -1124,6 +1195,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 return new Map(rows);
               },
               resolveProviderModel: async ({ audienceId, botId, providerId, modelId }) => {
+                await ensureBotApplicationStarted();
                 // A routine credential write during the snapshot must not fail
                 // the phone's send; read again under a fresh lease instead.
                 const {
@@ -1219,17 +1291,23 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
         const botAllowed = bots
           ? createAidenRemoteBotAllowList({
               allowed: {
-                list: async (botId) =>
-                  (await import("./bot-runtime/bot-session-main.js")).botAllowList.list(botId),
-                remove: async (botId, entryId) =>
-                  (await import("./bot-runtime/bot-session-main.js")).botAllowList.remove(
+                list: async (botId) => {
+                  await ensureBotApplicationStarted();
+                  return (await import("./bot-runtime/bot-session-main.js")).botAllowList.list(
+                    botId,
+                  );
+                },
+                remove: async (botId, entryId) => {
+                  await ensureBotApplicationStarted();
+                  return (await import("./bot-runtime/bot-session-main.js")).botAllowList.remove(
                     botId,
                     entryId,
-                  ),
+                  );
+                },
               },
               botExists: async (botId) => {
                 const [bot, { botLifecycleJournal }] = await Promise.all([
-                  botApplicationService.get(botId),
+                  remoteBotApplication!.get(botId),
                   import("./bot-capability-services-main.js"),
                 ]);
                 return (
@@ -1247,6 +1325,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           ? new AidenRemoteBotSessionService({
               bots,
               runtime: async () => {
+                await ensureBotApplicationStarted();
                 const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
                 return botSessionRuntime();
               },
@@ -1335,6 +1414,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 // The one process-wide starter the desktop uses: a Mac tap and a
                 // phone tap converge on one Bot, and only the creator sends the self-intro.
                 create: async (presetId, { audienceId, version }) => {
+                  await ensureBotApplicationStarted();
                   const { botStarter } = await import("./bot-runtime/bot-starter-main.js");
                   const result = await botStarter().startFromPreset(presetId, {
                     // Revision 61: a `bot:templates` phone names the version it was shown.
@@ -1345,10 +1425,18 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                   });
                   return { botId: result.bot.id, created: result.created };
                 },
-                presetBots: async () =>
-                  (await import("./bot-runtime/bot-starter-main.js")).botStarter().presetBots(),
-                introduce: async (botId) =>
-                  (await import("./bot-runtime/bot-starter-main.js")).botStarter().introduce(botId),
+                presetBots: async () => {
+                  await ensureBotApplicationStarted();
+                  return (await import("./bot-runtime/bot-starter-main.js"))
+                    .botStarter()
+                    .presetBots();
+                },
+                introduce: async (botId) => {
+                  await ensureBotApplicationStarted();
+                  return (await import("./bot-runtime/bot-starter-main.js"))
+                    .botStarter()
+                    .introduce(botId);
+                },
               },
               connectCardStatus: async (botId, card) => {
                 const { connectCardStatus } = await import("./bot-runtime/bot-session-main.js");
@@ -1670,6 +1758,8 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 // Revision 68 (`bot:needs-you`): the same signal this Mac's own Bot rows, the host feed
                 // and the Dock badge use, read without the transcript.
                 botNeedsYou: async (botIds: readonly string[]) => {
+                  if (botIds.length === 0) return new Set();
+                  await ensureBotApplicationStarted();
                   const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
                   const live = botLiveProjection();
                   const waiting = await mapWithConcurrency(botIds, 4, async (botId) =>
@@ -1679,6 +1769,8 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 },
                 // Revision 71 (`bot:last-active`): the sidebar row's recency, read from the same summary.
                 botRecency: async (botIds: readonly string[]) => {
+                  if (botIds.length === 0) return new Map();
+                  await ensureBotApplicationStarted();
                   const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
                   const live = botLiveProjection();
                   const rows = await mapWithConcurrency(botIds, 4, async (botId) => {
@@ -1699,10 +1791,12 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 botOpenWork: (await import("./bot-open-work/service-main.js")).botOpenWork,
                 botRoutineModels: {
                   ...(await import("./bot-routine-models-main.js")).botRoutineModels,
-                  resumeStatus: async (botId: string) =>
-                    (
+                  resumeStatus: async (botId: string) => {
+                    await ensureBotApplicationStarted();
+                    return (
                       await (await import("./bot-runtime/bot-session-main.js")).botSessionRuntime()
-                    ).executionResumeStatus(botId),
+                    ).executionResumeStatus(botId);
+                  },
                 },
                 botPeers: (await import("./bot-peers/service-main.js")).botPeers,
                 botAllowed,

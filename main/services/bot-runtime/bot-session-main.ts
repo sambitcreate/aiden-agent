@@ -1863,6 +1863,15 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
     runtime = undefined;
     throw error;
   });
+  if (!initialized) {
+    queueMicrotask(() => {
+      if (!initialized) {
+        void initializeBotSessionRuntime().catch((error: unknown) =>
+          logger.error("bots", "The Bot runtime could not start.", error),
+        );
+      }
+    });
+  }
   return runtime;
 }
 

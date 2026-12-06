@@ -19,7 +19,7 @@ import {
 } from "../../renderer/shared/appearance.js";
 import { appControlPolicy, appControlRevision, type AppControlState } from "./app-controls-core.js";
 import { parseSubagentModelSettingsStrict } from "./subagents/subagent-model-selection.js";
-import { parseSubagentWatchdogSettingsStrict } from "./subagents/watchdog/subagent-watchdog-core.js";
+import { parseSubagentWatchdogSettingsStrict } from "./subagents/watchdog/subagent-watchdog-settings.js";
 import {
   parseAppControlOperation,
   parseNewChatModelValue,

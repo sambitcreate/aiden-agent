@@ -116,7 +116,12 @@ import type {
   AppUpdateRestartResult,
 } from "../renderer/shared/app-update.js";
 import { devLogPath } from "./services/dev-log.js";
-import { flushDiagnosticJournal, writeDiagnosticEvent } from "./services/diagnostic-journal.js";
+import {
+  flushDiagnosticJournal,
+  pruneExpiredDiagnosticJournal,
+  writeDiagnosticEvent,
+} from "./services/diagnostic-journal.js";
+import { hasPersistedBotState, startBotApplication } from "./services/bot-startup-core.js";
 import { openProcessStartupIpcAdmission } from "./services/startup-ipc-admission.js";
 import { projectDiagnosticError } from "./services/diagnostics-contract.js";
 import { flushDiagnosticHealth } from "./services/diagnostic-health.js";
@@ -330,12 +335,11 @@ const gitWorktreeRecoveryModule = createLazyModule(async () => {
   return { ...git, ...worktreeRecovery, ...chatDeletionRecovery };
 });
 const botStartupBundleModule = createLazyModule(async () => {
-  const [startup, appService, connectionSetup] = await Promise.all([
-    import("./services/bot-startup-core.js"),
+  const [appService, connectionSetup] = await Promise.all([
     import("./services/bot-application-service-main.js"),
     import("./services/bot-connection-setup.js"),
   ]);
-  return { ...startup, ...appService, ...connectionSetup };
+  return { ...appService, ...connectionSetup };
 });
 
 function isAidenRemoteKeepingAppAlive(): boolean {
@@ -1983,7 +1987,22 @@ const linuxBackgroundTray = createLinuxBackgroundTrayController({
   },
 });
 
-async function createMainWindow(options: { startupAdmissionHeld?: boolean } = {}): Promise<void> {
+function mainWindowDisplayWorkAreas() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const displays = [
+    primaryDisplay,
+    ...screen.getAllDisplays().filter((display) => display.id !== primaryDisplay.id),
+  ];
+  return displays.map((display) => display.workArea);
+}
+
+async function createMainWindow(
+  options: {
+    startupAdmissionHeld?: boolean;
+    preloadedSettings?: AppSettings;
+    preloadedWindowState?: Awaited<ReturnType<typeof mainWindowState.restore>>;
+  } = {},
+): Promise<void> {
   let rendererCrashTimes: number[] = [];
   // macOS activate, a second-instance event, or a newly registered global
   // shortcut can all arrive while whenReady is still initializing. Never let
@@ -1996,20 +2015,14 @@ async function createMainWindow(options: { startupAdmissionHeld?: boolean } = {}
     return;
   }
 
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const displays = [
-    primaryDisplay,
-    ...screen.getAllDisplays().filter((display) => display.id !== primaryDisplay.id),
-  ];
-  const restoredWindowState = await mainWindowState.restore(
-    displays.map((display) => display.workArea),
-  );
+  const restoredWindowState =
+    options.preloadedWindowState ?? (await mainWindowState.restore(mainWindowDisplayWorkAreas()));
   if (mainWindow && !mainWindow.isDestroyed()) {
     await revealExistingMainWindow(mainWindow);
     return;
   }
 
-  const settings = await configStore.getSettings();
+  const settings = options.preloadedSettings ?? (await configStore.getSettings());
   const appearance = appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
   lastMainWindowAppearance = appearance;
   const windowChrome = resolveWindowChrome({
@@ -2927,9 +2940,11 @@ if (!ownsSingleInstanceLock) {
       // with the reconcile chain below. The startup IPC admission (installed in
       // bootstrap.ts) holds every renderer invoke until that chain finishes,
       // so no renderer reads or writes state before reconciliation.
-      nativeTheme.themeSource = normalizeAppearanceConfig(
-        (await configStore.getSettings()).appearance,
-      ).mode;
+      const [preloadedSettings, preloadedWindowState] = await Promise.all([
+        configStore.getSettings(),
+        mainWindowState.restore(mainWindowDisplayWorkAreas()),
+      ]);
+      nativeTheme.themeSource = normalizeAppearanceConfig(preloadedSettings.appearance).mode;
       // Before the window loads: a document only gets the custom-scheme image
       // loaders that exist when it commits. The store itself opens below.
       installStudioAssetProtocol({
@@ -2946,7 +2961,11 @@ if (!ownsSingleInstanceLock) {
       // handler must exist before the document commits (same Electron URLLoaderFactory rule).
       registerChatAttachmentProtocol();
       registerGenerativeUiProtocol();
-      initialMainWindow = createMainWindow({ startupAdmissionHeld: true });
+      initialMainWindow = createMainWindow({
+        startupAdmissionHeld: true,
+        preloadedSettings,
+        preloadedWindowState,
+      });
       // Observed below after reconciliation; never an unhandled rejection.
       initialMainWindow.catch(() => undefined);
       // Independent: each owns its own userData folder (terminal-history,
@@ -3246,21 +3265,35 @@ if (!ownsSingleInstanceLock) {
           ),
       });
       if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
-        const [
-          { installElectronConnectorWatchTransport },
-          { startBotApplication, initializeBotApplicationService, trackConnectionSetupFocus },
-        ] = await Promise.all([
-          import("./services/bot-routine-events/connector-watch-startup.js"),
-          botStartupBundleModule.load(),
+        const [hasPersistedBots, chats] = await Promise.all([
+          hasPersistedBotState(runtimeProfile.userDataPath),
+          chatStore.list(),
         ]);
-        installElectronConnectorWatchTransport(true);
-        if (!shutdownHasBegun())
-          await startBotApplication({
-            supported: hostPlatformCapabilities().bots,
-            initialize: initializeBotApplicationService,
-            trackConnectionSetupFocus,
-            logError: (message, error) => logger.error("bots", message, error),
-          });
+        const hasBotStateOrChats =
+          hasPersistedBots || chats.some((chat) => chat.botId !== undefined);
+        if (hasBotStateOrChats && !shutdownHasBegun()) {
+          const [
+            { installElectronConnectorWatchTransport },
+            {
+              initializeBotApplicationService,
+              markBotApplicationStarted,
+              trackConnectionSetupFocus,
+            },
+          ] = await Promise.all([
+            import("./services/bot-routine-events/connector-watch-startup.js"),
+            botStartupBundleModule.load(),
+          ]);
+          installElectronConnectorWatchTransport(true);
+          if (!shutdownHasBegun()) {
+            const outcome = await startBotApplication({
+              supported: hostPlatformCapabilities().bots,
+              initialize: initializeBotApplicationService,
+              trackConnectionSetupFocus,
+              logError: (message, error) => logger.error("bots", message, error),
+            });
+            if (outcome === "started") markBotApplicationStarted();
+          }
+        }
       }
       // Bot computers left running by an earlier launch stop, and interrupted ones are
       // marked for Reset. Apple silicon only; a Mac that never chose Set up runs no Lume.
@@ -3476,7 +3509,6 @@ if (!ownsSingleInstanceLock) {
           error,
         );
       }
-      refreshFoundationModelsStatus();
       // Bot bubbles: the saved heads come back on the same side and height.
       if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
         const { startBotBubbles } = await botBubblesModule.load();
@@ -3494,10 +3526,12 @@ if (!ownsSingleInstanceLock) {
             openExternal: openExternalUrl,
           });
       }
-      // Voice warm-up, a few seconds after launch so it never competes with the
-      // first window: the hidden dictation pill and the on-device voice model.
+      // Warm-ups deferred a few seconds after launch so they never compete with the
+      // first window: Apple Foundation Models probe, hidden dictation pill, and
+      // on-device voice model.
       setTimeout(() => {
         if (shutdownHasBegun()) return;
+        refreshFoundationModelsStatus();
         if (isDictationShortcutActive()) {
           void dictationModule
             .load()
@@ -3613,6 +3647,7 @@ if (!ownsSingleInstanceLock) {
 
       openProcessStartupIpcAdmission();
       startupIpcAdmitted = true;
+      void pruneExpiredDiagnosticJournal().catch(() => undefined);
       void analyticsService().start();
       writeDiagnosticEvent({
         level: "info",

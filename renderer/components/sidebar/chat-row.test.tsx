@@ -570,3 +570,24 @@ test("a chat a Bot started names the Bot, not a chat, and still reads when the B
     "Started by “Release prep”",
   );
 });
+
+test("onMenuOpen fires when the context menu opens", async () => {
+  let opens = 0;
+  render(
+    <TooltipProvider>
+      <ChatRow
+        title="Fix the build"
+        status={{ state: "idle", unread: false }}
+        menu={menu}
+        onMenuOpen={() => {
+          opens += 1;
+        }}
+        onOpen={() => {}}
+      />
+    </TooltipProvider>,
+  );
+
+  fireEvent.contextMenu(screen.getByRole("button", { name: /^Fix the build$/u }));
+  await screen.findByRole("menu");
+  assert.equal(opens, 1);
+});

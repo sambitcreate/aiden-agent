@@ -54,12 +54,14 @@ export function SidebarOverflowMenu({
   triggerClassName,
   contentClassName,
   triggerIcon = <MoreHorizontal />,
+  onOpenChange,
   children,
 }: React.PropsWithChildren<{
   ariaLabel: string;
   triggerClassName?: string;
   contentClassName: string;
   triggerIcon?: React.ReactNode;
+  onOpenChange?: (open: boolean) => void;
 }>) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const [sideOffset, setSideOffset] = React.useState(8);
@@ -94,6 +96,7 @@ export function SidebarOverflowMenu({
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
         if (nextOpen) positionOutsideSidebar();
+        onOpenChange?.(nextOpen);
       }}
     >
       <DropdownMenuTrigger asChild>

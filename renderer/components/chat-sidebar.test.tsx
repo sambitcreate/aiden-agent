@@ -278,3 +278,12 @@ test("toasts use elevation without a colored border or outline", () => {
   );
   assert.doesNotMatch(styles, /--elevation-toast: 0 0 0/u);
 });
+
+test("chat sidebar gates Apple Foundation Models probe until a chat menu opens", () => {
+  const sidebar = source("./chat-sidebar.tsx");
+  assert.match(
+    sidebar,
+    /useFoundationModelsConnection\(\s*capabilities\.appleFoundationModels && hasOpenedChatMenu,/u,
+  );
+  assert.match(sidebar, /onMenuOpen=\{handleChatMenuOpen\}/u);
+});

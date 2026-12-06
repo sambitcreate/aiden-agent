@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DataStore } from "./data-store.js";
-import { shouldRestoreAidenRemoteAtStartup } from "./aiden-remote-startup-restore.js";
+import {
+  readPersistedApprovedRoots,
+  shouldRestoreAidenRemoteAtStartup,
+} from "./aiden-remote-startup-restore.js";
 import {
   AidenRemoteStateRegistry,
   createDefaultAidenRemoteState,
@@ -1355,6 +1358,56 @@ test("startup restore reads the state document Remote Access actually writes", a
       await shouldRestoreAidenRemoteAtStartup(userData),
       true,
       "a FIFO goes to the service's repair path without blocking",
+    );
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
+});
+
+test("readPersistedApprovedRoots reads approved roots directly and fails closed to null on corrupt or unsafe files", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "aiden-remote-roots-"));
+  try {
+    const statePath = join(userData, "aiden-remote-v1.json");
+    assert.deepEqual(
+      await readPersistedApprovedRoots(userData),
+      [],
+      "absent state returns an empty list",
+    );
+
+    const pristine = createDefaultAidenRemoteState(() => Buffer.alloc(24, 9));
+    const root = {
+      id: "root_1",
+      label: "Projects",
+      folderPath: "/Users/example/Projects",
+      device: "42",
+      inode: "1337",
+      policyRevision: "rev_1",
+      createdAt: 1000,
+    };
+    await writeFile(statePath, JSON.stringify({ ...pristine, approvedRoots: [root] }));
+    assert.deepEqual(await readPersistedApprovedRoots(userData), [root]);
+
+    await writeFile(
+      statePath,
+      JSON.stringify({ ...pristine, approvedRoots: [{ ...root, badKey: true }] }),
+    );
+    assert.equal(
+      await readPersistedApprovedRoots(userData),
+      null,
+      "malformed approvedRoot entry returns null so Remote owns recovery",
+    );
+
+    await writeFile(statePath, "{corrupt");
+    assert.equal(await readPersistedApprovedRoots(userData), null);
+
+    const elsewhere = join(userData, "elsewhere.json");
+    await writeFile(elsewhere, JSON.stringify({ ...pristine, approvedRoots: [root] }));
+    await rm(statePath);
+    await symlink(elsewhere, statePath);
+    assert.equal(
+      await readPersistedApprovedRoots(userData),
+      null,
+      "symlinked state file is refused",
     );
   } finally {
     await rm(userData, { recursive: true, force: true });

@@ -40,6 +40,10 @@ import {
 } from "../subagent-background-bridge.js";
 import type { BackgroundSubagentLaunchInputV2 } from "../background-subagent-runtime-core.js";
 import {
+  parseSubagentWatchdogSettings as parseSettingsFromSettingsModule,
+  parseSubagentWatchdogSettingsStrict as parseStrictSettingsFromSettingsModule,
+} from "./subagent-watchdog-settings.js";
+import {
   buildSubagentWatchdogPrompt,
   computeSubagentChangeSignature,
   escapeWatchdogXml,
@@ -1745,4 +1749,18 @@ test("background and foreground retry/resume adapters honor resolveLspPrepassEna
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("subagent-watchdog-settings exposes the same strict/lenient parsers without markdown dependencies", () => {
+  assert.equal(parseStrictSettingsFromSettingsModule, parseSubagentWatchdogSettingsStrict);
+  assert.equal(parseSettingsFromSettingsModule, parseSubagentWatchdogSettings);
+  assert.deepEqual(
+    parseStrictSettingsFromSettingsModule({
+      enabled: true,
+      model: "openai/gpt-5",
+      cadence: "mid_run",
+    }),
+    { enabled: true, model: "openai/gpt-5", cadence: "mid_run" },
+  );
+  assert.throws(() => parseStrictSettingsFromSettingsModule({ unknownKey: true }));
 });
