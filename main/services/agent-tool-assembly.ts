@@ -230,23 +230,29 @@ export async function assembleAgentTools(
     }
   }
 
-  const webSearchTool = await sources.webSearchToolForGeneration();
-  if (webSearchTool) tools.push(webSearchTool);
-
   // Every skill consumer uses this exact authoritative snapshot.
   const skillsEnabled = () => sources.skillsEnabled();
-  const skillSnapshot =
-    ctx.includeSkillTools !== false && (await skillsEnabled())
-      ? (ctx.skillSnapshot ??
-        (ctx.workspaceId ? await sources.skillSnapshot(ctx.workspaceId) : undefined))
-      : undefined;
+  const [webSearchTool, skillSnapshot, configuredMcpTools] = await Promise.all([
+    sources.webSearchToolForGeneration(),
+    ctx.includeSkillTools !== false
+      ? skillsEnabled().then((enabled) =>
+          enabled
+            ? (ctx.skillSnapshot ??
+              (ctx.workspaceId ? sources.skillSnapshot(ctx.workspaceId) : undefined))
+            : undefined,
+        )
+      : Promise.resolve(undefined),
+    ctx.allowMcpTools !== false ? sources.configuredMcpTools(ctx) : Promise.resolve([]),
+  ]);
+  if (webSearchTool) tools.push(webSearchTool);
+
   if (ctx.includeSkillTools !== false && skillSnapshot) {
     tools.push(...buildSkillTools(skillSnapshot, ctx.permission !== "none", skillsEnabled));
   }
 
   // MCP server tools.
   if (ctx.allowMcpTools !== false) {
-    tools.push(...(await sources.configuredMcpTools(ctx)));
+    tools.push(...configuredMcpTools);
   }
 
   return tools;

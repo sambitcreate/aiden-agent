@@ -4241,3 +4241,38 @@ test("proactive LLM compaction still summarizes a genuine active-turn prefix bes
     "latest complete tool evidence remains in retained tail",
   );
 });
+
+test("dirCache enables cold restart openChat recovery and tolerates corrupt dirCache metadata", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-dircache-");
+  const first = new PiCompactionSessionStore({ root: async () => root });
+  for (let i = 0; i < 6; i++) {
+    const s = await first.openChat(`cached-chat-${i}`);
+    await s.appendMessage({ role: "user", content: `turn-${i}`, timestamp: 100 + i });
+  }
+  const indexPath = path.join(root, "aiden-journal-index.json");
+  const savedIndex = JSON.parse(await readFile(indexPath, "utf8")) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache?: { signature: string; files: Record<string, unknown> };
+  };
+  assert.equal(savedIndex.version, 1);
+  assert.equal(Object.keys(savedIndex.chats).length, 6);
+  assert.ok(savedIndex.dirCache);
+  assert.equal(Object.keys(savedIndex.dirCache.files).length, 6);
+
+  // Appending to one chat changes only that file; a restarted store reopens both cleanly.
+  const second = new PiCompactionSessionStore({ root: async () => root });
+  const reopened0 = await second.openChat("cached-chat-0");
+  assert.equal((await reopened0.buildContext()).messages.length, 1);
+
+  // A malformed optional dirCache field must fall back cleanly without quarantining valid chats.
+  const damaged = { ...savedIndex, dirCache: { signature: 123, files: "invalid" } };
+  await writeFile(indexPath, JSON.stringify(damaged));
+  const third = new PiCompactionSessionStore({ root: async () => root });
+  const reopened3 = await third.openChat("cached-chat-3");
+  assert.equal((await reopened3.buildContext()).messages.length, 1);
+  const corruptCopies = (await readdir(root)).filter((name) =>
+    name.startsWith(".aiden-journal-index.json."),
+  );
+  assert.equal(corruptCopies.length, 0);
+});

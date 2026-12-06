@@ -2512,3 +2512,64 @@ test("a turn's thinking level is saved in the same write as its message, survive
   );
   assert.equal("thinkingLevel" in botSaved, false, "a Bot chat never takes a chat level");
 });
+
+test("chat cache returns defensive copies, invalidates on external change, and bounds to 32 chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-lru-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const createdIds: string[] = [];
+  for (let i = 0; i < 35; i++) {
+    const created = await store.create({ title: `Chat ${i}` });
+    await store.appendMessage(created.id, { role: "user", content: `Prompt ${i}` });
+    createdIds.push(created.id);
+  }
+
+  // Caller mutations must never poison the warm LRU entry.
+  const firstRead = await store.getWithImageReferences(createdIds[34]!);
+  assert.ok(firstRead);
+  firstRead.title = "Caller tampered";
+  firstRead.messages.push({
+    id: "tampered",
+    role: "user",
+    content: "Tampered",
+    createdAt: Date.now(),
+  });
+  const secondRead = await store.getWithImageReferences(createdIds[34]!);
+  assert.equal(secondRead?.title, "Chat 34");
+  assert.equal(secondRead?.messages.length, 1);
+
+  // An external write changing file size/mtime invalidates the cached chat.
+  const targetPath = path.join(directory, `${createdIds[34]!}.json`);
+  const parsed = JSON.parse(await fs.readFile(targetPath, "utf8")) as Record<string, unknown>;
+  await fs.writeFile(
+    targetPath,
+    JSON.stringify({ ...parsed, title: "Externally edited title 34" }),
+  );
+  const afterExternalEdit = await store.getWithImageReferences(createdIds[34]!);
+  assert.equal(afterExternalEdit?.title, "Externally edited title 34");
+
+  // Re-reading every created chat across 35 chats evicts old entries cleanly.
+  for (const id of createdIds) {
+    assert.ok(await store.getWithImageReferences(id));
+  }
+});
+
+test("listSummaryMetadata returns defensive copies across cached reads and refreshes on index write", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-summary-memo-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const chat = await store.create({ title: "Original summary" });
+  const first = await store.listSummaryMetadata();
+  assert.equal(first.length, 1);
+  assert.equal(first[0]?.title, "Original summary");
+  first[0]!.title = "Caller mutated";
+
+  const second = await store.listSummaryMetadata();
+  assert.equal(second[0]?.title, "Original summary");
+
+  await store.rename(chat.id, "Updated summary");
+  const third = await store.listSummaryMetadata();
+  assert.equal(third[0]?.title, "Updated summary");
+});

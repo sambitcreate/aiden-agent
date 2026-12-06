@@ -456,6 +456,8 @@ export interface ToolFinishOptions {
   stoppedByUser?: boolean;
 }
 
+const TOOL_DETAIL_THROTTLE_MS = 75;
+
 export class GenerationTimelineProjector {
   private readonly timeline: GenerationTimeline;
   private readonly stepIndex = new Map<string, number>();
@@ -468,6 +470,8 @@ export class GenerationTimelineProjector {
   private reasoningOffset = 0;
   private openThinking: { index: number; startedAt: number } | null = null;
   private toolLabel: (toolName: string) => string | undefined = () => undefined;
+  private lastToolDetailEmitAt = -Infinity;
+  private toolDetailTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     generationId: string,
@@ -823,9 +827,25 @@ export class GenerationTimelineProjector {
     if (index === undefined) return;
     const step = this.timeline.steps[index];
     if (!step || !isToolStep(step) || isTerminalAgentStep(step.status)) return;
+    const timestamp = this.now();
     step.detail = detail;
-    step.updatedAt = this.now();
-    this.emit();
+    step.updatedAt = timestamp;
+    const elapsed = timestamp - this.lastToolDetailEmitAt;
+    if (elapsed >= TOOL_DETAIL_THROTTLE_MS) {
+      this.lastToolDetailEmitAt = timestamp;
+      this.emit();
+      return;
+    }
+    if (!this.toolDetailTimer) {
+      const waitMs = Math.max(1, TOOL_DETAIL_THROTTLE_MS - Math.max(0, elapsed));
+      this.toolDetailTimer = setTimeout(() => {
+        this.toolDetailTimer = null;
+        if (this.timeline.status !== "running") return;
+        this.lastToolDetailEmitAt = this.now();
+        this.emit();
+      }, waitMs);
+      this.toolDetailTimer.unref?.();
+    }
   }
 
   toolFinished(
@@ -958,6 +978,10 @@ export class GenerationTimelineProjector {
   }
 
   private emit(): void {
+    if (this.toolDetailTimer) {
+      clearTimeout(this.toolDetailTimer);
+      this.toolDetailTimer = null;
+    }
     this.publish(this.snapshot());
   }
 }

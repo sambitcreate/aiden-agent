@@ -156,6 +156,12 @@ function capabilitySchema(
 export interface SubagentToolDeclarationOptions {
   chatBatch?: import("./subagent-chat-batch.js").SubagentChatBatch;
   listHelpers?: () => Promise<readonly { runId: string; label: string; role: string }[]>;
+  listMcpInventory?: (
+    signal?: AbortSignal,
+  ) => Promise<readonly SubagentRequestableMcpInventoryV2[]>;
+  listMcpMutationInventory?: (
+    signal?: AbortSignal,
+  ) => Promise<readonly SubagentRequestableMcpInventoryV2[]>;
   /** Declare `mcpMutations`. Defaults to whether any mutating tool is requestable. */
   mcpMutationsDeclared?: boolean;
   /** Declare per-task `model` and `effort`. Defaults to whether a model choice exists. */
@@ -843,18 +849,28 @@ export function createSubagentTool(
     execute: async (_toolCallId, params, signal) => {
       if (isRecord(params) && params.action === "list") {
         // Reads host inventories only; nothing launches.
-        const customAgents = customAgentsDeclared
-          ? await supervisor.listCustomAgents?.().catch(() => [])
-          : undefined;
+        const [customAgents, liveMcpInventory, liveMcpMutationInventory, helpers] =
+          await Promise.all([
+            customAgentsDeclared
+              ? supervisor.listCustomAgents?.().catch(() => [])
+              : Promise.resolve(undefined),
+            declaration.listMcpInventory
+              ? declaration.listMcpInventory(signal)
+              : Promise.resolve(mcpInventory),
+            declaration.listMcpMutationInventory
+              ? declaration.listMcpMutationInventory(signal)
+              : Promise.resolve(mcpMutationInventory),
+            declaration.listHelpers ? declaration.listHelpers() : Promise.resolve(undefined),
+          ]);
         return textResult(
           JSON.stringify({
             ...subagentToolInventory(
-              mcpInventory,
-              mcpMutationInventory,
+              liveMcpInventory,
+              liveMcpMutationInventory,
               modelOptions,
               customAgents,
             ),
-            ...(declaration.listHelpers ? { helpers: await declaration.listHelpers() } : {}),
+            ...(helpers !== undefined ? { helpers } : {}),
           }),
         );
       }

@@ -146,6 +146,7 @@ export interface ForegroundSubagentPersistenceV2Input {
   writeEnabled?: boolean;
   fileMutatorBinary?: string;
   mcpInventory?: readonly SubagentMcpScopeV2[];
+  resolveMcpInventory?: (signal?: AbortSignal) => Promise<readonly SubagentMcpScopeV2[]>;
   mcpMutationsEnabled?: boolean;
   mcpMutationHost?: SubagentMcpMutationHostV2;
   shellEnabled?: boolean;
@@ -268,6 +269,7 @@ export function createForegroundSubagentPersistenceV2(input: ForegroundSubagentP
     childModel?: SubagentChildModelBinding,
     overrideWorkspaceRevision?: string,
     forceReadOnlyRole = false,
+    resolvedMcpInventory?: readonly SubagentMcpScopeV2[],
   ): SubagentAuthorityV2 {
     const existing = authorities.get(identity.runId);
     if (existing) return existing;
@@ -289,12 +291,14 @@ export function createForegroundSubagentPersistenceV2(input: ForegroundSubagentP
         throw new Error("Nested subagent parent authority is stale, revoked, or ineligible.");
       }
     }
-    const availableMcpInventory = (input.mcpInventory ?? []).flatMap((scope) => {
-      const tools = scope.tools.filter(
-        (tool) => tool.effect === "read" || input.mcpMutationsEnabled === true,
-      );
-      return tools.length > 0 ? [{ ...scope, tools }] : [];
-    });
+    const availableMcpInventory = (resolvedMcpInventory ?? input.mcpInventory ?? []).flatMap(
+      (scope) => {
+        const tools = scope.tools.filter(
+          (tool) => tool.effect === "read" || input.mcpMutationsEnabled === true,
+        );
+        return tools.length > 0 ? [{ ...scope, tools }] : [];
+      },
+    );
     const exactRequested = resolveRequestedSubagentCapabilitiesV2(
       requestedCapabilities,
       availableMcpInventory,
@@ -773,6 +777,13 @@ export function createForegroundSubagentPersistenceV2(input: ForegroundSubagentP
           }
           throw error;
         }
+        const needsMcpInventory =
+          requestedCapabilities.mcp.length > 0 ||
+          (requestedCapabilities.mcpMutations?.length ?? 0) > 0;
+        const resolvedMcpInventory =
+          needsMcpInventory && input.resolveMcpInventory
+            ? await input.resolveMcpInventory(value.signal)
+            : input.mcpInventory;
         try {
           const authority = prepareAuthority(
             value.identity,
@@ -787,6 +798,7 @@ export function createForegroundSubagentPersistenceV2(input: ForegroundSubagentP
               ? subagentWorkspaceRevisionV2(authorityWorkspaceOverride)
               : undefined,
             Boolean(value.workflowMeta && value.task.role !== "implementer"),
+            resolvedMcpInventory,
           );
           if (value.task.outputSchema !== undefined) {
             outputSchemaDigests.set(

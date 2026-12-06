@@ -160,7 +160,7 @@ test("chat removal deletes private child history before the chat can disappear",
     admissionCheck,
   );
   const requireExistingChat = llm.indexOf(
-    "await chatStore.get(params.chatId)",
+    "await chatStore.getWithImageReferences(params.chatId)",
     registerInitialization,
   );
   assert.ok(admissionCheck >= 0);
@@ -519,7 +519,9 @@ test("persisted chat workspace ownership closes generation admission before setu
     source("main/handlers/workspaces.ts"),
     source("main/services/workspace-application-service.ts"),
   ]);
-  const chatRead = llm.indexOf("const chat = await chatStore.get(params.chatId)");
+  const chatRead = llm.indexOf(
+    "const chat = await chatStore.getWithImageReferences(params.chatId)",
+  );
   const authority = llm.indexOf("authoritativeChatWorkspaceId(", chatRead);
   const bindInitialization = llm.indexOf(
     "initialization.workspaceId = authoritativeWorkspaceId",

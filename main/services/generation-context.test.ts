@@ -1530,3 +1530,36 @@ test("the prompt cache window follows the last request that used the cache on th
     { ttlMs: 300_000, lastRequestAt: 1_000 },
   );
 });
+
+test("extraLastUserTextChars matches full string expansion token estimates bit for bit", () => {
+  const anchored = assistant("anchor");
+  anchored.usage.input = 2_400;
+  anchored.usage.totalTokens = 2_400;
+
+  for (const extraChars of [120_000, 12_345, 7]) {
+    const baseText = "Summarize attachment:";
+    const expanded = projectNextContextUsage(
+      [user("old"), anchored, user(`${baseText}${"x".repeat(extraChars)}`)],
+      options,
+    );
+    const virtual = projectNextContextUsage(
+      [user("old"), anchored, user(baseText)],
+      options,
+      extraChars,
+    );
+    assert.deepEqual(virtual, expanded);
+
+    const expandedPressure = projectChatContextPressure(
+      [user("old"), anchored, user(`${baseText}${"x".repeat(extraChars)}`)],
+      options,
+      1_000,
+    );
+    const virtualPressure = projectChatContextPressure(
+      [user("old"), anchored, user(baseText)],
+      options,
+      1_000,
+      extraChars,
+    );
+    assert.deepEqual(virtualPressure, expandedPressure);
+  }
+});

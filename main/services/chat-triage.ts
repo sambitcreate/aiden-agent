@@ -138,6 +138,7 @@ export class ChatTriageStore {
       {
         normalize: (value) => normalizeFile(value, this.now()),
         fileMode: 0o600,
+        compact: true,
         maxBytes: 2 * 1_024 * 1_024,
       },
     );

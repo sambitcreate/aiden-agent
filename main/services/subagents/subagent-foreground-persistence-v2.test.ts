@@ -1225,3 +1225,63 @@ test("V2 grants retry random identities that accidentally match encoded private 
   assert.equal(prepared.authority?.grantId, "grant-00000000-0000-4000-8000-000000000001");
   assert.equal(calls, 2);
 });
+
+test("V2 persistence resolves MCP inventory lazily only when a task requests MCP access", async () => {
+  let calls = 0;
+  const persistence = createForegroundSubagentPersistenceV2({
+    ...input(store("v2", [])),
+    resolveMcpInventory: async () => {
+      calls++;
+      return [
+        {
+          serverId: "docs",
+          connectionFingerprint: "c".repeat(64),
+          tools: [{ toolName: "read", schemaHash: "d".repeat(64), effect: "read" }],
+        },
+      ];
+    },
+  });
+
+  const nonMcpPrepared = await persistence.prepareRun({
+    identity: { runId: "run-no-mcp", groupId: "group-lazy", childId: "child-1" },
+    task: { role: "scout", label: "Read only", task: "Inspect repo." },
+    requestedCapabilities: {
+      workspaceRead: true,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      mcp: [],
+    },
+    contextMode: "fresh",
+    contextRevision: "b".repeat(64),
+    deadlineMs: 5_000,
+    stop: () => {},
+  });
+  assert.equal(calls, 0);
+  await nonMcpPrepared.abortPreparation();
+
+  const mcpPrepared = await persistence.prepareRun({
+    identity: { runId: "run-with-mcp", groupId: "group-lazy", childId: "child-2" },
+    task: { role: "scout", label: "Read docs", task: "Read docs." },
+    requestedCapabilities: {
+      workspaceRead: false,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      mcp: [{ serverId: "docs", tools: ["read"] }],
+    },
+    contextMode: "fresh",
+    contextRevision: "b".repeat(64),
+    deadlineMs: 5_000,
+    stop: () => {},
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(
+    mcpPrepared.authority?.capabilities.mcp.map((grant) => ({
+      serverId: grant.serverId,
+      tools: grant.tools.map((tool) => tool.toolName),
+    })),
+    [{ serverId: "docs", tools: ["read"] }],
+  );
+  await mcpPrepared.abortPreparation();
+});
