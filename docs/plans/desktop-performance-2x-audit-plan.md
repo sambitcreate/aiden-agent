@@ -1,6 +1,6 @@
 # Desktop App 2× Snappiness, Responsiveness & Efficiency Deep-Dive Audit
 
-- **Status:** Verified source & empirical audit complete; implementation unstarted
+- **Status:** Implemented on `rebuild_perf_audit_markdown` (all 6 waves / 14 phases `1A`–`6B` complete; ready for PR review & merge)
 - **Date:** 2026-12-05
 - **Audited Commit:** `1c8782c76` (`origin/main`, `v0.72.0`, Pi `1.6.0`, Remote API revision 74)
 - **Scope:** Electron desktop application (`main/`, `renderer/`, `vite.config.ts`, `scripts/build-electron.mjs`)
