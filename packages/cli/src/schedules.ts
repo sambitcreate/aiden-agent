@@ -51,7 +51,7 @@ import { JsonStore, acquireLease, readJson } from "./state.ts";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
 import { accessFor, assertCliWorkspaceFolderPresent, workspaceStore } from "./workspaces.ts";
 
-interface CodemodeStateEntry {
+export interface CodemodeStateEntry {
   state?: unknown;
   runs: number;
   updatedAt: number;
@@ -60,7 +60,108 @@ interface CodemodeStateEntry {
   lastWakeAt?: number;
 }
 
-type CodemodeStateMap = Record<string, CodemodeStateEntry>;
+export type CodemodeStateMap = Record<string, CodemodeStateEntry>;
+
+export interface CliCodemodeWakeReservation {
+  admitted: true;
+  dayKey: string;
+  now: number;
+  nextRunsToday: number;
+  prevDayKey?: string;
+  prevRunsToday?: number;
+  prevLastWakeAt?: number;
+}
+
+/**
+ * Durable per-task codemode wake rate limiter backed by `schedule-codemode-state.json`.
+ * Reserves the 5-minute gap and 48/day slot BEFORE delivery so a crash during or right
+ * after delivery cannot admit duplicate wakes on restart; refunds only known failures.
+ */
+export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeStateMap>) {
+  return {
+    async reserve(
+      taskId: string,
+      now: number,
+    ): Promise<{ admitted: false } | CliCodemodeWakeReservation> {
+      const dayKey = localDayKey(now);
+      return stateStore.update((draft) => {
+        const current = draft[taskId];
+        const prevDayKey = current?.dayKey;
+        const prevRunsToday = current?.runsToday;
+        const prevLastWakeAt =
+          typeof current?.lastWakeAt === "number" ? current.lastWakeAt : undefined;
+        const currentRunsToday =
+          prevDayKey === dayKey && typeof prevRunsToday === "number" ? prevRunsToday : 0;
+        if (
+          prevLastWakeAt !== undefined &&
+          now - prevLastWakeAt < SCHEDULED_TASK_TRIGGER_LIMITS.minGapMs
+        ) {
+          return { admitted: false as const };
+        }
+        if (currentRunsToday >= SCHEDULED_TASK_TRIGGER_LIMITS.perDay) {
+          return { admitted: false as const };
+        }
+        const nextRunsToday = currentRunsToday + 1;
+        draft[taskId] = {
+          ...(current ?? { runs: 0, updatedAt: now }),
+          dayKey,
+          runsToday: nextRunsToday,
+          lastWakeAt: now,
+        };
+        return {
+          admitted: true as const,
+          dayKey,
+          now,
+          nextRunsToday,
+          ...(prevDayKey !== undefined ? { prevDayKey } : {}),
+          ...(prevRunsToday !== undefined ? { prevRunsToday } : {}),
+          ...(prevLastWakeAt !== undefined ? { prevLastWakeAt } : {}),
+        };
+      });
+    },
+
+    async refund(taskId: string, reservation: CliCodemodeWakeReservation): Promise<void> {
+      await stateStore.update((draft) => {
+        const current = draft[taskId];
+        if (!current || current.lastWakeAt !== reservation.now) return;
+        const next: CodemodeStateEntry = {
+          ...("state" in current ? { state: current.state } : {}),
+          runs: current.runs,
+          updatedAt: current.updatedAt,
+          ...(reservation.prevDayKey !== undefined ? { dayKey: reservation.prevDayKey } : {}),
+          ...(reservation.prevRunsToday !== undefined
+            ? { runsToday: reservation.prevRunsToday }
+            : {}),
+          ...(reservation.prevLastWakeAt !== undefined
+            ? { lastWakeAt: reservation.prevLastWakeAt }
+            : {}),
+        };
+        draft[taskId] = next;
+      });
+    },
+
+    async commitState(
+      taskId: string,
+      outcome: { hasState: boolean; state?: unknown },
+    ): Promise<void> {
+      await stateStore.update((draft) => {
+        const current = draft[taskId];
+        draft[taskId] = {
+          ...(outcome.hasState
+            ? { state: outcome.state }
+            : current && "state" in current
+              ? { state: current.state }
+              : {}),
+          runs: (current?.runs ?? 0) + 1,
+          updatedAt: Date.now(),
+          ...(current?.dayKey !== undefined ? { dayKey: current.dayKey } : {}),
+          ...(current?.runsToday !== undefined ? { runsToday: current.runsToday } : {}),
+          ...(current?.lastWakeAt !== undefined ? { lastWakeAt: current.lastWakeAt } : {}),
+        };
+      });
+    },
+  };
+}
 
 type CliSandboxOptions = Pick<CodemodeSandboxOptions, "workerUrl" | "wasm">;
 
@@ -424,29 +525,13 @@ export function createCliScheduler(agentDir: string) {
     broadcast: () => {},
   });
 
+  const wakeLimiter = createCliCodemodeWakeLimiter(codemodeStateStore);
+
   async function persistCodemodeState(
     taskId: string,
     outcome: { hasState: boolean; state?: unknown },
-    wakeLimiter?: { dayKey: string; runsToday: number; lastWakeAt: number },
   ): Promise<void> {
-    await codemodeStateStore.update((draft) => {
-      const current = draft[taskId];
-      const dayKey = wakeLimiter?.dayKey ?? current?.dayKey;
-      const runsToday = wakeLimiter?.runsToday ?? current?.runsToday;
-      const lastWakeAt = wakeLimiter?.lastWakeAt ?? current?.lastWakeAt;
-      draft[taskId] = {
-        ...(outcome.hasState
-          ? { state: outcome.state }
-          : current && "state" in current
-            ? { state: current.state }
-            : {}),
-        runs: (current?.runs ?? 0) + 1,
-        updatedAt: Date.now(),
-        ...(dayKey !== undefined ? { dayKey } : {}),
-        ...(runsToday !== undefined ? { runsToday } : {}),
-        ...(lastWakeAt !== undefined ? { lastWakeAt } : {}),
-      };
-    });
+    await wakeLimiter.commitState(taskId, outcome);
   }
 
   let baseService!: ReturnType<typeof createScheduleServiceCore>;
@@ -757,29 +842,25 @@ export function createCliScheduler(agentDir: string) {
           }
           return;
         }
-        const dayKey = localDayKey(now);
-        const persistedRunsToday =
-          savedEntry?.dayKey === dayKey && typeof savedEntry.runsToday === "number"
-            ? savedEntry.runsToday
-            : 0;
-        if (entry.dayKey !== dayKey) {
-          entry.dayKey = dayKey;
-          entry.runsToday = persistedRunsToday;
-        } else {
-          entry.runsToday = Math.max(entry.runsToday, persistedRunsToday);
-        }
-        if (typeof savedEntry?.lastWakeAt === "number") {
-          entry.lastWakeAt =
-            entry.lastWakeAt !== undefined
-              ? Math.max(entry.lastWakeAt, savedEntry.lastWakeAt)
-              : savedEntry.lastWakeAt;
-        }
-        const withinMinGap =
-          entry.lastWakeAt !== undefined &&
-          now - entry.lastWakeAt < SCHEDULED_TASK_TRIGGER_LIMITS.minGapMs;
-        if (!withinMinGap && entry.runsToday < SCHEDULED_TASK_TRIGGER_LIMITS.perDay) {
-          const eventId = `watch_${randomBytes(12).toString("base64url")}`;
-          const runId = `run_${randomBytes(16).toString("base64url")}`;
+        const reservation = await wakeLimiter.reserve(task.id, now);
+        if (!reservation.admitted) return;
+        entry.dayKey = reservation.dayKey;
+        entry.runsToday = reservation.nextRunsToday;
+        entry.lastWakeAt = reservation.now;
+
+        const restoreEntry = () => {
+          entry.dayKey = reservation.prevDayKey ?? localDayKey(now);
+          entry.runsToday =
+            reservation.prevDayKey === entry.dayKey && typeof reservation.prevRunsToday === "number"
+              ? reservation.prevRunsToday
+              : 0;
+          entry.lastWakeAt = reservation.prevLastWakeAt;
+        };
+
+        const eventId = `watch_${randomBytes(12).toString("base64url")}`;
+        const runId = `run_${randomBytes(16).toString("base64url")}`;
+        let delivered = false;
+        try {
           const run = await baseService.runEvent(
             task.id,
             {
@@ -790,19 +871,21 @@ export function createCliScheduler(agentDir: string) {
             },
             runId,
           );
-          if (run.result === "success" || run.result === "silent") {
-            entry.lastWakeAt = now;
-            entry.runsToday += 1;
-            await persistCodemodeState(task.id, outcome, {
-              dayKey,
-              runsToday: entry.runsToday,
-              lastWakeAt: entry.lastWakeAt,
-            });
-            if (outcome.done) {
-              await markTaskCompleted(task.id, "done");
-              watchEntries.delete(taskId);
-            }
-          }
+          delivered = run.result === "success" || run.result === "silent";
+        } catch (error) {
+          restoreEntry();
+          await wakeLimiter.refund(task.id, reservation).catch(() => {});
+          throw error;
+        }
+        if (!delivered) {
+          restoreEntry();
+          await wakeLimiter.refund(task.id, reservation).catch(() => {});
+          return;
+        }
+        await persistCodemodeState(task.id, outcome);
+        if (outcome.done) {
+          await markTaskCompleted(task.id, "done");
+          watchEntries.delete(taskId);
         }
       } catch (error) {
         if (!controller.signal.aborted) {
