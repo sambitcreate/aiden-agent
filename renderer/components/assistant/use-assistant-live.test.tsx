@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test, { afterEach } from "node:test";
 import { LiveAudioDeviceError } from "../../lib/live-audio-devices.js";
 import type { DisplayMediaStream } from "../../lib/gemini-live-media-core.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
 
 test("Live device preparation failure prevents provider start and surfaces recovery", async () => {
   const fixture = await mountHook({

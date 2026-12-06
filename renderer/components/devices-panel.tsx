@@ -1,4 +1,5 @@
 import * as React from "react";
+import "./browser-devices.css";
 import { LoaderCircle, Monitor, RefreshCw, Smartphone, Tablet, TriangleAlert } from "lucide-react";
 import { Button, Switch, Text, toast } from "./ui";
 import { DeviceViewer } from "./device-viewer";

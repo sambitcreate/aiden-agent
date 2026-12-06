@@ -1,5 +1,6 @@
 import "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,9 +10,18 @@ import type {
   BotOpenWorkResult,
   BotOpenWorkSnapshot,
 } from "../../shared/bot-open-work";
-import { BotOpenWorkContent } from "./bot-open-work-page";
 import type { BotOpenWorkApi } from "./use-bot-open-work";
 import { pendingOpenWork } from "./open-work-journal";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotOpenWorkContent } = await import("./bot-open-work-page");
 
 const bot = { id: "bot-work", name: "Scout" };
 const clients: QueryClient[] = [];

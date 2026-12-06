@@ -176,7 +176,7 @@ export function TodoPanel({
             <button
               type="button"
               data-shape="circle"
-              className="pointer-events-auto flex min-h-9 max-w-full items-center gap-2 rounded-pill bg-popover/95 px-3.5 text-small text-secondary shadow-popover outline-none backdrop-blur-xl transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none"
+              className="pointer-events-auto flex min-h-9 max-w-full items-center gap-2 rounded-pill bg-popover px-3.5 text-small text-secondary shadow-popover outline-none transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none"
               aria-label={`${title}. Focus or hover for details.`}
             >
               <LockKeyhole className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
@@ -226,7 +226,7 @@ export function TodoPanel({
           <button
             type="button"
             data-shape="circle"
-            className="pointer-events-auto flex min-h-9 max-w-[min(100%,38rem)] items-center gap-2 rounded-pill bg-popover/95 px-3.5 text-small shadow-popover outline-none backdrop-blur-xl transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none"
+            className="pointer-events-auto flex min-h-9 max-w-[min(100%,38rem)] items-center gap-2 rounded-pill bg-popover px-3.5 text-small shadow-popover outline-none transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none"
             aria-label={`Tasks: step ${currentIndex} of ${tasks.length}. ${chipDetail}. Focus or hover for full details.`}
           >
             {current ? (

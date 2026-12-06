@@ -1,9 +1,8 @@
 import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { BotChatRoute } from "../bot-chat-route";
-import { settleBotPendingSends } from "./bot-chat-pane";
 import { BotPanelHandoff } from "./bot-panel-handoff";
 import { clearHandoffTaken } from "../../components/bots/handoff-taken";
 import { mountWithBotRouter } from "./test-providers";
@@ -18,6 +17,17 @@ import {
 } from "../../lib/bot-sidebar-preferences";
 import { APPEARANCE_CHANGE_EVENT, cacheAppearance } from "../../lib/appearance-runtime";
 import { createDefaultAppearanceConfig } from "../../shared/appearance";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotChatRoute } = await import("../bot-chat-route");
+const { settleBotPendingSends } = await import("./bot-chat-pane");
 
 afterEach(cleanup);
 beforeEach(() => {

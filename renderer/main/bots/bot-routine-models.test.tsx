@@ -1,11 +1,22 @@
 import "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "./test-dom";
-import { BotRoutineModelDialog, type BotRoutineModelApi } from "./bot-routine-models";
+import type { BotRoutineModelApi } from "./bot-routine-models";
 import { pendingRoutineModelChanges, recordRoutineModelAttempt } from "./routine-model-journal";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotRoutineModelDialog } = await import("./bot-routine-models");
 import type {
   BotRoutineModelCatalog,
   BotRoutineModelResult,

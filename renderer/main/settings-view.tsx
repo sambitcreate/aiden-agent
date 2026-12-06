@@ -1,6 +1,7 @@
 // In-app full-screen settings: left nav + section content, with "Back to app".
 
 import { HistoryNavButtons } from "../components/history-nav";
+import "./settings/settings.css";
 import * as React from "react";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { Button, ScrollArea, Sidebar, SplitView } from "../components/ui";

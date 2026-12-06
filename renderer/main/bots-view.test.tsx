@@ -1,13 +1,23 @@
 import "./bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test, { afterEach } from "node:test";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import { installBotTestIpc } from "./bots/test-dom";
 import { mountWithBotRouter } from "./bots/test-providers";
 import { botFixture } from "./bots/test-fixtures";
-import { BotsView } from "./bots-view";
 import { BOT_SECRET_SERVICE_GUIDANCE } from "../shared/bot-secret-service-errors";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("./bots-view");
 afterEach(cleanup);
 import {
   BOT_CANONICAL_PHOTO_CACHE_MAX_BYTES,

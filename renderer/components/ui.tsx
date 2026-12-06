@@ -997,6 +997,7 @@ export function Sidebar({
   /** The scrolling list and `belowList` together, for keyboard movement that spans both. */
   listRegionRef?: React.Ref<HTMLDivElement>;
 }>) {
+  const split = React.useContext(SplitContext);
   const viewport = React.useRef<HTMLDivElement>(null);
   const [atTop, setAtTop] = React.useState(true);
   const [atBottom, setAtBottom] = React.useState(true);
@@ -1009,9 +1010,16 @@ export function Sidebar({
   React.useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const update = () => updateScrollEdges(element);
-    const frame = requestAnimationFrame(update);
-    const resizeObserver = new ResizeObserver(update);
+    let frame = 0;
+    const scheduleUpdate = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        updateScrollEdges(element);
+      });
+    };
+    scheduleUpdate();
+    const resizeObserver = new ResizeObserver(scheduleUpdate);
     resizeObserver.observe(element);
     const observeChildren = () => {
       for (const child of element.children) {
@@ -1021,11 +1029,12 @@ export function Sidebar({
     observeChildren();
     const mutationObserver = new MutationObserver(() => {
       observeChildren();
-      update();
+      scheduleUpdate();
     });
-    mutationObserver.observe(element, { childList: true, subtree: true });
+    // Direct child sections already observe their own height via ResizeObserver.
+    mutationObserver.observe(element, { childList: true });
     return () => {
-      cancelAnimationFrame(frame);
+      if (frame) cancelAnimationFrame(frame);
       resizeObserver.disconnect();
       mutationObserver.disconnect();
     };
@@ -1035,7 +1044,10 @@ export function Sidebar({
     <div
       data-sidebar
       data-focus-region="sidebar"
-      className="glass-surface relative flex h-full min-h-0 flex-col overflow-hidden"
+      className={cn(
+        "relative flex h-full min-h-0 flex-col overflow-hidden",
+        split?.overlaid ? "glass-surface" : "bg-sidebar",
+      )}
     >
       <div className="drag-region flex h-13 shrink-0 items-center justify-end px-3">{actions}</div>
       {searchable ? (
@@ -1691,6 +1703,7 @@ export function ScrollArea({
   return (
     <div
       data-scroll-area
+      data-scroll-at-top={atTop}
       className={cn("relative isolate h-full min-h-0 overflow-hidden bg-background", className)}
       // Sticky descendants (transcript section headers) rest just below the
       // overlaid toolbar instead of sliding underneath it.

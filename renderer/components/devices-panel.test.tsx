@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceHostStatus, DeviceServiceState, DeviceSummary } from "../shared/devices.js";
 import { DeviceViewer, deviceStatusLabel } from "./device-viewer.js";
-import { DevicesPanel, DevicesPanelView, type DevicesPanelViewProps } from "./devices-panel.js";
 import { DeviceFloatingPlaceholder } from "./device-floating-placeholder.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { DevicesPanel, DevicesPanelView } = await import("./devices-panel.js");
+import type { DevicesPanelViewProps } from "./devices-panel.js";
 
 const IPHONE: DeviceSummary = {
   hostId: "local",

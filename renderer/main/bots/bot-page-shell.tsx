@@ -3,6 +3,7 @@
 // fade) with a back button, and the Settings page column, groups and rows.
 
 import * as React from "react";
+import "../settings/settings.css";
 import { ChevronLeft } from "lucide-react";
 import { AlertDialog, Button, ScrollArea } from "../../components/ui";
 import { SettingsPage } from "../../components/settings/settings-page";

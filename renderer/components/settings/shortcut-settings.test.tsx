@@ -1,5 +1,6 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -12,7 +13,16 @@ import {
   type KeybindingMutation,
   type KeybindingSnapshot,
 } from "../../shared/keybindings";
-import { ShortcutSettings } from "./shortcut-settings";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { ShortcutSettings } = await import("./shortcut-settings");
 
 afterEach(cleanup);
 

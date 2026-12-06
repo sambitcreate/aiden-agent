@@ -1,16 +1,26 @@
 import { installBotTestIpc, type BotTestIpcCall } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import type { BotLiveSnapshot } from "../../shared/bot-live";
 import type { BotDefinition, BotUpdateInput } from "../../shared/bots";
 import { botWakeUpWhen } from "../../shared/bot-wake-ups";
-import { BotChatRoute } from "../bot-chat-route";
-import { BotsView } from "../bots-view";
 import { BOT_PANEL_OPEN_KEY, BOT_PANEL_TAB_KEY } from "./bot-panel-context";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture, catalogFixture } from "./test-fixtures";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotChatRoute } = await import("../bot-chat-route");
+const { BotsView } = await import("../bots-view");
 
 afterEach(cleanup);
 beforeEach(() => localStorage.clear());

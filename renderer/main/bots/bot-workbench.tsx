@@ -9,6 +9,7 @@
 // Floating over a narrow chat, it repeats a waiting hand-off card's buttons.
 
 import * as React from "react";
+import "../settings/settings.css";
 import { LiveGuard } from "../../components/live-guard";
 import {
   WorkbenchPanel,

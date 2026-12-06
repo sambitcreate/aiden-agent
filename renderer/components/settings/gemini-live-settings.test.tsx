@@ -1,12 +1,22 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
 import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
-import { AidenLiveSettings } from "./gemini-live-settings";
 import { ScheduledTasksSettings } from "./scheduled-tasks-settings";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { AidenLiveSettings } = await import("./gemini-live-settings");
 
 afterEach(cleanup);
 

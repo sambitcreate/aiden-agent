@@ -2,6 +2,7 @@ import { botPanel, emitBotTestNotification, installBotTestIpc } from "./test-dom
 // Before anything loads react-dom, so React reports its commits to the probe.
 import { countRenders } from "./test-render-probe";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,13 +41,22 @@ import {
 import { BotPanelFiles } from "./bot-panel-files";
 import { BotPanelActivity } from "./bot-panel-activity";
 import { buildLibrarySections, classifyLibraryFile } from "./bot-panel-library";
-import { BotChatPane } from "./bot-chat-pane";
 import { botSidebarPreferenceActions } from "./use-bot-sidebar-preferences";
 import { shouldRestoreEnvironmentFocus } from "../../lib/environment-panel-state";
 import { botFixture } from "./test-fixtures";
 import { mountWithBotRouter } from "./test-providers";
 import { clearHandoffTaken } from "../../components/bots/handoff-taken";
 import { deferred } from "../../../main/shared/async-test-support.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotChatPane } = await import("./bot-chat-pane");
 
 beforeEach(() => {
   installBotTestIpc();

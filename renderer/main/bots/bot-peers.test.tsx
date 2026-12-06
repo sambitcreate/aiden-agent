@@ -1,11 +1,22 @@
 import "./test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BotPeerExchangeDialog, BotPeerManagerDialog, type BotPeerApi } from "./bot-peers";
+import type { BotPeerApi } from "./bot-peers";
 import { pendingBotPeerChanges, recordBotPeerAttempt, settleBotPeerStop } from "./bot-peer-journal";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotPeerExchangeDialog, BotPeerManagerDialog } = await import("./bot-peers");
 import { forgetBotPendingChanges, pendingChangeBotIds } from "../../lib/bot-local-pending";
 import type {
   BotPeerExchangeDetail,

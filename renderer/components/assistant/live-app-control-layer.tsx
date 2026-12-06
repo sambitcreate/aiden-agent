@@ -5,6 +5,7 @@
 // doing and its Take over button.
 
 import * as React from "react";
+import "../gemini-live/gemini-live.css";
 import { liveActivity } from "../../lib/live-activity";
 import { LiveAppControlController, isLiveConfirmAnswerTarget } from "../../lib/live-app-control";
 import { liveSessionBus } from "../../lib/live-session-bus";

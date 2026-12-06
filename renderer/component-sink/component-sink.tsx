@@ -6,6 +6,7 @@
 // app can reach it.
 
 import * as React from "react";
+import "../main/settings/settings.css";
 import {
   Bell,
   ChevronDown,

@@ -1,12 +1,19 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import {
-  BotBubbleTransitionView,
-  SHRINK_HEAD_WAIT_MS,
-  type OverlayTransition,
-} from "./overlay-app";
+import type { OverlayTransition } from "./overlay-app";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotBubbleTransitionView, SHRINK_HEAD_WAIT_MS } = await import("./overlay-app");
 
 /** One animation the view started, as the test's stand-in for Web Animations recorded it. */
 interface Played {

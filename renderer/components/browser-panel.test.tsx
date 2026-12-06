@@ -1,13 +1,24 @@
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test, { afterEach } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BrowserDeviceToolbar, BrowserEmptyState, BrowserPanel } from "./browser-panel.js";
 import { BrowserAnnotationEditor } from "./browser-annotation-editor.js";
 import { TooltipProvider } from "./ui.js";
 import { BROWSER_DEVICE_PRESETS } from "../lib/browser-ui-state.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BrowserDeviceToolbar, BrowserEmptyState, BrowserPanel } =
+  await import("./browser-panel.js");
 import {
   storedEnvironmentPanelTab,
   reduceEnvironmentSurfaceState,

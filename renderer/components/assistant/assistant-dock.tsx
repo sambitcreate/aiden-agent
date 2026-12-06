@@ -4,6 +4,7 @@
 // is connecting, stopping, or has disconnected.
 
 import * as React from "react";
+import "../gemini-live/gemini-live.css";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useCommandHandler } from "../../lib/command-system";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -339,13 +340,14 @@ export function AssistantDockPresentation({
       ) : null}
       <div
         ref={dockRef}
-        className="aiden-live-dock pointer-events-none absolute z-40 flex flex-col items-end gap-2 transition-[right,bottom] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none"
+        className="aiden-live-dock pointer-events-none absolute z-40 flex flex-col items-end gap-2 transition-transform duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none"
         style={{
-          right: `calc(var(--aiden-live-edge-inset) + ${Math.max(0, rightInset)}px)`,
-          bottom:
+          right: "var(--aiden-live-edge-inset)",
+          transform: `translate3d(${-Math.max(0, rightInset)}px, ${
             cornerClearance > 0
-              ? `max(var(--aiden-live-edge-inset), ${cornerClearance}px)`
-              : undefined,
+              ? `calc(-1 * max(0px, ${cornerClearance}px - var(--aiden-live-edge-inset)))`
+              : "0px"
+          }, 0)`,
         }}
       >
         {!live.active && live.error && (hudOpen || live.screenActive) ? (

@@ -214,7 +214,10 @@ test("allocated composer and settings widths drive their compact layouts", () =>
   assert.match(settings, /className="settings-responsive mx-auto w-full max-w-5xl/u);
   assert.match(styles, /\.composer-responsive\s*\{\s*container: composer \/ inline-size;/u);
   assert.match(styles, /@container composer \(max-width: 520px\)/u);
-  assert.match(styles, /\.settings-responsive\s*\{\s*container: settings-content \/ inline-size;/u);
+  assert.match(
+    source("../main/settings/settings.css"),
+    /\.settings-responsive\s*\{\s*container: settings-content \/ inline-size;/u,
+  );
 });
 
 // Workspace layout is covered by Electron geometry checks in workspace-panel.spec.ts

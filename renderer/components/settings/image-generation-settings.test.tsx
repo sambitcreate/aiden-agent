@@ -1,15 +1,25 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc, type BotTestIpcCall } from "../../main/bots/test-dom";
-import { ImageGenerationSettings } from "./image-generation-settings";
 import type {
   ImageGenerationActionResult,
   ImageGenerationModelView,
   ImageGenerationProviderView,
   ImageGenerationState,
 } from "../../shared/image-generation/types";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { ImageGenerationSettings } = await import("./image-generation-settings");
 
 afterEach(cleanup);
 

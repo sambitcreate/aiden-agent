@@ -1,5 +1,6 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -18,7 +19,16 @@ import type {
   AidenRemoteStatusView,
 } from "../../shared/aiden-remote";
 import { Toaster, toast } from "../ui";
-import { RemoteAccessSettings } from "./remote-access-settings";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { RemoteAccessSettings } = await import("./remote-access-settings");
 
 // Never a legitimate piece of UI copy: any appearance in the DOM is a leak.
 const PAIRING_SECRET = "SENTINEL-PAIRING-SECRET-7f3c9a";

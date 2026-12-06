@@ -1,6 +1,7 @@
 import "../main/bots/test-dom.js";
 
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, mock, test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -10,11 +11,6 @@ import {
   installBotTestIpc,
   type BotTestIpcCall,
 } from "../main/bots/test-dom.js";
-import {
-  OnboardingFlow,
-  OnboardingOpenAiLogin,
-  starterWorkspaceApprovalPatch,
-} from "./onboarding-flow.js";
 import {
   markOnboardingCheckPending,
   OnboardingGate,
@@ -40,10 +36,22 @@ import type { NativeThemeInfo } from "../preload.js";
 import { createDefaultAppearanceConfig } from "../shared/appearance.js";
 import { BOT_AVATAR_COLORS } from "../shared/bots.js";
 import type { OnboardingSnapshot } from "../shared/onboarding.js";
-import { OnboardingFeatureGallery, onboardingFeatures } from "./onboarding-feature-gallery.js";
 import { toast } from "./ui.js";
 import { FEATURE_ART } from "./onboarding-art/feature-art.js";
 import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { OnboardingFlow, OnboardingOpenAiLogin, starterWorkspaceApprovalPatch } =
+  await import("./onboarding-flow.js");
+const { OnboardingFeatureGallery, onboardingFeatures } =
+  await import("./onboarding-feature-gallery.js");
 
 afterEach(() => {
   cleanup();

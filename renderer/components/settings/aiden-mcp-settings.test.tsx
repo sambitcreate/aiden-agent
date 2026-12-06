@@ -1,5 +1,6 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,7 +14,16 @@ import {
   type AidenMcpServerStatusView,
 } from "../../shared/aiden-mcp";
 import { Toaster, toast } from "../ui";
-import { AidenMcpSettings } from "./aiden-mcp-settings";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { AidenMcpSettings } = await import("./aiden-mcp-settings");
 
 // Never a legitimate piece of UI copy: any appearance after the sheet closes is a leak.
 const TOKEN = "SENTINELtokenSENTINELtokenSENTINELtoken0000";

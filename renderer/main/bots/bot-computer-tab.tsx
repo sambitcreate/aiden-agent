@@ -13,6 +13,7 @@
 //   leave the screen.
 
 import * as React from "react";
+import "../../components/browser-devices.css";
 import { MousePointerClick, PictureInPicture2, Play, RefreshCw, Undo2 } from "lucide-react";
 import { AidenActivityMark } from "../../components/aiden-activity-mark";
 import { BotAvatar } from "../../components/bot-avatar";

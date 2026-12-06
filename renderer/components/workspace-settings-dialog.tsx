@@ -4,6 +4,7 @@
 // message and never stops a reply that is already running.
 
 import * as React from "react";
+import "../main/settings/settings.css";
 import { LiveGuard } from "./live-guard";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";

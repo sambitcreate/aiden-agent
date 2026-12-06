@@ -1,5 +1,6 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
@@ -7,8 +8,6 @@ import { LiveActivityStore, type LiveActivity } from "../../lib/live-activity";
 import { LiveSessionBus } from "../../lib/live-session-bus";
 import { AidenLiveVoiceAndLookFields } from "../settings/aiden-live-voice-settings";
 import { idleLiveController } from "./assistant-live-test-fixture";
-import { LiveRibbon, LiveRibbonMenuItems } from "./live-ribbon";
-import { AssistantDockPresentation } from "./assistant-dock";
 import {
   liveCornerClearance,
   measureLiveRibbonFootprint,
@@ -22,6 +21,17 @@ import {
 } from "./use-aiden-live-preferences";
 import type { AppSettings } from "../../lib/types";
 import type { AssistantLiveController } from "./use-assistant-live";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { LiveRibbon, LiveRibbonMenuItems } = await import("./live-ribbon");
+const { AssistantDockPresentation } = await import("./assistant-dock");
 
 afterEach(cleanup);
 

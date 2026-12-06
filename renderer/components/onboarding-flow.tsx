@@ -15,6 +15,7 @@ import {
   Sun,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import "../main/settings/settings.css";
 import * as React from "react";
 import {
   markOnboardingCheckPending,

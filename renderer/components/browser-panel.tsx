@@ -1,4 +1,5 @@
 import { chatBrowserState } from "../shared/browser";
+import "./browser-devices.css";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import {

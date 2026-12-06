@@ -1,6 +1,7 @@
 // Installs happy-dom; must stay the first import.
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import type * as React from "react";
 import { afterEach, test } from "node:test";
 import { cleanup, render } from "@testing-library/react";
@@ -9,11 +10,20 @@ import {
   type AidenElementFacts,
 } from "../../main/services/gemini-live/app-control/page-action";
 import { idleLiveController } from "./assistant/assistant-live-test-fixture";
-import { LiveRibbon } from "./assistant/live-ribbon";
 import { isLiveConfirmAnswerTarget } from "../lib/live-app-control";
 import { AccessRequestCard } from "./bots/access-request-card";
 import { DeviceEraseSection } from "./device-erase-control";
 import { LiveGuard } from "./live-guard";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { LiveRibbon } = await import("./assistant/live-ribbon");
 import {
   AlertDialog,
   Button,

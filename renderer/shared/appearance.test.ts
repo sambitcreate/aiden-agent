@@ -643,9 +643,10 @@ test("audited UI components retain semantic typography, radii, colors, and radio
   const geminiVoice = readRenderer("components/settings/gemini-voice-setup-dialog.tsx");
   const modelManager = readRenderer("components/settings/model-manager-view.tsx");
   const styles = readRenderer("styles.css");
-  const previewStyles = styles.slice(
-    styles.indexOf(".appearance-mode-preview {"),
-    styles.indexOf(".appearance-theme-grid {"),
+  const settingsStyles = readRenderer("main/settings/settings.css");
+  const previewStyles = settingsStyles.slice(
+    settingsStyles.indexOf(".appearance-mode-preview {"),
+    settingsStyles.indexOf(".appearance-theme-grid {"),
   );
 
   for (const source of typographySources) {
