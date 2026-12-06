@@ -12,47 +12,91 @@ export interface ChatActivitySnapshot {
   inputChatIds?: string[];
 }
 
+export interface RawChatActivitySnapshot {
+  revision: number;
+  activeChatIds: string[];
+  backgroundSubagentChatIds: string[];
+  approvalChatIds: string[];
+  inputChatIds: string[];
+}
+
 function isRevision(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** A filtered, unlisted UUID can belong to a Bot outside the regular chat index. */
-function activityIds(value: unknown, known?: ReadonlySet<string>): string[] | null {
+function rawActivityIds(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
   const ids = new Set<string>();
   for (const id of value) {
-    if (isDraftChatId(id) && known?.has(id)) ids.add(id);
-    else if (isSafeSubagentIdentifier(id)) ids.add(id);
-    else if (!known || !isDraftChatId(id)) return null;
+    if (typeof id !== "string") return null;
+    if (!isSafeSubagentIdentifier(id) && !isDraftChatId(id)) return null;
+    ids.add(id);
   }
   return [...ids];
+}
+
+/** Validates the structural shape of an activity snapshot while retaining draft IDs for later scoping. */
+export function parseRawChatActivitySnapshot(value: unknown): RawChatActivitySnapshot | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  if (!isRevision(candidate.revision)) return null;
+  const activeChatIds = rawActivityIds(candidate.activeChatIds);
+  const backgroundSubagentChatIds =
+    candidate.backgroundSubagentChatIds === undefined
+      ? []
+      : rawActivityIds(candidate.backgroundSubagentChatIds);
+  const approvalChatIds =
+    candidate.approvalChatIds === undefined ? [] : rawActivityIds(candidate.approvalChatIds);
+  const inputChatIds =
+    candidate.inputChatIds === undefined ? [] : rawActivityIds(candidate.inputChatIds);
+  if (!activeChatIds || !backgroundSubagentChatIds || !approvalChatIds || !inputChatIds)
+    return null;
+  return {
+    revision: candidate.revision,
+    activeChatIds,
+    backgroundSubagentChatIds,
+    approvalChatIds,
+    inputChatIds,
+  };
+}
+
+/** A filtered, unlisted UUID can belong to a Bot outside the regular chat index. */
+function filterActivityIds(
+  values: readonly string[],
+  known?: ReadonlySet<string>,
+): string[] | null {
+  const ids: string[] = [];
+  for (const id of values) {
+    if (isDraftChatId(id) && known?.has(id)) ids.push(id);
+    else if (isSafeSubagentIdentifier(id)) ids.push(id);
+    else if (!known || !isDraftChatId(id)) return null;
+  }
+  return ids;
+}
+
+export function filterChatActivitySnapshot(
+  raw: RawChatActivitySnapshot,
+  knownChatIds?: ReadonlySet<string>,
+): ChatActivitySnapshot | null {
+  const activeChatIds = filterActivityIds(raw.activeChatIds, knownChatIds);
+  const backgroundSubagentChatIds = filterActivityIds(raw.backgroundSubagentChatIds, knownChatIds);
+  const approvalChatIds = filterActivityIds(raw.approvalChatIds, knownChatIds);
+  const inputChatIds = filterActivityIds(raw.inputChatIds, knownChatIds);
+  if (!activeChatIds || !backgroundSubagentChatIds || !approvalChatIds || !inputChatIds)
+    return null;
+  return {
+    revision: raw.revision,
+    activeChatIds,
+    ...(backgroundSubagentChatIds.length ? { backgroundSubagentChatIds } : {}),
+    ...(approvalChatIds.length ? { approvalChatIds } : {}),
+    ...(inputChatIds.length ? { inputChatIds } : {}),
+  };
 }
 
 export function parseChatActivitySnapshot(
   value: unknown,
   knownChatIds?: ReadonlySet<string>,
 ): ChatActivitySnapshot | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const candidate = value as Record<string, unknown>;
-  if (!isRevision(candidate.revision)) return null;
-  const activeChatIds = activityIds(candidate.activeChatIds, knownChatIds);
-  const backgroundSubagentChatIds =
-    candidate.backgroundSubagentChatIds === undefined
-      ? []
-      : activityIds(candidate.backgroundSubagentChatIds, knownChatIds);
-  const approvalChatIds =
-    candidate.approvalChatIds === undefined
-      ? []
-      : activityIds(candidate.approvalChatIds, knownChatIds);
-  const inputChatIds =
-    candidate.inputChatIds === undefined ? [] : activityIds(candidate.inputChatIds, knownChatIds);
-  if (!activeChatIds || !backgroundSubagentChatIds || !approvalChatIds || !inputChatIds)
-    return null;
-  return {
-    revision: candidate.revision,
-    activeChatIds,
-    ...(backgroundSubagentChatIds.length ? { backgroundSubagentChatIds } : {}),
-    ...(approvalChatIds.length ? { approvalChatIds } : {}),
-    ...(inputChatIds.length ? { inputChatIds } : {}),
-  };
+  const raw = parseRawChatActivitySnapshot(value);
+  return raw ? filterChatActivitySnapshot(raw, knownChatIds) : null;
 }

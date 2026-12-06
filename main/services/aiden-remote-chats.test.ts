@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { analyticsSettled, captureAnalyticsEvents } from "./analytics/test-support.js";
-import type { Chat, ChatMessage } from "./types.js";
+import type { Chat, ChatMessage, ChatMeta } from "./types.js";
 import {
   AidenRemoteChatService,
   projectAidenRemoteChat,
@@ -5385,4 +5385,218 @@ test("pre-serialization conditional chat reads short-circuit 304 and track revis
         error.status === 409,
     );
   }
+});
+
+test("chat cache handles >64-chat LRU eviction, in-place mutations, summary row identity memoization, and bounded list concurrency", async () => {
+  const chats = new Map<string, Chat>();
+  const metas: ChatMeta[] = [];
+  for (let index = 1; index <= 70; index += 1) {
+    const id = `lru-chat-${index}`;
+    const chat: Chat = {
+      id,
+      workspaceId: "workspace-1",
+      title: `Chat ${index}`,
+      providerId: "openai",
+      model: "gpt-4o",
+      createdAt: 1_000 + index,
+      updatedAt: 2_000 + index,
+      messages: [
+        { id: `u-${index}`, role: "user", content: `Prompt ${index}`, createdAt: 1_100 },
+        {
+          id: `a-${index}`,
+          role: "assistant",
+          content: "First part\n\nSecond part",
+          createdAt: 1_200,
+          timeline: {
+            version: 3,
+            generationId: `gen-${index}`,
+            status: "completed",
+            startedAt: 1_150,
+            finishedAt: 1_200,
+            steps: [
+              {
+                id: "tool-1",
+                order: 0,
+                kind: "tool",
+                label: "Read",
+                toolName: "read",
+                toolCallId: "call-1",
+                status: "completed",
+                startedAt: 1_160,
+                updatedAt: 1_180,
+                finishedAt: 1_180,
+                contentOffset: 10,
+              },
+              {
+                id: "think-2",
+                order: 1,
+                kind: "thinking",
+                startedAt: 1_185,
+                updatedAt: 1_195,
+                finishedAt: 1_195,
+                contentOffset: 23,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    chats.set(id, chat);
+    metas.push({
+      id,
+      workspaceId: "workspace-1",
+      title: chat.title,
+      providerId: chat.providerId,
+      model: chat.model,
+      createdAt: chat.createdAt,
+      updatedAt: chat.updatedAt,
+      lastAssistantAt: 1_200,
+      lastAssistantSequence: 2,
+      lastAssistantMessageId: `a-${index}`,
+    });
+  }
+
+  let inFlightGets = 0;
+  let peakInFlightGets = 0;
+  let nowMs = 10_000;
+  const pendingTitles = new Set<string>();
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => metas,
+      listRegular: async () => metas,
+      listSummaryMetadata: async () => metas,
+      get: async (id) => {
+        inFlightGets += 1;
+        peakInFlightGets = Math.max(peakInFlightGets, inFlightGets);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        inFlightGets -= 1;
+        return {
+          chat: chats.get(id) ?? null,
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+          reconciliation: null,
+        };
+      },
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async () => {
+        throw new Error("unused");
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async () => undefined,
+    },
+    chatStore: {
+      get: async (id) => chats.get(id) ?? null,
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: {
+      beginChatTurn: () => {
+        throw new Error("unused");
+      },
+      start: async () => false,
+    },
+    streams: new AidenRemoteStreamService({
+      now: () => nowMs,
+      cancel: () => true,
+      approve: () => true,
+    }),
+    models: {
+      resolve: async () => ({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        thinkingLevels: [],
+        supportsImages: true,
+      }),
+    },
+    bots: {
+      get: async () => null,
+    },
+    botMutations: new BotMutationGate(),
+    isTitlePending: (chatId) => pendingTitles.has(chatId),
+    triage: {
+      snapshot: async () => ({
+        revision: 1,
+        chats: {
+          "lru-chat-1": { revision: 1, updatedAt: 5_000, snoozedUntil: 15_000 },
+        },
+      }),
+      set: async () => {
+        throw new Error("unused");
+      },
+    },
+    now: () => nowMs,
+    notifyChanged: () => undefined,
+  });
+
+  // Prime cache on chat-1, confirm 304, then read 66 other chats to evict chat-1 past 64-entry LRU.
+  const firstRead = await service.getConditional("lru-chat-1", { appControls: false });
+  assert.equal(firstRead.notModified, false);
+  const cachedHit = await service.getConditional("lru-chat-1", {
+    ifNoneMatch: firstRead.etag,
+    appControls: false,
+  });
+  assert.equal(cachedHit.notModified, true);
+
+  for (let index = 2; index <= 67; index += 1) {
+    const read = await service.getConditional(`lru-chat-${index}`, { appControls: false });
+    assert.equal(read.notModified, false);
+  }
+  const afterEviction = await service.getConditional("lru-chat-1", {
+    ifNoneMatch: firstRead.etag,
+    appControls: false,
+  });
+  assert.equal(afterEviction.notModified, true);
+
+  // Mutate chat-1 in place without touching updatedAt -> must invalidate cache.
+  chats.get("lru-chat-1")!.messages[1]!.content = "First part\n\nMutated part";
+  const afterMutation = await service.getConditional("lru-chat-1", {
+    ifNoneMatch: firstRead.etag,
+    appControls: false,
+  });
+  assert.equal(afterMutation.notModified, false);
+  assert.equal(afterMutation.value.messages[1]!.text, "First part\n\nMutated part");
+
+  // Legacy GET /chats list preserves order and caps concurrent chat reads at <= 12.
+  const listed = await service.list();
+  assert.equal(listed.chats.length, 70);
+  assert.equal(listed.chats[0]!.id, "lru-chat-1");
+  assert.equal(listed.chats[69]!.id, "lru-chat-70");
+  assert.ok(peakInFlightGets <= 12, `expected bounded concurrency <= 12, saw ${peakInFlightGets}`);
+  assert.ok(peakInFlightGets > 1, "expected parallel reads up to bound");
+
+  // freezeSummaryPage returns identical object references for unchanged rows, and updates on state or clock changes.
+  const feedFirst = await service.hostFeedChats();
+  const feedSecond = await service.hostFeedChats();
+  assert.equal(feedFirst.summaries.length, 70);
+  for (let index = 0; index < feedFirst.summaries.length; index += 1) {
+    assert.equal(feedSecond.summaries[index], feedFirst.summaries[index]);
+  }
+  const chat1Before = feedFirst.summaries.find((row) => row.id === "lru-chat-1")!;
+  assert.equal(chat1Before.inboxBucket, "snoozed");
+
+  // Advancing past snoozedUntil flips bucket and allocates a fresh row only for the affected chat.
+  nowMs = 20_000;
+  const feedAfterSnooze = await service.hostFeedChats();
+  const chat1After = feedAfterSnooze.summaries.find((row) => row.id === "lru-chat-1")!;
+  assert.notEqual(chat1After, chat1Before);
+  assert.notEqual(chat1After.inboxBucket, "snoozed");
+  const chat2Before = feedFirst.summaries.find((row) => row.id === "lru-chat-2")!;
+  const chat2After = feedAfterSnooze.summaries.find((row) => row.id === "lru-chat-2")!;
+  assert.equal(chat2After, chat2Before);
+
+  pendingTitles.add("lru-chat-2");
+  const feedAfterTitlePending = await service.hostFeedChats();
+  assert.notEqual(
+    feedAfterTitlePending.summaries.find((row) => row.id === "lru-chat-2"),
+    chat2After,
+  );
+  assert.equal(
+    feedAfterTitlePending.summaries.find((row) => row.id === "lru-chat-3"),
+    feedFirst.summaries.find((row) => row.id === "lru-chat-3"),
+  );
 });

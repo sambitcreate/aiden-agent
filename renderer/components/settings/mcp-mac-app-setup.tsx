@@ -7,9 +7,10 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Callout, Dialog, Field, FieldSet, Input, Switch, Text, toast } from "../ui";
-import { mcpApi } from "../../lib/ipc";
+import { mcpApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
-import { queryKeys, useMcpMacAppStatus } from "../../lib/queries";
+import { queryKeys } from "../../lib/queries";
+import { useMcpMacAppStatus } from "../../lib/queries-settings";
 import type { McpServer } from "../../lib/types";
 import type { MacAppMcpPreset } from "../../shared/connector-catalog";
 import { McpPresetIcon } from "./mcp-preset-icons";

@@ -1,18 +1,28 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
-import { McpSettings } from "./mcp-settings";
-import { ProvidersSettings } from "./providers-settings";
-import { SkillsSettings } from "./skills-settings";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { McpSettings } = await import("./mcp-settings");
+const { ProvidersSettings } = await import("./providers-settings");
+const { SkillsSettings } = await import("./skills-settings");
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("Live device pickers keep chevrons on one line and truncate long device names", () => {
-  const css = read("../../styles.css");
+  const css = read("../../main/settings/settings.css");
   assert.match(
     css,
     /settings-field-control > \.live-audio-device-select\s*\{\s*flex-wrap: nowrap;/,
@@ -42,10 +52,10 @@ test("every settings destination uses the shared page and grouped row system", (
   ]) {
     assert.ok(!read(`./${page}-settings.tsx`).includes(`<FieldSet title="${title}">`));
   }
-  const ui = read("../ui.tsx");
+  const ui = read("../ui-core.tsx");
   assert.match(ui, /settings-group-card/u);
   assert.match(ui, /settings-field-control/u);
-  const css = read("../../styles.css");
+  const css = read("../../main/settings/settings.css");
   assert.match(css, /--settings-card-fill:/u);
   assert.match(css, /settings-field-horizontal:has\(\.settings-field-control \[role="switch"\]\)/u);
   assert.doesNotMatch(
@@ -57,7 +67,7 @@ test("every settings destination uses the shared page and grouped row system", (
     /@container settings-content \(max-width: 540px\)[\s\S]*settings-field-horizontal:has\(\.settings-field-control \[role="switch"\]\)/u,
   );
   assert.match(ui, /settings-group-card overflow-visible/u);
-  assert.match(css, /outline: 2px solid var\(--focus-ring\)/u);
+  assert.match(read("../../styles.css"), /outline: 2px solid var\(--focus-ring\)/u);
 });
 
 test("Memory uses an SD-card silhouette and settings/onboarding use no brain icons", () => {

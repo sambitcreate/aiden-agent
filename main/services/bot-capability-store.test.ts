@@ -1328,3 +1328,25 @@ test("a Full Bot's chat reduction grants only its host-minted source and Schedul
   assert.equal(noSchedules.mode, "custom");
   await assert.rejects(store.admitConnectorSource(input));
 });
+
+test("isLegacyMigrationSealed reports seal state and sealed restart skips catalogRevision", async (t) => {
+  const { store } = storeAt(await temporaryRoot(t));
+  await store.initialize();
+  assert.equal(await store.isLegacyMigrationSealed(), false);
+
+  await store.migrateLegacyBotsToFull({
+    botIds: ["bot:one"],
+    chats: [{ botId: "bot:one", chatId: "chat:one" }],
+    catalogRevision,
+    confirmedExplicitFull: true,
+  });
+  assert.equal(await store.isLegacyMigrationSealed(), true);
+
+  const views = await store.migrateLegacyBotsToFull({
+    botIds: ["bot:one"],
+    chats: [{ botId: "bot:one", chatId: "chat:one" }],
+    confirmedExplicitFull: true,
+  });
+  assert.equal(views.length, 1);
+  assert.equal(views[0]?.botId, "bot:one");
+});

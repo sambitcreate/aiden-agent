@@ -1946,6 +1946,7 @@ export function createPortableConfigStores(
     { byProvider: {} },
     localRoot,
     {
+      compact: true,
       normalize: normalizeProviderModelCacheShape,
       // Regenerated from provider model listings; a rescue copy would only litter.
       preserveCorruptFile: false,

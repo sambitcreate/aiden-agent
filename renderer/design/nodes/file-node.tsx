@@ -37,7 +37,15 @@ import { pageGeometry } from "../frame-geometry";
 import {
   DESIGN_DEFAULT_WIDTH,
   DESIGN_FRAME_HEADER_PX,
-  useDesignNodeContext,
+  useDesignNodeActions,
+  useDesignNodeEntered,
+  useDesignNodeFileLastChangedAt,
+  useDesignNodeFrameVersion,
+  useDesignNodeGrant,
+  useDesignNodeLive,
+  useDesignNodePageEditing,
+  useDesignNodeUnresolvedCommentCount,
+  useDesignNodeVisible,
   withVersion,
 } from "./design-node-context";
 import { DesignNodeResizer, FrameSkeleton, MissingFrame, useRetiringFrame } from "./frame-parts";
@@ -325,38 +333,57 @@ export function FileFrame({
   );
 }
 
-export function FileNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const FileNode = React.memo(function FileNode({
+  id,
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
+  const {
+    enter,
+    markMissing,
+    remove,
+    onPageEdit,
+    pageEditCommand,
+    pageEditFinish,
+    pageEditComment,
+  } = useDesignNodeActions();
   const { frame } = data;
-  const version = canvas.frameVersionOf(frame);
+  const grant = useDesignNodeGrant();
+  const live = useDesignNodeLive(id);
+  const canvasVisible = useDesignNodeVisible();
+  const entered = useDesignNodeEntered(id);
+  const version = useDesignNodeFrameVersion(frame);
+  const lastSavedAtMs = useDesignNodeFileLastChangedAt(frame.path);
+  const openComments = useDesignNodeUnresolvedCommentCount(id);
+  const pageEditingElement = useDesignNodePageEditing(id);
   return (
     <>
       <DesignNodeResizer selected={selected} />
       <FileFrame
         frame={frame}
-        grant={canvas.grant}
+        grant={grant}
         selected={selected}
-        live={canvas.live.has(id)}
-        canvasVisible={canvas.visible}
-        entered={canvas.entered === id}
+        live={live}
+        canvasVisible={canvasVisible}
+        entered={entered}
         version={version}
-        onEnter={() => canvas.enter(id)}
-        onMissing={() => canvas.markMissing(id, version)}
-        onRemove={() => canvas.remove(id)}
+        onEnter={() => enter(id)}
+        onMissing={() => markMissing(id, version)}
+        onRemove={() => remove(id)}
         titleSlot={<FrameTitle frame={frame} />}
         actions={<FrameActions frame={frame} />}
-        onEditMessage={(message) => canvas.onPageEdit(id, message)}
-        lastSavedAtMs={canvas.fileLastChangedAt?.(frame.path) ?? null}
-        openComments={canvas.unresolvedCommentCount?.(id) ?? 0}
+        onEditMessage={(message) => onPageEdit(id, message)}
+        lastSavedAtMs={lastSavedAtMs}
+        openComments={openComments}
       />
-      {canvas.pageEditing?.frameId === id ? (
+      {pageEditingElement ? (
         <PageTextBar
-          tag={canvas.pageEditing.element.tag}
-          onCommand={canvas.pageEditCommand}
-          onDone={() => canvas.pageEditFinish(false)}
-          onComment={canvas.pageEditComment}
+          tag={pageEditingElement.tag}
+          onCommand={pageEditCommand}
+          onDone={() => pageEditFinish(false)}
+          onComment={pageEditComment}
         />
       ) : null}
     </>
   );
-}
+});

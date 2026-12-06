@@ -5,7 +5,7 @@
 // seen-reply watermark (shared across windows through localStorage) is unread.
 
 import { useMemo } from "react";
-import { useBot } from "../lib/queries";
+import { useBot } from "../lib/queries-bots";
 import { useBotLive } from "../lib/use-bot-live";
 import {
   botRecentReplyTimes,

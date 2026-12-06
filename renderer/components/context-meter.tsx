@@ -3,7 +3,8 @@
 // trips exactly when Aiden would compact; estimated figures carry a ~ prefix.
 
 import * as React from "react";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
+import { Button } from "./ui-core";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
 import {
   CONTEXT_WINDOW_TOO_SMALL_NOTE,
   ContextStatus,

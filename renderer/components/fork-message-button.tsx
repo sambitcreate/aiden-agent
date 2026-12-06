@@ -7,6 +7,7 @@ import * as React from "react";
 import { Copy, GitFork, ListCollapse, SquarePen } from "lucide-react";
 import { cn } from "../lib/ui-utils";
 import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
+import type { ChatForkPosition } from "../shared/chat-copy-contract";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -65,10 +66,53 @@ export function ForkMessageButton({ action, kind, className }: ForkMessageButton
 
 /** The selected text when the selection lies inside `container`. */
 function selectedTextWithin(container: Element): string {
+  if (typeof window === "undefined" || typeof window.getSelection !== "function") return "";
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return "";
   const range = selection.getRangeAt(0);
   return container.contains(range.commonAncestorContainer) ? selection.toString() : "";
+}
+
+function ForkMenuContent({
+  selectedText,
+  kind,
+  disabled,
+  onFork,
+  onForkWithSummary,
+}: {
+  selectedText: string;
+  kind: "fork" | "edit";
+  disabled: boolean;
+  onFork: () => void;
+  onForkWithSummary?: () => void;
+}) {
+  return (
+    <ContextMenuContent>
+      {selectedText ? (
+        <>
+          <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(selectedText)}>
+            <Copy aria-hidden="true" className="size-4 text-tertiary" />
+            Copy
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      ) : null}
+      <ContextMenuItem disabled={disabled} onSelect={onFork}>
+        {kind === "fork" ? (
+          <GitFork aria-hidden="true" className="size-4 text-tertiary" />
+        ) : (
+          <SquarePen aria-hidden="true" className="size-4 text-tertiary" />
+        )}
+        {forkLabel(kind)}
+      </ContextMenuItem>
+      {onForkWithSummary ? (
+        <ContextMenuItem disabled={disabled} onSelect={onForkWithSummary}>
+          <ListCollapse aria-hidden="true" className="size-4 text-tertiary" />
+          {kind === "fork" ? "Fork with summary…" : "Edit in fork with summary…"}
+        </ContextMenuItem>
+      ) : null}
+    </ContextMenuContent>
+  );
 }
 
 interface MessageForkContextMenuProps {
@@ -101,31 +145,120 @@ export function MessageForkContextMenu({ action, kind, children }: MessageForkCo
       >
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent>
-        {selectedText ? (
-          <>
-            <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(selectedText)}>
-              <Copy aria-hidden="true" className="size-4 text-tertiary" />
-              Copy
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        ) : null}
-        <ContextMenuItem disabled={disabled} onSelect={action.onFork}>
-          {kind === "fork" ? (
-            <GitFork aria-hidden="true" className="size-4 text-tertiary" />
-          ) : (
-            <SquarePen aria-hidden="true" className="size-4 text-tertiary" />
-          )}
-          {forkLabel(kind)}
-        </ContextMenuItem>
-        {action.onForkWithSummary ? (
-          <ContextMenuItem disabled={disabled} onSelect={action.onForkWithSummary}>
-            <ListCollapse aria-hidden="true" className="size-4 text-tertiary" />
-            {kind === "fork" ? "Fork with summary…" : "Edit in fork with summary…"}
-          </ContextMenuItem>
-        ) : null}
-      </ContextMenuContent>
+      <ForkMenuContent
+        selectedText={selectedText}
+        kind={kind}
+        disabled={disabled}
+        onFork={action.onFork}
+        onForkWithSummary={action.onForkWithSummary}
+      />
+    </ContextMenu>
+  );
+}
+
+export interface DelegatedForkTarget {
+  messageId: string;
+  kind: "fork" | "edit";
+  hasSummary: boolean;
+  selectedText: string;
+}
+
+export interface DelegatedForkMenuHandle {
+  openFromEvent: (event: React.MouseEvent<HTMLElement>) => void;
+}
+
+function findForkRowTarget(
+  target: EventTarget | null,
+  root: Element | null,
+): DelegatedForkTarget | null {
+  const element =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  const row = element?.closest<HTMLElement>("[data-fork-message-id]") ?? null;
+  if (!row || (root && !root.contains(row))) return null;
+  const messageId = row.dataset.forkMessageId;
+  if (!messageId) return null;
+  const kind = row.dataset.forkKind === "edit" ? "edit" : "fork";
+  const hasSummary = row.dataset.forkHasSummary === "true";
+  return {
+    messageId,
+    kind,
+    hasSummary,
+    selectedText: selectedTextWithin(row),
+  };
+}
+
+/**
+ * Single transcript-level context menu delegated across all forkable message
+ * rows via `data-fork-message-id` / `data-fork-kind` attributes.
+ */
+export function DelegatedForkContextMenu({
+  enabled,
+  transcriptRef,
+  handlerRef,
+  onFork,
+  onForkWithSummary,
+}: {
+  enabled: boolean;
+  transcriptRef: React.RefObject<HTMLDivElement | null>;
+  handlerRef: React.RefObject<DelegatedForkMenuHandle | null>;
+  onFork: (messageId: string, position: ChatForkPosition) => void;
+  onForkWithSummary?: (messageId: string, position: ChatForkPosition) => void;
+}) {
+  const [target, setTarget] = React.useState<DelegatedForkTarget | null>(null);
+  const triggerRef = React.useRef<HTMLSpanElement | null>(null);
+  const disabled = Boolean(React.useContext(ForkDisabledReasonContext));
+
+  React.useImperativeHandle(
+    handlerRef,
+    () => ({
+      openFromEvent: (event) => {
+        if (!enabled) return;
+        const resolved = findForkRowTarget(event.target, transcriptRef.current);
+        if (!resolved || !triggerRef.current) return;
+        event.preventDefault();
+        setTarget(resolved);
+        triggerRef.current.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            clientX: event.clientX,
+            clientY: event.clientY,
+          }),
+        );
+      },
+    }),
+    [enabled, transcriptRef],
+  );
+
+  if (!enabled) return null;
+
+  const position: ChatForkPosition = target?.kind === "edit" ? "before" : "after";
+  return (
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (!open) setTarget(null);
+      }}
+    >
+      <ContextMenuTrigger asChild>
+        <span
+          ref={triggerRef}
+          aria-hidden="true"
+          className="pointer-events-none fixed size-0 overflow-hidden"
+        />
+      </ContextMenuTrigger>
+      {target ? (
+        <ForkMenuContent
+          selectedText={target.selectedText}
+          kind={target.kind}
+          disabled={disabled}
+          onFork={() => onFork(target.messageId, position)}
+          onForkWithSummary={
+            target.hasSummary && onForkWithSummary
+              ? () => onForkWithSummary(target.messageId, position)
+              : undefined
+          }
+        />
+      ) : null}
     </ContextMenu>
   );
 }

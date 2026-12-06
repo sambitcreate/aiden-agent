@@ -22,11 +22,20 @@ import {
 import type { AidenTailscaleOwnership } from "./aiden-remote-tailscale-route.js";
 import type { AidenTailscalePendingRouteOutcome } from "./aiden-remote-tailscale.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
+import {
+  MAX_AIDEN_REMOTE_APPROVED_ROOTS,
+  boundedAidenRemoteString,
+  parseAidenRemoteApprovedRoot,
+  safeAidenRemoteTimestamp,
+  type AidenRemoteApprovedRoot,
+} from "./aiden-remote-approved-root-schema.js";
+
+export type { AidenRemoteApprovedRoot };
 
 const STATE_VERSION = 1 as const;
 const MAX_DEVICES = 32;
 const MAX_RETAINED_DEVICES = 128;
-const MAX_APPROVED_ROOTS = 32;
+const MAX_APPROVED_ROOTS = MAX_AIDEN_REMOTE_APPROVED_ROOTS;
 const LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60_000;
 export const MAX_AIDEN_REMOTE_DISPLAY_NAME_CHARACTERS = 80;
 const FALLBACK_AIDEN_REMOTE_DISPLAY_NAME = "Aiden Agent";
@@ -112,19 +121,6 @@ interface StoredAidenRemoteDevice {
   revokedAt?: number;
 }
 
-export interface AidenRemoteApprovedRoot {
-  id: string;
-  label: string;
-  folderPath: string;
-  device: string;
-  inode: string;
-  policyRevision: string;
-  createdAt: number;
-  botsOnly?: true;
-  /** Main-only ownership receipt for compensation of an unfinished folder grant. */
-  botGrantOperationId?: string;
-}
-
 export interface AidenRemoteStateDocument {
   version: typeof STATE_VERSION;
   instanceId: string;
@@ -200,12 +196,7 @@ export interface AidenRemoteStateHostPolicy {
   botCapabilitiesSupported(): boolean;
 }
 
-function boundedString(value: unknown, maximum: number): value is string {
-  if (typeof value !== "string" || value.length === 0) return false;
-  let characters = 0;
-  for (const _character of value) characters += 1;
-  return characters <= maximum;
-}
+const boundedString = boundedAidenRemoteString;
 
 export function normalizeAidenRemoteDisplayName(value: unknown): string {
   if (typeof value !== "string") {
@@ -236,9 +227,7 @@ function digestString(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value);
 }
 
-function safeTimestamp(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) >= 0;
-}
+const safeTimestamp = safeAidenRemoteTimestamp;
 
 function parseCapabilities(value: unknown): AidenRemoteCapability[] | null {
   if (!Array.isArray(value) || value.length > AIDEN_REMOTE_CAPABILITIES.length) {
@@ -408,30 +397,7 @@ function parseDevice(value: unknown): StoredAidenRemoteDevice | null {
   };
 }
 
-function parseApprovedRoot(value: unknown): AidenRemoteApprovedRoot | null {
-  const record = isRecord(value) ? value : null;
-  if (
-    !record ||
-    !hasExactKeys(
-      record,
-      ["id", "label", "folderPath", "device", "inode", "policyRevision", "createdAt"],
-      ["botsOnly", "botGrantOperationId"],
-    ) ||
-    !boundedString(record.id, 128) ||
-    !boundedString(record.label, 160) ||
-    !boundedString(record.folderPath, 4_096) ||
-    !boundedString(record.device, 64) ||
-    !boundedString(record.inode, 64) ||
-    !boundedString(record.policyRevision, 128) ||
-    !safeTimestamp(record.createdAt) ||
-    (record.botsOnly !== undefined && record.botsOnly !== true) ||
-    (record.botGrantOperationId !== undefined &&
-      (!boundedString(record.botGrantOperationId, 256) || record.botsOnly !== true))
-  ) {
-    return null;
-  }
-  return record as unknown as AidenRemoteApprovedRoot;
-}
+const parseApprovedRoot = parseAidenRemoteApprovedRoot;
 
 function parseOwnership(value: unknown): AidenTailscaleOwnership | undefined {
   if (value === undefined) return undefined;

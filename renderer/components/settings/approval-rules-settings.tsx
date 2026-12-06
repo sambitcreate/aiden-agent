@@ -34,7 +34,8 @@ import {
 } from "../ui";
 import { Segmented } from "../ui-primitives";
 import { InfoHint } from "../ui-info-hint";
-import { approvalRulesApi, onNotification } from "../../lib/ipc";
+import { approvalRulesApi } from "../../lib/ipc-settings";
+import { onNotification } from "../../lib/ipc";
 import { settingsLocation, type SettingsSection } from "../../lib/settings-section";
 import { isUsable } from "../../lib/model-picker-data";
 import { useProviders, useSettings } from "../../lib/queries";

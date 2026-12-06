@@ -8,6 +8,7 @@ import {
 } from "../services/aiden-remote-state.js";
 import type { AidenMcpServerStatusView } from "../../renderer/shared/aiden-mcp.js";
 import { registerAidenMcpHandlers } from "./aiden-mcp.js";
+import { registerMcpProvenanceReadHandlers } from "./mcp-provenance-read.js";
 
 /**
  * The Settings channels over a real Remote registry, so issuing, listing,
@@ -41,13 +42,14 @@ async function harness(
     ["chat-1", { kind: "app" as const, name: "Claude Code", startedAt: 42 }],
   ]);
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const owner = () => {
+    if (options.ownerActive && !options.ownerActive())
+      throw new Error("Apps using Aiden can be changed only from the active Aiden window.");
+    return { isDestroyed: () => options.destroyedAfterIssue === true && issued };
+  };
   registerAidenMcpHandlers<unknown>({
     handle: (channel, handler) => void handlers.set(channel, handler),
-    owner: () => {
-      if (options.ownerActive && !options.ownerActive())
-        throw new Error("Apps using Aiden can be changed only from the active Aiden window.");
-      return { isDestroyed: () => options.destroyedAfterIssue === true && issued };
-    },
+    owner,
     service: {
       status: async () => status,
       setEnabled: async (enabled) =>
@@ -64,8 +66,12 @@ async function harness(
       },
       listApps: () => registry.listAgentApps(),
       revokeApp: (appId) => registry.revokeDevice(appId),
-      chatProvenance: async (chatId) => provenance.get(chatId),
     },
+  });
+  registerMcpProvenanceReadHandlers<unknown>({
+    handle: (channel, handler) => void handlers.set(channel, handler),
+    owner,
+    chatProvenance: async (chatId) => provenance.get(chatId),
   });
   const invoke = async (channel: string, ...args: unknown[]) => {
     const handler = handlers.get(channel);

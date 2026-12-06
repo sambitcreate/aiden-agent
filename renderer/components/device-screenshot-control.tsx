@@ -15,7 +15,7 @@ import {
   DropdownMenuTrigger,
   toast,
 } from "./ui";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import type { DeviceSaveResult } from "../shared/device-features";
 
 const fileName = (path: string) => path.split("/").pop() ?? path;

@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { Badge, Button, Text } from "./ui";
+import { Badge, Button, Text } from "./ui-core";
 import { Tooltip } from "./ui-primitives";
 import type { CommandReading } from "../shared/command-reading";
 import {
@@ -23,7 +23,6 @@ import {
 } from "./approval-card-parts";
 import { CopyButton } from "./copy-button";
 import { cn } from "../lib/ui-utils";
-import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { useApprovalShortcuts } from "../lib/approval-shortcuts";
 import { SubagentWorkspaceWriteApproval } from "./subagent-workspace-write-approval";
 import {
@@ -328,6 +327,7 @@ export {
   ApprovalActions,
   ApprovalStatusLine,
   approvalStatusLabel,
+  revealApprovalCard,
   type ApprovalStatus,
 } from "./approval-card-parts";
 
@@ -342,35 +342,6 @@ function claimsKind(details: unknown, kind: string): boolean {
     details !== null &&
     !Array.isArray(details) &&
     (details as Record<string, unknown>).kind === kind
-  );
-}
-
-const approvalArrivalTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
-/** How long the tint in styles.css (`[data-approval-arrival]`) fades, or holds under Reduce Motion. */
-const APPROVAL_ARRIVAL_MS = 1_200;
-
-/**
- * Go to approval lands on the card as a whole: it scrolls into view, takes
- * focus without pressing anything, and briefly tints so a pointer user, who
- * gets no focus ring, sees where they arrived. Under Reduce Motion it scrolls
- * at once and the tint holds still instead of fading.
- */
-export function revealApprovalCard(card: HTMLElement): void {
-  card.focus({ preventScroll: true });
-  const reduceMotion = prefersReducedMotion();
-  card.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
-  const previous = approvalArrivalTimers.get(card);
-  if (previous !== undefined) clearTimeout(previous);
-  delete card.dataset.approvalArrival;
-  // Reading layout restarts the tint when Go to approval is pressed again.
-  void card.offsetWidth;
-  card.dataset.approvalArrival = "";
-  approvalArrivalTimers.set(
-    card,
-    setTimeout(() => {
-      approvalArrivalTimers.delete(card);
-      delete card.dataset.approvalArrival;
-    }, APPROVAL_ARRIVAL_MS),
   );
 }
 

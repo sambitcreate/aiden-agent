@@ -1,13 +1,23 @@
 import { installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { BotChatRoute } from "../bot-chat-route";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture } from "./test-fixtures";
 import { EMPTY_BOT_BUBBLE_STATE, type BotBubbleState } from "../../shared/bot-bubbles";
 import type { BotLiveSnapshot } from "../../shared/bot-live";
 import { botBubbleStore } from "../../lib/bot-bubbles-api";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotChatRoute } = await import("../bot-chat-route");
 
 afterEach(cleanup);
 beforeEach(() => localStorage.clear());

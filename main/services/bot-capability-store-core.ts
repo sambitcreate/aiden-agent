@@ -1076,7 +1076,7 @@ export class BotCapabilityStateEditor {
     botIds: readonly string[];
     archivedBotIds?: readonly string[];
     chats?: readonly { chatId: string; botId: string }[];
-    catalogRevision: string;
+    catalogRevision?: string;
     confirmedExplicitFull: true;
   }): BotAccessView[] {
     if (input.confirmedExplicitFull !== true) {
@@ -1084,7 +1084,6 @@ export class BotCapabilityStateEditor {
         "Legacy Bot migration must explicitly choose Full Access.",
       );
     }
-    const catalogRevision = assertBotRevision(input.catalogRevision, "catalog revision");
     const audit = this.auditBotInventory(input.botIds);
     const authoritativeBots = new Set(input.botIds.map((botId) => assertBotIdentity(botId, "bot")));
     const archivedBots = new Set(
@@ -1128,6 +1127,7 @@ export class BotCapabilityStateEditor {
       }
       return input.botIds.map((botId) => projectBotAccessView(this.state, botId));
     }
+    const catalogRevision = assertBotRevision(input.catalogRevision, "catalog revision");
     const timestamp = this.timestamp();
     for (const botId of audit.missingBotIds) {
       const revision = this.issueRevision("policy");

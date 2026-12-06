@@ -11,7 +11,7 @@ import { Badge, Button, Callout, Dialog, EmptyState, Field, FieldSet, Text, toas
 import { ApprovalCodeWell } from "../approval-code-well";
 import { MemoryCardIcon } from "../memory-card-icon";
 import { SubagentAgentDetailSheet } from "./subagent-agent-detail-sheet";
-import { subagentAgentsApi } from "../../lib/ipc";
+import { subagentAgentsApi } from "../../lib/ipc-subagents";
 import type {
   SubagentAgentListingItem,
   SubagentAgentsListResponse,

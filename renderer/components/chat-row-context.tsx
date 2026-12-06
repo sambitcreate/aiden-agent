@@ -1,3 +1,4 @@
+import * as React from "react";
 import {
   GitBranch,
   GitMerge,
@@ -94,7 +95,23 @@ export function ChatRowContext({
  * branch PR from GitHub, which the query cache shares across every chat in
  * that worktree; a merged linked PR needs no live read at all.
  */
-export function ChatRowContextGlyphs({
+function LiveBranchPullRequestGlyphs({
+  workspaceId,
+  worktreeBranch,
+  linked,
+  dismissed,
+}: {
+  workspaceId: string;
+  worktreeBranch?: string;
+  linked?: ChatSidebarPullRequests["pullRequest"];
+  dismissed?: ChatSidebarPullRequests["dismissed"];
+}) {
+  const status = useGitPullRequestStatus(workspaceId, true);
+  const pullRequest = sidebarRowPullRequest(linked, status.data?.pullRequest, dismissed);
+  return <ChatRowContext worktreeBranch={worktreeBranch} pullRequest={pullRequest} />;
+}
+
+export const ChatRowContextGlyphs = React.memo(function ChatRowContextGlyphs({
   workspace,
   pullRequests,
   live,
@@ -112,11 +129,16 @@ export function ChatRowContextGlyphs({
     workspace.permission !== "none" &&
     linked?.state !== "merged",
   );
-  const status = useGitPullRequestStatus(workspace?.id, readsBranch);
-  const pullRequest = sidebarRowPullRequest(
-    linked,
-    readsBranch ? status.data?.pullRequest : undefined,
-    pullRequests?.dismissed,
-  );
+  if (readsBranch && workspace?.id) {
+    return (
+      <LiveBranchPullRequestGlyphs
+        workspaceId={workspace.id}
+        worktreeBranch={worktree?.branch}
+        linked={linked}
+        dismissed={pullRequests?.dismissed}
+      />
+    );
+  }
+  const pullRequest = sidebarRowPullRequest(linked, undefined, pullRequests?.dismissed);
   return <ChatRowContext worktreeBranch={worktree?.branch} pullRequest={pullRequest} />;
-}
+});

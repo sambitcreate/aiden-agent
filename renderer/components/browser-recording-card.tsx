@@ -27,7 +27,11 @@ export function browserRecordingSizeLabel(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export function BrowserRecordingCard({ recording }: { recording: BrowserRecordingRecapV1 }) {
+export const BrowserRecordingCard = React.memo(function BrowserRecordingCard({
+  recording,
+}: {
+  recording: BrowserRecordingRecapV1;
+}) {
   const { platform } = useAppCapabilities();
   const [playback, setPlayback] = React.useState<Playback>({ phase: "idle" });
   const [revealFailed, setRevealFailed] = React.useState(false);
@@ -118,4 +122,4 @@ export function BrowserRecordingCard({ recording }: { recording: BrowserRecordin
       ) : null}
     </section>
   );
-}
+});

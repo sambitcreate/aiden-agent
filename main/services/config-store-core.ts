@@ -19,7 +19,7 @@ import {
 } from "../../renderer/shared/appearance.js";
 import { appControlPolicy, appControlRevision, type AppControlState } from "./app-controls-core.js";
 import { parseSubagentModelSettingsStrict } from "./subagents/subagent-model-selection.js";
-import { parseSubagentWatchdogSettingsStrict } from "./subagents/watchdog/subagent-watchdog-core.js";
+import { parseSubagentWatchdogSettingsStrict } from "./subagents/watchdog/subagent-watchdog-settings.js";
 import {
   parseAppControlOperation,
   parseNewChatModelValue,
@@ -135,6 +135,7 @@ import {
   parseApprovalMode,
   parseWorkspaceMacGrants,
 } from "../../renderer/shared/approval-mode.js";
+import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import type {
   AppSettings,
   McpServer,
@@ -562,7 +563,8 @@ export function createConfigStore(
         if (await localStore.loadedFromUnsafeFile()) return false;
         if (await portable.loadedFromCorruptFile()) return false;
 
-        const seeded = (await localStore.load()).seeded;
+        const localLoaded = await localStore.load();
+        const seeded = localLoaded.seeded;
         const cacheBefore = (await modelCache.load()).byProvider;
         const currentSettings = runtimeSettingsFrom((await settingsStore.load()).settings);
         let lastProviderId = currentSettings.lastProviderId;
@@ -759,11 +761,13 @@ export function createConfigStore(
             }
           });
         }
-        await localStore.update((config) => {
-          if (!Array.isArray(config.workspaces) || config.workspaces.length === 0) {
-            config.workspaces = [defaultWorkspace()];
-          }
-        });
+        if (!Array.isArray(localLoaded.workspaces) || localLoaded.workspaces.length === 0) {
+          await localStore.update((config) => {
+            if (!Array.isArray(config.workspaces) || config.workspaces.length === 0) {
+              config.workspaces = [defaultWorkspace()];
+            }
+          });
+        }
         await ensureWebSearchSettings();
         await ensureApprovalModeSettings();
         return true;
@@ -803,11 +807,18 @@ export function createConfigStore(
     for (const id of retiredMcpServerIds(servers)) retiredMcpIds.add(id);
   };
 
+  let portableMemo: { source: unknown; config: PortableConfigShape; unsafe: boolean } | undefined;
+
   async function readPortable(): Promise<PortableConfigShape> {
     await ensureSeeded();
     const loaded = await portable.load();
     noteRetiredMcpServers(loaded);
-    return normalizePortableConfig(loaded).config;
+    if (portableMemo && portableMemo.source === loaded) {
+      return portableMemo.config;
+    }
+    const normalized = normalizePortableConfig(loaded);
+    portableMemo = { source: loaded, ...normalized };
+    return normalized.config;
   }
 
   async function mutatePortable<R>(
@@ -930,6 +941,7 @@ export function createConfigStore(
       await modelCache.update((config) => {
         config.byProvider = {};
       });
+      resetLegacyPiCredentialMigration();
     },
 
     /**
@@ -1697,7 +1709,7 @@ export function createConfigStore(
 
     // ── MCP servers ──────────────────────────────────────────────────────
     async listMcpServers(): Promise<McpServer[]> {
-      return (await readPortable()).mcpServers;
+      return [...(await readPortable()).mcpServers];
     },
 
     async saveMcpServer(
@@ -1720,7 +1732,7 @@ export function createConfigStore(
 
     // ── Skills ───────────────────────────────────────────────────────────
     async listSkills(): Promise<Skill[]> {
-      return (await readPortable()).skills;
+      return [...(await readPortable()).skills];
     },
 
     async saveSkill(skill: Skill): Promise<Skill> {

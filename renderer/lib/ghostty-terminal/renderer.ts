@@ -80,10 +80,62 @@ export function ghosttyTextRunEnd(
   return end;
 }
 
-function fontForCell(cell: GhosttyCell, fontSize: number, fontFamily: string): string {
-  const style = cell.italic ? "italic" : "normal";
-  const weight = cell.bold ? "700" : "400";
-  return `${style} ${weight} ${fontSize}px ${fontFamily}`;
+interface CachedFontTuple {
+  readonly fontSize: number;
+  readonly fontFamily: string;
+  readonly regular: string;
+  readonly bold: string;
+  readonly italic: string;
+  readonly boldItalic: string;
+}
+
+let cachedFontTuple: CachedFontTuple | null = null;
+
+function getFontTuple(fontSize: number, fontFamily: string): CachedFontTuple {
+  if (
+    cachedFontTuple !== null &&
+    cachedFontTuple.fontSize === fontSize &&
+    cachedFontTuple.fontFamily === fontFamily
+  ) {
+    return cachedFontTuple;
+  }
+  cachedFontTuple = {
+    fontSize,
+    fontFamily,
+    regular: `normal 400 ${fontSize}px ${fontFamily}`,
+    bold: `normal 700 ${fontSize}px ${fontFamily}`,
+    italic: `italic 400 ${fontSize}px ${fontFamily}`,
+    boldItalic: `italic 700 ${fontSize}px ${fontFamily}`,
+  };
+  return cachedFontTuple;
+}
+
+function fontForCell(cell: GhosttyCell, fonts: CachedFontTuple): string {
+  if (cell.italic) {
+    return cell.bold ? fonts.boldItalic : fonts.italic;
+  }
+  return cell.bold ? fonts.bold : fonts.regular;
+}
+
+function findTextRunEnd(cells: readonly GhosttyCell[], start: number, first: GhosttyCell): number {
+  let end = start + 1;
+  while (end < cells.length) {
+    const next = cells[end];
+    if (!next) break;
+    if (next.wide === GHOSTTY_CELL_WIDE.spacerTail) {
+      end += 1;
+      continue;
+    }
+    if (
+      next.text.length === 0 ||
+      isSolidPowerlineSeparator(next.text) ||
+      !sameTextStyle(next, first)
+    ) {
+      break;
+    }
+    end += 1;
+  }
+  return end;
 }
 
 export function measureGhosttyCell(
@@ -91,7 +143,7 @@ export function measureGhosttyCell(
   fontSize: number,
   fontFamily: string,
 ): GhosttyCellMetrics {
-  context.font = `normal 400 ${fontSize}px ${fontFamily}`;
+  context.font = getFontTuple(fontSize, fontFamily).regular;
   const widthMeasurement = context.measureText("M");
   const verticalMeasurement = context.measureText("Mg");
   const ascent = verticalMeasurement.actualBoundingBoxAscent || fontSize;
@@ -130,6 +182,8 @@ export function renderGhosttySnapshot(options: {
   readonly focused?: boolean;
   readonly selectionBackground?: string;
   readonly hoveredLinkRange?: GhosttyCellRange | null;
+  /** Additional dirty rows (e.g. hover/selection updates) to redraw without forceFull. */
+  readonly extraDirtyRows?: ReadonlySet<number>;
   /** Vertical origin of row 0; defaults to the horizontal padding. */
   readonly originY?: number;
 }): void {
@@ -143,14 +197,24 @@ export function renderGhosttySnapshot(options: {
     forceFull,
     cursorOn,
     previousCursorY,
+    extraDirtyRows,
   } = options;
   const focused = options.focused ?? true;
   const selectionBackground = options.selectionBackground ?? DEFAULT_SELECTION_BACKGROUND;
   const hoveredLinkRange = options.hoveredLinkRange ?? null;
   const originY = options.originY ?? padding;
+  const fonts = getFontTuple(fontSize, fontFamily);
+  const bgCss = cssColor(snapshot.background);
   const rowsToDraw = forceFull
     ? Array.from({ length: snapshot.rows }, (_, index) => index)
     : [...snapshot.dirtyRows];
+  if (!forceFull && extraDirtyRows && extraDirtyRows.size > 0) {
+    for (const rowIndex of extraDirtyRows) {
+      if (rowIndex >= 0 && rowIndex < snapshot.rows && !rowsToDraw.includes(rowIndex)) {
+        rowsToDraw.push(rowIndex);
+      }
+    }
+  }
   if (
     previousCursorY !== null &&
     previousCursorY !== undefined &&
@@ -163,22 +227,67 @@ export function renderGhosttySnapshot(options: {
     rowsToDraw.push(snapshot.cursorY);
   }
 
+  let currentFont: string | null = null;
+  let currentFillStyle: string | null = null;
+  const setFont = (next: string): void => {
+    if (currentFont !== next) {
+      context.font = next;
+      currentFont = next;
+    }
+  };
+  const setFillStyle = (next: string): void => {
+    if (currentFillStyle !== next) {
+      context.fillStyle = next;
+      currentFillStyle = next;
+    }
+  };
+
+  let lastColorR = -1;
+  let lastColorG = -1;
+  let lastColorB = -1;
+  let lastColorCss = "";
+  const colorCss = (color: GhosttyColor): string => {
+    if (color.r === lastColorR && color.g === lastColorG && color.b === lastColorB) {
+      return lastColorCss;
+    }
+    lastColorR = color.r;
+    lastColorG = color.g;
+    lastColorB = color.b;
+    lastColorCss = cssColor(color);
+    return lastColorCss;
+  };
+
   if (forceFull) {
     context.save();
     context.resetTransform();
-    context.fillStyle = cssColor(snapshot.background);
+    context.fillStyle = bgCss;
     context.fillRect(0, 0, context.canvas.width, context.canvas.height);
     context.restore();
   }
 
   context.textBaseline = "alphabetic";
+  if (rowsToDraw.length > 0) {
+    // Establish baseline font/fill outside the per-row save/restore so subsequent
+    // rows inherit them without repeating assignments on every frame.
+    setFillStyle(bgCss);
+    setFont(fonts.regular);
+  }
+
+  const rowWidth = snapshot.cols * metrics.width;
   for (const rowIndex of rowsToDraw) {
     const row = snapshot.rowData[rowIndex];
     if (!row) continue;
     const top = originY + rowIndex * metrics.height;
 
-    context.fillStyle = cssColor(snapshot.background);
-    context.fillRect(padding, top, snapshot.cols * metrics.width, metrics.height);
+    const rowSavedFont: string | null = currentFont;
+    const rowSavedFillStyle: string | null = currentFillStyle;
+    context.save();
+    context.beginPath();
+    context.rect(padding, top, rowWidth, metrics.height);
+    context.clip();
+
+    setFillStyle(bgCss);
+    context.fillRect(padding, top, rowWidth, metrics.height);
 
     let backgroundStart = 0;
     while (backgroundStart < row.cells.length) {
@@ -200,11 +309,11 @@ export function renderGhosttySnapshot(options: {
         const left = padding + backgroundStart * metrics.width;
         const width = (backgroundEnd - backgroundStart) * metrics.width;
         if (!ghosttyColorsEqual(first.background, snapshot.background)) {
-          context.fillStyle = cssColor(first.background);
+          setFillStyle(colorCss(first.background));
           context.fillRect(left, top, width, metrics.height);
         }
         if (first.selected) {
-          context.fillStyle = selectionBackground;
+          setFillStyle(selectionBackground);
           context.fillRect(left, top, width, metrics.height);
         }
       }
@@ -221,7 +330,7 @@ export function renderGhosttySnapshot(options: {
       }
       if (isSolidPowerlineSeparator(first.text)) {
         if (!first.invisible) {
-          context.fillStyle = cssColor(first.foreground);
+          setFillStyle(colorCss(first.foreground));
           fillSolidPowerlineSeparator(
             context,
             first.text,
@@ -233,30 +342,47 @@ export function renderGhosttySnapshot(options: {
         runStart += 1;
         continue;
       }
-      const runEnd = ghosttyTextRunEnd(row.cells, runStart, (cell) => sameTextStyle(cell, first));
-      const text = row.cells
-        .slice(runStart, runEnd)
-        .map((cell) => cell.text)
-        .join("");
-      if (!first.invisible && text.trim().length > 0) {
-        context.save();
-        context.beginPath();
-        context.rect(
-          padding + runStart * metrics.width,
-          top,
-          (runEnd - runStart) * metrics.width,
-          metrics.height,
-        );
-        context.clip();
-        context.font = fontForCell(first, fontSize, fontFamily);
-        context.fillStyle = cssColor(first.foreground);
-        context.fillText(
-          text,
-          padding + runStart * metrics.width,
-          top + metrics.baseline,
-          (runEnd - runStart) * metrics.width,
-        );
-        context.restore();
+      const runEnd = findTextRunEnd(row.cells, runStart, first);
+      if (!first.invisible) {
+        let text = "";
+        let hasNonSpace = false;
+        let sawNonAscii = false;
+        let needsRunClip = false;
+        for (let i = runStart; i < runEnd; i += 1) {
+          const cell = row.cells[i];
+          if (!cell) continue;
+          if (cell.wide !== GHOSTTY_CELL_WIDE.narrow) {
+            needsRunClip = true;
+          }
+          const cellText = cell.text;
+          if (cellText.length === 0) continue;
+          text = text.length === 0 ? cellText : `${text}${cellText}`;
+          for (let j = 0; j < cellText.length; j += 1) {
+            const code = cellText.charCodeAt(j);
+            if (code > 0x7f) {
+              needsRunClip = true;
+              sawNonAscii = true;
+            } else if (!hasNonSpace && code !== 0x20 && (code < 0x09 || code > 0x0d)) {
+              hasNonSpace = true;
+            }
+          }
+        }
+        if (hasNonSpace || (sawNonAscii && text.trim().length > 0)) {
+          setFont(fontForCell(first, fonts));
+          setFillStyle(colorCss(first.foreground));
+          const runLeft = padding + runStart * metrics.width;
+          const runWidth = (runEnd - runStart) * metrics.width;
+          if (needsRunClip) {
+            context.save();
+            context.beginPath();
+            context.rect(runLeft, top, runWidth, metrics.height);
+            context.clip();
+            context.fillText(text, runLeft, top + metrics.baseline, runWidth);
+            context.restore();
+          } else {
+            context.fillText(text, runLeft, top + metrics.baseline, runWidth);
+          }
+        }
       }
       runStart = runEnd;
     }
@@ -272,7 +398,7 @@ export function renderGhosttySnapshot(options: {
       if (!cell || (!cell.underline && !cell.strikethrough && !cell.overline && !hoveredLink)) {
         continue;
       }
-      context.fillStyle = cssColor(cell.foreground);
+      setFillStyle(colorCss(cell.foreground));
       const left = padding + column * metrics.width;
       if (cell.underline || hoveredLink) {
         context.fillRect(left, top + metrics.height - 2, metrics.width, 1);
@@ -282,32 +408,37 @@ export function renderGhosttySnapshot(options: {
       }
       if (cell.overline) context.fillRect(left, top + 1, metrics.width, 1);
     }
+
+    context.restore();
+    currentFont = rowSavedFont;
+    currentFillStyle = rowSavedFillStyle;
   }
 
   if (cursorOn && snapshot.cursorVisible && snapshot.cursorX >= 0 && snapshot.cursorY >= 0) {
     const left = padding + snapshot.cursorX * metrics.width;
     const top = originY + snapshot.cursorY * metrics.height;
-    context.fillStyle = cssColor(snapshot.cursor);
+    const cursorCss = colorCss(snapshot.cursor);
+    setFillStyle(cursorCss);
     if (!focused) {
       // An unfocused terminal draws a hollow cursor so the active pane is obvious.
-      context.strokeStyle = cssColor(snapshot.cursor);
+      context.strokeStyle = cursorCss;
       context.strokeRect(left + 0.5, top + 0.5, metrics.width - 1, metrics.height - 1);
     } else if (snapshot.cursorStyle === 0) {
       context.fillRect(left, top, 2, metrics.height);
     } else if (snapshot.cursorStyle === 2) {
       context.fillRect(left, top + metrics.height - 2, metrics.width, 2);
     } else if (snapshot.cursorStyle === 3) {
-      context.strokeStyle = cssColor(snapshot.cursor);
+      context.strokeStyle = cursorCss;
       context.strokeRect(left + 0.5, top + 0.5, metrics.width - 1, metrics.height - 1);
     } else {
       context.fillRect(left, top, metrics.width, metrics.height);
       const cell = snapshot.rowData[snapshot.cursorY]?.cells[snapshot.cursorX];
       if (cell?.text) {
-        context.fillStyle = cssColor(snapshot.background);
+        setFillStyle(bgCss);
         if (isSolidPowerlineSeparator(cell.text)) {
           fillSolidPowerlineSeparator(context, cell.text, left, top, metrics);
         } else {
-          context.font = fontForCell(cell, fontSize, fontFamily);
+          setFont(fontForCell(cell, fonts));
           context.fillText(cell.text, left, top + metrics.baseline, metrics.width);
         }
       }

@@ -162,6 +162,7 @@ function createDataStore(
   return new DataStore(options.filename ?? STORE_FILE, emptyDatabase(), options.root, {
     maxBytes: MAX_STORE_BYTES,
     fileMode: 0o600,
+    compact: true,
     normalize: (value) => parseDatabase(value) ?? emptyDatabase(),
     isSafe: (value) => parseDatabase(value) !== undefined,
     rejectCorruptWrite: true,

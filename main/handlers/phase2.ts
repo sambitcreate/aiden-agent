@@ -423,9 +423,6 @@ export function registerPhase2Handlers(): void {
       skillRegistry.invalidate();
     }
   });
-  ipcMain.handle("skills:catalog", async (_event, workspaceId: unknown) =>
-    skillRegistry.catalog(asString(workspaceId, "workspaceId")),
-  );
   // Every skill a workspace could switch off, including ones already off there.
   ipcMain.handle("skills:workspaceChoices", async (_event, workspaceId: unknown) =>
     workspaceSkillChoices(await skillRegistry.snapshot(asString(workspaceId, "workspaceId"))),

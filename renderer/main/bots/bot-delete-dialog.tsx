@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AlertDialog, toast } from "../../components/ui";
 import { botRouteBotId } from "../../lib/bot-routes";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
 import type { BotDefinition } from "../../shared/bots";

@@ -12,7 +12,12 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { app, logger } from "../../platform.js";
 import { requestAppPath } from "../app-navigation.js";
 import { botDeliveryFunnel } from "../bot-delivery/funnel-main.js";
-import { createBotIssueService, resolveDeletedRoutineIssues } from "./service.js";
+import {
+  createBotIssueService,
+  isBotIssueHeadsUp,
+  resolveDeletedRoutineIssues,
+  type BotIssueService,
+} from "./service.js";
 import { createBotIssueStore } from "./store.js";
 
 const store = createBotIssueStore({ profileDir: () => app.getPath("userData") });
@@ -26,7 +31,7 @@ export function botIssueSettingsPath(botId: string, section: string): string {
   return section === "providers" ? "/settings?section=providers" : advanced;
 }
 
-export const botIssues = createBotIssueService({
+const rawBotIssues = createBotIssueService({
   store,
   appendEntry: async (botId, kind, data) => {
     const { botSessionRuntime } = await import("../bot-runtime/bot-session-main.js");
@@ -108,6 +113,18 @@ export const botIssues = createBotIssueService({
     logger.warn("bots", "A Bot issue transcript status could not be repaired.", error),
 });
 
+export const botIssues: BotIssueService = {
+  ...rawBotIssues,
+  async raise(input) {
+    const issue = await rawBotIssues.raise(input);
+    if (remindersStarted && issue.resolvedAt === undefined && !isBotIssueHeadsUp(issue)) {
+      raisedSinceSweep = true;
+      ensureReminderInterval();
+    }
+    return issue;
+  },
+};
+
 /**
  * Deleting a routine settles the cards that asked about it: nothing can answer
  * them any more, so they leave the person's list instead of waiting forever.
@@ -121,42 +138,87 @@ export function settleBotIssuesForRoutine(botId: string, routineId: string): Pro
 const REMINDER_SWEEP_MS = 5 * 60_000;
 let reminderInterval: ReturnType<typeof setInterval> | undefined;
 let sweeping: Promise<void> | undefined;
+let remindersStarted = false;
+let raisedSinceSweep = false;
+
+function ensureReminderInterval(): void {
+  if (!remindersStarted || reminderInterval) return;
+  reminderInterval = setInterval(sweep, REMINDER_SWEEP_MS);
+  reminderInterval.unref?.();
+}
+
+function disarmReminderInterval(): void {
+  if (reminderInterval) clearInterval(reminderInterval);
+  reminderInterval = undefined;
+}
+
+async function runReminderSweep(): Promise<boolean> {
+  const { botStore } = await import("../bot-store.js");
+  let hasPending = false;
+  for (const bot of await botStore.list()) {
+    try {
+      await botIssues.remind(bot.id);
+      const issues = await store.read(bot.id);
+      if (
+        issues.some(
+          (issue) =>
+            issue.resolvedAt === undefined && !isBotIssueHeadsUp(issue) && issue.reminded !== true,
+        )
+      ) {
+        hasPending = true;
+      }
+    } catch (error) {
+      hasPending = true;
+      logger.warn("bots", `Bot ${bot.id} reminder could not be sent.`, error);
+    }
+  }
+  return hasPending;
+}
 
 /**
  * The one reminder for every Bot's asks still waiting on the person after
  * hours. A Bot that fails is skipped and tried again on the next sweep.
  */
 export async function remindWaitingBotIssues(): Promise<void> {
-  const { botStore } = await import("../bot-store.js");
-  for (const bot of await botStore.list()) {
-    await botIssues
-      .remind(bot.id)
-      .catch((error: unknown) =>
-        logger.warn("bots", `Bot ${bot.id} reminder could not be sent.`, error),
-      );
-  }
+  await runReminderSweep();
 }
 
 function sweep(): void {
   if (sweeping) return;
-  sweeping = remindWaitingBotIssues()
-    .catch((error: unknown) => logger.warn("bots", "Bot reminders could not be sent.", error))
+  raisedSinceSweep = false;
+  sweeping = runReminderSweep()
+    .then(
+      (hasPending) => {
+        if (!remindersStarted) {
+          disarmReminderInterval();
+          return;
+        }
+        if (hasPending || raisedSinceSweep) {
+          ensureReminderInterval();
+        } else {
+          disarmReminderInterval();
+        }
+      },
+      (error: unknown) => {
+        logger.warn("bots", "Bot reminders could not be sent.", error);
+        if (remindersStarted) ensureReminderInterval();
+      },
+    )
     .finally(() => {
       sweeping = undefined;
     });
 }
 
-/** Started with the other Bot background services; reads only local issue files. */
+/** Started with the other Bot background services; arms the sweep only while issues await reminders. */
 export function startBotIssueReminders(): void {
-  if (reminderInterval) return;
-  reminderInterval = setInterval(sweep, REMINDER_SWEEP_MS);
-  reminderInterval.unref?.();
+  if (remindersStarted) return;
+  remindersStarted = true;
   sweep();
 }
 
 /** Stops the sweep; resolves once a sweep already sending has finished. */
 export async function stopBotIssueReminders(): Promise<void> {
-  if (reminderInterval) clearInterval(reminderInterval);
-  reminderInterval = undefined;
+  remindersStarted = false;
+  disarmReminderInterval();
   await sweeping;
 }

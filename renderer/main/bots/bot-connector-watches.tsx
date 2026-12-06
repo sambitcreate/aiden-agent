@@ -19,7 +19,7 @@ import {
   Text,
   Textarea,
 } from "../../components/ui";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { formatRelativeTime } from "../../lib/relative-time";
 import {

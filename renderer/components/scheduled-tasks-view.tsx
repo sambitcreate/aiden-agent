@@ -48,16 +48,10 @@ import { ListSearchField } from "./list-search-field";
 import { Segmented } from "./ui-primitives";
 import { ScheduledTaskEditor } from "./scheduled-task-editor";
 import { requestAssistantAutomationComposer } from "../lib/assistant-dock";
-import { scheduleApi } from "../lib/ipc";
-import {
-  queryKeys,
-  useChats,
-  useMcpServers,
-  useProviders,
-  useScheduledTasks,
-  useScheduledTaskSettings,
-  useSettings,
-} from "../lib/queries";
+import { scheduleApi } from "../lib/ipc-schedule";
+import { queryKeys, useChats, useProviders, useSettings } from "../lib/queries";
+import { useMcpServers } from "../lib/queries-settings";
+import { useScheduledTasks, useScheduledTaskSettings } from "../lib/queries-schedule";
 import {
   buildFixScheduledTaskPrompt,
   filterScheduledTasks,

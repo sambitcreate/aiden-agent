@@ -1,7 +1,7 @@
 // Electron main singleton owning the custom Markdown subagent service (Slice C1).
 
 import { app } from "electron";
-import { workspaceApplicationService } from "../workspace-application-service-main.js";
+import { configStore } from "../config-store.js";
 import {
   createSubagentAgentsService,
   type SubagentAgentsService,
@@ -15,7 +15,7 @@ export function getSubagentAgentsService(): SubagentAgentsService {
       profileRoot: () => app.getPath("userData"),
       homeDir: () => app.getPath("home"),
       listWorkspaces: async () =>
-        (await workspaceApplicationService.list()).flatMap((ws) =>
+        (await configStore.listWorkspaces()).flatMap((ws) =>
           ws.folderPath && !ws.noWorkspace
             ? [{ id: ws.id, name: ws.name, folderPath: ws.folderPath }]
             : [],

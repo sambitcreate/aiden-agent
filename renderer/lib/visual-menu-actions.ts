@@ -1,6 +1,6 @@
 import * as React from "react";
 import { LayoutDashboard, PencilRuler } from "lucide-react";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import type { VisualMenuAction } from "../components/visual-actions-menu";
 import { placeDesignArtifact, workspaceArtifactsApi } from "./ipc";
 import { userFacingErrorMessage } from "./ipc-error";

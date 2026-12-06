@@ -24,14 +24,9 @@ import {
   toast,
 } from "../ui";
 import { Disclosure } from "../ui-primitives";
-import { telegramApi } from "../../lib/ipc";
-import {
-  queryKeys,
-  useProviders,
-  useSettings,
-  useTelegramSettings,
-  useWorkspaces,
-} from "../../lib/queries";
+import { telegramApi } from "../../lib/ipc-settings";
+import { queryKeys, useProviders, useSettings, useWorkspaces } from "../../lib/queries";
+import { useTelegramSettings } from "../../lib/queries-settings";
 import {
   TELEGRAM_ASSISTANT_ONLY_VALUE,
   telegramWorkspaceOptions,

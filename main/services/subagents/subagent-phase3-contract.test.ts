@@ -160,7 +160,7 @@ test("chat removal deletes private child history before the chat can disappear",
     admissionCheck,
   );
   const requireExistingChat = llm.indexOf(
-    "await chatStore.get(params.chatId)",
+    "await chatStore.getWithImageReferences(params.chatId)",
     registerInitialization,
   );
   assert.ok(admissionCheck >= 0);
@@ -343,14 +343,14 @@ test("main announces normalized settlement only after generation ownership exits
 
 test("replacement chat reads mark bounded wait timeouts for retained renderer reconciliation", async () => {
   const [handler, llm] = await Promise.all([
-    source("main/handlers/chats.ts"),
+    source("main/handlers/chats-read.ts"),
     source("main/services/llm-client.ts"),
   ]);
   const getHandler = ipcHandlerStart(handler, "chats:get");
   assert.ok(getHandler >= 0);
   assert.match(
     handler.slice(getHandler),
-    /chatApplicationService\.get\((?:asString\(id, "id"\)|chatId)\)/u,
+    /readDesktopChatForRenderer\((?:asString\(id, "id"\)|chatId)\)/u,
   );
 
   const runReadScenario = async (scenario: { inactiveChecks: boolean[]; waitResult: boolean }) => {
@@ -519,7 +519,9 @@ test("persisted chat workspace ownership closes generation admission before setu
     source("main/handlers/workspaces.ts"),
     source("main/services/workspace-application-service.ts"),
   ]);
-  const chatRead = llm.indexOf("const chat = await chatStore.get(params.chatId)");
+  const chatRead = llm.indexOf(
+    "const chat = await chatStore.getWithImageReferences(params.chatId)",
+  );
   const authority = llm.indexOf("authoritativeChatWorkspaceId(", chatRead);
   const bindInitialization = llm.indexOf(
     "initialization.workspaceId = authoritativeWorkspaceId",

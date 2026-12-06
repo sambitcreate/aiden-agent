@@ -759,6 +759,7 @@ export const botBubbleWindowPort: BotBubbleWindowPort<IpcMainInvokeEvent> = {
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
 registerLoadedSubsystem("botBubblesWindow", {
+  botBubbleOverlayAccess,
   destroyBotBubbleOverlays,
   releaseBotBubbleOverlays,
 });

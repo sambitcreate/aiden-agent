@@ -13,7 +13,8 @@ import type { Workspace } from "../lib/types";
 import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { historyNavigationAvailability } from "../lib/history-navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { aidenRemoteApi, appControlsApi } from "../lib/ipc";
+import { aidenRemoteApi } from "../lib/ipc-remote";
+import { appControlsApi } from "../lib/ipc-settings";
 import * as React from "react";
 import {
   appApi,
@@ -41,8 +42,13 @@ import {
   WorkspaceTerminalProvider,
   useWorkspaceTerminal,
 } from "../components/workspace-terminal-provider";
-import { EnvironmentPanelProvider, useEnvironmentPanelCore } from "../components/environment-panel";
-import { toast } from "../components/ui";
+import {
+  EnvironmentPanelProvider,
+  useEnvironmentActions,
+  useEnvironmentDockInset,
+  useEnvironmentGuards,
+} from "../components/environment-panel";
+import { toast } from "../components/ui-toast";
 import { RoutedBotPanelProvider, useBotPanelActions } from "./bots/bot-panel-context";
 import {
   botChatPath,
@@ -52,7 +58,7 @@ import {
   isBotsPath,
 } from "../lib/bot-routes";
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
-import { LiveAppControlLayer } from "../components/assistant/live-app-control-layer";
+import { liveSessionBus } from "../lib/live-session-bus";
 import { queryKeys, upsertCreatedWorkspaceInCache, useSettings } from "../lib/queries";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
@@ -60,14 +66,18 @@ import {
   consumeRendererLifecycleUnloadApproval,
   rendererLifecycleGuarded,
 } from "../lib/lifecycle-guard";
-import { CommandSystemProvider, useCommandHandler, useCommandSystem } from "../lib/command-system";
+import {
+  CommandSystemProvider,
+  useCommandActions,
+  useCommandHandler,
+  useCommandPalette,
+} from "../lib/command-system";
 import { NewChatActionsProvider, type NewChatActions } from "../lib/new-chat-actions";
 import {
   chatIdFromPath,
   draftWorkspaceMenu,
   requestDraftWorkspaceMenu,
 } from "../lib/draft-workspace-menu";
-import { LiveChatToolsHost } from "./live-chat-tools-host";
 import { KeyboardRegions } from "../components/keyboard-regions";
 import {
   openWorkspaceSettings,
@@ -124,25 +134,31 @@ export function RootView() {
   );
 }
 
+function DockedAssistantDock() {
+  const dockRightInset = useEnvironmentDockInset();
+  return <AssistantDock rightInset={dockRightInset} />;
+}
+
 function RootContent() {
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const environmentPanel = useEnvironmentPanelCore();
+  const environmentGuards = useEnvironmentGuards();
+  const environmentPanel = useEnvironmentActions();
   const botPanel = useBotPanelActions();
   const terminal = useWorkspaceTerminal();
   const capabilities = useAppCapabilities();
   const { activeId, select: selectWorkspace } = useActiveWorkspace();
-  const { palette } = useCommandSystem();
+  const { openMode } = useCommandActions();
   const appendReconciliationRequired = useAppendReconciliationRequired();
   useDesignModeBroadcasts();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const workspaceCommands = workspaceCommandVisibility(pathname);
-  const navigationBlockedReason = environmentPanel.gitOperationBusy
+  const navigationBlockedReason = environmentGuards.gitOperationBusy
     ? "Wait for the current Git operation to finish before leaving the chat."
-    : environmentPanel.editorState.saving
+    : environmentGuards.editorState.saving
       ? "Wait for the open file to finish saving before leaving the chat."
-      : environmentPanel.editorState.dirty
+      : environmentGuards.editorState.dirty
         ? "Save or discard the open file's edits before leaving the chat."
         : null;
   React.useEffect(() => {
@@ -171,9 +187,8 @@ function RootContent() {
           });
         },
         refreshChatList: async () => {
-          await queryClient.refetchQueries({
+          await queryClient.invalidateQueries({
             queryKey: queryKeys.chats,
-            type: "all",
           });
         },
       });
@@ -228,7 +243,7 @@ function RootContent() {
         return;
       }
       if (target === "none") return;
-      if (environmentPanel.gitOperationBusy) {
+      if (environmentGuards.gitOperationBusy) {
         toast.info("Wait for the current Git operation to finish before changing panels.");
         return;
       }
@@ -241,7 +256,7 @@ function RootContent() {
     () => {
       // Quick View is suppressed on Bots pages; toggling it there would change hidden state.
       if (isBotsPath(pathname)) return;
-      if (environmentPanel.gitOperationBusy) {
+      if (environmentGuards.gitOperationBusy) {
         toast.info("Wait for the current Git operation to finish before changing panels.");
         return;
       }
@@ -332,7 +347,9 @@ function RootContent() {
         initialText || hasAttachments || options.ephemeral
           ? undefined
           : findReusableChatDraft(workspaceId);
-      if (workspaceId !== activeId && environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+      if (workspaceId !== activeId && environmentGuards.agentBusy) {
+        environmentGuards.cancelAgent?.();
+      }
       const chat =
         reusable?.chat ??
         createChatDraft(workspaceId, undefined, initialText, {
@@ -366,8 +383,8 @@ function RootContent() {
     [
       activeId,
       appendReconciliationRequired,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
+      environmentGuards.agentBusy,
+      environmentGuards.cancelAgent,
       navigate,
       navigationBlockedReason,
       selectWorkspace,
@@ -460,7 +477,7 @@ function RootContent() {
   );
   const newChatAvailable = Boolean(activeId) && !appendReconciliationRequired;
   useCommandHandler("chat.new", () => openNewChat(), newChatAvailable);
-  useCommandHandler("chat.newIn", () => palette.openMode("newChatIn"), newChatAvailable);
+  useCommandHandler("chat.newIn", () => openMode("newChatIn"), newChatAvailable);
   React.useEffect(
     () =>
       onAssistantAutomationComposerRequested((draft) => {
@@ -470,16 +487,16 @@ function RootContent() {
   );
   React.useEffect(() => {
     void appApi.setCloseGuard({
-      dirty: environmentPanel.editorState.dirty,
-      gitBusy: environmentPanel.gitOperationBusy,
-      path: environmentPanel.editorState.path ?? undefined,
-      saving: environmentPanel.editorState.saving,
+      dirty: environmentGuards.editorState.dirty,
+      gitBusy: environmentGuards.gitOperationBusy,
+      path: environmentGuards.editorState.path ?? undefined,
+      saving: environmentGuards.editorState.saving,
     });
   }, [
-    environmentPanel.editorState.dirty,
-    environmentPanel.editorState.path,
-    environmentPanel.editorState.saving,
-    environmentPanel.gitOperationBusy,
+    environmentGuards.editorState.dirty,
+    environmentGuards.editorState.path,
+    environmentGuards.editorState.saving,
+    environmentGuards.gitOperationBusy,
   ]);
 
   React.useEffect(
@@ -670,7 +687,7 @@ function RootContent() {
               queryFn: () => chatsApi.get(chatId),
               staleTime: 0,
             });
-            await queryClient.refetchQueries({ queryKey: queryKeys.chats, type: "all" });
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
           },
         }).catch(() => {
           // Not proof of settlement; the chat-level idle path still releases it.
@@ -920,10 +937,9 @@ function RootContent() {
         <OnboardingGate
           onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
         />
-        <AssistantDock rightInset={environmentPanel.dockRightInset} />
-        <LiveAppControlLayer />
+        <DockedAssistantDock />
+        <LiveSessionHosts navigationBlockedReason={navigationBlockedReason} />
         <DeferredCommandPalette navigationBlockedReason={navigationBlockedReason} />
-        <LiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
         <WindowControls />
         <KeyboardRegions />
         <DeferredKeyboardShortcutsDialog />
@@ -943,6 +959,36 @@ const LazyAssistantDock = React.lazy(() =>
     default: module.AssistantDock,
   })),
 );
+const LazyLiveAppControlLayer = React.lazy(() =>
+  import("../components/assistant/live-app-control-layer").then((module) => ({
+    default: module.LiveAppControlLayer,
+  })),
+);
+const LazyLiveChatToolsHost = React.lazy(() =>
+  import("./live-chat-tools-host").then((module) => ({
+    default: module.LiveChatToolsHost,
+  })),
+);
+
+function LiveSessionHosts({ navigationBlockedReason }: { navigationBlockedReason: string | null }) {
+  const [sessionActive, setSessionActive] = React.useState(() =>
+    Boolean(liveSessionBus.currentSessionId()),
+  );
+  React.useEffect(() => {
+    setSessionActive(Boolean(liveSessionBus.currentSessionId()));
+    return liveSessionBus.onSession((sessionId) => {
+      setSessionActive(Boolean(sessionId));
+    });
+  }, []);
+
+  if (!sessionActive) return null;
+  return (
+    <React.Suspense fallback={null}>
+      <LazyLiveAppControlLayer />
+      <LazyLiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
+    </React.Suspense>
+  );
+}
 const LazyAppCommandPalette = React.lazy(() =>
   import("../components/command-palette").then((module) => ({
     default: module.AppCommandPalette,
@@ -1005,6 +1051,8 @@ function AssistantDock({ rightInset = 0 }: { rightInset?: number }) {
   mountedRef.current = mounted;
 
   const requestOpen = React.useCallback(() => {
+    void import("../components/assistant/live-app-control-layer");
+    void import("./live-chat-tools-host");
     setOpenRequestNonce((current) => current + 1);
     setLoaded(true);
   }, []);
@@ -1049,13 +1097,14 @@ function DeferredCommandPalette({
 }: {
   navigationBlockedReason: string | null;
 }) {
-  const { palette } = useCommandSystem();
+  const palette = useCommandPalette();
   const capabilities = useAppCapabilities();
   const [loaded, setLoaded] = React.useState(palette.open);
   const [mounted, setMounted] = React.useState(false);
 
   React.useLayoutEffect(() => {
     if (palette.open) setLoaded(true);
+    else setMounted(false);
   }, [palette.open]);
 
   useCommandHandler("chat.search", () => palette.openMode("chats"), !mounted);
@@ -1064,7 +1113,7 @@ function DeferredCommandPalette({
   useCommandHandler("settings.search", () => palette.openMode("settings"), !mounted);
   useCommandHandler("bots.search", () => palette.openMode("bots"), capabilities.bots && !mounted);
 
-  if (!loaded) return null;
+  if (!loaded || !palette.open) return null;
   return (
     <React.Suspense fallback={null}>
       <ReadyBeacon onReady={() => setMounted(true)}>

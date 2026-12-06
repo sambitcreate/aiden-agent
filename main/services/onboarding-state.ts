@@ -1,5 +1,6 @@
 import { configStore } from "./config-store.js";
 import { listConfiguredProviders } from "./provider-list-main.js";
+import type { AppSettings } from "./types.js";
 import {
   ONBOARDING_STATE_VERSION,
   parseOnboardingState,
@@ -17,14 +18,22 @@ import {
   reconcileOnboardingOutcome,
 } from "./onboarding-state-core.js";
 
-async function readiness(allowLegacyEvidence = false): Promise<{
+export interface OnboardingSnapshotPreloaded {
+  providers?: Awaited<ReturnType<typeof listConfiguredProviders>>;
+  settings?: AppSettings;
+}
+
+async function readiness(
+  allowLegacyEvidence = false,
+  preloaded?: OnboardingSnapshotPreloaded,
+): Promise<{
   profileReady: boolean;
   providerReady: boolean;
   selectedProviderId?: string;
 }> {
   const [providers, settings] = await Promise.all([
-    listConfiguredProviders(),
-    configStore.getSettings(),
+    preloaded?.providers ? Promise.resolve(preloaded.providers) : listConfiguredProviders(),
+    preloaded?.settings ? Promise.resolve(preloaded.settings) : configStore.getSettings(),
   ]);
   const progress = parseOnboardingState(settings.onboarding);
   // Outside one-time migration, static Pi catalogs and ambient credentials are
@@ -60,10 +69,11 @@ async function persist(
 export async function getOnboardingSnapshot(
   legacyComplete = false,
   isCurrent: () => boolean = () => true,
+  preloaded?: OnboardingSnapshotPreloaded,
 ): Promise<OnboardingSnapshot> {
   const [settings, ready] = await Promise.all([
-    configStore.getSettings(),
-    readiness(legacyComplete),
+    preloaded?.settings ? Promise.resolve(preloaded.settings) : configStore.getSettings(),
+    readiness(legacyComplete, preloaded),
   ]);
   let state = parseOnboardingState(settings.onboarding);
   if (!state) {

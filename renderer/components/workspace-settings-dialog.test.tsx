@@ -1,12 +1,23 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { mountWithBotRouter } from "../main/bots/test-providers";
 import type { AppSettings, Workspace } from "../lib/types";
 import { WorkspaceProvider } from "../lib/workspace-context";
-import { openWorkspaceSettings, WorkspaceSettingsDialog } from "./workspace-settings-dialog";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { openWorkspaceSettings, WorkspaceSettingsDialog } =
+  await import("./workspace-settings-dialog");
 
 afterEach(cleanup);
 

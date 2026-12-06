@@ -255,6 +255,7 @@ interface LiveTab {
   backgroundThrottling: BrowserBackgroundThrottling;
   diagnostics: BrowserDiagnostic[];
   network: Array<Record<string, unknown>>;
+  networkEnabled: boolean;
   timeline: Array<Record<string, unknown>>;
   contextId?: number;
   refs: Map<string, string>;
@@ -1466,18 +1467,21 @@ export class BrowserService {
       // Nor the pages and requests a held tab loads (a sign-in's redirects).
       if (method === "Network.responseReceived" && !tab.hold) {
         const response = params.response;
+        if (tab.network.length >= 200) tab.network.shift();
         tab.network.push({
           url: browserDisplayUrl(String(response?.url ?? "")).slice(0, 4_000),
           status: response?.status,
           mimeType: response?.mimeType,
           timestamp: Date.now(),
         });
-        tab.network = tab.network.slice(-200);
       }
       if (method === "Page.screencastFrame") this.screencastFrame(tab, params);
     });
     // Opening DevTools detaches the debugger, which ends the screencast.
-    wc.debugger.on("detach", () => this.pipLostScreencast(tab));
+    wc.debugger.on("detach", () => {
+      tab.networkEnabled = false;
+      this.pipLostScreencast(tab);
+    });
     wc.on("destroyed", () => {
       if (!tab.closing) this.close(tab);
     });
@@ -1551,6 +1555,7 @@ export class BrowserService {
         backgroundThrottling: new BrowserBackgroundThrottling(view.webContents),
         diagnostics: [],
         network: [],
+        networkEnabled: false,
         timeline: [],
         refs: new Map(),
         referenceGeneration: 0,
@@ -1727,6 +1732,7 @@ export class BrowserService {
     if (tab.pendingRecorder && !tab.pendingRecorder.isDestroyed()) tab.pendingRecorder.destroy();
     const wc = tab.view.webContents;
     if (!wc.isDestroyed()) {
+      tab.networkEnabled = false;
       if (wc.debugger.isAttached()) wc.debugger.detach();
       wc.close({ waitForBeforeUnload: false });
     }
@@ -1826,8 +1832,8 @@ export class BrowserService {
     if (wc.isDevToolsOpened())
       throw new Error("Close this tab's DevTools before using browser automation.");
     if (!wc.debugger.isAttached()) {
+      tab.networkEnabled = false;
       wc.debugger.attach("1.3");
-      await wc.debugger.sendCommand("Network.enable");
     }
     // Keyboard/generic echoes require Blink's debugger marker; specialized
     // mouse events use bounded matching. No exemption outlives pending dispatch.
@@ -2054,6 +2060,11 @@ export class BrowserService {
     }
     throw failure;
   }
+  private async ensureNetworkEnabled(tab: LiveTab, signal?: AbortSignal): Promise<void> {
+    if (tab.networkEnabled) return;
+    await this.send(tab, "Network.enable", {}, signal);
+    tab.networkEnabled = true;
+  }
   private async snapshot(
     tab: LiveTab,
     includeImage: boolean,
@@ -2063,6 +2074,7 @@ export class BrowserService {
     credentialBoundary = false,
   ): Promise<BrowserSnapshot> {
     const generation = ++tab.referenceGeneration;
+    await this.ensureNetworkEnabled(tab, signal);
     // A field the tab remembers as a password field is marked first, so the
     // element locators, generated in a Bot's view of the page, treat it as one.
     if (credentialBoundary) await this.recallSensitiveFields(tab, signal);
@@ -3824,6 +3836,7 @@ export class BrowserService {
                   else wc.reload();
                   break;
                 case "devtools":
+                  tab.networkEnabled = false;
                   if (wc.debugger.isAttached()) wc.debugger.detach();
                   wc.openDevTools({ mode: "detach" });
                   break;

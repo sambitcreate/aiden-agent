@@ -3,7 +3,7 @@ import { AlarmClock, CalendarClock, ChevronRight, Clock, Plus, RotateCcw } from 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Callout, FieldRowButton, Switch, Text, toast } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { botWakeUpWhen } from "../../shared/bot-wake-ups";
 import { queryKeys } from "../../lib/queries";

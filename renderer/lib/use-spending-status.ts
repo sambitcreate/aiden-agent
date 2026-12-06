@@ -3,7 +3,7 @@
  * change events. Undefined while loading and when no limit applies.
  */
 import * as React from "react";
-import { spendingApi } from "./ipc";
+import { spendingApi } from "./ipc-settings";
 import type { SpendingStatusView } from "../shared/spending";
 
 export function useSpendingStatus(

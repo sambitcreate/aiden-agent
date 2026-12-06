@@ -595,7 +595,10 @@ test("chat width defaults to the original column, migrates legacy settings, and 
 
 test("the shared focus treatment separates text entry from non-text keyboard focus", () => {
   const styles = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-  const ui = readFileSync(new URL("../components/ui.tsx", import.meta.url), "utf8");
+  const ui = [
+    readFileSync(new URL("../components/ui-core.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("../components/ui-form.tsx", import.meta.url), "utf8"),
+  ].join("\n");
   assert.match(
     styles,
     /:root\s+:where\(\s*input:not\(\[type="range"\]\):not\(\[type="color"\]\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\),\s*textarea\s*\):focus-visible\s*\{\s*outline: none !important;\s*\}/u,
@@ -625,7 +628,14 @@ test("audited UI components retain semantic typography, radii, colors, and radio
     "components/model-picker.tsx",
     "components/review-panel.tsx",
     "components/onboarding-flow.tsx",
-    "components/ui.tsx",
+    "components/ui-core.tsx",
+    "components/ui-form.tsx",
+    "components/ui-overlays.tsx",
+    "components/ui-overlay-core.tsx",
+    "components/ui-split-view.tsx",
+    "components/ui-scroll-area.tsx",
+    "components/ui-command.tsx",
+    "components/ui-toast.tsx",
     "components/settings/provider-model-visibility.tsx",
     "components/settings/telegram-settings.tsx",
   ].map(readRenderer);
@@ -635,17 +645,26 @@ test("audited UI components retain semantic typography, radii, colors, and radio
     "components/command-palette.tsx",
     "components/composer-slash-palette.tsx",
     "components/environment-panel.tsx",
+    "components/environment-panel-surface.tsx",
     "components/review-panel.tsx",
     "components/terminal-drawer.tsx",
-    "components/ui.tsx",
+    "components/ui-core.tsx",
+    "components/ui-form.tsx",
+    "components/ui-overlays.tsx",
+    "components/ui-overlay-core.tsx",
+    "components/ui-split-view.tsx",
+    "components/ui-scroll-area.tsx",
+    "components/ui-command.tsx",
+    "components/ui-toast.tsx",
     "components/usage/profile-share-card.tsx",
   ].map(readRenderer);
   const geminiVoice = readRenderer("components/settings/gemini-voice-setup-dialog.tsx");
   const modelManager = readRenderer("components/settings/model-manager-view.tsx");
   const styles = readRenderer("styles.css");
-  const previewStyles = styles.slice(
-    styles.indexOf(".appearance-mode-preview {"),
-    styles.indexOf(".appearance-theme-grid {"),
+  const settingsStyles = readRenderer("main/settings/settings.css");
+  const previewStyles = settingsStyles.slice(
+    settingsStyles.indexOf(".appearance-mode-preview {"),
+    settingsStyles.indexOf(".appearance-theme-grid {"),
   );
 
   for (const source of typographySources) {
@@ -768,7 +787,11 @@ test("unsafe custom theme drafts report recovery guidance", () => {
 });
 
 test("status primitives keep semantic fills and icons without decorative edges", () => {
-  const ui = readFileSync(new URL("../components/ui.tsx", import.meta.url), "utf8");
+  const ui = [
+    readFileSync(new URL("../components/ui-core.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("../components/ui-form.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("../components/ui-command.tsx", import.meta.url), "utf8"),
+  ].join("\n");
   const badge = ui.slice(
     ui.indexOf("export function Badge"),
     ui.indexOf("export function Callout"),

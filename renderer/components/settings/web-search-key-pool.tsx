@@ -7,7 +7,7 @@
 import * as React from "react";
 import { ArrowDown, ArrowUp, KeyRound, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Badge, Button, Field, Input, RadioChoiceCard, RadioGroup, Text } from "../ui";
-import { webSearchApi } from "../../lib/ipc";
+import { webSearchApi } from "../../lib/ipc-settings";
 import {
   formatWebSearchKeyPoolCooldown,
   moveWebSearchKeyPoolEntry,

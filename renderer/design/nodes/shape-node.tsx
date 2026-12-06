@@ -1,26 +1,25 @@
 // A rectangle or an oval, with an optional label in the middle.
 
 import type { NodeProps } from "@xyflow/react";
+import * as React from "react";
 import { cn } from "../../lib/ui-utils";
 import { designMinSize } from "../../shared/design-canvas/schema";
 import type { DesignNode } from "../canvas-adapter-core";
 import { CanvasText } from "./canvas-text";
 import { designColorVar, designFillVar, DESIGN_TEXT_PX } from "./draw-style";
 import { DesignNodeResizer } from "./frame-parts";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions, useDesignNodeEditing } from "./design-node-context";
 
-export function ShapeNode({ data, selected }: NodeProps<DesignNode>) {
+export const ShapeNode = React.memo(function ShapeNode({ data, selected }: NodeProps<DesignNode>) {
   const { frame } = data;
-  const canvas = useDesignNodeContext();
+  const { edit } = useDesignNodeActions();
+  const isEditing = useDesignNodeEditing(frame.id);
   const oval = frame.shape === "oval";
   const name = oval ? "Oval" : "Rectangle";
   const outline = frame.color ? designColorVar(frame.color) : undefined;
   return (
     <>
-      <DesignNodeResizer
-        selected={selected && canvas.editing !== frame.id}
-        minSize={designMinSize("shape")}
-      />
+      <DesignNodeResizer selected={selected && !isEditing} minSize={designMinSize("shape")} />
       <div
         role="group"
         aria-label={frame.text ? `${name}: ${frame.text.slice(0, 80)}` : name}
@@ -35,7 +34,7 @@ export function ShapeNode({ data, selected }: NodeProps<DesignNode>) {
           boxShadow: outline ? `inset 0 0 0 ${frame.strokeWidth ?? 2}px ${outline}` : undefined,
         }}
       >
-        {frame.text || canvas.editing === frame.id ? (
+        {frame.text || isEditing ? (
           <CanvasText
             frame={frame}
             label={`${name} label`}
@@ -49,9 +48,9 @@ export function ShapeNode({ data, selected }: NodeProps<DesignNode>) {
           />
         ) : (
           // An empty shape still takes a double-click to start its label.
-          <div aria-hidden className="h-full w-full" onDoubleClick={() => canvas.edit(frame.id)} />
+          <div aria-hidden className="h-full w-full" onDoubleClick={() => edit(frame.id)} />
         )}
       </div>
     </>
   );
-}
+});

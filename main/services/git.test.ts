@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -5366,8 +5367,12 @@ test("GitService keeps the default freshness deadline and invalidates linked con
   assert.equal((await service.info(repository)).uncommitted, 1);
   assert.equal(
     commands.length,
-    4,
-    "the existing one-second TTL still expires discovery and status",
+    2,
+    "the existing one-second TTL still expires discovery and status while reusing remote hints",
+  );
+  assert.deepEqual(
+    commands.map((args) => args[0]),
+    ["rev-parse", "status"],
   );
   await service.createBranch(repository, "fresh-mutation");
   assert.ok(
@@ -5888,4 +5893,255 @@ test("a commit counts once, and a refused commit counts nothing", async (t) => {
     }),
   );
   assert.equal(sent.length, 1);
+});
+
+test("GitService diff uses lightweight snapshots without numstat/var storms and preserves stale_snapshot", async (t) => {
+  const repository = await createRepository(t);
+  await fs.writeFile(path.join(repository, "tracked.txt"), "base\n");
+  await git(repository, ["add", "tracked.txt"]);
+  await git(repository, ["commit", "-m", "Add tracked file"]);
+  await fs.writeFile(path.join(repository, "tracked.txt"), "updated\n");
+  await fs.writeFile(path.join(repository, "untracked.txt"), "brand new\n");
+
+  const service = new GitService({ cacheTtlMs: 60_000 });
+  const review = await service.review(repository);
+  const { commands, runner } = observeGitCommands(service);
+
+  const trackedDiff = await service.diff(repository, {
+    expectedSnapshot: review.commit.snapshot!,
+    path: "tracked.txt",
+  });
+  assert.match(trackedDiff.patch, /\+updated/);
+  assert.ok(commands.length <= 5, `expected <=5 commands on tracked diff, got ${commands.length}`);
+  assert.equal(
+    commands.some((args) => args.includes("--numstat") || args[0] === "var"),
+    false,
+  );
+
+  commands.length = 0;
+  const untrackedDiff = await service.diff(repository, {
+    expectedSnapshot: review.commit.snapshot!,
+    path: "untracked.txt",
+  });
+  assert.match(untrackedDiff.patch, /\+brand new/);
+  assert.ok(
+    commands.length <= 4,
+    `expected <=4 commands on untracked diff, got ${commands.length}`,
+  );
+  assert.equal(
+    commands.some((args) => args[0] === "diff" || args.includes("--verify")),
+    false,
+  );
+
+  // Mid-diff file mutation triggers second-snapshot stale_snapshot rejection.
+  const originalRun = runner.run.bind(service);
+  let mutatedMidDiff = false;
+  runner.run = async (cwd, args, options) => {
+    const res = await originalRun(cwd, args, options);
+    if (!mutatedMidDiff && args[0] === "diff") {
+      mutatedMidDiff = true;
+      await fs.writeFile(path.join(repository, "tracked.txt"), "mutated during diff\n");
+    }
+    return res;
+  };
+  await assert.rejects(
+    service.diff(repository, {
+      expectedSnapshot: review.commit.snapshot!,
+      path: "tracked.txt",
+    }),
+    (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
+  );
+});
+
+test("GitService hashes cold untracked review files in a single pass and batches operation blockers", async (t) => {
+  const repository = await createRepository(t);
+  const coldTarget = path.join(repository, "cold-untracked.txt");
+  const coldContents = "one\ntwo\nthree\n";
+  await fs.writeFile(coldTarget, coldContents);
+
+  const service = new GitService({ cacheTtlMs: 60_000 });
+  const internals = service as unknown as {
+    snapshotFileCache: Map<string, { digest: string; signature: string }>;
+    reviewSnapshot(...args: unknown[]): Promise<unknown>;
+  };
+  let preSeededDigest: string | undefined;
+  const originalReviewSnapshot = internals.reviewSnapshot.bind(service);
+  internals.reviewSnapshot = async (...args) => {
+    const canonicalRepo = await fs.realpath(repository);
+    preSeededDigest = internals.snapshotFileCache.get(
+      `${canonicalRepo}\u0000cold-untracked.txt`,
+    )?.digest;
+    return originalReviewSnapshot(...args);
+  };
+
+  const coldReview = await service.review(repository);
+  const entry = coldReview.files.find((file) => file.path === "cold-untracked.txt");
+  assert.equal(entry?.additions, 3);
+  assert.equal(coldReview.commit.allowed, true);
+  assert.equal(
+    preSeededDigest,
+    createHash("sha256").update(coldContents).digest("hex"),
+    "Phase A must hash cold untracked files in its single read pass before reviewSnapshot runs",
+  );
+
+  // Batched inProgressOperation / commitStateBlocker checks split-index and operation priority in 1 spawn.
+  await fs.writeFile(path.join(repository, ".git", "CHERRY_PICK_HEAD"), "0".repeat(40) + "\n");
+  const cherryPick = await service.review(repository);
+  assert.equal(cherryPick.commit.allowed, false);
+  assert.match(cherryPick.commit.reason ?? "", /cherry-pick/u);
+
+  // MERGE_HEAD takes priority over CHERRY_PICK_HEAD.
+  await fs.writeFile(path.join(repository, ".git", "MERGE_HEAD"), "0".repeat(40) + "\n");
+  const mergeReview = await service.review(repository);
+  assert.match(mergeReview.commit.reason ?? "", /merge/u);
+
+  await fs.rm(path.join(repository, ".git", "MERGE_HEAD"));
+  await fs.rm(path.join(repository, ".git", "CHERRY_PICK_HEAD"));
+  await git(repository, ["update-index", "--split-index"]);
+  const { commands } = observeGitCommands(service);
+  const splitIndexReview = await service.review(repository);
+  assert.equal(splitIndexReview.commit.allowed, false);
+  assert.match(splitIndexReview.commit.reason ?? "", /split-index/u);
+  assert.equal(
+    commands.filter((args) => args[0] === "rev-parse" && args.includes("--git-path")).length,
+    1,
+    "all in-progress operation paths and shared-index-path are checked in 1 rev-parse spawn",
+  );
+});
+
+test("GitService invalidates remote hints on remote set-head and shares branches ref query", async (t) => {
+  const repository = await createRepository(t);
+  const remote = path.join(path.dirname(repository), "upstream.git");
+  await fs.mkdir(remote);
+  await git(remote, ["init", "--bare", "--initial-branch=trunk"]);
+  await git(repository, ["branch", "-m", "trunk"]);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const service = new GitService({ cacheTtlMs: 1_000 });
+
+  assert.equal((await service.info(repository)).hasRemote, false);
+
+  await git(repository, ["remote", "add", "origin", remote]);
+  await git(repository, ["push", "-u", "origin", "trunk"]);
+  await git(repository, ["remote", "set-url", "origin", "https://example.invalid/acme/demo.git"]);
+  now += 1_500;
+  const afterPush = await service.info(repository);
+  assert.equal(afterPush.hasRemote, true);
+  assert.equal(afterPush.defaultBranch, undefined);
+  assert.equal(
+    service.cachedRepositoryIdentity(repository)?.canonicalKey,
+    "example.invalid/acme/demo",
+  );
+
+  await git(repository, ["remote", "set-head", "origin", "trunk"]);
+  now += 1_500;
+  const afterSetHead = await service.info(repository);
+  assert.equal(afterSetHead.defaultBranch, "trunk");
+
+  // Expire infoCache TTL while remote hints stay valid -> steady-state info uses 2 commands and retains identity.
+  now += 1_500;
+  const { commands } = observeGitCommands(service);
+  const steadyInfo = await service.info(repository);
+  assert.equal(steadyInfo.hasRemote, true);
+  assert.equal(steadyInfo.defaultBranch, "trunk");
+  assert.equal(
+    service.cachedRepositoryIdentity(repository)?.canonicalKey,
+    "example.invalid/acme/demo",
+  );
+  assert.deepEqual(
+    commands.map((args) => args[0]),
+    ["rev-parse", "status"],
+  );
+
+  // branches() uses 1 combined for-each-ref covering both refs/heads and refs/remotes.
+  commands.length = 0;
+  now += 1_500;
+  const branches = await service.branches(repository);
+  assert.ok(branches.branches.includes("trunk"));
+  assert.ok(branches.remoteBranches.includes("origin/trunk"));
+  assert.equal(commands.filter((args) => args[0] === "for-each-ref").length, 1);
+});
+
+test("GitService inspectPushCapability batches remote config for dotted remotes and excludes pushurl-only entries", async (t) => {
+  const repository = await createRepository(t);
+  const remote = path.join(path.dirname(repository), "dotted.git");
+  await fs.mkdir(remote);
+  await git(remote, ["init", "--bare", "--initial-branch=main"]);
+  await git(repository, ["remote", "add", "My.Team.Remote", remote]);
+  await git(repository, ["config", "remote.My.Team.Remote.receivepack", "git-receive-pack"]);
+  await git(repository, ["config", "remote.My.Team.Remote.proxyAuthMethod", "anyauth"]);
+  await git(repository, ["config", "remote.onlypush.pushurl", remote]);
+  await git(repository, ["push", "-u", "My.Team.Remote", "main"]);
+
+  await fs.writeFile(path.join(repository, "README.md"), "ahead\n");
+  await git(repository, ["add", "README.md"]);
+  await git(repository, ["commit", "-m", "Ahead commit"]);
+
+  const service = new GitService({ cacheTtlMs: 0 });
+  const { commands } = observeGitCommands(service);
+  const capability = await service.pushCapability(repository);
+  assert.equal(capability.allowed, true);
+  assert.deepEqual(capability.remotes, ["My.Team.Remote"]);
+  assert.equal(capability.suggestedRemote, "My.Team.Remote");
+  assert.equal(
+    commands.some((args) => args[0] === "remote" && args.length === 1),
+    false,
+  );
+
+  const pushed = await service.push(repository, {
+    remote: "My.Team.Remote",
+    destinationBranch: "main",
+    expectedBranch: capability.branch!,
+    expectedHead: capability.expectedHead!,
+    expectedRemoteIdentity: capability.remoteIdentities["My.Team.Remote"]!,
+    setUpstream: false,
+  });
+  assert.equal(pushed.branch, "main");
+});
+
+test("GitService comparisonDiff verifies refs directly, handles renames, and detects stale commits", async (t) => {
+  const repository = await createRepository(t);
+  await fs.writeFile(path.join(repository, "old-name.txt"), "hello world\n");
+  await git(repository, ["add", "old-name.txt"]);
+  await git(repository, ["commit", "-m", "Add old-name.txt"]);
+  await git(repository, ["switch", "-c", "feature"]);
+  await git(repository, ["mv", "old-name.txt", "new-name.txt"]);
+  await git(repository, ["commit", "-m", "Rename file"]);
+
+  const service = new GitService({ cacheTtlMs: 60_000 });
+  const comparison = await service.compare(repository, "refs/heads/main");
+  const { commands } = observeGitCommands(service);
+
+  const renameDiff = await service.comparisonDiff(repository, {
+    targetRef: "refs/heads/main",
+    expectedHead: comparison.expectedHead,
+    expectedTarget: comparison.expectedTarget,
+    mergeBase: comparison.mergeBase,
+    path: "new-name.txt",
+  });
+  assert.match(renameDiff.patch, /rename from old-name\.txt/);
+  assert.match(renameDiff.patch, /rename to new-name\.txt/);
+  assert.ok(
+    commands.length <= 6,
+    `expected <=6 commands on comparisonDiff, got ${commands.length}`,
+  );
+  assert.equal(
+    commands.some((args) => args[0] === "rev-list" || args.includes("--numstat")),
+    false,
+  );
+
+  // Moving HEAD causes stale_snapshot rejection instead of serving stale comparison.
+  await fs.writeFile(path.join(repository, "extra.txt"), "extra\n");
+  await git(repository, ["add", "extra.txt"]);
+  await git(repository, ["commit", "-m", "Advance HEAD"]);
+  await assert.rejects(
+    service.comparisonDiff(repository, {
+      targetRef: "refs/heads/main",
+      expectedHead: comparison.expectedHead,
+      expectedTarget: comparison.expectedTarget,
+      mergeBase: comparison.mergeBase,
+      path: "new-name.txt",
+    }),
+    (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
+  );
 });

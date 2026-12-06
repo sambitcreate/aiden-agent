@@ -1,0 +1,409 @@
+.aiden-live-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+  color: var(--accent);
+  transform: scale(calc(0.94 + var(--aiden-live-level, 0) * 0.06));
+  transition:
+    opacity 300ms ease,
+    transform 420ms var(--motion-large-easing);
+}
+.aiden-live-mark > .aiden-mark {
+  width: 100% !important;
+  height: 100% !important;
+  animation: aiden-live-mark-in 280ms ease both;
+}
+@keyframes aiden-live-mark-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+:root[data-reduce-motion="true"] .aiden-live-mark {
+  transform: none;
+  transition: none;
+}
+:root[data-reduce-motion="true"] .aiden-live-mark > .aiden-mark {
+  animation: none;
+}
+
+.gemini-live-setup-hero {
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem 0 0.75rem;
+}
+.aiden-live-mark[data-state="ready"] {
+  opacity: 0.82;
+}
+.aiden-live-mark[data-mark="helix-swell"],
+.aiden-live-mark[data-mark="helix-duplex"] {
+  transform: scale(calc(0.98 + var(--aiden-live-level, 0) * 0.08));
+}
+.aiden-live-mark[data-state="error"],
+.aiden-live-mark[data-state="unavailable"] {
+  opacity: 0.5;
+}
+.gemini-live-readiness-list {
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.875rem;
+  background: var(--surface-well);
+}
+.gemini-live-readiness-row {
+  display: flex;
+  min-height: 4.25rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem;
+}
+.gemini-live-readiness-row + .gemini-live-readiness-row {
+  border-top: 1px solid var(--border-separator);
+}
+.gemini-live-readiness-icon {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 0.625rem;
+  background: var(--surface-background);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-separator);
+}
+.gemini-live-ready-mark {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--support-green) 16%, transparent);
+  color: var(--support-green);
+}
+.gemini-live-hud {
+  width: min(22rem, calc(100vw - 2rem));
+  overflow: hidden;
+  pointer-events: auto;
+  border: 0;
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--surface-background) 94%, transparent);
+  box-shadow:
+    0 18px 52px rgb(0 0 0 / 20%),
+    0 1px 2px rgb(0 0 0 / 8%);
+  backdrop-filter: blur(12px);
+}
+:root.dark .gemini-live-hud {
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 0.14),
+    0 20px 52px rgb(0 0 0 / 0.64),
+    0 1px 2px rgb(0 0 0 / 0.36);
+}
+.gemini-live-hud-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border-separator);
+}
+.gemini-live-hud-header > .aiden-live-mark {
+  width: 2.5rem;
+  height: 2.5rem;
+}
+.gemini-live-hud-transcript {
+  max-height: 10.5rem;
+  overflow-y: auto;
+  padding: 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  color: var(--text-primary);
+}
+.gemini-live-hud-transcript p + p {
+  margin-top: 0.625rem;
+}
+.gemini-live-hud-transcript span {
+  font-weight: 600;
+}
+.live-ribbon {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  width: min(380px, calc(100vw - 32px));
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+.live-ribbon > * {
+  pointer-events: auto;
+}
+.live-ribbon-pill {
+  color-scheme: dark;
+  --text-primary: var(--live-glass-ink);
+  --text-secondary: var(--live-glass-ink-secondary);
+  --text-tertiary: var(--live-glass-ink-secondary);
+  --toolbar-icon: var(--live-glass-ink);
+  --surface-control: var(--live-glass-control);
+  --surface-control-hover: var(--live-glass-control-hover);
+  --surface-control-active: var(--live-glass-control-active);
+  --surface-list-hover: var(--live-glass-control);
+  --surface-list-selection: var(--live-glass-control-hover);
+  --elevation-control: none;
+  --elevation-control-hover: none;
+  --focus-ring: var(--live-glass-ink);
+  display: flex;
+  width: 100%;
+  height: 64px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 18px;
+  border-radius: var(--radius-pill);
+  background: var(--live-glass-fill);
+  box-shadow: var(--live-glass-elevation);
+  color: var(--text-primary);
+  backdrop-filter: blur(20px);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.live-ribbon[data-dragging] .live-ribbon-pill {
+  cursor: grabbing;
+}
+.live-ribbon-pill[data-compact] {
+  padding-left: 12px;
+}
+.live-ribbon-wave {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.live-ribbon-spacer {
+  flex: 1;
+}
+.live-ribbon-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+.live-ribbon-title,
+.live-ribbon-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-ribbon-title {
+  color: var(--text-primary);
+  font-size: var(--text-regular);
+  font-weight: 600;
+}
+.live-ribbon-detail {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.live-ribbon-control {
+  flex: none;
+  color: var(--text-primary);
+}
+.live-ribbon-control[aria-pressed="true"] {
+  background: var(--surface-control-hover);
+}
+/* Ending is quiet but recognisable: a soft red fill and glyph, no border. */
+.live-ribbon-end {
+  background: color-mix(in srgb, var(--support-red) 18%, transparent);
+  color: var(--support-red);
+}
+.live-ribbon-end:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--support-red) 26%, transparent);
+}
+.live-ribbon-action {
+  flex: none;
+}
+.live-ribbon-card {
+  max-width: 100%;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-popover);
+  background: var(--surface-popover);
+  box-shadow: var(--elevation-popover);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: 1.45;
+}
+.live-ribbon-captions {
+  display: grid;
+  width: calc(100% + 60px);
+  max-width: calc(100vw - 32px);
+  gap: 4px;
+}
+.live-ribbon-captions p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.live-ribbon-captions p[data-speaker="aiden"] {
+  color: var(--text-secondary);
+}
+.live-ribbon-speaker {
+  font-weight: 600;
+}
+.live-ribbon-hint {
+  color: var(--text-secondary);
+}
+.live-ribbon-error {
+  background: var(--status-red-surface);
+  color: var(--status-red);
+}
+.live-ribbon-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--status-accent-surface);
+  color: var(--status-accent);
+  font-size: var(--text-small);
+}
+:root:not([data-reduce-motion="true"]) .live-ribbon-pill {
+  animation: live-ribbon-in var(--motion-duration) var(--motion-easing) both;
+}
+@keyframes live-ribbon-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+/* Live outline: a soft glow around the window edges while Aiden Live moves
+   through Aiden. It never takes input; the ribbon carries Take over. Spectrum
+   follows the ribbon's default colours, "accent" follows the theme accent.
+   Reduce Motion leaves the complete ring still. Each masked perimeter clips a
+   rotating conic-gradient square so rotation stays on the GPU compositor
+   without per-frame CSS gradient repaint or full-viewport blur passes. */
+.live-outline {
+  --live-outline-colors:
+    var(--live-spectrum-1), var(--live-spectrum-2), var(--live-spectrum-3), var(--live-spectrum-4),
+    var(--live-spectrum-5), var(--live-spectrum-1);
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  overflow: hidden;
+  pointer-events: none;
+  overflow: hidden;
+  animation: live-outline-in var(--motion-duration) var(--motion-easing) both;
+}
+.live-outline[data-live-outline="accent"] {
+  --live-outline-colors:
+    var(--accent), color-mix(in srgb, var(--accent) 30%, transparent), var(--accent),
+    color-mix(in srgb, var(--accent) 30%, transparent), var(--accent);
+}
+.live-outline-ring,
+.live-outline-glow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.live-outline-ring {
+  padding: 2px;
+  opacity: 0.9;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.live-outline-glow {
+  opacity: 0.55;
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      rgb(0 0 0 / 0.85),
+      rgb(0 0 0 / 0.32) 8px,
+      transparent 24px,
+      transparent calc(100% - 24px),
+      rgb(0 0 0 / 0.32) calc(100% - 8px),
+      rgb(0 0 0 / 0.85)
+    ),
+    linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 0.85),
+      rgb(0 0 0 / 0.32) 8px,
+      transparent 24px,
+      transparent calc(100% - 24px),
+      rgb(0 0 0 / 0.32) calc(100% - 8px),
+      rgb(0 0 0 / 0.85)
+    );
+  mask-image:
+    linear-gradient(
+      to right,
+      rgb(0 0 0 / 0.85),
+      rgb(0 0 0 / 0.32) 8px,
+      transparent 24px,
+      transparent calc(100% - 24px),
+      rgb(0 0 0 / 0.32) calc(100% - 8px),
+      rgb(0 0 0 / 0.85)
+    ),
+    linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 0.85),
+      rgb(0 0 0 / 0.32) 8px,
+      transparent 24px,
+      transparent calc(100% - 24px),
+      rgb(0 0 0 / 0.32) calc(100% - 8px),
+      rgb(0 0 0 / 0.85)
+    );
+}
+.live-outline-ring::before,
+.live-outline-glow::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 256px;
+  height: 256px;
+  background: conic-gradient(from 0deg, var(--live-outline-colors));
+  translate: -50% -50%;
+  scale: 20;
+  transform: rotate(0deg);
+  animation: live-outline-turn 8s linear infinite;
+}
+@keyframes live-outline-turn {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes live-outline-in {
+  from {
+    opacity: 0;
+  }
+}
+:root[data-reduce-motion="true"] .live-outline,
+:root[data-reduce-motion="true"] .live-outline-ring::before,
+:root[data-reduce-motion="true"] .live-outline-glow::before {
+  animation: none !important;
+}
+
+:root[data-document-hidden] .live-outline,
+:root[data-document-hidden] .live-outline-ring::before,
+:root[data-document-hidden] .live-outline-glow::before {
+  animation-play-state: paused !important;
+}

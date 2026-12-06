@@ -3,7 +3,7 @@
 
 import * as React from "react";
 import { ChevronDown, MessagesSquare, Mic } from "lucide-react";
-import { Button, Callout, ErrorBoundary, Text } from "./ui";
+import { Button, Callout, ErrorBoundary, Text } from "./ui-core";
 import { AidenIcon } from "./aiden-icon";
 import { Markdown } from "./markdown";
 import { StreamingMarkdownReveal } from "./streaming-markdown-reveal";
@@ -56,7 +56,7 @@ export interface MessageBubbleProps {
 }
 
 /** Isolate untrusted model-formatting failures to the individual message. */
-export function SafeMessageBubble(props: MessageBubbleProps) {
+export const SafeMessageBubble = React.memo(function SafeMessageBubble(props: MessageBubbleProps) {
   return (
     <ErrorBoundary
       fallback={<UnrenderableMessage content={props.content} />}
@@ -65,9 +65,9 @@ export function SafeMessageBubble(props: MessageBubbleProps) {
       <MessageBubble {...props} />
     </ErrorBoundary>
   );
-}
+});
 
-export function MessageBubble({
+export const MessageBubble = React.memo(function MessageBubble({
   imageScope,
   role,
   content,
@@ -170,7 +170,7 @@ export function MessageBubble({
       </div>
     </RichLinkBudget>
   );
-}
+});
 
 /** A small, quiet mark under a message the chat that started this one sent. */
 function LeadChatLabel({ label }: { label: string }) {
@@ -198,6 +198,114 @@ function VoiceInputLabel() {
   );
 }
 
+const userBodyResizeCallbacks = new WeakMap<Element, () => void>();
+let sharedUserBodyResizeObserver: ResizeObserver | null = null;
+let sharedResizeObserverCtor: typeof ResizeObserver | null = null;
+
+function observeUserBodyResize(body: HTMLElement, onResize: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  if (!sharedUserBodyResizeObserver || sharedResizeObserverCtor !== ResizeObserver) {
+    sharedUserBodyResizeObserver?.disconnect();
+    sharedResizeObserverCtor = ResizeObserver;
+    sharedUserBodyResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        userBodyResizeCallbacks.get(entry.target)?.();
+      }
+    });
+  }
+  userBodyResizeCallbacks.set(body, onResize);
+  sharedUserBodyResizeObserver.observe(body);
+  return () => {
+    userBodyResizeCallbacks.delete(body);
+    sharedUserBodyResizeObserver?.unobserve(body);
+  };
+}
+
+const USER_LINE_HEIGHT_CACHE_LIMIT = 64;
+const userBodyLineHeightCache = new Map<string, number>();
+let cachedComputedStyleFn: typeof getComputedStyle | null = null;
+
+function userMessageFontKey(): string {
+  if (typeof document === "undefined") return "";
+  const root = document.documentElement;
+  const rootStyle = root.style;
+  const bodyStyle = document.body?.style;
+  return [
+    rootStyle.getPropertyValue("--ui-font-size"),
+    rootStyle.getPropertyValue("--font-ui-family"),
+    rootStyle.fontSize,
+    rootStyle.fontFamily,
+    root.dataset.theme ?? "",
+    root.className,
+    bodyStyle?.fontSize ?? "",
+    bodyStyle?.fontFamily ?? "",
+  ].join("\0");
+}
+
+function measureUserBodyLineHeight(body: HTMLElement): number {
+  if (typeof getComputedStyle === "undefined") return Number.NaN;
+  if (cachedComputedStyleFn !== getComputedStyle) {
+    userBodyLineHeightCache.clear();
+    cachedComputedStyleFn = getComputedStyle;
+  }
+  const key = userMessageFontKey();
+  if (userBodyLineHeightCache.has(key)) {
+    return userBodyLineHeightCache.get(key)!;
+  }
+  const measured = Number.parseFloat(getComputedStyle(body).lineHeight);
+  if (userBodyLineHeightCache.size >= USER_LINE_HEIGHT_CACHE_LIMIT) {
+    userBodyLineHeightCache.clear();
+  }
+  userBodyLineHeightCache.set(key, measured);
+  return measured;
+}
+
+const foldedUserBodies = new Map<HTMLElement, () => void>();
+let attachedSelectionDocument: Document | null = null;
+
+function findFoldedBody(node: Node | null): HTMLElement | null {
+  for (let current: Node | null = node; current; current = current.parentNode) {
+    if (foldedUserBodies.has(current as HTMLElement)) return current as HTMLElement;
+  }
+  return null;
+}
+
+function handleSharedFoldSelectionChange(): void {
+  if (foldedUserBodies.size === 0 || typeof document === "undefined") return;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  const anchorMatch = findFoldedBody(selection.anchorNode);
+  if (anchorMatch) foldedUserBodies.get(anchorMatch)?.();
+  const focusMatch = findFoldedBody(selection.focusNode);
+  if (focusMatch && focusMatch !== anchorMatch) foldedUserBodies.get(focusMatch)?.();
+}
+
+function observeFoldedUserBody(body: HTMLElement, reveal: () => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  if (attachedSelectionDocument && attachedSelectionDocument !== document) {
+    attachedSelectionDocument.removeEventListener(
+      "selectionchange",
+      handleSharedFoldSelectionChange,
+    );
+    attachedSelectionDocument = null;
+  }
+  foldedUserBodies.set(body, reveal);
+  if (!attachedSelectionDocument) {
+    document.addEventListener("selectionchange", handleSharedFoldSelectionChange);
+    attachedSelectionDocument = document;
+  }
+  return () => {
+    foldedUserBodies.delete(body);
+    if (foldedUserBodies.size === 0 && attachedSelectionDocument) {
+      attachedSelectionDocument.removeEventListener(
+        "selectionchange",
+        handleSharedFoldSelectionChange,
+      );
+      attachedSelectionDocument = null;
+    }
+  };
+}
+
 /**
  * The sent prompt's bubble. A long prompt folds to a few lines with a chevron
  * that shows the rest, and hovering the bubble offers a copy of the full text
@@ -219,30 +327,22 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
   // until it nears the viewport, so the first-paint guess holds until then.
   React.useEffect(() => {
     const body = bodyRef.current;
-    if (!body || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const lineHeight = Number.parseFloat(getComputedStyle(body).lineHeight);
+    if (!body) return;
+    return observeUserBodyResize(body, () => {
+      const lineHeight = measureUserBodyLineHeight(body);
       setFoldable(userMessageFolds(body.scrollHeight, lineHeight));
     });
-    observer.observe(body);
-    return () => observer.disconnect();
   }, [content]);
 
   // Find selects its match without focusing anything, so a match (or any
   // selection) inside a folded body opens it; otherwise the match stays clipped.
   React.useEffect(() => {
     const body = bodyRef.current;
-    if (!folded || !body || typeof document === "undefined") return;
-    const reveal = () => {
-      const selection = document.getSelection();
-      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-      if (body.contains(selection.anchorNode) || body.contains(selection.focusNode)) {
-        revealSelectionRef.current = true;
-        setExpanded(true);
-      }
-    };
-    document.addEventListener("selectionchange", reveal);
-    return () => document.removeEventListener("selectionchange", reveal);
+    if (!folded || !body) return;
+    return observeFoldedUserBody(body, () => {
+      revealSelectionRef.current = true;
+      setExpanded(true);
+    });
   }, [folded]);
 
   // Find scrolled while the match was still clipped, so once the body has
@@ -352,8 +452,12 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
 // Just past the fold's height transition (`--motion-duration`, 200ms).
 const USER_MESSAGE_FOLD_REVEAL_MS = 260;
 
-function UserMessageContent({ content }: { content: string }) {
-  const segments = tokenizeWebLinks(content);
+const UserMessageContent = React.memo(function UserMessageContent({
+  content,
+}: {
+  content: string;
+}) {
+  const segments = React.useMemo(() => tokenizeWebLinks(content), [content]);
   let richLinkCount = 0;
   return (
     // `anywhere`, not `break-word`: only it lets an unbroken token (a key, hash,
@@ -390,7 +494,7 @@ function UserMessageContent({ content }: { content: string }) {
       })}
     </Text>
   );
-}
+});
 
 // Markdown, KaTeX, and highlighting all run over untrusted model output. If one
 // message throws, keep the rest of the transcript alive and show its raw text.

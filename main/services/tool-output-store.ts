@@ -78,6 +78,7 @@ export class ToolOutputStore {
   ) {
     this.data = new DataStore(filename, [], root, {
       fileMode: 0o600,
+      compact: true,
       maxBytes: 32_000_000,
       normalize,
     });

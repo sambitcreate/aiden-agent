@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "../styles.css";
+import "./pill.css";
 import { applyCachedAppearance } from "../lib/appearance-runtime";
 import { installInputModality } from "../lib/input-modality";
 import { watchDocumentVisibility } from "../lib/offscreen-pause";

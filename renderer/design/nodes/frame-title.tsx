@@ -5,11 +5,11 @@
 import * as React from "react";
 import { cn } from "../../lib/ui-utils";
 import { DESIGN_CANVAS_LIMITS, type DesignFrame } from "../../shared/design-canvas/schema";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions, useDesignNodeRenaming } from "./design-node-context";
 
 export function FrameTitle({ frame, className }: { frame: DesignFrame; className?: string }) {
-  const canvas = useDesignNodeContext();
-  const editing = canvas.renaming === frame.id;
+  const { rename } = useDesignNodeActions();
+  const editing = useDesignNodeRenaming(frame.id);
   if (!editing) {
     return (
       <span
@@ -17,7 +17,7 @@ export function FrameTitle({ frame, className }: { frame: DesignFrame; className
         title="Double-click to rename"
         onDoubleClick={(event) => {
           event.stopPropagation();
-          canvas.rename(frame.id);
+          rename(frame.id);
         }}
       >
         {frame.title}
@@ -28,7 +28,7 @@ export function FrameTitle({ frame, className }: { frame: DesignFrame; className
 }
 
 function FrameTitleField({ frame, className }: { frame: DesignFrame; className?: string }) {
-  const canvas = useDesignNodeContext();
+  const { rename, update } = useDesignNodeActions();
   const [value, setValue] = React.useState(frame.title);
   const done = React.useRef(false);
   const finish = (save: boolean) => {
@@ -36,8 +36,8 @@ function FrameTitleField({ frame, className }: { frame: DesignFrame; className?:
     done.current = true;
     const clean = value.replace(/\s+/gu, " ").trim();
     if (save && clean && clean !== frame.title)
-      canvas.update(frame.id, { title: clean }, { record: true });
-    canvas.rename(null);
+      update(frame.id, { title: clean }, { record: true });
+    rename(null);
   };
   return (
     <input

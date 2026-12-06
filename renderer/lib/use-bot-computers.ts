@@ -6,7 +6,7 @@ import type {
   BotComputerVmStatus,
 } from "../shared/bot-computers";
 import { useAppCapabilities } from "./app-capabilities";
-import { botComputersApi } from "./ipc";
+import { botComputersApi } from "./ipc-bots";
 
 export const BOT_COMPUTERS_QUERY_KEY = ["bot-computers", "status"] as const;
 

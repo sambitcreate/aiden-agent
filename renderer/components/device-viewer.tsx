@@ -29,7 +29,7 @@ import {
   toast,
 } from "./ui";
 import { returnFocus } from "../lib/focus-return";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import {
   createCanvasFrameSink,
   createDeviceStreamClient,

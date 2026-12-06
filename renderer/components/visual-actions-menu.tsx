@@ -1,12 +1,12 @@
 import { MoreHorizontal, type LucideIcon } from "lucide-react";
+import { Button } from "./ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "./ui";
+} from "./ui-overlays";
 
 /** One more thing the person can do with an inline visual, from its caption's menu. */
 export interface VisualMenuAction {

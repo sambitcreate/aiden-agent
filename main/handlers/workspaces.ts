@@ -166,8 +166,6 @@ function observeGitRepository(resolved: WorkspaceEnvironmentDirectory | undefine
 type WorkspaceMemoryFacts = ReturnType<typeof createWorkspaceMemoryFacts>;
 
 export function registerWorkspaceHandlers(): void {
-  ipcMain.handle("workspaces:list", async () => workspaceApplicationService.list());
-
   // Settings → Memory: what Aiden remembers in a workspace, and deleting a fact.
   // The facts service holds no state of its own, so it is built once. A failed
   // import clears the cache so the next call tries again.

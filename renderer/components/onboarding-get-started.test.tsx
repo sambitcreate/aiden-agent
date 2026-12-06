@@ -1,5 +1,6 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -23,6 +24,14 @@ import { OnboardingGetStartedStrip } from "./onboarding-get-started";
 import { AboutSettings } from "./settings/about-settings";
 import { WorkspaceTerminalProvider } from "./terminal-drawer";
 import { TooltipProvider } from "./ui";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
 
 beforeEach(() => {
   localStorage.clear();

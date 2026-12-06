@@ -123,3 +123,79 @@ test("shutdown still waits for a cancelled attempt after the same job is reclaim
   await first;
   assert.equal(reserved, false);
 });
+
+test("started worker disarms timers when idle, wakes immediately on enqueue, and sleeps until lease expiry", async (t) => {
+  const f = fixture(t);
+  const errors: unknown[] = [];
+  const runtime: DurableJobRuntime = {
+    validateInput: async () => undefined,
+    acquire: async (job) => {
+      let current = evidence("not_started");
+      return {
+        evidence: async () => current,
+        appendInput: async (context) => {
+          context.beforeCommit();
+          return { ...checkpoint, inputMessageId: job.input.messageId };
+        },
+        execute: async (context) => {
+          context.beforeEffect();
+          current = evidence("completed");
+          return current;
+        },
+        close: async () => undefined,
+      };
+    },
+  };
+  const service = new DurableJobService(f.store, runtime);
+  const worker = new DurableJobWorker(service, (error) => errors.push(error));
+  t.after(async () => {
+    await worker.stop();
+  });
+
+  const waitForCondition = async (description: string, predicate: () => boolean) => {
+    const deadline = Date.now() + 2_000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${description}.`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  let claims = 0;
+  const origClaim = f.store.claim.bind(f.store);
+  f.store.claim = (owner) => {
+    claims += 1;
+    return origClaim(owner);
+  };
+
+  assert.equal(f.store.nextWakeState().wakeAt, null);
+  worker.start();
+  await waitForCondition("initial start claim check", () => claims >= 1);
+  const claimsAfterStart = claims;
+
+  // Idle period with 0 unresolved jobs must not spin a 1s periodic poll.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(claims, claimsAfterStart);
+  assert.equal(f.store.nextWakeState().wakeAt, null);
+
+  // Enqueuing wakes the idle worker automatically via store onChange.
+  const job = await service.enqueue(input, "actor", "wake-enqueue");
+  await waitForCondition(
+    "event-driven enqueue completion",
+    () => f.store.get(job.id).state === "succeeded",
+  );
+  assert.equal(f.store.nextWakeState().wakeAt, null);
+
+  // An active foreign lease schedules nextWakeState to its exact lease expiry instead of null.
+  await worker.stop();
+  const job2 = await service.enqueue(
+    { ...input, chatId: "chat-2", messageId: "message-2", turnId: "turn-2" },
+    "actor",
+    "wake-lease",
+  );
+  const leased = f.store.claim("other-worker");
+  assert.ok(leased);
+  assert.equal(leased.job.id, job2.id);
+  const wake = f.store.nextWakeState();
+  assert.ok(wake.wakeAt !== null && wake.wakeAt > wake.now);
+  assert.deepEqual(errors, []);
+});

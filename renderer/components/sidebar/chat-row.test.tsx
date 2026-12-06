@@ -570,3 +570,117 @@ test("a chat a Bot started names the Bot, not a chat, and still reads when the B
     "Started by “Release prep”",
   );
 });
+
+test("onMenuOpen fires when the context menu opens", async () => {
+  let opens = 0;
+  render(
+    <TooltipProvider>
+      <ChatRow
+        title="Fix the build"
+        status={{ state: "idle", unread: false }}
+        menu={menu}
+        onMenuOpen={() => {
+          opens += 1;
+        }}
+        onOpen={() => {}}
+      />
+    </TooltipProvider>,
+  );
+
+  fireEvent.contextMenu(screen.getByRole("button", { name: /^Fix the build$/u }));
+  await screen.findByRole("menu");
+  assert.equal(opens, 1);
+});
+
+test("lazy row menus skip evaluating menu items while closed and mark the row when overflow opens", async () => {
+  let menuCalls = 0;
+  let overflowOpens = 0;
+  const countingMenu: ChatRowMenu = (Item) => {
+    menuCalls += 1;
+    return <Item>Rename</Item>;
+  };
+
+  const { container } = render(
+    <TooltipProvider>
+      <ChatRow
+        title="Fix the build"
+        status={{ state: "idle", unread: false }}
+        menu={countingMenu}
+        onMenuOpen={() => {
+          overflowOpens += 1;
+        }}
+        onOpen={() => {}}
+      />
+    </TooltipProvider>,
+  );
+
+  assert.equal(menuCalls, 0);
+  const rowEl = container.querySelector<HTMLElement>("[data-roving-row]")!;
+  assert.equal(rowEl.dataset.menuOpen, undefined);
+  assert.ok(rowEl.classList.contains("sidebar-chat-row-contained"));
+
+  const trigger = screen.getByRole("button", { name: "More for Fix the build" });
+  assert.equal(trigger.getAttribute("aria-haspopup"), "menu");
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  fireEvent.click(trigger);
+  await screen.findByRole("menu");
+  assert.ok(menuCalls >= 1);
+  assert.equal(overflowOpens, 1);
+  assert.equal(rowEl.dataset.menuOpen, "true");
+  assert.equal(rowEl.classList.contains("sidebar-chat-row-contained"), false);
+});
+
+test("ChatRow React.memo skips re-renders when equivalent status/props are passed", async () => {
+  let menuCalls = 0;
+  const countingMenu: ChatRowMenu = (Item) => {
+    menuCalls += 1;
+    return <Item>Rename</Item>;
+  };
+  const onOpen = () => {};
+
+  const { rerender, container } = render(
+    <TooltipProvider>
+      <ChatRow
+        title="Fix the build"
+        status={{ state: "idle", unread: false }}
+        menu={countingMenu}
+        onOpen={onOpen}
+      />
+    </TooltipProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "More for Fix the build" }));
+  await screen.findByRole("menu");
+  const callsAfterOpen = menuCalls;
+  assert.ok(callsAfterOpen >= 1);
+
+  // New inline status object with identical values must bail out ChatRow re-render.
+  rerender(
+    <TooltipProvider>
+      <ChatRow
+        title="Fix the build"
+        status={{ state: "idle", unread: false }}
+        menu={countingMenu}
+        onOpen={onOpen}
+      />
+    </TooltipProvider>,
+  );
+  assert.equal(menuCalls, callsAfterOpen);
+
+  // Changed status/selection must re-render and clear contained containment.
+  rerender(
+    <TooltipProvider>
+      <ChatRow
+        title="Fix the build"
+        status={{ state: "idle", unread: true }}
+        selected
+        menu={countingMenu}
+        onOpen={onOpen}
+      />
+    </TooltipProvider>,
+  );
+  assert.ok(menuCalls > callsAfterOpen);
+  const rowEl = container.querySelector<HTMLElement>("[data-roving-row]")!;
+  assert.equal(rowEl.classList.contains("sidebar-chat-row-contained"), false);
+});

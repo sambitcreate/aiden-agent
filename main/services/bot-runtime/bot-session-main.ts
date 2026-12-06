@@ -1617,6 +1617,7 @@ function watchRun(botId: string, state: BotSessionState): void {
     if (!current) return;
     current.unsubscribe?.();
     watchedRuns.delete(botId);
+    runWatchdog.noteRunEnded();
     void botIssues.resolve(botId, RUN_STALL_ISSUE_KEY, "fixed").catch(() => undefined);
     return;
   }
@@ -1631,6 +1632,7 @@ function watchRun(botId: string, state: BotSessionState): void {
     queued: 0,
   };
   watchedRuns.set(botId, run);
+  runWatchdog.noteRunStarted();
   void botSessionRuntime()
     .then((service) => service.quietInputs(botId, [run.submissionId]))
     .then((quiet) => {
@@ -1863,6 +1865,15 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
     runtime = undefined;
     throw error;
   });
+  if (!initialized) {
+    queueMicrotask(() => {
+      if (!initialized) {
+        void initializeBotSessionRuntime().catch((error: unknown) =>
+          logger.error("bots", "The Bot runtime could not start.", error),
+        );
+      }
+    });
+  }
   return runtime;
 }
 

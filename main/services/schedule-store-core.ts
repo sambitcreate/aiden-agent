@@ -1047,6 +1047,11 @@ export function createScheduleStore(
   ) => migrateLegacyPiProviderId(providerId),
 ) {
   const chatClaims = new Map<string, Promise<string>>();
+  const pendingRoutineListeners = new Set<() => void>();
+
+  function notifyPendingRoutineListeners(): void {
+    for (const listener of [...pendingRoutineListeners]) listener();
+  }
 
   async function list(): Promise<ScheduledTask[]> {
     const normalized = (await tasks.load())
@@ -1292,7 +1297,7 @@ export function createScheduleStore(
       occurrenceTime: number = fireTime,
       beforePublish?: (task: ScheduledTask) => Promise<void>,
     ): Promise<ScheduledTask> {
-      return tasks.update(async (draft) => {
+      const claimed = await tasks.update(async (draft) => {
         const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
         const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
         if (!existing?.botId || !existing.enabled || existing.nextRunAt !== fireTime)
@@ -1304,7 +1309,7 @@ export function createScheduleStore(
           throw new Error("This routine has too many unsettled fires.");
         await beforePublish?.(structuredClone(existing));
         if (!isCurrent()) throw new Error("This routine fire is no longer current.");
-        const claimed: ScheduledTask = {
+        const claimedTask: ScheduledTask = {
           ...existing,
           enabled: existing.routineSchedule?.kind === "once" ? false : existing.enabled,
           nextRunAt: existing.routineSchedule?.kind === "once" ? undefined : nextRunAt,
@@ -1320,9 +1325,11 @@ export function createScheduleStore(
           ],
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
         };
-        draft[index] = claimed;
-        return structuredClone(claimed);
+        draft[index] = claimedTask;
+        return structuredClone(claimedTask);
       }, isCurrent);
+      notifyPendingRoutineListeners();
+      return claimed;
     },
 
     /**
@@ -1340,7 +1347,7 @@ export function createScheduleStore(
         routineTiming?: ScheduledRun["routineTiming"];
       },
     ): Promise<boolean> {
-      return tasks.update((draft) => {
+      const added = await tasks.update((draft) => {
         const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
         const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
         if (!existing?.botId) return false;
@@ -1372,6 +1379,8 @@ export function createScheduleStore(
         };
         return true;
       });
+      if (added) notifyPendingRoutineListeners();
+      return added;
     },
 
     /** Drop every queued retry of a routine, for example when it is paused. */
@@ -1613,6 +1622,14 @@ export function createScheduleStore(
         .filter((run): run is ScheduledRun => run?.taskId === taskId)
         .sort((a, b) => b.startedAt - a.startedAt)
         .slice(0, RUNS_PER_TASK);
+    },
+
+    /** Subscribe to newly recorded pending Bot routine fires or delayed retries. */
+    onPendingRoutineFire(listener: () => void): () => void {
+      pendingRoutineListeners.add(listener);
+      return () => {
+        pendingRoutineListeners.delete(listener);
+      };
     },
   };
 }

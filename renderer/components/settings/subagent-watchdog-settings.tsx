@@ -30,7 +30,8 @@ import {
   toast,
 } from "../ui";
 import { ApprovalCodeWell } from "../approval-code-well";
-import { settingsApi, subagentWatchdogApi } from "../../lib/ipc";
+import { settingsApi } from "../../lib/ipc";
+import { subagentWatchdogApi } from "../../lib/ipc-subagents";
 import { isUsable } from "../../lib/model-picker-data";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import { isAcpHarnessProvider } from "../../shared/acp-harness";

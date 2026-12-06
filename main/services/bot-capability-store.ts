@@ -239,11 +239,16 @@ export class BotCapabilityStore {
     );
   }
 
+  async isLegacyMigrationSealed(): Promise<boolean> {
+    this.requireInitialized();
+    return this.serialized(async () => Boolean((await this.persistence.load()).legacyMigration));
+  }
+
   async migrateLegacyBotsToFull(input: {
     botIds: readonly string[];
     archivedBotIds?: readonly string[];
     chats?: readonly { chatId: string; botId: string }[];
-    catalogRevision: string;
+    catalogRevision?: string;
     confirmedExplicitFull: true;
   }): Promise<BotAccessView[]> {
     this.requireInitialized();

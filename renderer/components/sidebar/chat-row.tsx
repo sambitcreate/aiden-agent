@@ -146,6 +146,8 @@ export interface ChatRowProps {
   ariaKeyShortcuts?: string;
   /** The row's actions. Without it the row has no context menu and no ••• button. */
   menu?: ChatRowMenu;
+  /** Fires when the row's context or overflow menu opens. */
+  onMenuOpen?: () => void;
   /** The Inbox row's parts, with `layout="inbox"`. */
   inbox?: ChatRowInbox;
   /** Makes a standard row selectable in its list (`use-row-selection.ts`) under this id. */
@@ -160,11 +162,97 @@ export interface ChatRowProps {
 const OVERFLOW_TRIGGER_CLASS =
   "pointer-events-none absolute right-1.5 top-1/2 size-7 -translate-y-1/2 text-tertiary opacity-0 transition-opacity duration-(--motion-duration) ease-standard group-hover/chat-row:pointer-events-auto group-hover/chat-row:opacity-100 group-focus-within/chat-row:pointer-events-auto group-focus-within/chat-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100 motion-reduce:transition-none";
 
+function useRowMenuState(onMenuOpen?: () => void) {
+  const [contextMenuOpen, setContextMenuOpen] = React.useState(false);
+  const [overflowMenuOpen, setOverflowMenuOpen] = React.useState(false);
+  const onMenuOpenRef = React.useRef(onMenuOpen);
+  onMenuOpenRef.current = onMenuOpen;
+
+  const handleContextMenuOpenChange = React.useCallback((open: boolean) => {
+    setContextMenuOpen(open);
+    if (open) onMenuOpenRef.current?.();
+  }, []);
+
+  const handleOverflowMenuOpenChange = React.useCallback((open: boolean) => {
+    setOverflowMenuOpen(open);
+    if (open) onMenuOpenRef.current?.();
+  }, []);
+
+  return {
+    contextMenuOpen,
+    overflowMenuOpen,
+    handleContextMenuOpenChange,
+    handleOverflowMenuOpenChange,
+  };
+}
+
+function sameStatus(a: ChatRowStatusProps, b: ChatRowStatusProps): boolean {
+  return (
+    a === b ||
+    (a.state === b.state && a.unread === b.unread && (a.failed === true) === (b.failed === true))
+  );
+}
+
+function sameRemote(a: ChatRowProps["remote"], b: ChatRowProps["remote"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.hostLabel === b.hostLabel && a.stale === b.stale;
+}
+
+function sameInbox(a: ChatRowProps["inbox"], b: ChatRowProps["inbox"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.meta === b.meta &&
+    Object.is(a.metaIcon, b.metaIcon) &&
+    a.description === b.description &&
+    a.unread === b.unread &&
+    a.dimmed === b.dimmed &&
+    a.status.label === b.status.label &&
+    a.status.spoken === b.status.spoken &&
+    a.status.tone === b.status.tone &&
+    a.status.wait === b.status.wait &&
+    a.status.needsYou === b.status.needsYou &&
+    (a.action === b.action ||
+      (Boolean(a.action && b.action) &&
+        a.action!.kind === b.action!.kind &&
+        a.action!.onSelect === b.action!.onSelect))
+  );
+}
+
+function areChatRowPropsEqual(prev: ChatRowProps, next: ChatRowProps): boolean {
+  return (
+    prev.title === next.title &&
+    Object.is(prev.titleContent, next.titleContent) &&
+    sameStatus(prev.status, next.status) &&
+    Boolean(prev.selected) === Boolean(next.selected) &&
+    Boolean(prev.indented) === Boolean(next.indented) &&
+    (prev.layout ?? "standard") === (next.layout ?? "standard") &&
+    Object.is(prev.icon, next.icon) &&
+    Boolean(prev.busy) === Boolean(next.busy) &&
+    prev.forkedFrom === next.forkedFrom &&
+    prev.startedByChat === next.startedByChat &&
+    sameRemote(prev.remote, next.remote) &&
+    Object.is(prev.context, next.context) &&
+    prev.shortcutHint === next.shortcutHint &&
+    Boolean(prev.shortcutsRevealed) === Boolean(next.shortcutsRevealed) &&
+    prev.ariaKeyShortcuts === next.ariaKeyShortcuts &&
+    prev.menu === next.menu &&
+    prev.onMenuOpen === next.onMenuOpen &&
+    sameInbox(prev.inbox, next.inbox) &&
+    prev.selectId === next.selectId &&
+    Boolean(prev.inSelection) === Boolean(next.inSelection) &&
+    prev.onOpen === next.onOpen &&
+    prev.onPointerEnter === next.onPointerEnter &&
+    prev.onFocus === next.onFocus
+  );
+}
+
 /**
  * One chat in a sidebar list, local or on a paired host: title, status pill,
  * context glyphs, shortcut hint and the row's actions.
  */
-export function ChatRow({
+function ChatRowInner({
   title,
   titleContent = title,
   status,
@@ -181,6 +269,7 @@ export function ChatRow({
   shortcutsRevealed = false,
   ariaKeyShortcuts,
   menu,
+  onMenuOpen,
   inbox,
   selectId,
   inSelection = false,
@@ -188,6 +277,13 @@ export function ChatRow({
   onPointerEnter,
   onFocus,
 }: ChatRowProps) {
+  const {
+    contextMenuOpen,
+    overflowMenuOpen,
+    handleContextMenuOpenChange,
+    handleOverflowMenuOpenChange,
+  } = useRowMenuState(onMenuOpen);
+
   if (layout === "inbox" && inbox) {
     return (
       <InboxChatRow
@@ -201,6 +297,10 @@ export function ChatRow({
         shortcutsRevealed={shortcutsRevealed}
         ariaKeyShortcuts={ariaKeyShortcuts}
         menu={menu}
+        contextMenuOpen={contextMenuOpen}
+        overflowMenuOpen={overflowMenuOpen}
+        onContextMenuOpenChange={handleContextMenuOpenChange}
+        onOverflowMenuOpenChange={handleOverflowMenuOpenChange}
         onOpen={onOpen}
         onPointerEnter={onPointerEnter}
         onFocus={onFocus}
@@ -225,7 +325,7 @@ export function ChatRow({
         inSelection && "bg-list-selection hover:bg-list-selection focus-visible:bg-list-selection",
         // Room for the ••• button while it shows, including while its menu is open.
         overflowShown &&
-          "group-hover/chat-row:pr-10 group-focus-within/chat-row:pr-10 group-has-[[aria-haspopup=menu][data-state=open]]/chat-row:pr-10",
+          "group-hover/chat-row:pr-10 group-focus-within/chat-row:pr-10 group-data-[menu-open=true]/chat-row:pr-10",
       )}
       icon={icon}
       aria-busy={busy || status.state === "working"}
@@ -257,7 +357,7 @@ export function ChatRow({
             "flex items-center gap-1 transition-opacity duration-(--motion-duration) ease-standard motion-reduce:transition-none",
             // The ••• button takes this spot while the row is hovered or focused.
             overflowShown &&
-              "group-hover/chat-row:opacity-0 group-focus-within/chat-row:opacity-0 group-has-[[aria-haspopup=menu][data-state=open]]/chat-row:opacity-0",
+              "group-hover/chat-row:opacity-0 group-focus-within/chat-row:opacity-0 group-data-[menu-open=true]/chat-row:opacity-0",
           )}
         >
           {shortcutsRevealed && shortcutHint ? (
@@ -286,15 +386,21 @@ export function ChatRow({
     />
   );
 
+  const contained = !selected && !inSelection && !overflowMenuOpen && !contextMenuOpen;
+
   return (
-    <div data-roving-row className="group/chat-row relative">
+    <div
+      data-roving-row
+      data-menu-open={overflowMenuOpen ? "true" : undefined}
+      className={cn("group/chat-row relative", contained && "sidebar-chat-row-contained")}
+    >
       {menu ? (
-        <ContextMenu>
+        <ContextMenu onOpenChange={handleContextMenuOpenChange}>
           <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
             {item}
           </ContextMenuTrigger>
           <ContextMenuContent>
-            {menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB)}
+            {contextMenuOpen ? menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB) : null}
           </ContextMenuContent>
         </ContextMenu>
       ) : (
@@ -305,13 +411,16 @@ export function ChatRow({
           ariaLabel={`More for ${title}`}
           triggerClassName={OVERFLOW_TRIGGER_CLASS}
           contentClassName="w-56"
+          onOpenChange={handleOverflowMenuOpenChange}
         >
-          {menu(DropdownMenuItem, DropdownMenuSeparator, DROPDOWN_SUB)}
+          {() => menu(DropdownMenuItem, DropdownMenuSeparator, DROPDOWN_SUB)}
         </SidebarOverflowMenu>
       ) : null}
     </div>
   );
 }
+
+export const ChatRow = React.memo(ChatRowInner, areChatRowPropsEqual);
 
 /**
  * The Inbox row action's label and icon, for the hover icon (`icon`) and the
@@ -403,6 +512,10 @@ function InboxChatRow({
   shortcutsRevealed,
   ariaKeyShortcuts,
   menu,
+  contextMenuOpen,
+  overflowMenuOpen,
+  onContextMenuOpenChange,
+  onOverflowMenuOpenChange,
   onOpen,
   onPointerEnter,
   onFocus,
@@ -417,6 +530,10 @@ function InboxChatRow({
   shortcutsRevealed: boolean;
   ariaKeyShortcuts?: string;
   menu?: ChatRowMenu;
+  contextMenuOpen: boolean;
+  overflowMenuOpen: boolean;
+  onContextMenuOpenChange: (open: boolean) => void;
+  onOverflowMenuOpenChange: (open: boolean) => void;
   onOpen: () => void;
   onPointerEnter?: () => void;
   onFocus?: () => void;
@@ -435,9 +552,9 @@ function InboxChatRow({
       className={cn(
         "min-h-0 items-stretch py-1.5",
         hoverControls === 1 &&
-          "group-hover/chat-row:pr-10 group-focus-within/chat-row:pr-10 group-has-[[aria-haspopup=menu][data-state=open]]/chat-row:pr-10",
+          "group-hover/chat-row:pr-10 group-focus-within/chat-row:pr-10 group-data-[menu-open=true]/chat-row:pr-10",
         hoverControls === 2 &&
-          "group-hover/chat-row:pr-17 group-focus-within/chat-row:pr-17 group-has-[[aria-haspopup=menu][data-state=open]]/chat-row:pr-17",
+          "group-hover/chat-row:pr-17 group-focus-within/chat-row:pr-17 group-data-[menu-open=true]/chat-row:pr-17",
       )}
       icon={icon}
       aria-busy={busy}
@@ -497,21 +614,25 @@ function InboxChatRow({
   const withTooltip = (trigger: React.ReactElement) =>
     inbox.description ? <Tooltip content={inbox.description}>{trigger}</Tooltip> : trigger;
   const row = menu ? (
-    <ContextMenu>
+    <ContextMenu onOpenChange={onContextMenuOpenChange}>
       {withTooltip(
         <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
           {item}
         </ContextMenuTrigger>,
       )}
       <ContextMenuContent>
-        {menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB)}
+        {contextMenuOpen ? menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB) : null}
       </ContextMenuContent>
     </ContextMenu>
   ) : (
     withTooltip(item)
   );
   return (
-    <div data-roving-row className="group/chat-row relative">
+    <div
+      data-roving-row
+      data-menu-open={overflowMenuOpen ? "true" : undefined}
+      className="group/chat-row relative"
+    >
       {row}
       {action && ActionIcon ? (
         <Button
@@ -535,8 +656,9 @@ function InboxChatRow({
           ariaLabel={`More for ${title}`}
           triggerClassName={OVERFLOW_TRIGGER_CLASS}
           contentClassName="w-56"
+          onOpenChange={onOverflowMenuOpenChange}
         >
-          {menu(DropdownMenuItem, DropdownMenuSeparator, DROPDOWN_SUB)}
+          {() => menu(DropdownMenuItem, DropdownMenuSeparator, DROPDOWN_SUB)}
         </SidebarOverflowMenu>
       ) : null}
     </div>

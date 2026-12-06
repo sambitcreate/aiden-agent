@@ -13,7 +13,9 @@ import {
   GitPullRequest,
   TerminalSquare,
 } from "lucide-react";
-import { Button, Popover, PopoverContent, PopoverTrigger, Text, toast } from "./ui";
+import { Button, Text } from "./ui-core";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
+import { toast } from "./ui-toast";
 import { chatsApi } from "../lib/ipc";
 import { queryKeys, useChatFollowThrough } from "../lib/queries";
 import { useLinkOpener } from "../lib/link-opener";

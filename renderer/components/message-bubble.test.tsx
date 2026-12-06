@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageBubble } from "./message-bubble.js";
-import { MessageList } from "./message-list.js";
+import { MessageList, preloadHtmlArtifactFrames } from "./message-list.js";
+
+await preloadHtmlArtifactFrames();
 import { Markdown } from "./markdown.js";
 import { htmlArtifactTranscriptPlan } from "../lib/html-artifact-transcript.js";
 import {
@@ -1297,4 +1299,31 @@ test("user messages render read-only grabbed element chips and filter linked gra
     /data-attachment-preview-id="user-photo-1"/u,
     "ordinary user photo stays visible",
   );
+});
+
+test("MessageList renders the full long transcript during SSR when window is undefined", () => {
+  assert.equal(typeof window, "undefined");
+  const messages = Array.from({ length: 50 }, (_, index) => ({
+    id: `ssr-msg-${index}`,
+    role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+    content: `SSR message [${index}]`,
+    createdAt: index + 1,
+  }));
+  const markup = renderToStaticMarkup(
+    <MessageList
+      chatId="ssr-long-thread"
+      messages={messages}
+      streamingText={null}
+      streamingReasoning={null}
+      timeline={null}
+      liveSubagents={[]}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+      agentActivity={null}
+      error={null}
+    />,
+  );
+  for (let index = 0; index < 50; index += 1) {
+    assert.ok(markup.includes(`SSR message [${index}]`), `missing SSR message ${index}`);
+  }
 });

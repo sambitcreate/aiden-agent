@@ -80,6 +80,8 @@ export interface PeerHostManagerOptions {
   registry: PeerManagerRegistry;
   /** Sends one notification to every window. */
   broadcast(channel: string, payload: unknown): void;
+  /** Called whenever the active supervisor count changes. */
+  onSupervisingChange?(supervising: number): void;
   now?(): number;
   random?(): number;
   timers?: PeerRunTimers;
@@ -589,12 +591,14 @@ export class PeerHostManager {
       stableTimer: undefined,
     };
     this.supervisors.set(view.id, sup);
+    this.options.onSupervisingChange?.(this.supervisors.size);
     this.start(sup);
   }
 
   private stop(sup: Supervisor): void {
     if (this.supervisors.get(sup.hostId) !== sup) return;
     this.supervisors.delete(sup.hostId);
+    this.options.onSupervisingChange?.(this.supervisors.size);
     this.clearTimers(sup);
     sup.controller.abort();
     for (const stream of this.runs.forHost(sup.hostId)) this.setStreamState(stream, "gone");

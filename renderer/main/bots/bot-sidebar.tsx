@@ -9,17 +9,8 @@ import { ChevronLeft, Plug, RotateCcw, Search, Star, UserRound, X } from "lucide
 import { BotAvatar, useBotAvatarState } from "../../components/bot-avatar";
 import { BotNeedsYouBadge } from "../../components/bot-needs-you-badge";
 import { HistoryNavButtons } from "../../components/history-nav";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  Input,
-  Sidebar,
-  SidebarFooter,
-  SidebarListItem,
-  SplitView,
-  Text,
-} from "../../components/ui";
+import { Badge, Button, EmptyState, Input, Text } from "../../components/ui-core";
+import { Sidebar, SidebarFooter, SidebarListItem, SplitView } from "../../components/ui-split-view";
 import {
   botChatPath,
   botChatRouteBotId,
@@ -29,7 +20,7 @@ import {
 } from "../../lib/bot-routes";
 import { isBotUnread } from "../../lib/bot-sidebar-preferences";
 import { botsLoadError } from "../../lib/bots-load-error";
-import { useProfile } from "../../lib/queries";
+import { useProfile } from "../../lib/queries-settings";
 import { cn } from "../../lib/ui-utils";
 import type { BotDefinition } from "../../shared/bots";
 import { RemoteBotsSection, remoteBotGroupsMatching } from "../../components/remote-bots-section";
@@ -41,7 +32,7 @@ import { BotRowMenus, useBotMenuActions, type BotMenuAction } from "./bot-menu";
 import { botRowLine, matchesBotSearch, useBotRows, type BotSidebarRow } from "./bot-sidebar-rows";
 import { useBotSidebarPreferences } from "./use-bot-sidebar-preferences";
 import { pauseWhenUnseen } from "../../lib/offscreen-pause";
-import { useCommandSystem } from "../../lib/command-system";
+import { useCommandActions } from "../../lib/command-system";
 import { returnFocus } from "../../lib/focus-return";
 import { useRovingRows } from "../../lib/roving-rows";
 import {
@@ -392,7 +383,7 @@ export function BotSidebar() {
   const orderKey = orderedBots.map((bot) => bot.id).join("\n");
   const orderedBotsRef = React.useRef(orderedBots);
   orderedBotsRef.current = orderedBots;
-  const { binding: commandBinding, register: registerCommand } = useCommandSystem();
+  const { binding: commandBinding, register: registerCommand } = useCommandActions();
   const jumpBindings = Array.from({ length: COMMAND_CHAT_SHORTCUT_LIMIT }, (_, index) =>
     commandBinding(`chat.jump.${index + 1}` as CommandId),
   );

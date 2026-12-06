@@ -8,6 +8,7 @@
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { LiveGuard } from "./live-guard";
+import { UsageDataNotice } from "./usage-data";
 import { appApi } from "../lib/ipc";
 import { useLayer, type LayerHandle } from "../lib/layer-stack";
 import { shouldShowOnboarding } from "../lib/onboarding-state";
@@ -17,39 +18,71 @@ const LazyOnboardingFlow = React.lazy(() =>
   import("./onboarding-flow").then((module) => ({ default: module.OnboardingFlow })),
 );
 
+let seededInitialOnboardingNeeded: boolean | null = null;
+
+/** Seeds the gate's initial setup decision from `app:bootstrap` so returning users never flash or fetch. */
+export function seedInitialOnboardingNeeded(needed: boolean): void {
+  seededInitialOnboardingNeeded = needed;
+  settleOnboardingCheck(needed);
+}
+
 /**
- * Checks main's onboarding state behind the blocking shell, as the flow did
- * when it was in the first chunk, then mounts the flow. With setup finished the
- * flow's chunk loads with nothing over the workbench and the flow starts
- * closed: a shell held up by the chunk would keep the workbench modal (keys
- * and focus included) for as long as that load takes, on every launch.
+ * Checks main's onboarding state behind the blocking shell only when not already
+ * seeded by `app:bootstrap`. Returns `<UsageDataNotice />` directly and never
+ * mounts `<LazyOnboardingFlow />` until onboarding is actually open.
  */
 export function OnboardingGate({ onOpenBotChat }: { onOpenBotChat?(botId: string): void }) {
-  const [initiallyOpen, setInitiallyOpen] = React.useState<boolean | null>(null);
+  const [open, setOpen] = React.useState<boolean | null>(() => seededInitialOnboardingNeeded);
+  const [reopenSeq, setReopenSeq] = React.useState(0);
+  const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(
+    () => seededInitialOnboardingNeeded === false,
+  );
+
   React.useEffect(() => {
+    const reopen = () => {
+      markOnboardingCheckPending();
+      setUsageNoticeEligible(false);
+      setReopenSeq((count) => count + 1);
+      setOpen(true);
+    };
+    window.addEventListener("aiden:show-onboarding", reopen);
+    return () => window.removeEventListener("aiden:show-onboarding", reopen);
+  }, []);
+
+  React.useEffect(() => {
+    if (open !== null) return;
     let cancelled = false;
     appApi.getOnboardingState(!shouldShowOnboarding()).then(
       (snapshot) => {
         if (cancelled) return;
-        const open = shouldOpenOnboarding(snapshot.outcome);
-        // A finished setup answers a navigation that waited on the shell now,
-        // not after the flow's chunk loads and rechecks.
-        if (!open) settleOnboardingCheck(false);
-        setInitiallyOpen(open);
+        const needed = shouldOpenOnboarding(snapshot.outcome);
+        settleOnboardingCheck(needed);
+        setOpen(needed);
+        setUsageNoticeEligible(!needed);
       },
       // The flow reports a failed check itself, behind its own shell.
       () => {
-        if (!cancelled) setInitiallyOpen(true);
+        if (!cancelled) setOpen(true);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, []);
-  if (initiallyOpen === null) return <OnboardingDialogShell checking />;
+  }, [open]);
+
+  if (open === null) return <OnboardingDialogShell checking />;
+  if (!open) return usageNoticeEligible ? <UsageDataNotice /> : null;
   return (
-    <React.Suspense fallback={initiallyOpen ? <OnboardingDialogShell checking /> : null}>
-      <LazyOnboardingFlow initiallyOpen={initiallyOpen} onOpenBotChat={onOpenBotChat} />
+    <React.Suspense fallback={<OnboardingDialogShell checking />}>
+      <LazyOnboardingFlow
+        initiallyOpen
+        reopenSeq={reopenSeq}
+        onOpenBotChat={onOpenBotChat}
+        onClosed={() => {
+          setOpen(false);
+          settleOnboardingCheck(false);
+        }}
+      />
     </React.Suspense>
   );
 }
@@ -59,6 +92,7 @@ let onboardingActive = true;
 const onboardingCheckWaiters = new Set<(active: boolean) => void>();
 
 export function markOnboardingCheckPending(): void {
+  seededInitialOnboardingNeeded = null;
   onboardingCheckDone = false;
   onboardingActive = true;
 }

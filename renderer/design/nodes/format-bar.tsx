@@ -39,7 +39,7 @@ import {
   type DesignFrame,
   type DesignTextSize,
 } from "../../shared/design-canvas/schema";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions } from "./design-node-context";
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./draw-style";
 import type { RichTextCommand, RichTextEditorHandle, RichTextState } from "./rich-text-editor";
 
@@ -112,7 +112,7 @@ export function FormatBar({
   onLinkOpenChange,
   forceVisible,
 }: FormatBarProps) {
-  const canvas = useDesignNodeContext();
+  const { comment, update } = useDesignNodeActions();
   const isNote = frame.kind === "note";
   const size = frame.size ?? (isNote ? "small" : "medium");
   const kind = isNote ? "Note" : "Text";
@@ -205,7 +205,7 @@ export function FormatBar({
             <DropdownMenuRadioGroup
               value={size}
               onValueChange={(value) =>
-                canvas.update(frame.id, { size: value as DesignTextSize }, { record: true })
+                update(frame.id, { size: value as DesignTextSize }, { record: true })
               }
             >
               {SIZES.map((entry) => (
@@ -224,7 +224,7 @@ export function FormatBar({
           onOpen={keepSelection}
           onCloseAutoFocus={backToEditor}
           onChange={(color) =>
-            canvas.update(
+            update(
               frame.id,
               { color: color === "ink" || color === "none" ? undefined : color },
               { record: true },
@@ -265,11 +265,7 @@ export function FormatBar({
               onOpen={keepSelection}
               onCloseAutoFocus={backToEditor}
               onChange={(color) =>
-                canvas.update(
-                  frame.id,
-                  { fill: color === "none" ? undefined : color },
-                  { record: true },
-                )
+                update(frame.id, { fill: color === "none" ? undefined : color }, { record: true })
               }
               trigger={<PaintBucket />}
             />
@@ -281,7 +277,7 @@ export function FormatBar({
           iconOnly
           aria-label={`Comment on this ${kind.toLowerCase()}`}
           title="Comment"
-          onClick={() => canvas.comment(frame.id)}
+          onClick={() => comment(frame.id)}
         >
           <MessageCircle />
         </Button>

@@ -11,10 +11,10 @@ import {
   useChatCurrentPullRequest,
   useChatPullRequestPending,
   useChatPullRequests,
-  useScheduledTasks,
   useStartedChats,
   useWorkspaceRepositoryIdentity,
 } from "../lib/queries";
+import { useScheduledTasks } from "../lib/queries-schedule";
 import { tasksPostingInChat } from "./chat-task-chips";
 import {
   branchCanOpenPullRequest,

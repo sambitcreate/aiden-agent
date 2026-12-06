@@ -1159,7 +1159,8 @@ test("incremental metadata refresh leaves 999 unchanged rows untouched, re-index
   assert.equal((await store.recall(workspace, "amberbeacon500")).length, 1);
   assert.deepEqual(await store.recall(workspace, "cobaltmilestone500"), []);
 
-  // No-op turn skips chmod; a subsequent mutating turn repairs private modes back to 0o600.
+  // Already-secured database paths are not redundantly re-chmodded per commit;
+  // reopening the store applies 0o600 creation/open permissions again.
   await chmod(dbFile, 0o640);
   await store.replaceChatMetadata(workspace, "chat-inc", editedWindow);
   assert.equal((await stat(dbFile)).mode & 0o777, 0o640);
@@ -1168,12 +1169,15 @@ test("incremental metadata refresh leaves 999 unchanged rows untouched, re-index
     {
       id: "doc-1001",
       kind: "transcript",
-      text: "Mutating turn restores private mode.",
+      text: "Mutating turn avoids per-commit chmod overhead.",
       chatId: "chat-inc",
       sourceId: "msg-1001",
       createdAt: 3_000,
     },
   ]);
+  assert.equal((await stat(dbFile)).mode & 0o777, 0o640);
+  await store.close();
+  await store.recall(workspace, "amberbeacon500");
   assert.equal((await stat(dbFile)).mode & 0o777, 0o600);
 
   // Duplicate IDs still fail with UNIQUE and roll back even when the first copy matches an unchanged row.
@@ -1345,7 +1349,7 @@ test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs", asyn
   );
 });
 
-test("SQLite WAL preserves FULL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
+test("SQLite WAL uses NORMAL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-pragmas-"));
   const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-"));
   const cliStore = new MemoryStore({ root: () => root });
@@ -1389,8 +1393,8 @@ test("SQLite WAL preserves FULL sync durability and caps main-process busy timeo
   spy.mock.restore();
 
   assert.deepEqual(observed, [
-    { busyTimeout: 5_000, synchronous: 2, journalMode: "wal" },
-    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 2, journalMode: "wal" },
+    { busyTimeout: 5_000, synchronous: 1, journalMode: "wal" },
+    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 1, journalMode: "wal" },
   ]);
 
   const acquireWriteLock = () =>

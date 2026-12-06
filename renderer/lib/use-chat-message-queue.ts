@@ -6,7 +6,7 @@ import {
 } from "./chat-message-queue";
 import { chatsApi } from "./ipc";
 import { isAppendReconciliationRequired } from "../shared/chat-message-contract";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 
 export function useChatMessageQueue(input: {
   chatId: string;

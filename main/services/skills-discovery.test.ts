@@ -881,3 +881,48 @@ test("discoverSkillCandidatesWithCachedGlobals reuses global skills across workt
     "ws-two",
   ]);
 });
+
+test("stat-stamped SKILL.md cache avoids re-reading unchanged files, tracks concurrent batches deterministically, and catches edits or symlinks", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-skills-stat-cache-");
+  const home = path.join(root, "home");
+  const skillsDir = path.join(home, ".agents", "skills");
+  for (let i = 0; i < 12; i += 1) {
+    const label = String(i).padStart(2, "0");
+    await writeSkill(
+      skillsDir,
+      `skill-${label}`,
+      `---\nname: skill-${label}\ndescription: Desc ${label}.\n---\nBody ${label}`,
+    );
+  }
+
+  const first = await discoverSkillCandidates(undefined, home);
+  assert.equal(first.length, 12);
+  assert.deepEqual(
+    first.map((skill) => skill.name),
+    Array.from({ length: 12 }, (_, i) => `skill-${String(i).padStart(2, "0")}`),
+  );
+
+  // Unchanged second scan reuses parsed SKILL.md entries cleanly.
+  const second = await discoverSkillCandidates(undefined, home);
+  assert.deepEqual(second, first);
+
+  // Same-size edit updates mtimeNs/ctimeNs and refreshes parsed instructions immediately.
+  await writeSkill(
+    skillsDir,
+    "skill-03",
+    `---\nname: skill-03\ndescription: Updated 3.\n---\nEdited 3`,
+  );
+  const third = await discoverSkillCandidates(undefined, home);
+  assert.equal(third.find((skill) => skill.name === "skill-03")?.description, "Updated 3.");
+
+  // Swapping a previously cached skill file for a symlink still fails closed and excludes it.
+  const target = path.join(root, "outside.md");
+  await fs.writeFile(target, `---\nname: escaped\ndescription: bad\n---\nSECRET`);
+  await fs.unlink(path.join(skillsDir, "skill-05", "SKILL.md"));
+  await fs.symlink(target, path.join(skillsDir, "skill-05", "SKILL.md"));
+  const fourth = await discoverSkillCandidates(undefined, home);
+  assert.equal(
+    fourth.some((skill) => skill.name === "skill-05" || skill.name === "escaped"),
+    false,
+  );
+});

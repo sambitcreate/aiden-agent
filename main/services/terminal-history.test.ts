@@ -306,3 +306,62 @@ test("TerminalHistoryStore keeps reads and the persisted log within the line cap
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("sanitizeTerminalHistoryChunk slice fast-path matches character sanitization across mixed ESC and C1 runs", () => {
+  const plain = "hello world 123\nsecond line";
+  const plainResult = sanitizeTerminalHistoryChunk("", plain);
+  assert.equal(plainResult.visibleText, plain);
+  assert.equal(plainResult.pendingControlSequence, "");
+
+  // Keep benign SGR sequences while stripping DSR/CPR, OSC queries, DCS $q, and C1 equivalents.
+  const mixed =
+    '\x1b[32mgreen\x1b[0m\x1b[6n\x9b1;2Rmiddle\x1b]10;?\x07tail\x1bP$q"p\x1b\\done\x9d11;rgb:1/2/3\x9c!';
+  const mixedResult = sanitizeTerminalHistoryChunk("", mixed);
+  assert.equal(mixedResult.visibleText, "\x1b[32mgreen\x1b[0mmiddletaildone!");
+  assert.equal(mixedResult.pendingControlSequence, "");
+
+  // Incomplete ESC at chunk tail carries forward into the next chunk.
+  const splitA = sanitizeTerminalHistoryChunk("", "abc\x1b[");
+  assert.equal(splitA.visibleText, "abc");
+  assert.equal(splitA.pendingControlSequence, "\x1b[");
+  const splitB = sanitizeTerminalHistoryChunk(splitA.pendingControlSequence, "6nxyz");
+  assert.equal(splitB.visibleText, "xyz");
+  assert.equal(splitB.pendingControlSequence, "");
+});
+
+test("capHistory backward scan matches split/slice semantics across newlines and char bounds", () => {
+  const referenceCapHistory = (history: string, maxLines: number, maxChars: number) => {
+    if (history.length === 0) return history;
+    const hasTrailingNewline = history.endsWith("\n");
+    const lines = history.split("\n");
+    if (hasTrailingNewline) lines.pop();
+    const lineCapped =
+      lines.length <= maxLines ? history : lines.slice(lines.length - maxLines).join("\n");
+    const withTrailingNewline =
+      lines.length > maxLines && hasTrailingNewline ? `${lineCapped}\n` : lineCapped;
+    return withTrailingNewline.slice(-maxChars);
+  };
+
+  const samples = [
+    "",
+    "\n",
+    "\n\n\n",
+    "single",
+    "single\n",
+    "a\nb\nc\n",
+    "a\nb\nc",
+    Array.from({ length: 120 }, (_, i) => `row-${i}-${"x".repeat((i % 7) * 5)}`).join("\n") + "\n",
+    "no-newlines-".repeat(40),
+  ];
+  for (const sample of samples) {
+    for (const maxLines of [0, 1, 2, 5, 200]) {
+      for (const maxChars of [1, 8, 64, 500, 10_000]) {
+        assert.equal(
+          capHistory(sample, maxLines, maxChars),
+          referenceCapHistory(sample, maxLines, maxChars),
+          `mismatch for sample len=${sample.length} maxLines=${maxLines} maxChars=${maxChars}`,
+        );
+      }
+    }
+  }
+});

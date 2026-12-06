@@ -17,23 +17,31 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Button, Text } from "../components/ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  ScrollArea,
-  Text,
-  toast,
-} from "../components/ui";
+} from "../components/ui-overlays";
+import { ScrollArea } from "../components/ui-scroll-area";
+import { toast } from "../components/ui-toast";
 import { cn } from "../lib/ui-utils";
 import { MessageList } from "../components/message-list";
-import { ChatApprovalCard } from "../components/chat-approval-card";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
-import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
+
+const LazyChatApprovalCard = React.lazy(() =>
+  import("../components/chat-approval-card").then((module) => ({
+    default: module.ChatApprovalCard,
+  })),
+);
+const LazyAttachWorkspaceDialog = React.lazy(() =>
+  import("../components/attach-workspace-dialog").then((module) => ({
+    default: module.AttachWorkspaceDialog,
+  })),
+);
 import { QUICK_CHAT_COMPACT_STARTER_SIZE } from "../shared/quick-chat";
 import {
   chatsApi,
@@ -49,7 +57,7 @@ import {
   type GenerationHandle,
 } from "../lib/ipc";
 import { animationFrame } from "../lib/hosts/frame-scheduler";
-import { queryKeys } from "../lib/queries";
+import { queryKeys } from "../lib/query-keys";
 import { newChatUuid } from "../shared/chat-identity";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
@@ -1269,7 +1277,7 @@ export function FloatingChatApp() {
           autoScrollToBottom
           autoScrollDeps={[
             chat?.messages.length,
-            streamingText,
+            Boolean(streamingText),
             approvals.length,
             questionnaire?.promptId,
           ]}
@@ -1304,12 +1312,14 @@ export function FloatingChatApp() {
         {/* Footer stack: approvals, questions, queued indicator, docked composer */}
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-3 pt-2">
           {currentApproval ? (
-            <ChatApprovalCard
-              pending={currentApproval}
-              deciding={approvalDeciding}
-              pendingCount={approvals.length}
-              onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
-            />
+            <React.Suspense fallback={null}>
+              <LazyChatApprovalCard
+                pending={currentApproval}
+                deciding={approvalDeciding}
+                pendingCount={approvals.length}
+                onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
+              />
+            </React.Suspense>
           ) : null}
 
           {questionnaire ? (
@@ -1361,28 +1371,30 @@ export function FloatingChatApp() {
         </div>
       </div>
 
-      {chat ? (
-        <AttachWorkspaceDialog
-          open={attachDialogOpen}
-          onOpenChange={setAttachDialogOpen}
-          chatId={chat.id}
-          workspaces={workspaces}
-          {...(() => {
-            const source = workspaces.find(
-              (ws) => ws.id === persistedChatWorkspaceId(chat.workspaceId),
-            );
-            return source ? { sourceWorkspace: source } : {};
-          })()}
-          beforeAttach={() => void quickChatApi.suppressBlur(10_000).catch(() => undefined)}
-          onWorkspaceCreated={() => {
-            void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-          }}
-          onAttached={(result) => {
-            setChat(result.chat);
-            void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-            toast.success("Attached to workspace.");
-          }}
-        />
+      {chat && attachDialogOpen ? (
+        <React.Suspense fallback={null}>
+          <LazyAttachWorkspaceDialog
+            open={attachDialogOpen}
+            onOpenChange={setAttachDialogOpen}
+            chatId={chat.id}
+            workspaces={workspaces}
+            {...(() => {
+              const source = workspaces.find(
+                (ws) => ws.id === persistedChatWorkspaceId(chat.workspaceId),
+              );
+              return source ? { sourceWorkspace: source } : {};
+            })()}
+            beforeAttach={() => void quickChatApi.suppressBlur(10_000).catch(() => undefined)}
+            onWorkspaceCreated={() => {
+              void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+            }}
+            onAttached={(result) => {
+              setChat(result.chat);
+              void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+              toast.success("Attached to workspace.");
+            }}
+          />
+        </React.Suspense>
       ) : null}
     </div>
   );

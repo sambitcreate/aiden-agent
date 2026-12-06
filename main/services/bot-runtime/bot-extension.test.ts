@@ -3559,3 +3559,80 @@ for (const kind of ["person", "request", "reply"] as const) {
     }
   });
 }
+
+test("runInputIds incremental cache skips rescanning prior entries via minEntryId", async (t) => {
+  const minEntryIds: Array<number | undefined> = [];
+  let measuring = false;
+  const tool = countingTool("incremental_input_probe");
+  let recordedCalls = 0;
+  const deps = recordingDeps({
+    tools: [
+      {
+        tool,
+        replay: "safe",
+        bind: (call) => ({
+          ...tool,
+          async execute(...args) {
+            recordedCalls += 1;
+            measuring = true;
+            try {
+              await call.runInputIds!();
+            } finally {
+              measuring = false;
+            }
+            return tool.execute(...args);
+          },
+        }),
+      },
+    ],
+  });
+  const faux = createFauxModels([
+    fauxAssistantMessage([fauxToolCall(tool.name, { text: "first" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall(tool.name, { text: "second" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("done"),
+  ]);
+  const { harness, root } = await memoryHarness(deps, faux);
+  const origConversation = harness.conversation.bind(harness);
+  t.mock.method(harness, "conversation", async (...args: Parameters<Harness["conversation"]>) => {
+    const current = await origConversation(...args);
+    if (!current) return current;
+    return new Proxy(current, {
+      get(target, key, receiver) {
+        if (key !== "commit") return Reflect.get(target, key, receiver);
+        const commit: Conversation["commit"] = (fn, context) =>
+          target.commit(
+            (tx) =>
+              fn(
+                new Proxy(tx, {
+                  get(transaction, field, transactionReceiver) {
+                    if (field === "scanEntries") {
+                      return (...scanArgs: Parameters<typeof tx.scanEntries>) => {
+                        const [query, , cursor] = scanArgs;
+                        if (measuring && cursor === undefined) {
+                          minEntryIds.push(
+                            query.minEntryId === undefined ? undefined : Number(query.minEntryId),
+                          );
+                        }
+                        return transaction.scanEntries(...scanArgs);
+                      };
+                    }
+                    const value = Reflect.get(transaction, field, transactionReceiver);
+                    return typeof value === "function" ? value.bind(transaction) : value;
+                  },
+                }),
+              ),
+            context,
+          );
+        return commit;
+      },
+    });
+  });
+  try {
+    await (await root.submit({ type: "input", content: "unnamed prompt" }, ctx)).wait(ctx);
+    assert.equal(recordedCalls, 2);
+    assert.equal(minEntryIds[0], undefined);
+    assert.ok(typeof minEntryIds[1] === "number" && minEntryIds[1] > 0);
+  } finally {
+    await harness.close(ctx);
+  }
+});

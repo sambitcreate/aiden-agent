@@ -1,13 +1,24 @@
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test, { afterEach } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BrowserDeviceToolbar, BrowserEmptyState, BrowserPanel } from "./browser-panel.js";
 import { BrowserAnnotationEditor } from "./browser-annotation-editor.js";
 import { TooltipProvider } from "./ui.js";
 import { BROWSER_DEVICE_PRESETS } from "../lib/browser-ui-state.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BrowserDeviceToolbar, BrowserEmptyState, BrowserPanel } =
+  await import("./browser-panel.js");
 import {
   storedEnvironmentPanelTab,
   reduceEnvironmentSurfaceState,
@@ -508,4 +519,106 @@ test("an in-flight A -> B restore cannot activate B or hide A after a rapid retu
   });
   assert.deepEqual(admittedRestores, []);
   assert.equal(activeTabId, "tab-a");
+});
+
+test("hidden BrowserPanel sends one visible:false command and skips global window/body observers", async () => {
+  let revision = 1;
+  const commands: BrowserCommand[] = [];
+  const state = (): BrowserState => ({
+    workspaceId: "ws-hidden",
+    revision,
+    tabs: [{ ...tab, id: "tab-hidden", workspaceId: "ws-hidden", floating: false }],
+    activeTabId: "tab-hidden",
+    profiles: structuredClone(BUILT_IN_BROWSER_PROFILES),
+    defaults: structuredClone(DEFAULT_BROWSER_SETTINGS),
+    agentAccessOverride: "inherit",
+    agentAccessAllowed: true,
+    history: [],
+    servers: [],
+  });
+  installBotTestIpc({
+    "browser:get-state": () => state(),
+    "browser:command": (_ws: unknown, cmd: unknown) => {
+      commands.push(cmd as BrowserCommand);
+      revision += 1;
+      return { state: state() };
+    },
+  });
+
+  const windowAdds: string[] = [];
+  const documentAdds: string[] = [];
+  const origWindowAdd = window.addEventListener.bind(window);
+  const origDocumentAdd = document.addEventListener.bind(document);
+  const origMutationObserver = globalThis.MutationObserver;
+  let bodyObserveCount = 0;
+  class CountingMutationObserver extends origMutationObserver {
+    override observe(target: Node, options?: MutationObserverInit): void {
+      if (target === document.body) bodyObserveCount += 1;
+      super.observe(target, options);
+    }
+  }
+  window.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    windowAdds.push(type);
+    return origWindowAdd(type, listener, options);
+  }) as typeof window.addEventListener;
+  document.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    documentAdds.push(type);
+    return origDocumentAdd(type, listener, options);
+  }) as typeof document.addEventListener;
+  globalThis.MutationObserver = CountingMutationObserver;
+
+  try {
+    const view = render(
+      <TooltipProvider>
+        <BrowserPanel workspaceId="ws-hidden" active={false} />
+      </TooltipProvider>,
+    );
+    await screen.findByRole("tab", { name: "App" });
+    await waitFor(() => {
+      assert.ok(
+        commands.some(
+          (command) =>
+            command.action === "present" &&
+            command.tabId === "tab-hidden" &&
+            command.visible === false,
+        ),
+      );
+    });
+
+    const hideCount = commands.filter(
+      (command) =>
+        command.action === "present" && command.tabId === "tab-hidden" && command.visible === false,
+    ).length;
+    assert.equal(hideCount, 1);
+    assert.equal(bodyObserveCount, 0);
+    assert.ok(!windowAdds.includes("resize"));
+    assert.ok(!windowAdds.includes("scroll"));
+    assert.ok(!documentAdds.includes("transitionend"));
+
+    await act(async () => {
+      view.rerender(
+        <TooltipProvider>
+          <BrowserPanel workspaceId="ws-hidden" active />
+        </TooltipProvider>,
+      );
+    });
+    await waitFor(() => {
+      assert.equal(bodyObserveCount, 1);
+    });
+    assert.ok(windowAdds.includes("resize"));
+    assert.ok(windowAdds.includes("scroll"));
+    assert.ok(documentAdds.includes("transitionend"));
+  } finally {
+    window.addEventListener = origWindowAdd;
+    document.addEventListener = origDocumentAdd;
+    globalThis.MutationObserver = origMutationObserver;
+  }
 });

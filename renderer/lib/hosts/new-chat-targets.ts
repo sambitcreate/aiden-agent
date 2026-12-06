@@ -6,7 +6,7 @@ import type {
 } from "../../shared/peer-host";
 import { sidebarHosts, type SidebarHost } from "../sidebar-remote-groups";
 import type { HostChatCapability } from "./host-chat-adapter";
-import { hostControlRefusal, remoteHostCapabilities } from "./remote-host-adapter";
+import { hostControlRefusal, remoteHostCapabilities } from "./remote-host-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
 import { isBotAvatarAppearance, type BotAvatar } from "../../shared/bots";
 import { peerFeedBotAttention } from "../../shared/peer-feed-inbox";

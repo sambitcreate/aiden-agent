@@ -30,6 +30,16 @@ import {
 } from "../shared/design-canvas/schema";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { captureFrameSnapshot, designFrameSnapshots } from "./frame-snapshots";
+import {
+  DesignNodeProvider,
+  useDesignNodeActions,
+  useDesignNodeEntered,
+  useDesignNodeFirstLiveAppFrame,
+  useDesignNodeLive,
+  useDesignNodeRenaming,
+  type DesignNodeActions,
+  type DesignNodeReactiveState,
+} from "./nodes/design-node-context";
 import { designCommentTray, type DesignCommentSend } from "./comment-tray-store";
 import { useCanvasFocusRequests } from "./canvas-focus-requests";
 import {
@@ -4262,4 +4272,110 @@ test("v2BackupDir in designCanvas:grant shows a one-time backup notice toast eve
   await waitFor(() => assert.equal(grantCalls, 2), SAVE_WAIT);
   act(() => resolveFirstGrant({ grant: GRANT, v2BackupDir: "/tmp/design-canvases-v2-backup" }));
   assert.ok(await screen.findByText(/\/tmp\/design-canvases-v2-backup/, {}, SAVE_WAIT));
+});
+
+test("DesignNodeProvider isolates sibling node updates and memoizes object selectors", () => {
+  const renders = { a: 0, b: 0, styles: 0 };
+  let lastActionsA: DesignNodeActions | null = null;
+  const noop = () => undefined;
+  const actions: DesignNodeActions = {
+    chatId: "c1",
+    workspaceId: "w1",
+    enter: noop,
+    leave: noop,
+    openInBrowser: noop,
+    markMissing: noop,
+    remove: noop,
+    update: noop,
+    openFullWindow: noop,
+    download: noop,
+    comment: noop,
+    moveEnd: noop,
+    edit: noop,
+    autoFocusDone: noop,
+    onPageEdit: noop,
+    pageEditCommand: noop,
+    pageEditFinish: noop,
+    pageEditComment: noop,
+    rename: noop,
+    resizeStart: noop,
+    setViewport: noop,
+    addAppView: noop,
+    duplicateAppPage: noop,
+    trashAppPage: noop,
+    flushCanvas: async () => true,
+  };
+  const makeState = (
+    overrides: Partial<DesignNodeReactiveState> = {},
+  ): DesignNodeReactiveState => ({
+    grant: "grant-1",
+    live: new Set<string>(),
+    visible: true,
+    entered: null,
+    autoFocusId: null,
+    editing: null,
+    pageEditing: null,
+    renaming: null,
+    activeResize: null,
+    trashing: new Set<string>(),
+    stylesWatchFailed: () => false,
+    firstLiveAppFrame: () => ({ frameId: "app-1", title: "Home" }),
+    versionOf: () => 0,
+    frameVersionOf: () => 0,
+    ...overrides,
+  });
+
+  const Probe = React.memo(function Probe({ id }: { id: "a" | "b" }) {
+    renders[id] += 1;
+    const nodeActions = useDesignNodeActions();
+    if (id === "a") lastActionsA = nodeActions;
+    const renaming = useDesignNodeRenaming(id);
+    const entered = useDesignNodeEntered(id);
+    const live = useDesignNodeLive(id);
+    return <span data-probe={id}>{`${renaming}:${entered}:${live}`}</span>;
+  });
+
+  const StylesProbe = React.memo(function StylesProbe() {
+    renders.styles += 1;
+    const first = useDesignNodeFirstLiveAppFrame(".");
+    return <span data-styles>{first?.frameId ?? "none"}</span>;
+  });
+
+  function Harness({ state }: { state: DesignNodeReactiveState }) {
+    return (
+      <DesignNodeProvider actions={actions} state={state}>
+        <Probe id="a" />
+        <Probe id="b" />
+        <StylesProbe />
+      </DesignNodeProvider>
+    );
+  }
+
+  const initialActionsRef = actions;
+  const view = render(<Harness state={makeState()} />);
+  assert.deepEqual(renders, { a: 1, b: 1, styles: 1 });
+  assert.equal(lastActionsA, initialActionsRef);
+
+  // Renaming "a" re-renders only "a".
+  view.rerender(<Harness state={makeState({ renaming: "a" })} />);
+  assert.deepEqual(renders, { a: 2, b: 1, styles: 1 });
+
+  // Entering "a" re-renders only "a".
+  view.rerender(<Harness state={makeState({ renaming: "a", entered: "a" })} />);
+  assert.deepEqual(renders, { a: 3, b: 1, styles: 1 });
+
+  // Marking "a" live + returning an equivalent fresh firstLiveAppFrame object only re-renders "a".
+  view.rerender(
+    <Harness
+      state={makeState({
+        renaming: "a",
+        entered: "a",
+        live: new Set(["a"]),
+        firstLiveAppFrame: () => ({ frameId: "app-1", title: "Home" }),
+      })}
+    />,
+  );
+  assert.deepEqual(renders, { a: 4, b: 1, styles: 1 });
+  assert.equal(lastActionsA, initialActionsRef);
+  view.unmount();
 });

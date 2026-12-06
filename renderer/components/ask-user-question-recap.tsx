@@ -1,6 +1,7 @@
 // The settled questionnaire in the transcript: each question with the
 // owner's choice beneath it, right-aligned like the owner's own messages.
 
+import * as React from "react";
 import type {
   AskUserQuestionRecapItemV1,
   AskUserQuestionRecapV1,
@@ -28,7 +29,11 @@ function RecapAnswer({
   return <p className="mt-1 break-words font-medium text-primary">{item.answers.join(", ")}</p>;
 }
 
-export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 }) {
+export const AskUserQuestionRecap = React.memo(function AskUserQuestionRecap({
+  recap,
+}: {
+  recap: AskUserQuestionRecapV1;
+}) {
   return (
     <div className="flex justify-end">
       <ul
@@ -44,4 +49,4 @@ export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 
       </ul>
     </div>
   );
-}
+});

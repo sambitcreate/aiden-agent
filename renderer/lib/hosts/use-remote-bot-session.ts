@@ -1,5 +1,5 @@
 import * as React from "react";
-import { peerHostsApi } from "../ipc";
+import { peerHostsApi } from "../ipc-remote";
 import {
   RemoteBotSessionFollower,
   type RemoteBotOlderOutcome,

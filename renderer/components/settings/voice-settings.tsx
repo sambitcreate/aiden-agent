@@ -22,13 +22,8 @@ import {
 } from "../ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { settingsApi } from "../../lib/ipc";
-import {
-  queryKeys,
-  useLocalModels,
-  useProviders,
-  useSettings,
-  useVoiceResolution,
-} from "../../lib/queries";
+import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useLocalModels, useVoiceResolution } from "../../lib/queries-settings";
 import type { GeminiUsageScope, LocalVoiceModel, VoiceProvider } from "../../lib/types";
 import { GOOGLE_PROVIDER_ID } from "../../shared/google-provider";
 import { defaultGeminiUsageScope } from "../../shared/gemini-usage-scope";

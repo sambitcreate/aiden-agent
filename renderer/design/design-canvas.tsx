@@ -164,10 +164,11 @@ import {
   type SkippedReason,
 } from "../shared/design-canvas/consistency";
 import {
-  DesignNodeContext,
+  DesignNodeProvider,
   DESIGN_DEFAULT_WIDTH,
   DESIGN_FRAME_HEADER_PX,
-  type DesignNodeContextValue,
+  type DesignNodeActions,
+  type DesignNodeReactiveState,
 } from "./nodes/design-node-context";
 import { DesignAppStatusChip } from "./design-app-chip";
 import { DesignAppLogsDrawer } from "./design-app-logs";
@@ -391,7 +392,6 @@ function LoadedDesignCanvas({
   const [renaming, setRenaming] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState<string | null>(null);
   const [drawTool, setDrawTool] = React.useState<DesignDrawTool | null>(null);
-  const [viewport, setViewport] = React.useState<Viewport>(() => view.viewport);
   const [viewSize, setViewSize] = React.useState({ w: 0, h: 0 });
   const [live, setLive] = React.useState<ReadonlySet<string>>(() => new Set());
   const [presentation, setPresentation] = React.useState<DesignPresentation | null>(null);
@@ -737,7 +737,6 @@ function LoadedDesignCanvas({
     shownPage.current = pageId;
     const next = pageViewport;
     latestViewport.current = next;
-    setViewport(next);
     void flow.current?.setViewport(next, { duration: 0 });
     setSelection((current) => (current.size === 0 ? current : new Set()));
     setEntered(null);
@@ -746,30 +745,57 @@ function LoadedDesignCanvas({
     // Only a change of page moves the view; a pan of the same page does not.
   }, [pageId]);
 
-  // At most six frames run a real page; the rest show their snapshots.
-  // When stacked under the chat column, suspend live iframes so none burn VRAM while hidden.
-  React.useEffect(() => {
-    if (!visible) {
+  const missingRef = React.useRef(missing);
+  missingRef.current = missing;
+  const frameVersionOfRef = React.useRef(frameVersionOf);
+  frameVersionOfRef.current = frameVersionOf;
+  const selectionRef = React.useRef(selection);
+  selectionRef.current = selection;
+  const enteredRef = React.useRef(entered);
+  enteredRef.current = entered;
+
+  const recomputeLiveFrames = React.useCallback(() => {
+    if (!visibleRef.current) {
       setLive((previous) => (previous.size === 0 ? previous : new Set()));
       return;
     }
+    const currentDoc = latestDoc.current;
+    const currentPageId = latestPage.current;
+    const currentMissing = missingRef.current;
+    const readFrameVersion = frameVersionOfRef.current;
     // A hidden frame is not drawn, so it never runs its page.
-    const frames = framesOnPage(doc, pageId).filter(
-      (frame) => !frame.hidden && missing.get(frame.id) !== frameVersionOf(frame),
+    const frames = framesOnPage(currentDoc, currentPageId).filter(
+      (frame) => !frame.hidden && currentMissing.get(frame.id) !== readFrameVersion(frame),
     );
     setLive((previous) => {
       const next = selectLiveFrames({
         frames,
-        viewport,
-        view: viewSize,
-        selected: selection,
-        entered,
+        viewport: latestViewport.current,
+        view: viewSizeRef.current,
+        selected: selectionRef.current,
+        entered: enteredRef.current,
         previous,
-        visible,
+        visible: visibleRef.current,
       });
       return sameSet(previous, next) ? previous : next;
     });
-  }, [doc, pageId, missing, frameVersionOf, viewport, viewSize, selection, entered, visible]);
+  }, []);
+
+  // At most six frames run a real page; the rest show their snapshots.
+  // When stacked under the chat column, suspend live iframes so none burn VRAM while hidden.
+  React.useEffect(() => {
+    recomputeLiveFrames();
+  }, [
+    doc,
+    pageId,
+    missing,
+    frameVersionOf,
+    viewSize,
+    selection,
+    entered,
+    visible,
+    recomputeLiveFrames,
+  ]);
 
   const nodes = React.useMemo(
     () => nodesFromCanvas(doc, pageId, selection),
@@ -845,11 +871,12 @@ function LoadedDesignCanvas({
   // 6c (S445, S446): offscreen snapshots for visible off-live component cards.
   const appScheme = useAppliedAppearanceScheme();
   const boardSaves = useBoardSaveGenerations(workspaceId, designLive);
+  const getViewport = React.useCallback(() => latestViewport.current, []);
   const componentSnapshots = useComponentSnapshots({
     chatId,
     workspaceId,
     frames: savePageFrames,
-    viewport,
+    getViewport,
     view: viewSize,
     live,
     boardSnapshot,
@@ -1121,11 +1148,13 @@ function LoadedDesignCanvas({
           ),
     [fileLastChangedAt, appLastSavedAt],
   );
+  const lastSavedAtForFrameRef = React.useRef(lastSavedAtForFrame);
+  lastSavedAtForFrameRef.current = lastSavedAtForFrame;
   // H8: one-click Implement & Open PR adds/refreshes a handoff chip; never auto-sends or pushes.
   const handoffToPr = React.useCallback(
     (frameId: string) => {
       const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
-      const lastSavedAtMs = frame ? lastSavedAtForFrame(frame) : null;
+      const lastSavedAtMs = frame ? lastSavedAtForFrameRef.current(frame) : null;
       const answer = addHandoffChip({
         chatId,
         workspaceId,
@@ -1136,15 +1165,21 @@ function LoadedDesignCanvas({
       });
       return answer === "added" || answer === "replaced";
     },
-    [chatId, workspaceId, lastSavedAtForFrame, announce],
+    [chatId, workspaceId, announce],
+  );
+  const adoptRef = React.useRef(adopt);
+  adoptRef.current = adopt;
+  const openAdopt = React.useCallback<NonNullable<DesignNodeActions["adoptDirection"]>>(
+    (id, opener) => adoptRef.current.openAdopt(id, opener),
+    [],
   );
   const adoptActions = React.useMemo(
     () => ({
-      confirmAdopt: adopt.confirmAdopt,
-      askAidenToAdopt: adopt.askAidenToAdopt,
-      closeAdopt: adopt.closeAdopt,
+      confirmAdopt: (onConfirmed?: () => void) => adoptRef.current.confirmAdopt(onConfirmed),
+      askAidenToAdopt: () => adoptRef.current.askAidenToAdopt(),
+      closeAdopt: () => adoptRef.current.closeAdopt(),
     }),
-    [adopt.confirmAdopt, adopt.askAidenToAdopt, adopt.closeAdopt],
+    [],
   );
   forgetTextEdits.current = textEdits.forget;
   const toggleComments = () => {
@@ -1752,8 +1787,6 @@ function LoadedDesignCanvas({
   const consistency = useConsistencyResults(chatId, workspaceId, pageId);
   const [checking, setChecking] = React.useState(false);
   const latestCheck = React.useRef<ConsistencyTicket | null>(null);
-  const latestViewportForCheck = React.useRef(viewport);
-  latestViewportForCheck.current = viewport;
   const latestLive = React.useRef(live);
   latestLive.current = live;
   // Check again repeats the page's last check (S224): one frame's, or the page's.
@@ -1762,7 +1795,7 @@ function LoadedDesignCanvas({
     const ticket = consistencyTicket(chatId, workspaceId, latestPage.current);
     lastCheck.current.set(latestPage.current, frameIds);
     const doc = latestDoc.current;
-    const zoomedOut = (latestViewportForCheck.current.zoom || 1) < DESIGN_LIVE_MIN_ZOOM;
+    const zoomedOut = (latestViewport.current.zoom || 1) < DESIGN_LIVE_MIN_ZOOM;
     const liveNow = latestLive.current;
     latestCheck.current = ticket;
     setPanel({ open: true, tab: "consistency" });
@@ -2151,8 +2184,9 @@ function LoadedDesignCanvas({
     setPresentation(null);
     setEntered(null);
     latestViewport.current = current.restore;
-    setViewport(current.restore);
     void flow.current?.setViewport(current.restore, { duration: 0 });
+    recomputeLiveFrames();
+    componentSnapshots.notifyViewportChange();
     requestAnimationFrame(() =>
       wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true }),
     );
@@ -2211,7 +2245,7 @@ function LoadedDesignCanvas({
       stopPresenting();
   });
 
-  const update = React.useCallback<DesignNodeContextValue["update"]>(
+  const update = React.useCallback<DesignNodeActions["update"]>(
     (id, patch, { record }) =>
       change(
         (current) => {
@@ -2489,136 +2523,208 @@ function LoadedDesignCanvas({
       wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
   }, []);
   leaveFrameRef.current = leaveFrame;
-  const context = React.useMemo<DesignNodeContextValue>(
+  const pageActionsRef = React.useRef(pageActions);
+  pageActionsRef.current = pageActions;
+  const commentsRef = React.useRef(comments);
+  commentsRef.current = comments;
+  const textEditsRef = React.useRef(textEdits);
+  textEditsRef.current = textEdits;
+
+  const openInBrowser = React.useCallback<DesignNodeActions["openInBrowser"]>(
+    (url) => {
+      void browserApi.command(workspaceId, { action: "open_link", url }).catch(() => {
+        toast.error("The Aiden browser couldn't open this link.");
+      });
+    },
+    [workspaceId],
+  );
+  const markMissing = React.useCallback<DesignNodeActions["markMissing"]>((id, version) => {
+    setMissing((current) =>
+      current.get(id) === version ? current : new Map(current).set(id, version),
+    );
+  }, []);
+  const removeFrameNode = React.useCallback<DesignNodeActions["remove"]>(
+    (id) => removeFrames([id]),
+    [removeFrames],
+  );
+  const autoFocusDone = React.useCallback<DesignNodeActions["autoFocusDone"]>((id) => {
+    setAutoFocusId((current) => (current === id ? null : current));
+  }, []);
+  const addAppView = React.useCallback<DesignNodeActions["addAppView"]>(
+    (id, size) => pageActionsRef.current.addAppView(id, size),
+    [],
+  );
+  const duplicateAppPage = React.useCallback<DesignNodeActions["duplicateAppPage"]>(
+    (id) => pageActionsRef.current.duplicateAppPage(id),
+    [],
+  );
+  const trashAppPage = React.useCallback<DesignNodeActions["trashAppPage"]>(
+    (id) => pageActionsRef.current.trashAppPage(id),
+    [],
+  );
+  const duplicateComponentCard = React.useCallback<
+    NonNullable<DesignNodeActions["duplicateComponentCard"]>
+  >(
+    (id) => {
+      const ids: string[] = [];
+      change((current) => {
+        let index = 0;
+        return duplicateFrames(current, [id], () => (ids[index++] ??= crypto.randomUUID())).doc;
+      });
+    },
+    [change],
+  );
+  const commentOnFrame = React.useCallback<DesignNodeActions["comment"]>(
+    (id) => commentsRef.current.commentOn(id),
+    [],
+  );
+  const openFullWindow = React.useCallback<DesignNodeActions["openFullWindow"]>(
+    (id) => presentRef.current(id, { single: true }),
+    [],
+  );
+  const onPageEdit = React.useCallback<DesignNodeActions["onPageEdit"]>(
+    (frameId, message) => textEditsRef.current.onMessage(frameId, message),
+    [],
+  );
+  const pageEditCommand = React.useCallback<DesignNodeActions["pageEditCommand"]>(
+    (command, value) => textEditsRef.current.command(command, value),
+    [],
+  );
+  const pageEditFinish = React.useCallback<DesignNodeActions["pageEditFinish"]>(
+    (cancel) => textEditsRef.current.finish(cancel),
+    [],
+  );
+  const pageEditComment = React.useCallback<DesignNodeActions["pageEditComment"]>(() => {
+    const current = textEditsRef.current.editing;
+    if (!current) return;
+    textEditsRef.current.finish(false);
+    commentsRef.current.commentOnElement(current.frameId, current.element);
+  }, []);
+
+  const nodeActions = React.useMemo<DesignNodeActions>(
     () => ({
       chatId,
       workspaceId,
-      stylesWatchFailed,
-      firstLiveAppFrame: firstLiveApp,
-      componentCardFrameIds,
-      activateComponentCards,
-      grant,
-      live,
-      visible,
-      entered,
-      versionOf,
-      frameVersionOf,
-      autoFocusId,
       enter: setEntered,
       leave: leaveFrame,
-      openInBrowser: (url) => {
-        void browserApi.command(workspaceId, { action: "open_link", url }).catch(() => {
-          toast.error("The Aiden browser couldn't open this link.");
-        });
-      },
-      markMissing: (id, version) =>
-        setMissing((current) =>
-          current.get(id) === version ? current : new Map(current).set(id, version),
-        ),
-      remove: (id) => removeFrames([id]),
+      openInBrowser,
+      markMissing,
+      remove: removeFrameNode,
       update,
-      autoFocusDone: (id) => setAutoFocusId((current) => (current === id ? null : current)),
-      renaming,
+      openFullWindow,
+      download,
+      comment: commentOnFrame,
+      moveEnd,
+      edit: setEditing,
+      autoFocusDone,
+      onPageEdit,
+      pageEditCommand,
+      pageEditFinish,
+      pageEditComment,
       rename: setRenaming,
       resizeStart,
-      activeResize,
       setViewport: setAppViewport,
-      addAppView: pageActions.addAppView,
-      duplicateAppPage: pageActions.duplicateAppPage,
-      duplicateComponentCard: (id: string) => {
-        const ids: string[] = [];
-        change((current) => {
-          let index = 0;
-          return duplicateFrames(current, [id], () => (ids[index++] ??= crypto.randomUUID())).doc;
-        });
-      },
-      boardSnapshot,
-      boardSaveGen: boardSaves.saveGenOf,
-      appScheme,
-      componentSnapshotSkipped: componentSnapshots.isSkipped,
+      addAppView,
+      duplicateAppPage,
+      duplicateComponentCard,
+      activateComponentCards,
       ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
-      trashAppPage: pageActions.trashAppPage,
-      trashing: dimmed,
-      ...(designLive ? { exploreDirections, adoptDirection: adopt.openAdopt } : {}),
+      trashAppPage,
+      ...(designLive ? { exploreDirections, adoptDirection: openAdopt } : {}),
+      adoptActions,
       toggleReadyForDev,
       reconfirmReadyForDev,
       handoffToPr,
-      unresolvedCommentCount,
-      fileLastChangedAt,
-      appLastSavedAt,
-      directionInfo,
-      adoptState: adopt.adoptState,
-      adoptActions,
       flushCanvas: flush,
-      moveEnd,
-      editing,
-      edit: setEditing,
-      comment: comments.commentOn,
-      openFullWindow: (id) => presentRef.current(id, { single: true }),
-      download,
-      pageEditing: textEdits.editing,
-      onPageEdit: textEdits.onMessage,
-      pageEditCommand: textEdits.command,
-      pageEditFinish: textEdits.finish,
-      pageEditComment: () => {
-        const current = textEdits.editing;
-        if (!current) return;
-        textEdits.finish(false);
-        comments.commentOnElement(current.frameId, current.element);
-      },
     }),
     [
       chatId,
       workspaceId,
+      leaveFrame,
+      openInBrowser,
+      markMissing,
+      removeFrameNode,
+      update,
+      openFullWindow,
+      download,
+      commentOnFrame,
+      moveEnd,
+      autoFocusDone,
+      onPageEdit,
+      pageEditCommand,
+      pageEditFinish,
+      pageEditComment,
+      resizeStart,
+      setAppViewport,
+      addAppView,
+      duplicateAppPage,
+      duplicateComponentCard,
+      activateComponentCards,
+      designLive,
+      checkFrameConsistency,
+      trashAppPage,
+      exploreDirections,
+      openAdopt,
+      adoptActions,
+      toggleReadyForDev,
+      reconfirmReadyForDev,
+      handoffToPr,
+      flush,
+    ],
+  );
+
+  const nodeReactiveState = React.useMemo<DesignNodeReactiveState>(
+    () => ({
       grant,
       live,
       visible,
       entered,
+      autoFocusId,
+      editing,
+      pageEditing: textEdits.editing,
+      renaming,
+      activeResize,
+      trashing: dimmed,
+      stylesWatchFailed,
+      firstLiveAppFrame: firstLiveApp,
       versionOf,
       frameVersionOf,
-      autoFocusId,
-      removeFrames,
-      update,
-      renaming,
-      resizeStart,
-      activeResize,
-      setAppViewport,
-      pageActions.addAppView,
-      pageActions.duplicateAppPage,
-      designLive,
-      checkFrameConsistency,
-      pageActions.trashAppPage,
-      dimmed,
-      exploreDirections,
-      toggleReadyForDev,
-      reconfirmReadyForDev,
-      handoffToPr,
+      componentCardFrameIds,
+      boardSnapshot,
+      boardSaveGen: boardSaves.saveGenOf,
+      appScheme,
+      componentSnapshotSkipped: componentSnapshots.isSkipped,
+      directionInfo,
+      adoptState: adopt.adoptState,
       unresolvedCommentCount,
       fileLastChangedAt,
       appLastSavedAt,
-      adopt.openAdopt,
-      directionInfo,
-      adopt.adoptState,
-      adoptActions,
-      flush,
-      moveEnd,
+    }),
+    [
+      grant,
+      live,
+      visible,
+      entered,
+      autoFocusId,
       editing,
-      comments.commentOn,
-      comments.commentOnElement,
-      download,
       textEdits.editing,
-      textEdits.onMessage,
-      textEdits.command,
-      textEdits.finish,
-      leaveFrame,
+      renaming,
+      activeResize,
+      dimmed,
       stylesWatchFailed,
       firstLiveApp,
+      versionOf,
+      frameVersionOf,
       componentCardFrameIds,
-      activateComponentCards,
       boardSnapshot,
       boardSaves.saveGenOf,
       appScheme,
       componentSnapshots.isSkipped,
+      directionInfo,
+      adopt.adoptState,
+      unresolvedCommentCount,
+      fileLastChangedAt,
+      appLastSavedAt,
     ],
   );
 
@@ -2649,7 +2755,7 @@ function LoadedDesignCanvas({
         onWheelCapture={noteInteraction}
         onKeyDownCapture={noteInteraction}
       >
-        <DesignNodeContext.Provider value={context}>
+        <DesignNodeProvider actions={nodeActions} state={nodeReactiveState}>
           <StudioCanvas<DesignNode>
             label="Design canvas"
             tool={tool}
@@ -2670,7 +2776,8 @@ function LoadedDesignCanvas({
               if (moveFrame.current !== null) return;
               moveFrame.current = requestAnimationFrame(() => {
                 moveFrame.current = null;
-                setViewport(latestViewport.current);
+                recomputeLiveFrames();
+                componentSnapshots.notifyViewportChange();
               });
             }}
             onMoveStart={() => {
@@ -2678,6 +2785,12 @@ function LoadedDesignCanvas({
             }}
             onMoveEnd={(_event, next) => {
               latestViewport.current = next;
+              if (moveFrame.current !== null) {
+                cancelAnimationFrame(moveFrame.current);
+                moveFrame.current = null;
+              }
+              recomputeLiveFrames();
+              componentSnapshots.notifyViewportChange();
               const startedOn = pageAtMoveStart.current;
               pageAtMoveStart.current = null;
               // Present moves the view for itself; the page keeps where the person left it.
@@ -2849,7 +2962,7 @@ function LoadedDesignCanvas({
             ) : null}
             {presentation ? null : drawing.layer}
           </StudioCanvas>
-        </DesignNodeContext.Provider>
+        </DesignNodeProvider>
       </div>
       {panel.open && !presentation ? (
         <DesignSidePanel

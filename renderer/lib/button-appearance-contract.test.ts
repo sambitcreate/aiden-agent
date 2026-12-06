@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const uiSource = readFileSync(new URL("../components/ui.tsx", import.meta.url), "utf8");
+const uiSource = `${readFileSync(new URL("../components/ui-core.tsx", import.meta.url), "utf8")}\n${readFileSync(new URL("../components/ui-form.tsx", import.meta.url), "utf8")}`;
 const styles = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 
 test("shared action buttons use the same squircle for labeled and icon-only actions", () => {

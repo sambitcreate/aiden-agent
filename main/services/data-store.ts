@@ -8,7 +8,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { createHash, randomUUID } from "node:crypto";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
-import { syncDirectory, syncFile } from "./durable-fs.js";
+import { syncDirectory } from "./durable-fs.js";
 import { createSerialQueue } from "../shared/serial-queue.js";
 
 /** Match the complete destination basename plus the fixed recovery suffix. */
@@ -20,6 +20,29 @@ export function isDataStoreRecoveryFile(name: string, destination: string): bool
       name.slice(prefix.length),
     )
   );
+}
+
+/**
+ * Fail-closed check for whether a DataStore file or any of its recovery
+ * artifacts exist in `directory`. Returns `false` only on confirmed `ENOENT`
+ * for the file and no matching recovery files.
+ */
+export async function hasPersistedDataStoreFile(
+  directory: string,
+  destination: string,
+): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(directory, destination));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return true;
+  }
+  try {
+    const entries = await fs.readdir(directory);
+    return entries.some((entry) => isDataStoreRecoveryFile(entry, destination));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT";
+  }
 }
 
 export interface DataStoreOptions<T> {
@@ -109,6 +132,7 @@ export class DataStore<T> {
   private cache: T | null = null;
   private filePath: string | null = null;
   private loadPromise: Promise<T> | null = null;
+  private beforeAccessPromise: Promise<void> | null = null;
   private readonly serialQueue = createSerialQueue();
   /** Predecessor names created by this process remain live until next startup. */
   private readonly liveHeldFiles = new Set<string>();
@@ -145,8 +169,27 @@ export class DataStore<T> {
     return this.getFilePath();
   }
 
+  private async runCoalescedBeforeAccess(): Promise<void> {
+    const beforeAccess = this.options.beforeAccess;
+    if (!beforeAccess) return;
+    if (!this.beforeAccessPromise) {
+      let pending: Promise<void> | undefined;
+      pending = (async () => {
+        try {
+          await beforeAccess(this.ownedPublicationPaths);
+        } finally {
+          if (this.beforeAccessPromise === pending) {
+            this.beforeAccessPromise = null;
+          }
+        }
+      })();
+      this.beforeAccessPromise = pending;
+    }
+    return this.beforeAccessPromise;
+  }
+
   async load(): Promise<T> {
-    await this.options.beforeAccess?.(this.ownedPublicationPaths);
+    await this.runCoalescedBeforeAccess();
     if (this.cache !== null) return this.cache;
     if (!this.loadPromise) {
       this.loadPromise = (async () => {
@@ -423,6 +466,7 @@ export class DataStore<T> {
       await this.options.beforeProtectedPublish?.();
       if (!isCurrent()) throw new Error("The renderer document is no longer active.");
       if (
+        this.options.beforeProtectedPublish !== undefined &&
         this.diskSnapshot !== null &&
         !(await readRegularFile(held, this.options.maxBytes)).equals(this.diskSnapshot)
       ) {
@@ -518,11 +562,20 @@ export class DataStore<T> {
     );
     this.ownedPublicationPaths.splice(0, this.ownedPublicationPaths.length, destination, staged);
     try {
-      await fs.writeFile(staged, serialized, {
-        encoding: "utf-8",
-        ...(this.options.fileMode === undefined ? {} : { mode: this.options.fileMode }),
-      });
-      await syncFile(staged);
+      const stagedHandle = await fs.open(
+        staged,
+        "wx",
+        this.options.fileMode === undefined ? 0o666 : this.options.fileMode,
+      );
+      try {
+        await stagedHandle.writeFile(serialized, "utf-8");
+        if (this.options.fileMode !== undefined) {
+          await stagedHandle.chmod(this.options.fileMode);
+        }
+        await stagedHandle.sync();
+      } finally {
+        await stagedHandle.close();
+      }
       if (!isCurrent()) throw new Error("The renderer document is no longer active.");
       // Only the publish hooks read the predecessor, so stores without hooks
       // skip a deep clone of the whole document on every write.

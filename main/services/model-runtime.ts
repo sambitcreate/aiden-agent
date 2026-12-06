@@ -54,7 +54,7 @@ export async function resolveModelRuntime(
 ): Promise<ResolvedModelRuntime> {
   // Ensure the one-release legacy key migration completes even when a
   // scheduled/background generation runs before Provider Settings is opened.
-  await listProvidersWithLegacyPiCredentialMigration();
+  await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const resolvedProviderId = await configStore.resolveProviderId(providerId);
   if (!resolvedProviderId) throw new Error("Choose a provider before starting a generation.");
   providerId = resolvedProviderId;

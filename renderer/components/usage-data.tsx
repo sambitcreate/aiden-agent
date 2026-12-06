@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import * as React from "react";
 
-import { analyticsApi } from "../lib/ipc";
+import { analyticsApi } from "../lib/ipc-settings";
 import { cn } from "../lib/ui-utils";
 import { LiveGuard } from "./live-guard";
 import type {

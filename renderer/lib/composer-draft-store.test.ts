@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import {
   COMPOSER_DRAFT_WRITE_DELAY_MS,
+  COMPOSER_DRAFT_WRITE_MAX_WAIT_MS,
   discardComposerDraft,
   flushComposerDraft,
   flushComposerDrafts,
@@ -33,20 +34,25 @@ function storedText(chatId: string): string | undefined {
   return raw === null ? undefined : (JSON.parse(raw) as { text: string }).text;
 }
 
+let activeWriteCounter: { count: number } | null = null;
+const storageProto = Object.getPrototypeOf(localStorage) as Storage;
+const originalSetItem = storageProto.setItem;
+// happy-dom's Storage proxy caches bound methods on first property access, so
+// install one delegating wrapper before any test runs and swap the counter.
+storageProto.setItem = function (this: Storage, name: string, value: string) {
+  if (activeWriteCounter) activeWriteCounter.count += 1;
+  originalSetItem.call(this, name, value);
+};
+
 function countStorageWrites(): { readonly count: number; restore: () => void } {
-  const proto = Object.getPrototypeOf(localStorage) as Storage;
-  const original = proto.setItem;
   const counter = { count: 0 };
-  proto.setItem = function (this: Storage, name: string, value: string) {
-    counter.count += 1;
-    original.call(this, name, value);
-  };
+  activeWriteCounter = counter;
   return {
     get count() {
       return counter.count;
     },
     restore: () => {
-      proto.setItem = original;
+      if (activeWriteCounter === counter) activeWriteCounter = null;
     },
   };
 }
@@ -190,4 +196,59 @@ test("grabbed elements and thumbnails stay in memory per chat and never write to
   restoreUnsentMessage("chat-closed", "Later", [thumb], [element]);
   assert.equal(loadComposerDraftGrabbedElements("chat-closed")[0]?.id, "el-1");
   discardComposerDraft("chat-closed");
+});
+
+test("sustained typing delays trailing debounce until pause or max-wait cap", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const writes = countStorageWrites();
+  try {
+    saveComposerDraftText("chat-debounce", "a");
+    mock.timers.tick(200);
+    assert.equal(writes.count, 0, "does not write before trailing delay");
+
+    saveComposerDraftText("chat-debounce", "ab");
+    mock.timers.tick(200);
+    assert.equal(writes.count, 0, "typing at 200ms pushes trailing delay past 400ms");
+
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+    assert.equal(writes.count, 1, "writes once after pause");
+    assert.equal(storedText("chat-debounce"), "ab");
+  } finally {
+    writes.restore();
+  }
+});
+
+test("sustained typing flushes at COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const writes = countStorageWrites();
+  try {
+    let draft = "";
+    const stepMs = 200;
+    const stepsBeforeMaxWait = Math.floor(COMPOSER_DRAFT_WRITE_MAX_WAIT_MS / stepMs) - 1;
+    for (let step = 0; step <= stepsBeforeMaxWait; step += 1) {
+      draft += String(step);
+      saveComposerDraftText("chat-max-wait", draft);
+      if (step < stepsBeforeMaxWait) {
+        mock.timers.tick(stepMs);
+        assert.equal(writes.count, 0, `no write yet before max-wait at step ${step}`);
+      }
+    }
+    mock.timers.tick(stepMs);
+    assert.equal(writes.count, 1, "max-wait caps starvation under continuous typing");
+    assert.equal(storedText("chat-max-wait"), draft);
+
+    // Flushing or discarding cancels both trailing and max-wait timers for the chat.
+    saveComposerDraftText("chat-max-wait", `${draft}!`);
+    flushComposerDraft("chat-max-wait");
+    assert.equal(writes.count, 2);
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
+    assert.equal(writes.count, 2, "no duplicate timer write after flush");
+
+    saveComposerDraftText("chat-max-wait", `${draft}!!`);
+    discardComposerDraft("chat-max-wait");
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
+    assert.equal(writes.count, 2, "no timer write after discard");
+  } finally {
+    writes.restore();
+  }
 });

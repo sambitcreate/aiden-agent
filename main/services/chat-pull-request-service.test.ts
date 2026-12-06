@@ -3,7 +3,7 @@
 // the delete/unlink guarantee that nothing here mutates GitHub.
 
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import type { ChatPullRequestCreateIntent } from "../../renderer/shared/chat-pull-requests.js";
@@ -11,6 +11,11 @@ import {
   ChatPullRequestService,
   type ChatPullRequestServiceDeps,
 } from "./chat-pull-request-service.js";
+import {
+  listChatPullRequests,
+  readPullRequestDirectoryEntries,
+  sidebarChatPullRequests,
+} from "./chat-pull-request-read.js";
 import { ChatPullRequestStore } from "./chat-pull-request-store.js";
 import { GitHubApi } from "./github/github-api.js";
 import { FakeGitHub } from "./github/github-fake-server.js";
@@ -1020,4 +1025,59 @@ test("the link chooser and post-push detection may spend the reserve kept for us
       );
     }
   }
+});
+
+test("read-only PR helpers skip absent per-chat stores and still surface persisted PRs", async (t) => {
+  const dir = await temporaryDirectory(t, "aiden-pr-read-");
+  const missingEntries = await readPullRequestDirectoryEntries(path.join(dir, "absent"));
+  assert.equal(missingEntries?.size, 0);
+
+  const prDir = path.join(dir, "prs");
+  await mkdir(prDir, { recursive: true });
+  const store = new ChatPullRequestStore(() => prDir);
+  await store.link("chat-with-pr", {
+    host: "github.com",
+    repository: REPO,
+    number: 99,
+    url: `https://github.com/${REPO}/pull/99`,
+    linkedAt: 1_000,
+    source: "manual",
+  });
+  await writeFile(
+    path.join(
+      prDir,
+      `.chat-recover.json.absent.${"0".repeat(8)}-${"0".repeat(4)}-4${"0".repeat(3)}-8${"0".repeat(3)}-${"0".repeat(12)}.held`,
+    ),
+    "{}",
+  );
+
+  const entries = await readPullRequestDirectoryEntries(prDir);
+  assert.ok(entries);
+  const queried: string[] = [];
+  const trackingStore = {
+    list: async (chatId: string) => {
+      queried.push(`list:${chatId}`);
+      return store.list(chatId);
+    },
+    listDismissed: async (chatId: string) => {
+      queried.push(`dismissed:${chatId}`);
+      return store.listDismissed(chatId);
+    },
+  };
+  const sidebar = await sidebarChatPullRequests(
+    trackingStore,
+    ["chat-without-pr", "chat-with-pr", "chat-recover"],
+    entries,
+  );
+  assert.equal(sidebar["chat-with-pr"]?.pullRequest?.number, 99);
+  assert.equal(sidebar["chat-without-pr"], undefined);
+  assert.deepEqual(queried, [
+    "list:chat-with-pr",
+    "dismissed:chat-with-pr",
+    "list:chat-recover",
+    "dismissed:chat-recover",
+  ]);
+  const listed = await listChatPullRequests(store, "chat-with-pr");
+  assert.equal(listed.links.length, 1);
+  assert.equal(listed.links[0]?.number, 99);
 });

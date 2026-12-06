@@ -3,6 +3,7 @@ import test from "node:test";
 import { GhosttyTerminalCore, type GhosttyTheme } from "./core";
 import { isMacPlatform } from "./host-platform";
 import {
+  GhosttyTerminalSurface,
   isTerminalCopyShortcut,
   isTerminalHostReservedShortcut,
   isTerminalLinkActivatable,
@@ -238,4 +239,273 @@ test("terminal platform helpers handle missing navigator and honor explicit plat
       true,
     );
   });
+});
+
+test("GhosttyTerminalSurface caches layout reads, reads scrollbar once per frame, debounces accessibleOutput, and marks only hovered link rows dirty", async () => {
+  const listeners = new Map<string, Set<(event?: unknown) => void>>();
+  const rafQueue: Array<{ id: number; cb: () => void }> = [];
+  const timeoutQueue = new Map<number, { fn: () => void; ms: number }>();
+  let nextId = 1;
+  let clientHeightReads = 0;
+  let offsetLeftReads = 0;
+  let offsetTopReads = 0;
+  const drawnTexts: string[] = [];
+
+  const makeEl = (tagName: string) => {
+    const elListeners = new Map<string, Set<(event?: unknown) => void>>();
+    const el: Record<string, unknown> = {
+      tagName,
+      style: {},
+      className: "",
+      classList: {
+        add: () => undefined,
+        remove: () => undefined,
+        toggle: () => undefined,
+      },
+      hidden: false,
+      tabIndex: 0,
+      textContent: "",
+      parentElement: null as unknown,
+      clientWidth: 320,
+      clientHeight: 160,
+      width: 300,
+      height: 150,
+      setAttribute: (name: string, value: string) => {
+        if (name === "aria-label" && value === "Terminal output") {
+          createdAccessible = el;
+        }
+      },
+      getAttribute: () => null,
+      addEventListener: (type: string, fn: (event?: unknown) => void) => {
+        let set = elListeners.get(type);
+        if (!set) {
+          set = new Set();
+          elListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (event?: unknown) => void) => {
+        elListeners.get(type)?.delete(fn);
+      },
+      dispatch: (type: string, event: Record<string, unknown> = {}) => {
+        for (const fn of elListeners.get(type) ?? []) {
+          fn(event);
+        }
+      },
+      append: () => undefined,
+      remove: () => undefined,
+      focus: () => undefined,
+      hasPointerCapture: () => false,
+      setPointerCapture: () => undefined,
+      releasePointerCapture: () => undefined,
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width: 320,
+        height: 160,
+        right: 320,
+        bottom: 160,
+      }),
+      replaceChildren: (...children: Array<{ parentElement: unknown }>) => {
+        for (const child of children) child.parentElement = el;
+      },
+    };
+    if (tagName === "div") {
+      Object.defineProperty(el, "clientHeight", {
+        get() {
+          clientHeightReads += 1;
+          return 160;
+        },
+      });
+    }
+    if (tagName === "canvas") {
+      Object.defineProperty(el, "offsetLeft", {
+        get() {
+          offsetLeftReads += 1;
+          return 0;
+        },
+      });
+      Object.defineProperty(el, "offsetTop", {
+        get() {
+          offsetTopReads += 1;
+          return 0;
+        },
+      });
+      const ctx = new Proxy(
+        {
+          canvas: el,
+          font: "",
+          fillStyle: "",
+          measureText: () => ({
+            width: 8,
+            actualBoundingBoxAscent: 10,
+            actualBoundingBoxDescent: 2,
+          }),
+          fillText: (value: string) => drawnTexts.push(value),
+        },
+        {
+          get: (obj, prop) => (obj as Record<string, unknown>)[prop as string] ?? (() => undefined),
+          set: (obj, prop, value) => {
+            (obj as Record<string, unknown>)[prop as string] = value;
+            return true;
+          },
+        },
+      );
+      el.getContext = () => ctx;
+    }
+    return el;
+  };
+
+  let createdCanvas: ReturnType<typeof makeEl> | null = null;
+  let createdInput: ReturnType<typeof makeEl> | null = null;
+  let createdAccessible = null as ReturnType<typeof makeEl> | null;
+
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const savedDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const savedResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+  const origScrollbarState = GhosttyTerminalCore.prototype.scrollbarState;
+  let scrollbarCalls = 0;
+
+  // Warm up the Ghostty WASM runtime before installing the mock browser window
+  // so this test works even when run standalone.
+  (await GhosttyTerminalCore.create(10, 2, 8, 16, testTheme, () => undefined)).dispose();
+
+  try {
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: {
+        documentElement: { dataset: {} },
+        createElement: (tag: string) => {
+          const el = makeEl(tag);
+          if (tag === "canvas" && createdCanvas === null) createdCanvas = el;
+          if (tag === "textarea" && createdInput === null) createdInput = el;
+          return el;
+        },
+        fonts: {
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          load: () => Promise.resolve([]),
+          add: () => undefined,
+        },
+      },
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: {
+        devicePixelRatio: 1,
+        innerHeight: 800,
+        requestAnimationFrame: (cb: () => void) => {
+          const id = nextId++;
+          rafQueue.push({ id, cb });
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          const idx = rafQueue.findIndex((item) => item.id === id);
+          if (idx !== -1) rafQueue.splice(idx, 1);
+        },
+        setTimeout: (fn: () => void, ms = 0) => {
+          const id = nextId++;
+          timeoutQueue.set(id, { fn, ms });
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timeoutQueue.delete(id);
+        },
+        setInterval: () => nextId++,
+        clearInterval: () => undefined,
+        matchMedia: () => ({
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }),
+        addEventListener: (type: string, fn: (event?: unknown) => void) => {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: () => undefined,
+      },
+    });
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: class {
+        observe() {}
+        disconnect() {}
+      },
+    });
+    GhosttyTerminalCore.prototype.scrollbarState = function () {
+      scrollbarCalls += 1;
+      return origScrollbarState.call(this);
+    };
+
+    const mount = makeEl("div") as unknown as HTMLElement;
+    const surface = await GhosttyTerminalSurface.create(mount, {
+      theme: testTheme,
+      font: { size: 12, family: "monospace" },
+      beforeKey: () => false,
+      onData: () => undefined,
+      onResize: () => undefined,
+      onSelectionChange: () => undefined,
+      onLinkActivate: () => undefined,
+    });
+    try {
+      const flushRaf = () => {
+        const items = rafQueue.splice(0, rafQueue.length);
+        for (const item of items) item.cb();
+      };
+      // Reset counters after initial fit().
+      flushRaf();
+      clientHeightReads = 0;
+      offsetLeftReads = 0;
+      offsetTopReads = 0;
+      scrollbarCalls = 0;
+
+      // Steady-state frame: 1 scrollbarState read, 0 layout reads, debounced accessibleOutput.
+      surface.write("https://example.com\r\nsecondrow\r\nthirdrow");
+      flushRaf();
+      assert.equal(scrollbarCalls, 1);
+      assert.equal(clientHeightReads, 0);
+      assert.equal(offsetLeftReads, 0);
+      assert.equal(offsetTopReads, 0);
+      assert.equal(createdAccessible?.textContent, "");
+      // Debounce timer exists (>= 100ms); focusing textarea flushes immediately.
+      assert.ok([...timeoutQueue.values()].some((t) => t.ms >= 100));
+      (createdInput as { dispatch: (type: string) => void } | null)?.dispatch("focus");
+      assert.match(String(createdAccessible?.textContent), /https:\/\/example\.com/);
+      flushRaf();
+
+      // Hovering a link on row 0 redraws row 0 (plus cursor row 2), never untouched row 1.
+      drawnTexts.length = 0;
+      const isMac = isMacPlatform();
+      (
+        createdCanvas as { dispatch: (type: string, e: Record<string, unknown>) => void } | null
+      )?.dispatch("pointermove", {
+        clientX: 16,
+        clientY: 12,
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        buttons: 0,
+        pointerId: 1,
+      });
+      flushRaf();
+      assert.ok(drawnTexts.includes("https://example.com"));
+      assert.equal(drawnTexts.includes("secondrow"), false);
+    } finally {
+      surface.dispose();
+    }
+  } finally {
+    GhosttyTerminalCore.prototype.scrollbarState = origScrollbarState;
+    if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow);
+    else delete (globalThis as Record<string, unknown>).window;
+    if (savedDocument) Object.defineProperty(globalThis, "document", savedDocument);
+    else delete (globalThis as Record<string, unknown>).document;
+    if (savedResizeObserver)
+      Object.defineProperty(globalThis, "ResizeObserver", savedResizeObserver);
+    else delete (globalThis as Record<string, unknown>).ResizeObserver;
+  }
 });

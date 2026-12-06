@@ -4,7 +4,7 @@
 
 import * as React from "react";
 import { ChevronRight, CircleAlert } from "lucide-react";
-import { Text } from "./ui";
+import { Text } from "./ui-core";
 import { useStickySectionCollapse } from "../lib/sticky-section";
 import {
   activityIssueCount,
@@ -127,194 +127,227 @@ const TrailRow = React.memo(function TrailRow({
   );
 });
 
-export function ActivityFeed({
-  timeline,
-  animate = true,
-  mode = "standard",
-  retainDetails = false,
-}: {
+interface ActivityFeedProps {
   timeline: GenerationTimeline | null;
   animate?: boolean;
   mode?: WorkDetailsMode;
   retainDetails?: boolean;
-}) {
-  // The last timeline stays on screen while the feed animates out.
-  const lastTimelineRef = React.useRef(timeline);
-  if (timeline) lastTimelineRef.current = timeline;
-  const rootRef = React.useRef<HTMLElement | null>(null);
-  const { rendered, exiting } = usePresence(timeline !== null, rootRef);
-  const setRoot = React.useCallback((node: HTMLElement | null) => {
-    rootRef.current = node;
-  }, []);
-  const visible = rendered ? (timeline ?? lastTimelineRef.current) : null;
-  const [choice, setChoice] = React.useState<boolean | null>(null);
-  const attention =
-    Boolean(visible?.claimCheck) || (visible ? activityIssueCount(visible) > 0 : false);
-  const eligible = visible?.status === "running" || retainDetails;
-  const open = choice ?? (attention || workDetailsOpen(mode, eligible));
-  const autoOpenKeyRef = React.useRef<string | null>(null);
-  const {
-    sectionRef,
-    headerRef,
-    noteCollapse,
-    noteAutomaticCollapse,
-    restoreAfterCollapse,
-    onFocusCapture,
-  } = useStickySectionCollapse<HTMLDetailsElement, HTMLElement>();
-  const setSection = React.useCallback(
-    (node: HTMLDetailsElement | null) => {
-      sectionRef.current = node;
-      rootRef.current = node;
-    },
-    [sectionRef],
-  );
+}
 
-  React.useEffect(() => {
-    if (!timeline) return;
-    // The ticker already narrates a healthy run, so only an outcome the user
-    // has to act on forces the full trail open.
-    const attention = Boolean(timeline.claimCheck) || activityIssueCount(timeline) > 0;
-    const autoOpenKey = `${timeline.generationId}:${timeline.claimCheck ? "claim" : "issue"}`;
-    if (attention && autoOpenKeyRef.current !== autoOpenKey) {
-      autoOpenKeyRef.current = autoOpenKey;
-      setChoice(null);
-    }
-  }, [timeline]);
-
-  if (!visible?.steps.length) return null;
-  const running = visible.status === "running";
-  const issues = activityIssueCount(visible);
-  const compactOnly = isCompactContextOnly(visible.steps);
-  // A healthy lone compaction is fully told by its own line in the header, so a
-  // trail would only repeat it. A claim check still needs the disclosure body.
-  const stepInHeader = compactOnly && issues === 0;
-  const disclosure = !stepInHeader || Boolean(visible.claimCheck);
-  const showTicker = mode === "standard" && (running || retainDetails) && (!open || !disclosure);
-  const rows = visible.steps.slice(-TICKER_ROWS);
-  const newest = visible.steps[visible.steps.length - 1];
-  const presence = exiting ? "exiting" : "visible";
-  const header = (
-    <>
-      {showTicker && newest ? (
-        <div
-          className="activity-feed-window min-w-0 flex-1 overflow-hidden"
-          data-masked={rows.length === TICKER_ROWS ? "true" : "false"}
-          role={running ? "status" : undefined}
-          aria-live={running ? "polite" : undefined}
-          aria-label={activityLineText(newest, { stoppedByUser: isStoppedByUser(visible, newest) })}
-        >
-          <div className="activity-feed-stack flex flex-col">
-            {rows.map((step) => (
-              <TickerRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
-            ))}
-          </div>
-        </div>
-      ) : (
-        <Text
-          variant="small-strong"
-          color="secondary"
-          ref={running ? pauseWhenUnseen : undefined}
-          className={`activity-feed-summary-label min-w-0 flex-1 truncate ${
-            running ? "agent-thinking-shimmer" : ""
-          }`}
-        >
-          {stepInHeader && newest ? (
-            <StepLine step={newest} stopped={isStoppedByUser(visible, newest)} />
-          ) : (
-            summarizeActivity(visible)
-          )}
-        </Text>
-      )}
-      {issues ? (
-        <Text variant="small-strong" className="shrink-0 text-support-warning">
-          {issues === 1 ? "1 issue" : `${issues} issues`}
-        </Text>
-      ) : null}
-    </>
-  );
-
-  if (!disclosure) {
-    return (
-      <div
-        ref={setRoot}
-        className="activity-feed min-w-0"
-        data-presence={presence}
-        data-animate={animate ? "true" : "false"}
-        data-state="closed"
-      >
-        <div
-          className={`-mx-1.5 flex min-w-0 gap-2 rounded-control px-1.5 py-0.5 ${
-            showTicker ? "items-end" : "items-center"
-          }`}
-        >
-          {header}
-        </div>
-      </div>
-    );
+function areTimelinesEquivalent(
+  a: GenerationTimeline | null,
+  b: GenerationTimeline | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.generationId !== b.generationId ||
+    a.status !== b.status ||
+    a.startedAt !== b.startedAt ||
+    a.finishedAt !== b.finishedAt ||
+    a.claimCheck !== b.claimCheck ||
+    a.steps.length !== b.steps.length
+  ) {
+    return false;
   }
+  for (let index = 0; index < a.steps.length; index += 1) {
+    if (a.steps[index] !== b.steps[index]) return false;
+  }
+  return true;
+}
 
-  return (
-    <DisclosureCollapseBoundary
-      expanded={open}
-      beforeCollapse={noteAutomaticCollapse}
-      afterCollapse={restoreAfterCollapse}
-    >
-      <details
-        ref={setSection}
-        onFocusCapture={onFocusCapture}
-        className="transcript-sticky-section activity-feed group/activity min-w-0"
-        data-presence={presence}
-        data-animate={animate ? "true" : "false"}
-        data-state={open ? "open" : "closed"}
-        open={open}
-      >
-        <summary
-          ref={headerRef}
-          onClick={(event) => {
-            event.preventDefault();
-            if (open) noteCollapse();
-            setChoice(!open);
-          }}
-          className={`transcript-sticky-header -mx-1.5 flex min-w-0 list-none gap-2 rounded-control px-1.5 py-0.5 outline-none transition-colors ${
-            showTicker ? "items-end" : "items-center"
-          }`}
-        >
-          {header}
-          <ChevronRight
-            className="agent-activity-chevron size-3.5 shrink-0 text-tertiary transition-transform group-open/activity:rotate-90"
-            aria-hidden="true"
-          />
-        </summary>
-        <div className="mt-0.5 flex flex-col">
-          {stepInHeader ? null : (
-            <div className="flex flex-col" role="list">
-              {visible.steps.map((step) => (
-                <TrailRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
+export const ActivityFeed = React.memo(
+  function ActivityFeed({
+    timeline,
+    animate = true,
+    mode = "standard",
+    retainDetails = false,
+  }: ActivityFeedProps) {
+    // The last timeline stays on screen while the feed animates out.
+    const lastTimelineRef = React.useRef(timeline);
+    if (timeline) lastTimelineRef.current = timeline;
+    const rootRef = React.useRef<HTMLElement | null>(null);
+    const { rendered, exiting } = usePresence(timeline !== null, rootRef);
+    const setRoot = React.useCallback((node: HTMLElement | null) => {
+      rootRef.current = node;
+    }, []);
+    const visible = rendered ? (timeline ?? lastTimelineRef.current) : null;
+    const [choice, setChoice] = React.useState<boolean | null>(null);
+    const attention =
+      Boolean(visible?.claimCheck) || (visible ? activityIssueCount(visible) > 0 : false);
+    const eligible = visible?.status === "running" || retainDetails;
+    const open = choice ?? (attention || workDetailsOpen(mode, eligible));
+    const autoOpenKeyRef = React.useRef<string | null>(null);
+    const {
+      sectionRef,
+      headerRef,
+      noteCollapse,
+      noteAutomaticCollapse,
+      restoreAfterCollapse,
+      onFocusCapture,
+    } = useStickySectionCollapse<HTMLDetailsElement, HTMLElement>();
+    const setSection = React.useCallback(
+      (node: HTMLDetailsElement | null) => {
+        sectionRef.current = node;
+        rootRef.current = node;
+      },
+      [sectionRef],
+    );
+
+    React.useEffect(() => {
+      if (!timeline) return;
+      // The ticker already narrates a healthy run, so only an outcome the user
+      // has to act on forces the full trail open.
+      const attention = Boolean(timeline.claimCheck) || activityIssueCount(timeline) > 0;
+      const autoOpenKey = `${timeline.generationId}:${timeline.claimCheck ? "claim" : "issue"}`;
+      if (attention && autoOpenKeyRef.current !== autoOpenKey) {
+        autoOpenKeyRef.current = autoOpenKey;
+        setChoice(null);
+      }
+    }, [timeline]);
+
+    if (!visible?.steps.length) return null;
+    const running = visible.status === "running";
+    const issues = activityIssueCount(visible);
+    const compactOnly = isCompactContextOnly(visible.steps);
+    // A healthy lone compaction is fully told by its own line in the header, so a
+    // trail would only repeat it. A claim check still needs the disclosure body.
+    const stepInHeader = compactOnly && issues === 0;
+    const disclosure = !stepInHeader || Boolean(visible.claimCheck);
+    const showTicker = mode === "standard" && (running || retainDetails) && (!open || !disclosure);
+    const rows = visible.steps.slice(-TICKER_ROWS);
+    const newest = visible.steps[visible.steps.length - 1];
+    const presence = exiting ? "exiting" : "visible";
+    const header = (
+      <>
+        {showTicker && newest ? (
+          <div
+            className="activity-feed-window min-w-0 flex-1 overflow-hidden"
+            data-masked={rows.length === TICKER_ROWS ? "true" : "false"}
+            role={running ? "status" : undefined}
+            aria-live={running ? "polite" : undefined}
+            aria-label={activityLineText(newest, {
+              stoppedByUser: isStoppedByUser(visible, newest),
+            })}
+          >
+            <div className="activity-feed-stack flex flex-col">
+              {rows.map((step) => (
+                <TickerRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
               ))}
             </div>
-          )}
-          {visible.claimCheck ? (
-            <div
-              className="mt-1.5 flex items-start gap-2 rounded-control bg-status-warning-surface px-2.5 py-2"
-              role={animate ? "alert" : "note"}
-            >
-              <CircleAlert
-                className="mt-0.5 size-3.5 shrink-0 text-status-warning"
-                aria-hidden="true"
-              />
-              <span className="min-w-0">
-                <Text as="span" variant="small-strong" className="block text-status-warning">
-                  Success not verified
-                </Text>
-                <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                  A required action or check did not complete. Review the issues above before
-                  relying on this response.
-                </Text>
-              </span>
-            </div>
-          ) : null}
+          </div>
+        ) : (
+          <Text
+            variant="small-strong"
+            color="secondary"
+            ref={running ? pauseWhenUnseen : undefined}
+            className={`activity-feed-summary-label min-w-0 flex-1 truncate ${
+              running ? "agent-thinking-shimmer" : ""
+            }`}
+          >
+            {stepInHeader && newest ? (
+              <StepLine step={newest} stopped={isStoppedByUser(visible, newest)} />
+            ) : (
+              summarizeActivity(visible)
+            )}
+          </Text>
+        )}
+        {issues ? (
+          <Text variant="small-strong" className="shrink-0 text-support-warning">
+            {issues === 1 ? "1 issue" : `${issues} issues`}
+          </Text>
+        ) : null}
+      </>
+    );
+
+    if (!disclosure) {
+      return (
+        <div
+          ref={setRoot}
+          className="activity-feed min-w-0"
+          data-presence={presence}
+          data-animate={animate ? "true" : "false"}
+          data-state="closed"
+        >
+          <div
+            className={`-mx-1.5 flex min-w-0 gap-2 rounded-control px-1.5 py-0.5 ${
+              showTicker ? "items-end" : "items-center"
+            }`}
+          >
+            {header}
+          </div>
         </div>
-      </details>
-    </DisclosureCollapseBoundary>
-  );
-}
+      );
+    }
+
+    return (
+      <DisclosureCollapseBoundary
+        expanded={open}
+        beforeCollapse={noteAutomaticCollapse}
+        afterCollapse={restoreAfterCollapse}
+      >
+        <details
+          ref={setSection}
+          onFocusCapture={onFocusCapture}
+          className="transcript-sticky-section activity-feed group/activity min-w-0"
+          data-presence={presence}
+          data-animate={animate ? "true" : "false"}
+          data-state={open ? "open" : "closed"}
+          open={open}
+        >
+          <summary
+            ref={headerRef}
+            onClick={(event) => {
+              event.preventDefault();
+              if (open) noteCollapse();
+              setChoice(!open);
+            }}
+            className={`transcript-sticky-header -mx-1.5 flex min-w-0 list-none gap-2 rounded-control px-1.5 py-0.5 outline-none transition-colors ${
+              showTicker ? "items-end" : "items-center"
+            }`}
+          >
+            {header}
+            <ChevronRight
+              className="agent-activity-chevron size-3.5 shrink-0 text-tertiary transition-transform group-open/activity:rotate-90"
+              aria-hidden="true"
+            />
+          </summary>
+          <div className="mt-0.5 flex flex-col">
+            {stepInHeader ? null : (
+              <div className="flex flex-col" role="list">
+                {visible.steps.map((step) => (
+                  <TrailRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
+                ))}
+              </div>
+            )}
+            {visible.claimCheck ? (
+              <div
+                className="mt-1.5 flex items-start gap-2 rounded-control bg-status-warning-surface px-2.5 py-2"
+                role={animate ? "alert" : "note"}
+              >
+                <CircleAlert
+                  className="mt-0.5 size-3.5 shrink-0 text-status-warning"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0">
+                  <Text as="span" variant="small-strong" className="block text-status-warning">
+                    Success not verified
+                  </Text>
+                  <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
+                    A required action or check did not complete. Review the issues above before
+                    relying on this response.
+                  </Text>
+                </span>
+              </div>
+            ) : null}
+          </div>
+        </details>
+      </DisclosureCollapseBoundary>
+    );
+  },
+  (prev, next) =>
+    areTimelinesEquivalent(prev.timeline, next.timeline) &&
+    (prev.animate ?? true) === (next.animate ?? true) &&
+    (prev.mode ?? "standard") === (next.mode ?? "standard") &&
+    (prev.retainDetails ?? false) === (next.retainDetails ?? false),
+);

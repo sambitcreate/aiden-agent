@@ -3,10 +3,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, RefreshCw, ShieldAlert, TriangleAlert } from "lucide-react";
 import { Badge, Button, Callout, Dialog, Field, FieldSet, Switch, Text, toast } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { computerUseApi, formFillApi, settingsApi } from "../../lib/ipc";
+import { computerUseApi, formFillApi } from "../../lib/ipc-settings";
+import { settingsApi } from "../../lib/ipc";
 import { reduceComputerUseRefreshState } from "../../lib/computer-use-readiness";
 import { useRequestComputerUsePermissions } from "../computer-use-access-approval";
-import { queryKeys, useComputerUseStatus, useFormFillStatus, useSettings } from "../../lib/queries";
+import { queryKeys, useSettings } from "../../lib/queries";
+import { useComputerUseStatus, useFormFillStatus } from "../../lib/queries-settings";
 import type { AppSettings, ComputerUseStatus, FormFillSettingsView } from "../../lib/types";
 
 function statusPresentation(status: ComputerUseStatus | undefined, failed: boolean) {

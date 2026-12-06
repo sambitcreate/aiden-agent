@@ -630,3 +630,41 @@ test("initial and refreshed AGENTS instructions retain a captured large compacti
   );
   assert.equal(captured.compactionReserveTokens, 30_000);
 });
+
+test("stat-cached AGENTS.md avoids redundant reads across turns while failing closed on symlinks or edits", async (t) => {
+  const f = await fixture(t);
+  const agentsFile = path.join(f.workspaceRoot, "AGENTS.md");
+  await fs.writeFile(agentsFile, "v1 instructions");
+  let reads = 0;
+  let revalidates = 0;
+  const refresher = await createAgentsInstructionRefresher({
+    ...f,
+    revalidate: async () => {
+      revalidates += 1;
+    },
+    read: async (root) => {
+      reads += 1;
+      return f.read(root as { canonicalPath: string });
+    },
+  });
+  assert.equal(revalidates, 1);
+
+  await refresher.apply(context());
+  assert.equal(reads, 1);
+  // Second apply with unchanged stat reuses cached entry and runs single revalidate.
+  const revalidatesBeforeHit = revalidates;
+  await refresher.apply(context());
+  assert.equal(reads, 1);
+  assert.equal(revalidates - revalidatesBeforeHit, 1);
+
+  // Same-size edit invalidates via mtimeNs/ctimeNs change.
+  await fs.writeFile(agentsFile, "v2 instructions");
+  const updated = prompt(await refresher.apply(context()));
+  assert.equal(reads, 2);
+  assert.match(updated, /v2 instructions/);
+
+  // Replacing AGENTS.md with a symlink still fails closed on every check.
+  await fs.unlink(agentsFile);
+  await fs.symlink(path.join(f.globalRoot), agentsFile);
+  await assert.rejects(refresher.apply(context()), /symbolic or hard link/);
+});

@@ -20,14 +20,14 @@ import {
   Text,
   toast,
 } from "../ui";
-import { scheduleApi } from "../../lib/ipc";
+import { scheduleApi } from "../../lib/ipc-schedule";
+import { queryKeys } from "../../lib/queries";
 import {
-  queryKeys,
   useKeepAwakeStatus,
-  useMcpServers,
   useScheduledTasks,
   useScheduledTaskSettings,
-} from "../../lib/queries";
+} from "../../lib/queries-schedule";
+import { useMcpServers } from "../../lib/queries-settings";
 import type { ScheduledTask, ScheduledTaskSettings } from "../../lib/types";
 import { keepAwakeStatusLine } from "../../shared/keep-awake";
 

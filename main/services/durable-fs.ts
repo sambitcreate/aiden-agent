@@ -101,6 +101,7 @@ export async function writeFileAtomic(
   data: string | Uint8Array,
   options: WriteFileAtomicOptions = {},
 ): Promise<void> {
+  const hasCustomSyncFile = options.io?.syncFile !== undefined;
   const io: DurableFsIo = {
     syncFile,
     syncDirectory,
@@ -121,10 +122,11 @@ export async function writeFileAtomic(
       await handle.writeFile(data);
       // open()'s mode is filtered by the umask; chmod pins the requested bits.
       if (options.mode !== undefined) await handle.chmod(options.mode);
+      if (durable && !hasCustomSyncFile) await handle.sync();
     } finally {
       await handle.close();
     }
-    if (durable) await io.syncFile(staged);
+    if (durable && hasCustomSyncFile) await io.syncFile(staged);
     await options.beforePublish?.();
     options.assertCurrent?.();
     if (options.exclusive) {

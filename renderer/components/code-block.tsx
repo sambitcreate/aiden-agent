@@ -13,9 +13,9 @@ import { cn } from "../lib/ui-utils";
 import { svgPreviewSource } from "../lib/svg-fence-preview";
 import {
   highlightCode,
-  highlightLanguagesVersion,
+  isHighlightLanguageReady,
   loadHighlightLanguage,
-  subscribeHighlightLanguages,
+  subscribeHighlightLanguage,
 } from "../lib/syntax-highlight";
 
 interface CodeBlockProps {
@@ -41,11 +41,16 @@ export const CodeBlock = React.memo(function CodeBlock({
 }: CodeBlockProps) {
   const display = code.replace(/\n$/, "");
   const language = lang;
-  // Changes when any lazily loaded grammar lands, re-running the memo below.
-  const grammarsVersion = React.useSyncExternalStore(
-    subscribeHighlightLanguages,
-    highlightLanguagesVersion,
-    highlightLanguagesVersion,
+  const subscribeLanguage = React.useCallback(
+    (listener: () => void) => subscribeHighlightLanguage(language, listener),
+    [language],
+  );
+  const getLanguageReady = React.useCallback(() => isHighlightLanguageReady(language), [language]);
+  // Changes only when this block's grammar finishes loading.
+  const languageReady = React.useSyncExternalStore(
+    subscribeLanguage,
+    getLanguageReady,
+    getLanguageReady,
   );
 
   React.useEffect(() => {
@@ -53,8 +58,8 @@ export const CodeBlock = React.memo(function CodeBlock({
   }, [language]);
 
   const html = React.useMemo(
-    () => (plain ? null : highlightCode(display, language)),
-    [display, language, plain, grammarsVersion],
+    () => (plain || !languageReady ? null : highlightCode(display, language)),
+    [display, language, languageReady, plain],
   );
 
   const previewSrc = React.useMemo(

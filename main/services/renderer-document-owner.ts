@@ -7,6 +7,8 @@ export interface RendererDocumentOwner {
   isDestroyed(): boolean;
   send(channel: NotificationChannel, payload: unknown): void;
   onInvalidated(listener: () => void): () => void;
+  isActive?: () => boolean;
+  onActivityChanged?: (listener: () => void) => () => void;
 }
 
 interface RendererDocumentState {

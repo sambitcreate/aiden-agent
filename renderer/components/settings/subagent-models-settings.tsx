@@ -28,7 +28,8 @@ import {
   Text,
   toast,
 } from "../ui";
-import { settingsApi, subagentAgentsApi } from "../../lib/ipc";
+import { settingsApi } from "../../lib/ipc";
+import { subagentAgentsApi } from "../../lib/ipc-subagents";
 import { isUsable } from "../../lib/model-picker-data";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import type { AppSettings } from "../../lib/types";

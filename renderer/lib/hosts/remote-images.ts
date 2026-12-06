@@ -3,7 +3,7 @@ import { skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import type { BotTranscriptEntry } from "../../shared/bot-live";
 import { MAX_INLINE_IMAGE_BYTES } from "../../shared/attachment-contract";
 import type { PeerAttachmentContent } from "../../shared/peer-operation";
-import { peerHostsApi } from "../ipc";
+import { peerHostsApi } from "../ipc-remote";
 import { bytesToBase64 } from "../live-pcm-capture";
 import type { Attachment, ChatMessage } from "../types";
 import type { HostChatAdapter, HostChatError, HostChatResult } from "./host-chat-adapter";

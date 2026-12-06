@@ -15,7 +15,7 @@ import {
   Textarea,
 } from "../../components/ui";
 import { Segmented } from "../../components/ui-primitives";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import { formatBotRoutineLabel } from "../../shared/bot-routine-label";

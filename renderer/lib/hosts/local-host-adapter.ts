@@ -1,10 +1,5 @@
-import {
-  admitChatRunInput,
-  aidenRemoteApi,
-  chatsApi,
-  localRunsApi,
-  stopDetachedGeneration,
-} from "../ipc";
+import { admitChatRunInput, chatsApi, localRunsApi, stopDetachedGeneration } from "../ipc";
+import { aidenRemoteApi } from "../ipc-remote";
 import type { LocalRunFrame, LocalRunFrameMessage } from "../../shared/local-run-frames";
 import { LOCAL_HOST_ID, type PeerRunSubscription } from "../../shared/peer-host";
 import type { ChatRunInputAdmissionResult } from "../../shared/chat-run-input";

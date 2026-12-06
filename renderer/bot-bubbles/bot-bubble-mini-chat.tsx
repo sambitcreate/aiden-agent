@@ -9,12 +9,13 @@ import { ArrowUp, Maximize2, Minus, Square, X } from "lucide-react";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { BotAvatar } from "../components/bot-avatar";
 import { MessageAttachmentPreviewProvider } from "../components/message-attachments";
-import { Button, Callout, Text, toast } from "../components/ui";
+import { Button, Callout, Text } from "../components/ui-core";
+import { toast } from "../components/ui-toast";
 import { applyBotBubbleChange, botBubblesApi } from "../lib/bot-bubbles-api";
-import { botsApi } from "../lib/ipc";
+import { botsApi } from "../lib/ipc-bots";
 import { userFacingErrorMessage } from "../lib/ipc-error";
 import { useLayer } from "../lib/layer-stack";
-import { useBot } from "../lib/queries";
+import { useBot } from "../lib/queries-bots";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
 import { useBotLive } from "../lib/use-bot-live";
 import { botLastReplyAt, type BotPendingQuestion } from "../shared/bot-live";
@@ -28,7 +29,8 @@ import {
   useBotApprovals,
 } from "../main/bots/bot-approvals";
 import { botReplyQuote } from "../main/bots/bot-message-actions";
-import { botPausedText } from "../main/bots/bot-paused-card";
+import { botPausedText } from "../main/bots/bot-paused-text";
+import { BOT_BUBBLE_HIT_SELECTOR } from "./hit-selector";
 import { BOT_UNAVAILABLE_LABEL } from "../main/bots/bot-session-state";
 import {
   BOT_WAITING_LINE,
@@ -40,19 +42,7 @@ import { BOT_INTERRUPTED_TEXT, TranscriptEntries } from "../main/bots/bot-transc
 import { botSidebarPreferenceActions } from "../main/bots/use-bot-sidebar-preferences";
 import type { MiniChatPlacement } from "./head-layout";
 
-/** Selector for everything the bubble layer treats as its own (not click-through, not "outside"). */
-export const BOT_BUBBLE_HIT_SELECTOR = [
-  "[data-bubble-hit]",
-  '[data-slot="popover-content"]',
-  '[role="menu"]',
-  "[data-sonner-toaster]",
-  // An image's full view (and any other dialog) opened from the chat.
-  // check-aiden-rules: allow no-dialog-dom-sniff hit-testing what is under the pointer (closest()), not asking whether a dialog is open
-  '[data-slot="dialog-content"]',
-  '[data-slot="dialog-overlay"]',
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-].join(", ");
+export { BOT_BUBBLE_HIT_SELECTOR };
 
 /** The mini chat's exit is over by now even if no animation end was heard. */
 export const MINI_CHAT_EXIT_FALLBACK_MS = 400;

@@ -12,7 +12,8 @@ import { forgetBotPendingChanges, pendingChangeBotIds } from "./bot-local-pendin
 import * as React from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { invalidateBotCanonicalPhotos } from "./bot-canonical-photo-cache";
-import { botsApi, onNotification } from "./ipc";
+import { botsApi } from "./ipc-bots";
+import { onNotification } from "./ipc";
 import { queryKeys } from "./queries";
 
 export async function invalidateForBotsChanged(

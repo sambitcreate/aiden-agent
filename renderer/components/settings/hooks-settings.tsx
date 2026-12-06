@@ -26,7 +26,7 @@ import {
   Textarea,
   toast,
 } from "../ui";
-import { hooksApi } from "../../lib/ipc";
+import { hooksApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { HookScriptCoverage } from "../hook-script-coverage";

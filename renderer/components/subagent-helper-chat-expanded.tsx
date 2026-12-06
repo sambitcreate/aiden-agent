@@ -1,5 +1,8 @@
 import * as React from "react";
-import { EnvironmentPanelContext } from "./environment-panel";
+import {
+  useOptionalEnvironmentActions,
+  useOptionalEnvironmentSubagents,
+} from "./environment-panel";
 import {
   MAIN_CHAT_WAITING_TEXT,
   SubagentHelperChat,
@@ -51,14 +54,15 @@ export function ExpandedSubagentHelperChat({ chatId }: { chatId: string }) {
 
 function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: string }) {
   const store = useSubagentHelperChatStore();
-  const panel = React.useContext(EnvironmentPanelContext);
+  const actions = useOptionalEnvironmentActions();
+  const subagents = useOptionalEnvironmentSubagents();
   // Only this helper's slices: another helper's streamed tokens do not redraw it.
   const saved = useSubagentHelperChatSelector((state) => state.saved.get(runId));
   const live = useSubagentHelperChatSelector((state) => state.live.get(runId));
   const approvals = useSubagentHelperChatSelector((state) => state.approvals);
   const decidingApprovalId = useSubagentHelperChatSelector((state) => state.decidingApprovalId);
   const questionPending = useSubagentHelperChatSelector((state) => state.questionPending);
-  const views = panel?.subagentViews;
+  const views = subagents?.subagentViews;
   const run = React.useMemo(
     () => views?.find((view) => view.runId === runId)?.snapshot,
     [runId, views],
@@ -68,7 +72,7 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
   const now = useNow(Boolean(run && subagentHelperIsActive(run.state)));
   const headingRef = React.useRef<HTMLHeadingElement>(null);
   const available = Boolean(store && run && transcript);
-  const refetch = panel?.refetchSubagentTranscript;
+  const refetch = actions?.refetchSubagentTranscript;
   const refetchReason = run
     ? subagentHelperTranscriptRefetchReason(run, merged, Boolean(live))
     : null;
@@ -118,19 +122,19 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
   );
 
   // Say once, politely, that the main chat now waits on the person. Focus stays put.
-  const announce = panel?.announceSubagentDetail;
-  const ownerKey = panel
-    ? subagentPanelOwnerKey(panel.subagents.chatId, panel.subagents.workspaceId)
+  const announce = actions?.announceSubagentDetail;
+  const ownerKey = subagents
+    ? subagentPanelOwnerKey(subagents.subagents.chatId, subagents.subagents.workspaceId)
     : null;
   React.useEffect(() => {
     if (waitingKind && ownerKey) announce?.(ownerKey, MAIN_CHAT_WAITING_TEXT[waitingKind]);
   }, [announce, ownerKey, waitingKind]);
 
-  if (!store || !panel || !run || !transcript) return null;
-  const stopPending = panel.subagentStopPendingRunIds.includes(run.runId);
-  const refreshFailed = run.runId in panel.subagentTranscriptRefetchFailures;
+  if (!store || !actions || !subagents || !run || !transcript) return null;
+  const stopPending = subagents.subagentStopPendingRunIds.includes(run.runId);
+  const refreshFailed = run.runId in subagents.subagentTranscriptRefetchFailures;
   const pendingEscalation =
-    panel.subagentEscalations?.find((entry) => entry.runId === run.runId) ?? null;
+    subagents.subagentEscalations?.find((entry) => entry.runId === run.runId) ?? null;
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -150,16 +154,16 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
         presentation={stopPending ? { state: "stopping", label: "Stopping…" } : undefined}
         approval={approval}
         hasActiveHelpers={subagentHelperHasActiveHelpers(run.runId, views ?? [])}
-        onStop={panel.stopSubagent}
+        onStop={actions.stopSubagent}
         stopPending={stopPending}
-        stopError={panel.subagentStopErrorsByRunId[run.runId] ?? null}
-        onSteer={panel.steerSubagent}
-        onDetach={panel.detachSubagent}
-        onRetry={panel.retrySubagent}
-        onDiscardWorktree={panel.discardSubagentWorktree}
-        onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
+        stopError={subagents.subagentStopErrorsByRunId[run.runId] ?? null}
+        onSteer={actions.steerSubagent}
+        onDetach={actions.detachSubagent}
+        onRetry={actions.retrySubagent}
+        onDiscardWorktree={actions.discardSubagentWorktree}
+        onReadWorktreeDiff={actions.readSubagentWorktreeDiff}
         pendingEscalation={pendingEscalation}
-        onAnswerEscalation={panel.answerSubagentEscalation}
+        onAnswerEscalation={actions.answerSubagentEscalation}
         onAskRetry={(text) => askMainChatToRetrySubagent(store, chatId, text)}
         expanded
         onBack={() => store.collapse()}
@@ -168,7 +172,7 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
           if (waitingKind) store.returnToMainWaiting(waitingKind);
         }}
         refreshError={refreshFailed ? SUBAGENT_TRANSCRIPT_REFRESH_ERROR : null}
-        onRetryRefresh={() => panel.retrySubagentTranscript(run.runId)}
+        onRetryRefresh={() => actions.retrySubagentTranscript(run.runId)}
         now={now}
       />
     </div>

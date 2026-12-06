@@ -212,13 +212,23 @@ function statusEntry(issue: BotIssue): BotIssueStatusEntryData & { effectId: str
  * A heads-up, not an ask. Rows saved before `quiet` existed are judged by
  * what raised them: a stall card, or a chat reply's "Review this run".
  */
-function isHeadsUp(issue: StoredBotIssue): boolean {
+/** True for cards that never repeat a reminder (quiet cards, stalls, generic errors). */
+export function isBotIssueHeadsUp(issue: {
+  readonly kind: string;
+  readonly routineId?: string;
+  readonly dedupeKey: string;
+  readonly quiet?: boolean;
+}): boolean {
   if (issue.quiet === true || issue.kind === "run_stalled") return true;
   return (
     issue.kind === "preflight_failed" &&
     issue.routineId === undefined &&
     issue.dedupeKey.startsWith("execution:")
   );
+}
+
+function isHeadsUp(issue: StoredBotIssue): boolean {
+  return isBotIssueHeadsUp(issue);
 }
 
 /** An ask that went out once, is still open, waited long enough and was never reminded. */

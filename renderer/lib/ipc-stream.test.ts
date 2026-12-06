@@ -7,10 +7,11 @@ import {
   detachHandoffStream,
   startGeneration,
   stopDetachedGeneration,
-  subagentsApi,
   pullRequestsApi,
   type StreamCallbacks,
 } from "./ipc.js";
+import { subagentsApi } from "./ipc-subagents.js";
+import { onNotification } from "./ipc-bridge.js";
 import {
   detachedLifecycleChatProjection,
   isDetachedLifecycleChatDraining,
@@ -1007,6 +1008,41 @@ test("detachHandoffStream and claimChatHandoff forward the expected IPC payloads
       { channel: "chat:cancel", args: ["stream-unmounted", "lifecycle"] },
     ]);
     assert.equal(detachedLifecycleChatProjection("chat-unmounted", "ws-2")?.content, "partial");
+  } finally {
+    restore();
+  }
+});
+
+test("onNotification multiplexes concurrent subscribers per channel onto a single preload listener", () => {
+  const { bridge, restore } = installFakeBridge();
+  try {
+    const receivedA: string[] = [];
+    const receivedB: string[] = [];
+    const stopA = onNotification<{ text: string }>("subagent:delta", (payload) =>
+      receivedA.push(payload.text),
+    );
+    const stopB = onNotification<{ text: string }>("subagent:delta", (payload) =>
+      receivedB.push(payload.text),
+    );
+
+    assert.equal(bridge.listeners.get("subagent:delta")?.size, 1);
+    for (const handler of bridge.listeners.get("subagent:delta") ?? []) {
+      handler({ text: "one" });
+    }
+    assert.deepEqual(receivedA, ["one"]);
+    assert.deepEqual(receivedB, ["one"]);
+
+    stopA();
+    stopA();
+    assert.equal(bridge.listeners.get("subagent:delta")?.size, 1);
+    for (const handler of bridge.listeners.get("subagent:delta") ?? []) {
+      handler({ text: "two" });
+    }
+    assert.deepEqual(receivedA, ["one"]);
+    assert.deepEqual(receivedB, ["one", "two"]);
+
+    stopB();
+    assert.equal(bridge.listeners.get("subagent:delta")?.size, 0);
   } finally {
     restore();
   }

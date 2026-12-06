@@ -11,7 +11,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { Badge, Button, Callout, Dialog, Input, Text, Textarea } from "../ui";
-import { peerHostsApi } from "../../lib/ipc";
+import { peerHostsApi } from "../../lib/ipc-remote";
 import { useNow } from "../../lib/use-now";
 import { hostQueryKeys } from "../../lib/hosts/host-query-keys";
 import {

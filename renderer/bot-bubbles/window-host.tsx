@@ -3,6 +3,7 @@
 // window; it draws nothing unless main says heads live in this window.
 
 import * as React from "react";
+import "./bot-bubbles.css";
 import { useBotBubbles } from "../lib/bot-bubbles-api";
 import { BotBubbleHeads } from "./bot-bubble-heads";
 import type { BubbleArea } from "./head-layout";

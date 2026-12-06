@@ -891,10 +891,12 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
   async function runRequestIds(
     api: Pick<DocumentReader, "snapshot"> & { readonly conversationId: ConversationId },
     context: Context,
+    precomputedOwner?: BotApprovalOwner,
   ): Promise<(string | undefined)[]> {
     const execution = botExecutionScope(botId);
     if (execution) return execution.requestIds;
-    return (await runOwner(api, context)).inputs.map((input) => input.requestId);
+    const owner = precomputedOwner ?? (await runOwner(api, context));
+    return owner.inputs.map((input) => input.requestId);
   }
 
   async function runOwner(
@@ -1052,40 +1054,74 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
   async function runInputIds(
     api: Pick<DocumentReader, "snapshot"> & { readonly conversationId: ConversationId },
     context: Context,
+    precomputedOwner?: BotApprovalOwner,
   ): Promise<string[]> {
-    const owner = await runOwner(api, context);
+    const owner = precomputedOwner ?? (await runOwner(api, context));
     if (!owner.inputs.length)
       throw new Error("This tool is not available without an active input.");
     if (owner.inputs.every((input) => input.requestId !== undefined))
       return owner.inputs.map((input) => input.requestId!);
     const conversation = await harness!.conversation(api.conversationId, context);
     if (!conversation) throw new Error("This Bot conversation is unavailable.");
+    const activeHarness = harness!;
+    const marks =
+      inputIdentitiesSeen.get(activeHarness) ??
+      new Map<string, { through: number; identities: Map<string, string> }>();
+    inputIdentitiesSeen.set(activeHarness, marks);
+    const convKey = String(api.conversationId);
+    const known = marks.get(convKey);
+    marks.delete(convKey);
     // One transaction makes concurrent tools share the identity. A fresh
     // recovered DB has no bookkeeping entry and therefore mints a new UUID.
     return conversation.commit(async (tx) => {
-      const identities = new Map<string, string>();
-      let cursor: Parameters<typeof tx.scanEntries>[2];
-      do {
-        const page = await tx.scanEntries({ conversationId: api.conversationId }, 500, cursor);
-        for (const entry of page.items) {
-          if (
-            entry.kind !== INPUT_IDENTITY_ENTRY ||
-            !entry.data ||
-            typeof entry.data !== "object" ||
-            Array.isArray(entry.data)
-          )
-            continue;
-          const { submissionId, entryId, identity } = entry.data;
-          if (
-            typeof submissionId === "string" &&
-            typeof entryId === "string" &&
-            typeof identity === "string" &&
-            /^input:[0-9a-f-]{36}$/u.test(identity)
-          )
-            identities.set(JSON.stringify([submissionId, entryId]), identity);
-        }
-        cursor = page.next;
-      } while (cursor !== undefined);
+      const scanFrom = async (
+        mark: { through: number; identities: Map<string, string> } | undefined,
+      ) => {
+        const identities = new Map(mark?.identities);
+        let through = mark?.through;
+        let cursor: Parameters<typeof tx.scanEntries>[2];
+        let first = true;
+        do {
+          const page = await tx.scanEntries(
+            {
+              conversationId: api.conversationId,
+              order: "ascending",
+              ...(mark === undefined ? {} : { minEntryId: mark.through as never }),
+            },
+            500,
+            cursor,
+          );
+          if (first && mark !== undefined && Number(page.items[0]?.id) !== mark.through) {
+            return undefined;
+          }
+          first = false;
+          for (const entry of page.items) {
+            const entryNumericId = Number(entry.id);
+            if (mark !== undefined && entryNumericId <= mark.through) continue;
+            through = entryNumericId;
+            if (
+              entry.kind !== INPUT_IDENTITY_ENTRY ||
+              !entry.data ||
+              typeof entry.data !== "object" ||
+              Array.isArray(entry.data)
+            )
+              continue;
+            const { submissionId, entryId, identity } = entry.data;
+            if (
+              typeof submissionId === "string" &&
+              typeof entryId === "string" &&
+              typeof identity === "string" &&
+              /^input:[0-9a-f-]{36}$/u.test(identity)
+            )
+              identities.set(JSON.stringify([submissionId, entryId]), identity);
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+        return { through, identities };
+      };
+      const scanned =
+        (known === undefined ? undefined : await scanFrom(known)) ?? (await scanFrom(undefined))!;
+      const { through, identities } = scanned;
       const ids: string[] = [];
       for (const input of owner.inputs) {
         if (input.requestId !== undefined) {
@@ -1104,6 +1140,10 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
           identities.set(key, identity);
         }
         ids.push(identity);
+      }
+      if (through !== undefined) {
+        marks.set(convKey, { through, identities });
+        while (marks.size > CONTEXT_TOOL_NAMES_KEPT) marks.delete(marks.keys().next().value!);
       }
       return ids;
     }, context);
@@ -1162,6 +1202,11 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
   const contextToolNamesSeen = new WeakMap<
     object,
     Map<string, { through: number; names: string[] }>
+  >();
+  /** Per harness and conversation: last entry scanned for unnamed input identities. */
+  const inputIdentitiesSeen = new WeakMap<
+    object,
+    Map<string, { through: number; identities: Map<string, string> }>
   >();
   const rememberDecline = (runId: string, key: string) => {
     const declined = declinedInRuns.get(runId) ?? new Set<string>();
@@ -1259,7 +1304,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     const answered = await api.memo<HandoffAnswerMemo>(HANDOFF_ANSWER_MEMO, context);
     if (answered !== undefined) return applyHandoffAnswer(api, context, call.id, answered);
     // A throw here blocks the call, so an unreadable run fails closed.
-    const requestIds = await runRequestIds(api, context);
+    const requestIds = await runRequestIds(api, context, owner);
     if (deps.turnAllows !== undefined && !deps.turnAllows(call.name, requestIds)) {
       return { block: turnRefusal(call.name, requestIds) };
     }
@@ -1267,12 +1312,15 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     if (call.name === BOT_CODEMODE_TOOL_NAME && scriptable.length > 0) return undefined;
     // Loading only declares installed tools; each loaded tool is checked when called.
     if (call.name === LOAD_TOOLS_TOOL_NAME && onDemandNames.size > 0) return undefined;
+    const authorizationIds = planAdmissionAvailable
+      ? await runInputIds(api, context, owner)
+      : undefined;
     const check: BotToolCallCheck = {
       executionId,
       taskId: String(api.taskId),
       owner,
       assertCurrent: () => assertLive(api, context, owner),
-      ...(planAdmissionAvailable ? { authorizationIds: await runInputIds(api, context) } : {}),
+      ...(authorizationIds !== undefined ? { authorizationIds } : {}),
       ...(skipPlanCoverage ? { skipPlanCoverage: true as const } : {}),
       callId: call.id,
       args: call.arguments,
@@ -1308,7 +1356,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
       // With no C port, harmless calls still avoid identity bookkeeping. An
       // ordinary approval needs mapped unnamed inputs too; this second fresh
       // classification cannot reserve coverage.
-      check.authorizationIds = await runInputIds(api, context);
+      check.authorizationIds = await runInputIds(api, context, owner);
       decision = await deps.checkPolicy(botId, call.name, { ...check, skipPlanCoverage: true });
     }
     if (expired(await runOwner(api, context))) return { block: "This Bot message expired." };
@@ -1764,7 +1812,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     context: Context,
   ) {
     const owner = await runOwner(api, context),
-      requestIds = await runRequestIds(api, context);
+      requestIds = await runRequestIds(api, context, owner);
     const executionId = await api.memo<string>(EXECUTION_ID_MEMO, context);
     if (!executionId || expired(owner) || !owner.inputs.length) return undefined;
     const decision = await deps.checkPolicy(botId, toolName, {
@@ -1773,7 +1821,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
       args,
       owner,
       requestIds,
-      authorizationIds: await runInputIds(api, context),
+      authorizationIds: await runInputIds(api, context, owner),
       signal: context.abortSignal,
       assertCurrent: () => assertLive(api, context, owner),
       ...judgeReads(api, context),

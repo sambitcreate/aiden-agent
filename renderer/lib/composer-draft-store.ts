@@ -42,14 +42,29 @@ function writeStored(chatId: string, record: StoredComposerDraft): void {
 }
 
 /**
- * Typing changes the draft on every keystroke. Those edits wait here and reach
- * localStorage at most once per COMPOSER_DRAFT_WRITE_DELAY_MS, and immediately
- * on pagehide, beforeunload, a chat switch or any other draft write.
+ * Typing changes the draft on every keystroke. Those edits wait here until the
+ * user pauses for COMPOSER_DRAFT_WRITE_DELAY_MS (or at most
+ * COMPOSER_DRAFT_WRITE_MAX_WAIT_MS during sustained typing), and flush
+ * immediately on blur, pagehide, beforeunload, a chat switch, or any other
+ * draft write.
  */
 export const COMPOSER_DRAFT_WRITE_DELAY_MS = 400;
+export const COMPOSER_DRAFT_WRITE_MAX_WAIT_MS = 2_000;
 const pendingDrafts = new Map<string, StoredComposerDraft>();
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let unloadListenersInstalled = false;
+
+function clearPendingTimers(): void {
+  if (pendingTimer !== null) {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+  }
+  if (pendingMaxWaitTimer !== null) {
+    clearTimeout(pendingMaxWaitTimer);
+    pendingMaxWaitTimer = null;
+  }
+}
 
 function installUnloadFlush(): void {
   if (unloadListenersInstalled || typeof window === "undefined") return;
@@ -61,10 +76,7 @@ function installUnloadFlush(): void {
 
 /** Write every pending typed draft to localStorage now. */
 export function flushComposerDrafts(): void {
-  if (pendingTimer !== null) {
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
-  }
+  clearPendingTimers();
   const entries = [...pendingDrafts];
   pendingDrafts.clear();
   for (const [chatId, record] of entries) writeStored(chatId, record);
@@ -76,10 +88,7 @@ export function flushComposerDraft(chatId: string): void {
   if (!record) return;
   pendingDrafts.delete(chatId);
   writeStored(chatId, record);
-  if (pendingDrafts.size === 0 && pendingTimer !== null) {
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
-  }
+  if (pendingDrafts.size === 0) clearPendingTimers();
 }
 
 function read(chatId: string): StoredComposerDraft {
@@ -89,6 +98,7 @@ function read(chatId: string): StoredComposerDraft {
 
 function write(chatId: string, record: StoredComposerDraft): void {
   pendingDrafts.delete(chatId);
+  if (pendingDrafts.size === 0) clearPendingTimers();
   writeStored(chatId, record);
 }
 
@@ -102,11 +112,16 @@ export function saveComposerDraftText(chatId: string, text: string): void {
   if (pendingDrafts.has(chatId) && current.text === text) return;
   pendingDrafts.set(chatId, { ...current, text });
   installUnloadFlush();
-  if (pendingTimer === null) {
-    pendingTimer = setTimeout(() => {
-      pendingTimer = null;
+  if (pendingTimer !== null) {
+    clearTimeout(pendingTimer);
+  }
+  pendingTimer = setTimeout(() => {
+    flushComposerDrafts();
+  }, COMPOSER_DRAFT_WRITE_DELAY_MS);
+  if (pendingMaxWaitTimer === null) {
+    pendingMaxWaitTimer = setTimeout(() => {
       flushComposerDrafts();
-    }, COMPOSER_DRAFT_WRITE_DELAY_MS);
+    }, COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
   }
 }
 
@@ -114,6 +129,7 @@ export function markComposerSubmission(chatId: string, text: string): void {
   try {
     localStorage.setItem(key(chatId), JSON.stringify({ version: 1, text, unresolvedText: text }));
     pendingDrafts.delete(chatId);
+    if (pendingDrafts.size === 0) clearPendingTimers();
   } catch {
     throw new Error("Aiden could not save this draft here. Free local storage before sending.");
   }
@@ -135,6 +151,7 @@ export function discardComposerDraft(chatId: string): void {
   attachmentSeeds.delete(chatId);
   grabbedElementDrafts.delete(chatId);
   pendingDrafts.delete(chatId);
+  if (pendingDrafts.size === 0) clearPendingTimers();
   try {
     localStorage.removeItem(key(chatId));
   } catch {

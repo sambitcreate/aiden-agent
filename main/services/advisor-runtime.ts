@@ -228,6 +228,8 @@ export interface AdvisorExtensionInput {
    * request.
    */
   sideCallPrefix?(): Promise<SideCallPrefix | undefined>;
+  /** Optional per-turn candidate loader so callers can share a single provider snapshot. */
+  listCandidates?(): Promise<readonly AdvisorCandidate[]>;
 }
 
 /**
@@ -599,7 +601,7 @@ export class AdvisorRuntime {
     let candidates: readonly AdvisorCandidate[];
     try {
       const seen = new Set<string>();
-      candidates = (await this.dependencies.listCandidates())
+      candidates = (await (input.listCandidates ?? this.dependencies.listCandidates)())
         .map(normalizeAdvisorCandidate)
         .filter((candidate): candidate is AdvisorCandidate => {
           if (!candidate) return false;

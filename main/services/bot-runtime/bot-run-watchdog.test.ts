@@ -154,3 +154,52 @@ test("a long gap between checks counts as sleep even when the system reports no 
   await routine.watchdog.check();
   assert.deepEqual(routine.stopped, ["bot-1"]);
 });
+
+test("watchdog arms setInterval only while runs are active and resets sleep tracking on disarm", async () => {
+  let active: string[] = [];
+  let now = 0;
+  let progress = 0;
+  let intervalCount = 0;
+  let cancelledCount = 0;
+  const stopped: string[] = [];
+  const watchdog = createBotRunWatchdog({
+    running: () => active,
+    lastProgressAt: () => progress,
+    runKind: () => "routine",
+    isWaitingOnPerson: () => false,
+    stopForStall: async (botId) => {
+      stopped.push(botId);
+    },
+    now: () => now,
+    setInterval: () => {
+      intervalCount += 1;
+      return {
+        cancel: () => {
+          cancelledCount += 1;
+        },
+      };
+    },
+  });
+  assert.equal(intervalCount, 0, "idle watchdog does not start an interval");
+
+  active = ["bot-1"];
+  watchdog.noteRunStarted();
+  assert.equal(intervalCount, 1);
+  now = 1_000;
+  await watchdog.check();
+
+  active = [];
+  watchdog.noteRunEnded();
+  assert.equal(cancelledCount, 1, "disarms when last run ends");
+
+  // Hours pass idle, then a new run starts. If lastCheckAt stayed stale, the
+  // next check would falsely treat the idle gap as system sleep.
+  now = 12 * 60 * 60_000;
+  progress = now - (BOT_RUN_STALL_MS + 1_000);
+  active = ["bot-2"];
+  watchdog.noteRunStarted();
+  assert.equal(intervalCount, 2);
+  await watchdog.check();
+  assert.deepEqual(stopped, ["bot-2"], "disarm cleared stale lastCheckAt before the new run");
+  watchdog.dispose();
+});

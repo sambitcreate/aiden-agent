@@ -39,10 +39,10 @@ test("dismissal and superseding prompts deny the pending paid retry", async () =
 
 test("both voice surfaces ask before constructing a recorded Gemini retry", () => {
   const composer = readFileSync(new URL("../components/composer.tsx", import.meta.url), "utf8");
-  const hook = readFileSync(new URL("./use-voice-recorder.ts", import.meta.url), "utf8");
+  const hook = `${readFileSync(new URL("./use-voice-recorder.ts", import.meta.url), "utf8")}\n${readFileSync(new URL("./voice-recorder-engine.ts", import.meta.url), "utf8")}`;
   const pill = readFileSync(new URL("../pill/pill-app.tsx", import.meta.url), "utf8");
   assert.match(composer, /confirmLabel="Retry with recording"/u);
-  assert.match(hook, /await recordedRetryConsent\.request\(\)[\s\S]*?transcribeBlob/u);
+  assert.match(hook, /await (?:this\.)?recordedRetryConsent\.request\(\)[\s\S]*?transcribeBlob/u);
   assert.match(
     pill,
     /recordedRetryConsent\.request\(\)[\s\S]*?const approved = await consent[\s\S]*?transcribeBlob/u,

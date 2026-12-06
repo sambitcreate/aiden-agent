@@ -1,8 +1,7 @@
 import * as React from "react";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import { chatsApi } from "./ipc";
 import { useChatTriage } from "./use-chat-activity";
-import { RemoteHostAdapter } from "./hosts/remote-host-adapter";
 import { userFacingErrorMessage } from "./ipc-error";
 import type { PeerHostView } from "../shared/peer-host";
 import { LOCAL_SIDEBAR_HOST_ID } from "./sidebar-organization";
@@ -93,6 +92,7 @@ async function sendHostWrites(
       conflict: false,
       message: "That computer is no longer paired with this one.",
     }));
+  const { RemoteHostAdapter } = await import("./hosts/remote-host-adapter");
   const adapter = new RemoteHostAdapter(view);
   try {
     await adapter.ready();

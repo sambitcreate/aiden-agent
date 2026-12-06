@@ -20,7 +20,7 @@ import {
 import { CopyButton } from "../copy-button";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { aidenMcpApi } from "../../lib/ipc";
+import { aidenMcpApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { aidenMcpQueryKeys } from "../../lib/aiden-mcp";
 import { localComputerNoun, type LocalComputerNoun } from "../../shared/computer-noun";

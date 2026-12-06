@@ -1,5 +1,6 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
@@ -7,8 +8,6 @@ import { LiveActivityStore, type LiveActivity } from "../../lib/live-activity";
 import { LiveSessionBus } from "../../lib/live-session-bus";
 import { AidenLiveVoiceAndLookFields } from "../settings/aiden-live-voice-settings";
 import { idleLiveController } from "./assistant-live-test-fixture";
-import { LiveRibbon, LiveRibbonMenuItems } from "./live-ribbon";
-import { AssistantDockPresentation } from "./assistant-dock";
 import {
   liveCornerClearance,
   measureLiveRibbonFootprint,
@@ -22,6 +21,17 @@ import {
 } from "./use-aiden-live-preferences";
 import type { AppSettings } from "../../lib/types";
 import type { AssistantLiveController } from "./use-assistant-live";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { LiveRibbon, LiveRibbonMenuItems } = await import("./live-ribbon");
+const { AssistantDockPresentation } = await import("./assistant-dock");
 
 afterEach(cleanup);
 
@@ -1002,4 +1012,76 @@ test("LiveOutline renders separate compositor ring and glow perimeter layers", a
   assert.equal(outline.getAttribute("data-live-outline"), "accent");
   assert.ok(outline.querySelector(".live-outline-glow"));
   assert.ok(outline.querySelector(".live-outline-ring"));
+});
+
+test("LiveAppControlLayer attaches window input listeners only while a Live session is active", async () => {
+  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+  const { LiveAppControlLayer } = await import("./live-app-control-layer");
+  const { liveSessionBus } = await import("../../lib/live-session-bus");
+
+  const adds: string[] = [];
+  const removes: string[] = [];
+  const origAdd = window.addEventListener.bind(window);
+  const origRemove = window.removeEventListener.bind(window);
+  window.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    adds.push(type);
+    return origAdd(type, listener, options);
+  }) as typeof window.addEventListener;
+  window.removeEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) => {
+    removes.push(type);
+    return origRemove(type, listener, options);
+  }) as typeof window.removeEventListener;
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["settings"], {});
+  liveSessionBus.setSession(null, null);
+
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <LiveAppControlLayer />
+      </QueryClientProvider>,
+    );
+    const tracked = ["keydown", "pointerdown", "wheel", "touchstart"];
+    assert.deepEqual(
+      adds.filter((name) => tracked.includes(name)),
+      [],
+      "no capture input listeners attached while idle",
+    );
+
+    act(() => {
+      liveSessionBus.setSession("session-live-1", {
+        note: async () => true,
+        toolResult: async () => true,
+      });
+    });
+    assert.deepEqual(
+      adds.filter((name) => tracked.includes(name)).sort(),
+      [...tracked].sort(),
+      "attaches all four capture listeners once session begins",
+    );
+
+    act(() => {
+      liveSessionBus.setSession(null, null);
+    });
+    assert.deepEqual(
+      removes.filter((name) => tracked.includes(name)).sort(),
+      [...tracked].sort(),
+      "removes all four capture listeners when session ends",
+    );
+  } finally {
+    liveSessionBus.setSession(null, null);
+    window.addEventListener = origAdd;
+    window.removeEventListener = origRemove;
+  }
 });

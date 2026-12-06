@@ -1,4 +1,5 @@
 import * as React from "react";
+import "./browser-devices.css";
 import { createPortal } from "react-dom";
 import { ArrowLeft, GripHorizontal, House, PanelRight, RotateCw, Square, X } from "lucide-react";
 import { Button, Text } from "./ui";

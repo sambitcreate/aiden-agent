@@ -17,6 +17,7 @@ import {
 import { botFixture } from "../../main/bots/test-fixtures";
 import type { InboxSignals } from "../../lib/sidebar-inbox";
 import { projectOrderKey } from "../../lib/sidebar-organization";
+import { openLayer } from "../../lib/layer-stack";
 import { writeSidebarPreferences } from "../../lib/use-sidebar-view";
 import type { ChatPendingAttention } from "../../shared/chat-pending-attention";
 import type { ChatMeta } from "../../lib/types";
@@ -560,16 +561,15 @@ test("keyboard focus inside the list freezes it, and focus leaving releases it",
 
 test("an open menu or dialog holds the freeze after the pointer leaves", async () => {
   render(view([entry("a")]));
-  const menu = document.createElement("div");
-  menu.setAttribute("role", "menu");
+  let menu!: ReturnType<typeof openLayer>;
   await act(async () => {
-    document.body.append(menu);
+    menu = openLayer("menu");
   });
   assert.equal(inboxRoot().dataset.inboxFrozen, "true");
   fireEvent.pointerOver(document.body);
   assert.equal(inboxRoot().dataset.inboxFrozen, "true");
   await act(async () => {
-    menu.remove();
+    menu.close();
   });
   assert.equal(inboxRoot().dataset.inboxFrozen, undefined);
 });
@@ -714,6 +714,34 @@ test("a reorder slides the moved rows, and a re-render that moves nothing leaves
     assert.equal(layout.slides.length, 2);
     assert.ok(layout.slides.every((slide) => !slide.cancelled));
   } finally {
+    layout.restore();
+  }
+});
+
+test("useFlip skips layout measurements when hover or unchanged re-renders keep the order intact", () => {
+  const layout = stubRowLayout();
+  let rectCalls = 0;
+  const proto = HTMLElement.prototype;
+  const stubRect = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    rectCalls += 1;
+    return stubRect.call(this);
+  };
+  try {
+    const initial = [
+      entry("a", { updatedAt: NOW - MINUTE }),
+      entry("b", { updatedAt: NOW - HOUR }),
+    ];
+    const { rerender } = render(view(initial));
+    const afterMount = rectCalls;
+    assert.ok(afterMount > 0);
+
+    fireEvent.pointerOver(inboxRoot());
+    fireEvent.pointerOver(document.body);
+    rerender(view(initial));
+    assert.equal(rectCalls, afterMount);
+  } finally {
+    proto.getBoundingClientRect = stubRect;
     layout.restore();
   }
 });

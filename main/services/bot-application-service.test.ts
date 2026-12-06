@@ -3999,3 +3999,65 @@ test("Bot count metadata cannot move an earlier action to a new analytics sender
     "the earlier Bot creation cannot be attributed to the replacement sender",
   );
 });
+
+test("sealed initialize skips catalog snapshotForRuntime unless custom canonical chat drifts, and createBot invokes onBotCreated", async () => {
+  const createdBots: string[] = [];
+  const app = fixture({ migrationSealed: true });
+  let sealed = false;
+  app.deps.capabilityStore.isLegacyMigrationSealed = async () => sealed;
+  app.deps.onBotCreated = (created) => {
+    createdBots.push(created.id);
+  };
+
+  let snapshotCalls = 0;
+  const originalSnapshot = app.deps.catalog.snapshotForRuntime.bind(app.deps.catalog);
+  app.deps.catalog.snapshotForRuntime = async (input) => {
+    snapshotCalls += 1;
+    return originalSnapshot(input);
+  };
+
+  await app.service.initialize();
+  assert.equal(snapshotCalls, 1, "unsealed first initialize calls snapshotForRuntime once");
+
+  const created = await app.service.createBot({
+    audienceId: "device:a",
+    bot: {
+      name: "Sealed",
+      instructions: "Help.",
+      avatar: { version: 1, shape: "wisp", color: "lilac" },
+    },
+  });
+  assert.deepEqual(createdBots, [created.id]);
+  const chat = await app.service.createChat({ audienceId: "device:a", botId: created.id });
+
+  sealed = true;
+  snapshotCalls = 0;
+  await createBotApplicationService(app.deps).initialize();
+  assert.equal(
+    snapshotCalls,
+    0,
+    "sealed initialize skips snapshotForRuntime when policies and model authority match",
+  );
+
+  // Simulate canonical custom chat model drift against Bot authority.
+  const currentChat = app.chatPolicies.get(chat.id)!;
+  app.chatPolicies.set(chat.id, {
+    ...currentChat,
+    mode: "custom",
+    custom: {
+      providerId: "stale-provider",
+      modelId: "stale-model",
+      fileScopeIds: ["scope:home"],
+      shellEnabled: false,
+      connectionIds: [],
+      skillIds: [],
+      otherCapabilityIds: [],
+    },
+  });
+  await createBotApplicationService(app.deps).initialize();
+  assert.equal(
+    snapshotCalls,
+    1,
+    "sealed initialize lazily snapshots runtime catalog when repairing drifted custom chat policy",
+  );
+});

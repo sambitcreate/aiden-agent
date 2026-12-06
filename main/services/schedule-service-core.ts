@@ -308,6 +308,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   const pendingRetryAt = new Map<string, { at: number; failures: number }>();
   let pendingRetryTimer: ReturnType<typeof setInterval> | undefined;
   let pendingScanRunning = false;
+  let unsubscribePendingFire: (() => void) | undefined;
   const PENDING_RETRY_INTERVAL_MS = Math.max(1, dependencies.pendingRetryIntervalMs ?? 60_000);
   const PENDING_RETRY_MAX_MS = 15 * 60_000;
 
@@ -531,10 +532,12 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     };
     const isCurrent = state.isCurrent;
     const operation = (async () => {
+      let isBotTask = false;
       try {
         const task = await store.get(taskId);
         if (!task)
           throw new ScheduledTaskIneligible("missing", `Scheduled task ${taskId} not found.`);
+        isBotTask = task.botId !== undefined;
         if (
           options.expectedUpdatedAt !== undefined &&
           task.updatedAt !== options.expectedUpdatedAt
@@ -779,6 +782,14 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         }
         return run;
       } finally {
+        if (isBotTask && started && globallyEnabled) {
+          void store
+            .get(taskId)
+            .then((latest) => {
+              if (latest?.pendingRoutineFires?.length) armPendingRetryTimer();
+            })
+            .catch(() => undefined);
+        }
         if (!workspaceResolved) {
           workspaceResolved = true;
           resolveWorkspaceReady();
@@ -987,6 +998,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     if (pendingRecoveryQueued.has(taskId)) return;
     const recoveryToken = Symbol(taskId);
     pendingRecoveryQueued.set(taskId, recoveryToken);
+    armPendingRetryTimer();
     catchUp.enqueue(async () => {
       try {
         await recoverPendingTask(taskId, isCurrent);
@@ -1020,6 +1032,9 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           } catch (error) {
             dependencies.error(`Could not read pending routine ${taskId}.`, error);
           }
+          if (pendingRecoveryQueued.size === 0 && pendingRetryAt.size === 0) {
+            await syncPendingRetryTimer();
+          }
         }
       }
     }, isCurrent);
@@ -1031,11 +1046,16 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     const revision = startupRevision;
     const isCurrent = () => started && globallyEnabled && startupRevision === revision;
     try {
+      let hasAnyPending = false;
       for (const task of await store.list()) {
         if (!isCurrent()) break;
+        if (task.pendingRoutineFires?.length) hasAnyPending = true;
         if (!task.pendingRoutineFires?.length || pendingRecoveryQueued.has(task.id)) continue;
         if (Date.now() < (pendingRetryAt.get(task.id)?.at ?? 0)) continue;
         queuePendingRecovery(task.id, isCurrent);
+      }
+      if (isCurrent()) {
+        await syncPendingRetryTimer(hasAnyPending);
       }
     } catch (error) {
       if (isCurrent()) dependencies.error("Could not scan pending Bot routines.", error);
@@ -1044,15 +1064,58 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     }
   }
 
-  function startPendingRetryTimer(): void {
-    if (pendingRetryTimer) return;
+  function armPendingRetryTimer(): void {
+    if (pendingRetryTimer || !started || !globallyEnabled) return;
     pendingRetryTimer = setInterval(() => void scanPendingRoutines(), PENDING_RETRY_INTERVAL_MS);
     pendingRetryTimer.unref?.();
   }
 
-  function stopPendingRetryTimer(): void {
+  function disarmPendingRetryTimer(): void {
     if (pendingRetryTimer) clearInterval(pendingRetryTimer);
     pendingRetryTimer = undefined;
+  }
+
+  async function syncPendingRetryTimer(knownHasPending?: boolean): Promise<void> {
+    if (!started || !globallyEnabled) {
+      disarmPendingRetryTimer();
+      return;
+    }
+    if (knownHasPending || pendingRecoveryQueued.size > 0 || pendingRetryAt.size > 0) {
+      armPendingRetryTimer();
+      return;
+    }
+    if (knownHasPending === false) {
+      disarmPendingRetryTimer();
+      return;
+    }
+    try {
+      const tasks = await store.list();
+      if (!started || !globallyEnabled) return;
+      if (
+        pendingRecoveryQueued.size > 0 ||
+        pendingRetryAt.size > 0 ||
+        tasks.some((task) => Boolean(task.pendingRoutineFires?.length))
+      ) {
+        armPendingRetryTimer();
+      } else {
+        disarmPendingRetryTimer();
+      }
+    } catch {
+      if (started && globallyEnabled) armPendingRetryTimer();
+    }
+  }
+
+  function subscribePendingRoutineFires(): void {
+    if (unsubscribePendingFire) return;
+    unsubscribePendingFire = store.onPendingRoutineFire?.(() => {
+      if (started && globallyEnabled) armPendingRetryTimer();
+    });
+  }
+
+  function stopPendingRetryTimer(): void {
+    unsubscribePendingFire?.();
+    unsubscribePendingFire = undefined;
+    disarmPendingRetryTimer();
     pendingRecoveryQueued.clear();
     pendingRetryAt.clear();
   }
@@ -1073,11 +1136,13 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         if (!isCurrent()) return;
         globallyEnabled = enabled;
         if (!globallyEnabled) return;
-        startPendingRetryTimer();
+        subscribePendingRoutineFires();
         const now = Date.now();
         const tasks = await store.list();
         if (!isCurrent()) return;
+        let hasAnyPending = false;
         for (const task of tasks) {
+          if (task.pendingRoutineFires?.length) hasAnyPending = true;
           if (!task.enabled && !task.pendingRoutineFires?.length) continue;
           let latest: ScheduledTask | undefined;
           latest = await withTaskLifecycle(task.id, async () => {
@@ -1119,6 +1184,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
           if (!isCurrent()) return;
           if (!latest) continue;
           if (latest.pendingRoutineFires?.length) {
+            hasAnyPending = true;
             queuePendingRecovery(latest.id, isCurrent, async () => {
               const current = await store.get(latest.id);
               if (
@@ -1165,6 +1231,9 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
               );
             }, ownsCatchup);
           }
+        }
+        if (isCurrent()) {
+          await syncPendingRetryTimer(hasAnyPending);
         }
       } catch (error) {
         if (!isCurrent()) return;
@@ -1490,8 +1559,8 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         stopAllJobs();
         await cancelAndSettle();
       } else {
+        subscribePendingRoutineFires();
         await rescheduleAll();
-        startPendingRetryTimer();
         void scanPendingRoutines();
       }
       dependencies.broadcast({ globallyEnabled: enabled });

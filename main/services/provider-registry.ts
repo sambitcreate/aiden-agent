@@ -48,11 +48,7 @@ import { app } from "../platform.js";
 import { join } from "node:path";
 import { createProviderLoginDeviceId } from "./provider-login-identity.js";
 import { ANTIGRAVITY_PROVIDER_ID } from "./antigravity/models.js";
-import {
-  antigravityEnabled,
-  antigravityProvider,
-  antigravityService,
-} from "./antigravity/index.js";
+import { antigravityEnabled, antigravityProvider } from "./antigravity/provider.js";
 
 /** Desktop-only ACP harness providers (they need Electron paths and process supervision). */
 function registerDesktopHarnessProviders(models: MutableModels): MutableModels {
@@ -106,7 +102,7 @@ function builtinProviderRecord(
 /** The process-wide Pi authority. Aiden custom endpoints never replace these providers. */
 export class ProviderRegistry {
   readonly codex: CodexProviderService;
-  private legacyCredentialMigration: Promise<void> | null = null;
+  private legacyCredentialMigration: Promise<boolean> | null = null;
   private catalogHydration: Promise<void> | null = null;
 
   constructor(
@@ -268,6 +264,7 @@ export class ProviderRegistry {
   private async deleteCredential(providerId: string): Promise<void> {
     try {
       if (providerId === ANTIGRAVITY_PROVIDER_ID && antigravityEnabled()) {
+        const { antigravityService } = await import("./antigravity/index.js");
         await antigravityService().signOut();
       }
     } finally {
@@ -494,20 +491,31 @@ export class ProviderRegistry {
    * Move one-release legacy key records into Pi's credential store; a current
    * Pi credential always wins. Repeated calls share one in-flight migration.
    */
-  migrateLegacyApiKeys(): Promise<void> {
+  migrateLegacyApiKeys(options?: { force?: boolean }): Promise<boolean> {
+    if (options?.force) {
+      this.legacyCredentialMigration = null;
+    }
     if (!this.legacyCredentialMigration) {
       this.legacyCredentialMigration = migrateLegacyApiKeysToPi({
         readLegacy: (legacyId) => secrets.getKey(legacyId),
         deleteLegacy: (legacyId) => secrets.deleteKey(legacyId),
         signedOut: async (legacyId) =>
           (await secrets.getKeyStrict(legacySignedOutMarker(legacyId))) !== null,
+        hasLegacy: (legacyId) => secrets.hasKey(legacyId),
         credentials: this.credentials,
-      }).catch((error) => {
-        // A transient keychain error must not permanently poison future
-        // migration attempts in this process.
-        this.legacyCredentialMigration = null;
-        throw error;
-      });
+      })
+        .then((outcome) => {
+          if (!outcome.complete) {
+            this.legacyCredentialMigration = null;
+          }
+          return outcome.complete;
+        })
+        .catch((error) => {
+          // A transient keychain error must not permanently poison future
+          // migration attempts in this process.
+          this.legacyCredentialMigration = null;
+          throw error;
+        });
     }
     return this.legacyCredentialMigration;
   }

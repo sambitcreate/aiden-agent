@@ -26,16 +26,24 @@ test("Live audio player ownership survives asynchronous capability refresh", () 
   assert.match(source, /\.\.\.audioDependencies,\s+geminiLive,/);
 });
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  AssistantDockPresentation,
-  liveDockClickAction,
-  liveTriggerLabel,
-} from "./assistant-dock.js";
-import { AidenLiveSwitches } from "../settings/gemini-live-settings.js";
-import { aidenLiveMark, AidenLiveMark } from "./aiden-live-mark.js";
-import { assistantLiveMarkState, assistantLiveTranscriptFollowsLatest } from "./assistant-live.js";
+import { registerHooks } from "node:module";
 import type { AssistantLiveController } from "./use-assistant-live.js";
 import { idleLiveController } from "./assistant-live-test-fixture.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { AidenLiveSwitches } = await import("../settings/gemini-live-settings.js");
+const { AssistantDockPresentation, liveDockClickAction, liveTriggerLabel } =
+  await import("./assistant-dock.js");
+const { aidenLiveMark, AidenLiveMark } = await import("./aiden-live-mark.js");
+const { assistantLiveMarkState, assistantLiveTranscriptFollowsLatest } =
+  await import("./assistant-live.js");
 
 const idleLive = idleLiveController;
 

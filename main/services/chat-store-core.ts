@@ -152,7 +152,48 @@ const STORED_IMAGE_LIST_CACHE = 32;
 
 /** Hidden sibling holding the untouched bytes of a payload that could not be parsed. */
 const QUARANTINED_PAYLOAD =
-  /^\.[A-Za-z0-9._:-]+\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.corrupt$/u;
+  /^\.([A-Za-z0-9._:-]+)\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.corrupt$/u;
+const CHAT_READ_CACHE_LIMIT = 32;
+const INDEX_SCAN_CONCURRENCY = 12;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(limit, items.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        results[index] = await mapper(items[index]!, index);
+      }
+    }),
+  );
+  return results;
+}
+
+function sliceCodePoints(value: string, maxCodePoints: number): string {
+  if (value.length <= maxCodePoints) return value;
+  let count = 0;
+  let index = 0;
+  while (index < value.length && count < maxCodePoints) {
+    const codePoint = value.codePointAt(index)!;
+    index += codePoint > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return index >= value.length ? value : value.slice(0, index);
+}
+
+function providerFailuresMatch(raw: unknown, normalized: unknown): boolean {
+  if (raw === normalized) return true;
+  if (raw === undefined || normalized === undefined) return false;
+  return JSON.stringify(raw) === JSON.stringify(normalized);
+}
 
 /**
  * How a payload read may react to what it finds.
@@ -281,20 +322,55 @@ export function createChatStore(
   // --- Verified in-memory index ------------------------------------------
   let memo: ChatMeta[] | null = null;
   let memoStamp: string | null = null;
+  let summaryMemo: ChatMeta[] | null = null;
+  let summaryMemoStamp: string | null = null;
+  const chatCache = new Map<string, { stamp: string; chat: Chat }>();
+  let quarantinedIds: Set<string> | null = null;
+  let knownChatsDirStamp: string | null = null;
 
   function invalidateIndexMemo(): void {
     memo = null;
     memoStamp = null;
+    summaryMemo = null;
+    summaryMemoStamp = null;
   }
 
-  async function currentIndexStamp(): Promise<string | null> {
+  async function statStamp(target: string): Promise<string | null> {
     try {
-      const stat = await fs.stat(await indexPath(), { bigint: true });
-      return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      const stat = await fs.stat(target, { bigint: true });
+      return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
+  }
+
+  async function currentIndexStamp(): Promise<string | null> {
+    return statStamp(await indexPath());
+  }
+
+  async function refreshKnownChatsDirStamp(directory: string): Promise<void> {
+    if (quarantinedIds === null) return;
+    knownChatsDirStamp = await statStamp(directory).catch(() => null);
+  }
+
+  function touchChatCache(id: string, stamp: string, chat: Chat): void {
+    chatCache.delete(id);
+    chatCache.set(id, { stamp, chat: structuredClone(chat) });
+    while (chatCache.size > CHAT_READ_CACHE_LIMIT) {
+      chatCache.delete(chatCache.keys().next().value!);
+    }
+  }
+
+  async function writeExclusiveFileAndSync(target: string, contents: string): Promise<void> {
+    const handle = await fs.open(target, "wx", 0o600);
+    try {
+      await handle.writeFile(contents, "utf-8");
+      if (!durability.syncFile) await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (durability.syncFile) await durability.syncFile(target);
   }
 
   // --- Shared operations and exclusive maintenance ------------------------
@@ -484,7 +560,13 @@ export function createChatStore(
 
   async function removeCrashLeftStages(directory: string): Promise<void> {
     let removed = false;
+    const foundQuarantined = new Set<string>();
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      const quarantinedMatch = QUARANTINED_PAYLOAD.exec(entry.name);
+      if (quarantinedMatch) {
+        foundQuarantined.add(quarantinedMatch[1]!);
+        continue;
+      }
       if (
         !CHAT_DELETE_STAGING.test(entry.name) &&
         !INDEX_WRITE_STAGING.test(entry.name) &&
@@ -505,6 +587,8 @@ export function createChatStore(
       removed = true;
     }
     if (removed) await syncDirectoryDurably(directory);
+    quarantinedIds = foundQuarantined;
+    await refreshKnownChatsDirStamp(directory);
   }
 
   async function removeStagedFileDurably(staged: string, directory: string): Promise<void> {
@@ -515,6 +599,7 @@ export function createChatStore(
       throw error;
     }
     await syncDirectoryDurably(directory);
+    await refreshKnownChatsDirStamp(directory);
   }
 
   async function writeIndexDurably(
@@ -528,14 +613,10 @@ export function createChatStore(
     // Whatever happens below, the previous memo no longer describes the file.
     invalidateIndexMemo();
     try {
-      await fs.writeFile(staged, JSON.stringify(sorted), {
-        encoding: "utf-8",
-        flag: "wx",
-        mode: 0o600,
-      });
-      await syncFile(staged);
+      await writeExclusiveFileAndSync(staged, JSON.stringify(sorted));
       await fs.rename(staged, target);
       await syncDirectoryDurably(directory);
+      await refreshKnownChatsDirStamp(directory);
     } finally {
       await removeStagedFileDurably(staged, directory);
     }
@@ -598,6 +679,7 @@ export function createChatStore(
       await handle.close();
     }
     await syncDirectoryDurably(directory);
+    await refreshKnownChatsDirStamp(directory);
   }
 
   async function clearChatTransaction(id: string): Promise<void> {
@@ -608,7 +690,9 @@ export function createChatStore(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
-    await syncDirectoryDurably(path.dirname(target));
+    // Both payload and index renames were already durably fsynced before clearing
+    // the transaction marker, so deleting the marker needs no trailing dir fsync.
+    await refreshKnownChatsDirStamp(path.dirname(target));
   }
 
   async function recoverIndex(
@@ -619,15 +703,12 @@ export function createChatStore(
     const target = await indexPath();
     const directory = path.dirname(target);
 
-    const recovered = new Map<string, ChatMeta>();
-    // A schema-valid index entry is only a recovery-order hint. Reconstruct it
-    // from the exact same-ID payload so missing or mismatched seed entries can
-    // never survive as metadata ghosts.
+    const candidateIds: string[] = [];
+    const seenIds = new Set<string>();
     for (const meta of seed) {
-      const chat = await readChat(meta.id, policy);
-      if (!chat || chat.id !== meta.id) continue;
-      const recoveredMeta = metaOf(chat);
-      if (isValidMeta(recoveredMeta)) recovered.set(recoveredMeta.id, recoveredMeta);
+      if (seenIds.has(meta.id)) continue;
+      seenIds.add(meta.id);
+      candidateIds.push(meta.id);
     }
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
       if (
@@ -640,25 +721,38 @@ export function createChatStore(
         continue;
       }
       const id = entry.name.slice(0, -".json".length);
-      if (!isSafeChatId(id)) {
+      if (!isSafeChatId(id) || seenIds.has(id)) {
         continue;
       }
-      const chat = await readChat(id, policy);
-      if (!chat || chat.id !== id) continue;
-      const meta = metaOf(chat);
-      if (isValidMeta(meta)) recovered.set(meta.id, meta);
+      seenIds.add(id);
+      candidateIds.push(id);
     }
-    const resolved = await Promise.all(
-      [...recovered.values()].map(async (meta) => {
+    const recovered = new Map<string, ChatMeta>();
+    // A schema-valid index entry is only a recovery-order hint. Reconstruct it
+    // from the exact same-ID payload so missing or mismatched seed entries can
+    // never survive as metadata ghosts.
+    const candidateMetas = await mapWithConcurrency(
+      candidateIds,
+      INDEX_SCAN_CONCURRENCY,
+      async (id) => readChatMetadataOnly(id, policy),
+    );
+    for (const meta of candidateMetas) {
+      if (meta && isValidMeta(meta)) recovered.set(meta.id, meta);
+    }
+    const resolved = await mapWithConcurrency(
+      [...recovered.values()],
+      INDEX_SCAN_CONCURRENCY,
+      async (meta) => {
         const providerId = await resolveProviderId(meta.providerId);
         return providerId === meta.providerId ? meta : { ...meta, providerId };
-      }),
+      },
     );
     if (quarantineExisting) {
       const quarantine = path.join(directory, `.${path.basename(target)}.${randomUUID()}.corrupt`);
       try {
         await fs.rename(target, quarantine);
         await syncDirectoryDurably(directory);
+        await refreshKnownChatsDirStamp(directory);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -696,11 +790,13 @@ export function createChatStore(
     // exact same-ID payload and derive all list metadata from that validated
     // payload so a valid-looking stale index cannot expose a ghost title or
     // workspace.
-    for (const indexed of valid) {
-      const chat = await readChat(indexed.id, policy);
-      if (!chat || chat.id !== indexed.id) continue;
-      const metadata = metaOf(chat);
-      if (isValidMeta(metadata)) canonical.set(metadata.id, metadata);
+    const metas = await mapWithConcurrency(valid, INDEX_SCAN_CONCURRENCY, async (indexed) => {
+      const metadata = await readChatMetadataOnly(indexed.id, policy);
+      if (!metadata || metadata.id !== indexed.id || !isValidMeta(metadata)) return null;
+      return metadata;
+    });
+    for (const metadata of metas) {
+      if (metadata) canonical.set(metadata.id, metadata);
     }
     const resolved = [...canonical.values()];
     if (JSON.stringify(resolved) !== JSON.stringify(valid)) {
@@ -728,6 +824,10 @@ export function createChatStore(
    * transaction journal remain responsible for keeping the index authoritative.
    */
   async function readSummaryIndex(): Promise<ChatMeta[]> {
+    const stamp = !durability.readFile ? await currentIndexStamp() : null;
+    if (stamp !== null && summaryMemo !== null && stamp === summaryMemoStamp) {
+      return summaryMemo.map((entry) => ({ ...entry }));
+    }
     const target = await indexPath();
     let source: string;
     try {
@@ -781,19 +881,31 @@ export function createChatStore(
       if (ids.has(entry.id)) throw new Error("The chat summary index is unavailable.");
       ids.add(entry.id);
     }
-    const migrated = parsed.map((entry) => ({
-      ...entry,
-      workspaceId: entry.workspaceId ?? DEFAULT_WORKSPACE_ID,
-      summaryRevision: chatSummaryRevision(entry),
-    }));
+    let needsMigration = false;
+    const migrated = parsed.map((entry) => {
+      const nextWorkspaceId = entry.workspaceId ?? DEFAULT_WORKSPACE_ID;
+      const nextSummaryRevision = chatSummaryRevision(entry);
+      if (entry.workspaceId !== nextWorkspaceId || entry.summaryRevision !== nextSummaryRevision) {
+        needsMigration = true;
+        return {
+          ...entry,
+          workspaceId: nextWorkspaceId,
+          summaryRevision: nextSummaryRevision,
+        };
+      }
+      return entry;
+    });
     // A bounded, metadata-only legacy migration. It enriches old rows without
     // opening payload files and makes subsequent summary reads constant-work.
-    if (JSON.stringify(migrated) !== JSON.stringify(parsed)) {
+    if (needsMigration) {
       await writeIndex(migrated);
       // These rows were not bound to payloads; verify before trusting them.
       invalidateIndexMemo();
+    } else if (!durability.readFile && stamp !== null) {
+      summaryMemo = migrated;
+      summaryMemoStamp = stamp;
     }
-    return migrated;
+    return migrated.map((entry) => ({ ...entry }));
   }
 
   async function removeFromIndexDurably(id: string): Promise<void> {
@@ -804,6 +916,7 @@ export function createChatStore(
   }
 
   async function quarantinePayload(id: string, policy: ReadPolicy): Promise<void> {
+    chatCache.delete(id);
     const payload = await chatPath(id);
     const directory = path.dirname(payload);
     const quarantine = path.join(directory, `.${path.basename(payload)}.${randomUUID()}.corrupt`);
@@ -813,7 +926,9 @@ export function createChatStore(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+    if (quarantinedIds !== null) quarantinedIds.add(id);
     await syncDirectoryDurably(directory);
+    await refreshKnownChatsDirStamp(directory);
     durability.onQuarantine?.();
     if (policy === "owner") {
       await withIndexLock(async () => {
@@ -836,21 +951,43 @@ export function createChatStore(
 
   /** Whether an earlier read set aside unreadable bytes for this chat ID. */
   async function hasQuarantinedPayload(id: string): Promise<boolean> {
-    const prefix = `.${path.basename(await chatPath(id))}.`;
+    await chatPath(id);
+    const directory = await resolveChatsDir();
+    const dirStamp = await statStamp(directory);
+    if (dirStamp === null) {
+      quarantinedIds = new Set();
+      knownChatsDirStamp = null;
+      return false;
+    }
+    if (quarantinedIds !== null && knownChatsDirStamp === dirStamp) {
+      return quarantinedIds.has(id);
+    }
     try {
-      const entries = await fs.readdir(await resolveChatsDir());
-      return entries.some((name) => name.startsWith(prefix) && QUARANTINED_PAYLOAD.test(name));
+      const entries = await fs.readdir(directory);
+      const found = new Set<string>();
+      for (const name of entries) {
+        const match = QUARANTINED_PAYLOAD.exec(name);
+        if (match) found.add(match[1]!);
+      }
+      quarantinedIds = found;
+      knownChatsDirStamp = dirStamp;
+      return found.has(id);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        quarantinedIds = new Set();
+        knownChatsDirStamp = null;
+        return false;
+      }
       throw error;
     }
   }
 
-  async function readChat(id: string, policy: ReadPolicy): Promise<Chat | null> {
+  async function readValidatedRawChat(id: string, policy: ReadPolicy): Promise<Chat | null> {
     let data: string;
     try {
       data = await readFile(await chatPath(id));
     } catch (error) {
+      chatCache.delete(id);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       // An unreadable payload means the verified index may be wrong too; the
       // next index read re-verifies against disk and surfaces the failure.
@@ -865,6 +1002,7 @@ export function createChatStore(
       // Torn or garbled bytes: move them aside intact rather than leaving a
       // file a later same-ID write could replace.
       if (policy !== "pure") await quarantinePayload(id, policy);
+      else chatCache.delete(id);
       return null;
     }
     if (
@@ -940,9 +1078,112 @@ export function createChatStore(
         (message) => message !== null && typeof message === "object" && !Array.isArray(message),
       )
     ) {
+      chatCache.delete(id);
       return null;
     }
-    const chat = parsed as unknown as Chat;
+    return parsed as unknown as Chat;
+  }
+
+  async function readChatMetadataOnly(id: string, policy: ReadPolicy): Promise<ChatMeta | null> {
+    if (!durability.readFile) {
+      const stamp = await statStamp(await chatPath(id));
+      if (stamp === null) {
+        chatCache.delete(id);
+        return null;
+      }
+      const cached = chatCache.get(id);
+      if (cached && cached.stamp === stamp) {
+        return metaOf(cached.chat);
+      }
+    }
+    const chat = await readValidatedRawChat(id, policy);
+    if (!chat) return null;
+    const providerId = await resolveProviderId(chat.providerId);
+    const migratedProvider = providerId !== chat.providerId;
+    if (migratedProvider) chat.providerId = providerId;
+    let privacyMigrationRequired = false;
+    let preview: string | undefined;
+    let lastAssistant:
+      | Pick<ChatMessage, "id" | "role" | "createdAt" | "providerFailure" | "timeline">
+      | undefined;
+    let lastAssistantSequence = -1;
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const message = chat.messages[i]!;
+      const assistant = message.role === "assistant";
+      if (assistant) {
+        const pi =
+          message.pi && typeof message.pi === "object" && !Array.isArray(message.pi)
+            ? (message.pi as unknown as Record<string, unknown>)
+            : undefined;
+        if (
+          pi &&
+          (Object.prototype.hasOwnProperty.call(pi, "diagnostics") ||
+            Object.prototype.hasOwnProperty.call(pi, "errorMessage"))
+        ) {
+          privacyMigrationRequired = true;
+        }
+        const providerFailure =
+          parseProviderFailureV1(message.providerFailure) ??
+          providerFailureFromLegacyPiMessage(message.pi);
+        if (!providerFailuresMatch(message.providerFailure, providerFailure)) {
+          privacyMigrationRequired = true;
+        }
+        if (privacyMigrationRequired && policy !== "pure") {
+          const migrated = await readChat(id, policy);
+          return migrated ? metaOf(migrated) : null;
+        }
+        if (
+          lastAssistant === undefined &&
+          Number.isSafeInteger(message.createdAt) &&
+          message.createdAt >= 0
+        ) {
+          const normalized = {
+            id: message.id,
+            role: message.role,
+            content: typeof message.content === "string" ? message.content : "",
+            createdAt: message.createdAt,
+            ...parseStoredMessageFields(message, { includeFromLeadChat: true }),
+            providerFailure,
+          } as ChatMessage;
+          if (isEligibleLastAssistant(normalized)) {
+            lastAssistant = normalized;
+            lastAssistantSequence = i;
+          }
+        }
+      }
+      if (
+        preview === undefined &&
+        (message.role === "user" || message.role === "assistant") &&
+        typeof message.content === "string" &&
+        message.content.trim().length > 0
+      ) {
+        preview = message.content;
+      }
+    }
+    if (migratedProvider && policy !== "pure") {
+      const migrated = await readChat(id, policy);
+      return migrated ? metaOf(migrated) : null;
+    }
+    return buildChatMeta(chat, preview, lastAssistant, lastAssistantSequence);
+  }
+
+  async function readChat(id: string, policy: ReadPolicy): Promise<Chat | null> {
+    let stamp: string | null = null;
+    if (!durability.readFile) {
+      stamp = await statStamp(await chatPath(id));
+      if (stamp === null) {
+        chatCache.delete(id);
+        return null;
+      }
+      const cached = chatCache.get(id);
+      if (cached && cached.stamp === stamp) {
+        chatCache.delete(id);
+        chatCache.set(id, cached);
+        return structuredClone(cached.chat);
+      }
+    }
+    const chat = await readValidatedRawChat(id, policy);
+    if (!chat) return null;
     const providerId = await resolveProviderId(chat.providerId);
     const migratedProvider = providerId !== chat.providerId;
     if (migratedProvider) chat.providerId = providerId;
@@ -965,7 +1206,7 @@ export function createChatStore(
         ) {
           privacyMigrationRequired = true;
         }
-        if (JSON.stringify(message.providerFailure) !== JSON.stringify(providerFailure)) {
+        if (!providerFailuresMatch(message.providerFailure, providerFailure)) {
           privacyMigrationRequired = true;
         }
       }
@@ -982,9 +1223,22 @@ export function createChatStore(
         ...hookBlockedField(message),
       };
     });
+    let migratedPersisted = false;
     if (policy !== "pure") {
-      if (privacyMigrationRequired) await writeChat(chat);
-      else if (migratedProvider) await writeChat(chat).catch(() => undefined);
+      if (privacyMigrationRequired) {
+        await writeChat(chat);
+        migratedPersisted = true;
+      } else if (migratedProvider) {
+        migratedPersisted = await writeChat(chat).then(
+          () => true,
+          () => false,
+        );
+      }
+    }
+    if (!durability.readFile && !migratedPersisted && stamp !== null) {
+      if (policy !== "pure" || (!privacyMigrationRequired && !migratedProvider)) {
+        touchChatCache(id, stamp, chat);
+      }
     }
     return chat;
   }
@@ -1011,16 +1265,17 @@ export function createChatStore(
       const stored = await withStoredImages(chat);
       // Compact JSON: indentation roughly doubled base64-heavy payloads.
       // Older indented files still parse.
-      await fs.writeFile(staged, JSON.stringify(stored), {
-        encoding: "utf-8",
-        flag: "wx",
-        mode: 0o600,
-      });
-      await syncFile(staged);
+      await writeExclusiveFileAndSync(staged, JSON.stringify(stored));
       beforeRename();
+      chatCache.delete(chat.id);
       await fs.rename(staged, target);
       await syncDirectoryDurably(directory);
       chat.messages = stored.messages;
+      if (!durability.readFile) {
+        const nextStamp = await statStamp(target).catch(() => null);
+        if (nextStamp !== null) touchChatCache(chat.id, nextStamp, chat);
+      }
+      await refreshKnownChatsDirStamp(directory);
     } finally {
       await removeStagedFileDurably(staged, directory);
     }
@@ -1033,20 +1288,25 @@ export function createChatStore(
    * cloned before reaching here, so their shape is never mutated.
    */
   async function withStoredImages(chat: Chat): Promise<Chat> {
-    let changed = false;
-    const messages: ChatMessage[] = [];
-    for (const message of chat.messages) {
-      if (!message.attachments?.some((attachment) => attachment.kind === "image")) {
-        messages.push(message);
+    let messages: ChatMessage[] | null = null;
+    for (let messageIndex = 0; messageIndex < chat.messages.length; messageIndex++) {
+      const message = chat.messages[messageIndex]!;
+      const sourceAttachments = message.attachments;
+      if (!sourceAttachments || sourceAttachments.length === 0) {
+        if (messages) messages.push(message);
         continue;
       }
-      const attachments: Attachment[] = [];
-      for (const attachment of message.attachments) {
+      let nextAttachments: Attachment[] | null = null;
+      let hasImage = false;
+      for (let attachmentIndex = 0; attachmentIndex < sourceAttachments.length; attachmentIndex++) {
+        const attachment = sourceAttachments[attachmentIndex]!;
         if (attachment.kind !== "image") {
-          attachments.push(attachment);
+          if (nextAttachments) nextAttachments.push(attachment);
           continue;
         }
-        let reference: Attachment;
+        hasImage = true;
+        let reference = attachment;
+        let attachmentChanged = false;
         if (attachment.data !== undefined) {
           const sha256 = await images.put(Buffer.from(attachment.data, "base64"));
           rememberImageHash(attachment, sha256);
@@ -1057,17 +1317,32 @@ export function createChatStore(
             sha256,
             ...(pixels ? { width: pixels.width, height: pixels.height } : {}),
           };
-        } else {
+          attachmentChanged = true;
+        } else if ("url" in attachment) {
           const { url: _link, ...rest } = attachment;
           reference = rest;
+          attachmentChanged = true;
         }
         if (reference.sha256) imageReferencedAt.set(reference.sha256, Date.now());
-        attachments.push(reference);
-        changed = true;
+        if (attachmentChanged) {
+          if (!nextAttachments) {
+            nextAttachments = sourceAttachments.slice(0, attachmentIndex);
+          }
+          nextAttachments.push(reference);
+        } else if (nextAttachments) {
+          nextAttachments.push(attachment);
+        }
       }
-      messages.push({ ...message, attachments });
+      if (hasImage && nextAttachments) {
+        if (!messages) {
+          messages = chat.messages.slice(0, messageIndex);
+        }
+        messages.push({ ...message, attachments: nextAttachments });
+      } else if (messages) {
+        messages.push(message);
+      }
     }
-    return changed ? { ...chat, messages } : chat;
+    return messages ? { ...chat, messages } : chat;
   }
 
   /**
@@ -1239,35 +1514,45 @@ export function createChatStore(
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  function metaOf(chat: Chat): ChatMeta {
-    const preview = [...chat.messages]
-      .reverse()
-      .find(
-        (message) =>
-          (message.role === "user" || message.role === "assistant") &&
-          message.content.trim().length > 0,
-      )?.content;
-    const lastAssistantReverseIndex = [...chat.messages].reverse().findIndex(
-      (message) =>
-        message.role === "assistant" &&
-        (message.content.trim().length > 0 ||
-          (message.attachments?.length ?? 0) > 0 ||
-          (message.htmlArtifacts?.length ?? 0) > 0 ||
-          (message.uiVisuals?.length ?? 0) > 0 ||
-          (message.appPanels?.length ?? 0) > 0 ||
-          // A failed turn is news even when it produced nothing visible.
-          isFailedAssistantTurn(message)) &&
-        Number.isSafeInteger(message.createdAt) &&
-        message.createdAt >= 0,
+  function isEligibleLastAssistant(
+    message: Pick<
+      ChatMessage,
+      | "role"
+      | "content"
+      | "attachments"
+      | "htmlArtifacts"
+      | "uiVisuals"
+      | "appPanels"
+      | "providerFailure"
+      | "timeline"
+      | "createdAt"
+    >,
+  ): boolean {
+    return (
+      message.role === "assistant" &&
+      (message.content.trim().length > 0 ||
+        (message.attachments?.length ?? 0) > 0 ||
+        (message.htmlArtifacts?.length ?? 0) > 0 ||
+        (message.uiVisuals?.length ?? 0) > 0 ||
+        (message.appPanels?.length ?? 0) > 0 ||
+        // A failed turn is news even when it produced nothing visible.
+        isFailedAssistantTurn(message)) &&
+      Number.isSafeInteger(message.createdAt) &&
+      message.createdAt >= 0
     );
-    const lastAssistantSequence =
-      lastAssistantReverseIndex < 0 ? -1 : chat.messages.length - 1 - lastAssistantReverseIndex;
-    const lastAssistant = chat.messages[lastAssistantSequence];
+  }
+
+  function buildChatMeta(
+    chat: Chat,
+    preview: string | undefined,
+    lastAssistant:
+      | Pick<ChatMessage, "id" | "role" | "createdAt" | "providerFailure" | "timeline">
+      | undefined,
+    lastAssistantSequence: number,
+  ): ChatMeta {
     const lastAssistantAt = lastAssistant?.createdAt;
     const boundedPreview =
-      preview === undefined
-        ? undefined
-        : Array.from(preview).slice(0, MAX_CHAT_META_PREVIEW_CHARS).join("");
+      preview === undefined ? undefined : sliceCodePoints(preview, MAX_CHAT_META_PREVIEW_CHARS);
     return {
       id: chat.id,
       title: chat.title,
@@ -1279,7 +1564,7 @@ export function createChatStore(
       ...(chat.thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
       ...(boundedPreview ? { preview: boundedPreview } : {}),
       summaryRevision: chatSummaryRevision(chat),
-      ...(lastAssistantAt !== undefined
+      ...(lastAssistant !== undefined && lastAssistantAt !== undefined
         ? { lastAssistantAt, lastAssistantSequence, lastAssistantMessageId: lastAssistant.id }
         : {}),
       ...(lastAssistant && isFailedAssistantTurn(lastAssistant)
@@ -1292,6 +1577,28 @@ export function createChatStore(
       createdAt: chat.createdAt,
       updatedAt: chat.updatedAt,
     };
+  }
+
+  function metaOf(chat: Chat): ChatMeta {
+    let preview: string | undefined;
+    let lastAssistant: ChatMessage | undefined;
+    let lastAssistantSequence = -1;
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const message = chat.messages[i]!;
+      if (
+        preview === undefined &&
+        (message.role === "user" || message.role === "assistant") &&
+        message.content.trim().length > 0
+      ) {
+        preview = message.content;
+      }
+      if (lastAssistant === undefined && isEligibleLastAssistant(message)) {
+        lastAssistant = message;
+        lastAssistantSequence = i;
+      }
+      if (preview !== undefined && lastAssistant !== undefined) break;
+    }
+    return buildChatMeta(chat, preview, lastAssistant, lastAssistantSequence);
   }
 
   /** The index keeps a summary's state, not its text; only the transcript needs that. */
@@ -2410,10 +2717,15 @@ export function createChatStore(
         try {
           await fs.rm(payload);
           removedPayload = true;
+          chatCache.delete(id);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
-        if (removedPayload) await syncDirectoryDurably(path.dirname(payload));
+        if (removedPayload) {
+          const directory = path.dirname(payload);
+          await syncDirectoryDurably(directory);
+          await refreshKnownChatsDirStamp(directory);
+        }
         await removeFromIndexDurably(id);
         await afterChatImagesDropped();
       });

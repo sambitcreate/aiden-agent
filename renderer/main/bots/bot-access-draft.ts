@@ -1,4 +1,4 @@
-import type { BotAccessState } from "../../lib/ipc";
+import type { BotAccessState } from "../../lib/ipc-bots";
 import type { BotEditorAccessDraft } from "../../shared/bot-editor-save";
 import {
   botFileScopeSelectionGuidance,

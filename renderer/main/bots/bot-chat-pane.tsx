@@ -37,7 +37,7 @@ import {
   type NeedsYouItem,
 } from "../../components/bots/needs-you-slot";
 import { PlanCard } from "../../components/bots/plan-card";
-import { ApprovalStatusLine } from "../../components/chat-approval-card";
+import { ApprovalStatusLine } from "../../components/approval-card-parts";
 import { useApprovalStatusLine } from "../../lib/use-approval-status-line";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachmentPreviewProvider } from "../../components/message-attachments";
@@ -56,15 +56,16 @@ import {
 import { BotNoticeCard } from "../../components/bots/bot-notice-card";
 import { botListLocation } from "../../lib/bot-routes";
 import { settingsLocation } from "../../lib/settings-section";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { useReportGoalView } from "../../lib/use-report-goal-view";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { Attachment } from "../../lib/types";
 import { textAttachmentBody } from "../../shared/attachment-contract";
 import { botChatActivityOnDevice, showsBotToolActivity } from "../../shared/bots";
-import { queryKeys, useBot, useBots } from "../../lib/queries";
+import { queryKeys } from "../../lib/queries";
+import { useBot, useBots } from "../../lib/queries-bots";
 import { useBotComputersStatus } from "../../lib/use-bot-computers";
-import { useBotLive } from "../../lib/use-bot-live";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import { BOT_COMPUTER_SHARED_DEFAULT_NAME } from "../../shared/bot-computers";
 import { prefersReducedMotion } from "../../lib/appearance-runtime";
 import {
@@ -72,6 +73,8 @@ import {
   botLastTurnEnd,
   type BotLiveSnapshot,
   type BotPendingQuestion,
+  type BotQueuedMessage,
+  type BotTranscriptEntry,
 } from "../../shared/bot-live";
 import type { AskUserQuestionResponseV1 } from "../../shared/ask-user-question";
 import {
@@ -83,6 +86,7 @@ import type { BotApprovalPrompt } from "../../../main/services/bot-runtime/bot-a
 import type {
   BotRoutineProposalDecision,
   BotRoutineProposalDeclineReason,
+  BotRoutineProposalRespondResult,
 } from "../../shared/bot-routine-proposals";
 import type { BotIssueAction } from "../../shared/bot-issues";
 import { BotChatActions, BotChatNamePill, BotPanelToggle } from "./bot-chat-header";
@@ -477,19 +481,11 @@ export function settleBotPendingSends(
 /** How long an acknowledged send stays as an echo when its entry never shows (a hidden input, a routine). */
 export const PENDING_SEND_SETTLE_MS = 4000;
 
-/**
- * When the live chat last moved: any new event (an entry, a step, a state) or
- * streamed text. The status line uses it to say a turn is taking longer than
- * usual, which is all the person hears about a quiet run. The host sends no
- * progress time, so a chat opened mid-run counts from when it opened.
- */
-function useLastProgressAt(seq: number, partial: string | null): number {
-  const [at, setAt] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    setAt(Date.now());
-  }, [seq, partial]);
-  return at;
-}
+const EMPTY_BOT_ENTRIES: readonly BotTranscriptEntry[] = [];
+const EMPTY_BOT_QUEUED: readonly BotQueuedMessage[] = [];
+const EMPTY_SEND_ARRIVALS = new Map<string, string>();
+const EMPTY_HELD_ARRIVALS = new Set<string>();
+const EMPTY_PENDING_SENDS: readonly BotPendingSend[] = [];
 
 /** Bubble-shaped placeholders while a chat opens. */
 function BotChatSkeleton() {
@@ -517,7 +513,7 @@ export function BotChatPane({ botId }: { botId: string }) {
   // shows the "in a bubble" card and must not subscribe to the live feed, which
   // would tell main the chat is on screen here.
   const { bubbled, liveHere } = useBotChatHome(botId);
-  const live = useBotLive(liveHere ? botId : undefined);
+  const live = useBotLiveCommitted(liveHere ? botId : undefined);
   // The ••• menu's paused state while the live feed is closed (bubbled) comes from the summary.
   const liveSummary = useQuery({
     queryKey: queryKeys.botLiveSummary(botId),
@@ -619,7 +615,6 @@ export function BotChatPane({ botId }: { botId: string }) {
     () => (snapshotEntries ? composerHistoryFromBotEntries(snapshotEntries) : []),
     [snapshotEntries],
   );
-  const quietSince = useLastProgressAt(snapshot?.seq ?? 0, snapshot?.partial ?? null);
   const latestSnapshot = React.useRef(snapshot);
   React.useLayoutEffect(() => {
     latestSnapshot.current = snapshot;
@@ -743,12 +738,6 @@ export function BotChatPane({ botId }: { botId: string }) {
     queryFn: () => botsApi.routines.list(botId),
     enabled: hasWakeUps,
   });
-  const wakeUpPending = (wakeUpId: string): boolean | undefined => {
-    if (!routines.data) return undefined;
-    return routines.data.some(
-      (routine) => routine.id === wakeUpId && routine.wakeUp !== undefined && routine.enabled,
-    );
-  };
   /** Cancel on a wake-up chip: gone from the routines at once, back if main refuses. */
   const cancelWakeUp = async (wakeUpId: string) => {
     const key = botRoutinesKey(botId);
@@ -818,7 +807,7 @@ export function BotChatPane({ botId }: { botId: string }) {
       autoScrollResetKey={botId}
       autoScrollDeps={[
         snapshot?.entries.length,
-        snapshot?.partial,
+        Boolean(snapshot?.partial),
         state?.kind,
         approvals.prompts.length,
         needsYouChoice,
@@ -843,6 +832,181 @@ export function BotChatPane({ botId }: { botId: string }) {
       {connectionSetup.dialog}
     </ScrollArea>
   );
+
+  const sendArrivals = React.useMemo(
+    () => (snapshot ? matchBotPendingSends(pendingSends, snapshot) : EMPTY_SEND_ARRIVALS),
+    [pendingSends, snapshot],
+  );
+  const heldArrivals = React.useMemo(() => {
+    if (!snapshot || sendArrivals.size === 0 || morphing.size === 0) return EMPTY_HELD_ARRIVALS;
+    const ids = new Set<string>();
+    for (const [requestId, arrivalId] of sendArrivals) {
+      if (morphing.has(requestId) && botArrivalDrawnLast(snapshot, arrivalId)) {
+        ids.add(arrivalId);
+      }
+    }
+    return ids.size > 0 ? ids : EMPTY_HELD_ARRIVALS;
+  }, [morphing, sendArrivals, snapshot]);
+  const shownEntries = React.useMemo(() => {
+    if (!snapshot) return EMPTY_BOT_ENTRIES;
+    if (hiddenFailedTurns.size === 0 && heldArrivals.size === 0) return snapshot.entries;
+    return snapshot.entries.filter(
+      (entry) => !hiddenFailedTurns.has(entry.id) && !heldArrivals.has(entry.id),
+    );
+  }, [heldArrivals, hiddenFailedTurns, snapshot]);
+  const shownQueued = React.useMemo(() => {
+    if (!snapshot) return EMPTY_BOT_QUEUED;
+    const base = snapshot.queued ?? EMPTY_BOT_QUEUED;
+    if (heldArrivals.size === 0) return base;
+    return base.filter((message) => !heldArrivals.has(`queued:${message.submissionId}`));
+  }, [heldArrivals, snapshot]);
+  const shownSends = React.useMemo(() => {
+    if (pendingSends.length === 0) return EMPTY_PENDING_SENDS;
+    return pendingSends.filter((send) => {
+      const arrivalId = sendArrivals.get(send.requestId);
+      return arrivalId === undefined || heldArrivals.has(arrivalId);
+    });
+  }, [heldArrivals, pendingSends, sendArrivals]);
+
+  const latestActionsRef = React.useRef<{
+    removeQueued(submissionId: string, button: HTMLButtonElement): Promise<void>;
+    openConnectionSetup(pluginId: string): void;
+    dismissConnection(pluginId: string): Promise<void>;
+    addConnection(pluginId: string): Promise<void>;
+    openFile(path: string): void;
+    reply(text: string): void;
+    retry(failedId: string, text: string): Promise<void>;
+    openMemory(): void;
+    viewExchange(exchangeId: string): void;
+    runRoutine(routineId: string): Promise<void>;
+    cancelWakeUp(wakeUpId: string): Promise<void>;
+    respondToProposal(
+      proposalId: string,
+      decision: BotRoutineProposalDecision,
+      reason?: BotRoutineProposalDeclineReason,
+    ): Promise<BotRoutineProposalRespondResult | null>;
+    newRoutineLink(routineId: string): Promise<string | null>;
+    respondToSkill(
+      proposalId: string,
+      decision: "add" | "dismiss",
+    ): Promise<"added" | "dismissed" | null>;
+    respondToLesson(
+      lessonId: string,
+      decision: "keep" | "dismiss",
+    ): Promise<"active" | "dismissed" | null>;
+    undoLearning(
+      target: { kind: "lesson"; lessonId: string } | { kind: "change"; changeId: string },
+    ): Promise<void>;
+    respondToSettings(
+      changeId: string,
+      decision: "undo" | "apply" | "edited" | "dismiss",
+    ): Promise<BotSettingsChangeStatus>;
+    composerSend(
+      text: string,
+      attachments: Attachment[],
+      whenBusy?: "steer" | "followUp",
+    ): Promise<void>;
+    stop(): void;
+  } | null>(null);
+
+  const handleRemoveQueued = React.useCallback(
+    (id: string, button: HTMLButtonElement) =>
+      void latestActionsRef.current?.removeQueued(id, button),
+    [],
+  );
+  const handleConnect = React.useCallback(
+    (pluginId: string) => latestActionsRef.current?.openConnectionSetup(pluginId),
+    [],
+  );
+  const handleDismissConnection = React.useCallback(
+    (pluginId: string) => void latestActionsRef.current?.dismissConnection(pluginId),
+    [],
+  );
+  const handleAddConnection = React.useCallback(
+    (pluginId: string) => void latestActionsRef.current?.addConnection(pluginId),
+    [],
+  );
+  const handleOpenFile = React.useCallback(
+    (path: string) => latestActionsRef.current?.openFile(path),
+    [],
+  );
+  const handleReply = React.useCallback(
+    (text: string) => latestActionsRef.current?.reply(text),
+    [],
+  );
+  const handleRetry = React.useCallback(
+    (failedId: string, text: string) => void latestActionsRef.current?.retry(failedId, text),
+    [],
+  );
+  const handleOpenMemory = React.useCallback(() => latestActionsRef.current?.openMemory(), []);
+  const handleViewExchange = React.useCallback(
+    (exchangeId: string) => latestActionsRef.current?.viewExchange(exchangeId),
+    [],
+  );
+  const handleRunRoutine = React.useCallback(
+    (routineId: string) => latestActionsRef.current!.runRoutine(routineId),
+    [],
+  );
+  const handleWakeUpPending = React.useCallback(
+    (wakeUpId: string): boolean | undefined => {
+      if (!routines.data) return undefined;
+      return routines.data.some(
+        (routine) => routine.id === wakeUpId && routine.wakeUp !== undefined && routine.enabled,
+      );
+    },
+    [routines.data],
+  );
+  const handleCancelWakeUp = React.useCallback(
+    (wakeUpId: string) => latestActionsRef.current!.cancelWakeUp(wakeUpId),
+    [],
+  );
+  const handleRespondToProposal = React.useCallback(
+    (
+      proposalId: string,
+      decision: BotRoutineProposalDecision,
+      reason?: BotRoutineProposalDeclineReason,
+    ) => latestActionsRef.current!.respondToProposal(proposalId, decision, reason),
+    [],
+  );
+  const handleNewRoutineLink = React.useCallback(
+    (routineId: string) => latestActionsRef.current!.newRoutineLink(routineId),
+    [],
+  );
+  const handleRespondToSkill = React.useCallback(
+    (proposalId: string, decision: "add" | "dismiss") =>
+      latestActionsRef.current!.respondToSkill(proposalId, decision),
+    [],
+  );
+  const handleRespondToLesson = React.useCallback(
+    (lessonId: string, decision: "keep" | "dismiss") =>
+      latestActionsRef.current!.respondToLesson(lessonId, decision),
+    [],
+  );
+  const handleUndoLearning = React.useCallback(
+    (target: { kind: "lesson"; lessonId: string } | { kind: "change"; changeId: string }) =>
+      latestActionsRef.current!.undoLearning(target),
+    [],
+  );
+  const handleUndoSettings = React.useCallback(
+    (changeId: string) => latestActionsRef.current!.respondToSettings(changeId, "undo"),
+    [],
+  );
+  const handleComposerSend = React.useCallback(
+    (text: string, attachments: Attachment[]) =>
+      latestActionsRef.current!.composerSend(text, attachments),
+    [],
+  );
+  const handleComposerQueue = React.useCallback(
+    (text: string, attachments: Attachment[]) =>
+      latestActionsRef.current!.composerSend(text, attachments, "followUp"),
+    [],
+  );
+  const handleComposerSteer = React.useCallback(
+    (text: string, attachments: Attachment[]) =>
+      latestActionsRef.current!.composerSend(text, attachments, "steer"),
+    [],
+  );
+  const handleStop = React.useCallback(() => latestActionsRef.current?.stop(), []);
 
   if (bot.isLoading) return shell(<BotChatSkeleton />);
   if (!current) {
@@ -908,25 +1072,6 @@ export function BotChatPane({ botId }: { botId: string }) {
     (snapshot.partial?.trim().length ?? 0) > 0 &&
     (activityPhase === "writing" || activityPhase === "thinking") &&
     !snapshot.activity?.step;
-  // Settled here as well as in the effect above, which prunes the state only
-  // after paint: an echo leaves in the same frame its entry shows, and what
-  // answers a send still moving into place stays unseen until it lands.
-  // Something drawn after the arrival (a reply, say) ends the motion early:
-  // the echo sits below the whole transcript, so holding on would put the
-  // message under its own reply until it landed.
-  const sendArrivals = matchBotPendingSends(pendingSends, snapshot);
-  const heldArrivals = new Set(
-    [...sendArrivals]
-      .filter(
-        ([requestId, arrivalId]) =>
-          morphing.has(requestId) && botArrivalDrawnLast(snapshot, arrivalId),
-      )
-      .map(([, arrivalId]) => arrivalId),
-  );
-  const shownSends = pendingSends.filter((send) => {
-    const arrivalId = sendArrivals.get(send.requestId);
-    return arrivalId === undefined || heldArrivals.has(arrivalId);
-  });
   // A message just sent says "Getting ready" at once, before main's state
   // catches up (as on the phones); a failed send drops its echo and the line.
   const startingTurn =
@@ -1387,6 +1532,59 @@ export function BotChatPane({ botId }: { botId: string }) {
     }
   };
 
+  const respondToLesson = async (lessonId: string, decision: "keep" | "dismiss") => {
+    try {
+      return (await botsApi.learning.respondLesson({ botId: current.id, lessonId, decision }))
+        .status;
+    } catch (error) {
+      rethrowWithToast(error, "Aiden couldn’t save that choice.");
+    }
+  };
+
+  const undoLearning = async (
+    target: { kind: "lesson"; lessonId: string } | { kind: "change"; changeId: string },
+  ) => {
+    let result: { ok: true } | { ok: false; code: string };
+    try {
+      result = await botsApi.learning.undoInChat({ botId: current.id, target });
+    } catch (error) {
+      rethrowWithToast(error, "Aiden couldn’t undo that.");
+    }
+    if (!result.ok) {
+      toast.error(
+        result.code === "conflict"
+          ? "This changed since. Edit it on the Memory page."
+          : "Aiden couldn’t undo that.",
+      );
+      throw new Error(result.code);
+    }
+  };
+
+  latestActionsRef.current = {
+    removeQueued,
+    openConnectionSetup: (pluginId) => void connectionSetup.open(pluginId),
+    dismissConnection,
+    addConnection,
+    openFile: (path) => panel.show("files", { path, botId }),
+    reply,
+    retry,
+    openMemory,
+    viewExchange: (exchangeId) => setPeerExchange({ botId: current.id, exchangeId }),
+    runRoutine,
+    cancelWakeUp,
+    respondToProposal,
+    newRoutineLink,
+    respondToSkill,
+    respondToLesson,
+    undoLearning,
+    respondToSettings,
+    composerSend: (text, attachments, whenBusy) =>
+      handoff
+        ? answerHandoffWithNote(handoff, text, attachments)
+        : send(text, attachments, whenBusy),
+    stop,
+  };
+
   /** One answer for a group of identical waiting calls; only the waits it decided leave. */
   const answerApprovalGroup = async (
     group: readonly BotApprovalPrompt[],
@@ -1663,20 +1861,10 @@ export function BotChatPane({ botId }: { botId: string }) {
               ? "Add a note and send to mark it done"
               : `Message ${current.name}`
           }
-          onSend={(text, attachments) =>
-            handoff ? answerHandoffWithNote(handoff, text, attachments) : send(text, attachments)
-          }
-          onQueue={(text, attachments) =>
-            handoff
-              ? answerHandoffWithNote(handoff, text, attachments)
-              : send(text, attachments, "followUp")
-          }
-          onSteer={(text, attachments) =>
-            handoff
-              ? answerHandoffWithNote(handoff, text, attachments)
-              : send(text, attachments, "steer")
-          }
-          onStop={stop}
+          onSend={handleComposerSend}
+          onQueue={handleComposerQueue}
+          onSteer={handleComposerSteer}
+          onStop={handleStop}
           // While a hand-off waits, sending answers the card: a plain Send, never Queue or Steer.
           isGenerating={running && !handoff}
           canStopGeneration={running}
@@ -1708,67 +1896,33 @@ export function BotChatPane({ botId }: { botId: string }) {
       <MessageAttachmentPreviewProvider>
         <TranscriptEntries
           name={current.name}
-          entries={
-            hiddenFailedTurns.size || heldArrivals.size
-              ? snapshot.entries.filter(
-                  (entry) => !hiddenFailedTurns.has(entry.id) && !heldArrivals.has(entry.id),
-                )
-              : snapshot.entries
-          }
-          partial={snapshot.partial}
+          entries={shownEntries}
+          partial={null}
+          liveBotId={current.id}
           running={running}
           level={chatActivity.level}
-          queued={
-            heldArrivals.size
-              ? (snapshot.queued ?? []).filter(
-                  (message) => !heldArrivals.has(`queued:${message.submissionId}`),
-                )
-              : (snapshot.queued ?? [])
-          }
+          queued={shownQueued}
           removing={removing}
-          onRemoveQueued={(id, button) => void removeQueued(id, button)}
+          onRemoveQueued={handleRemoveQueued}
           retrying={retrying}
-          onConnect={(pluginId) => void connectionSetup.open(pluginId)}
-          onDismissConnection={(pluginId) => void dismissConnection(pluginId)}
-          onAddConnection={(pluginId) => void addConnection(pluginId)}
+          onConnect={handleConnect}
+          onDismissConnection={handleDismissConnection}
+          onAddConnection={handleAddConnection}
           connecting={addingConnection}
-          onOpenFile={(path) => panel.show("files", { path, botId })}
-          onReply={reply}
-          onRetry={(failedId, text) => void retry(failedId, text)}
-          onOpenMemory={openMemory}
-          onViewExchange={(exchangeId) => setPeerExchange({ botId: current.id, exchangeId })}
-          onRunRoutine={runRoutine}
-          wakeUpPending={wakeUpPending}
-          onCancelWakeUp={cancelWakeUp}
-          onRespondToProposal={respondToProposal}
-          onNewRoutineLink={newRoutineLink}
-          onRespondToSkill={respondToSkill}
-          onRespondToLesson={async (lessonId, decision) => {
-            try {
-              return (
-                await botsApi.learning.respondLesson({ botId: current.id, lessonId, decision })
-              ).status;
-            } catch (error) {
-              rethrowWithToast(error, "Aiden couldn’t save that choice.");
-            }
-          }}
-          onUndoLearning={async (target) => {
-            let result: { ok: true } | { ok: false; code: string };
-            try {
-              result = await botsApi.learning.undoInChat({ botId: current.id, target });
-            } catch (error) {
-              rethrowWithToast(error, "Aiden couldn’t undo that.");
-            }
-            if (!result.ok) {
-              toast.error(
-                result.code === "conflict"
-                  ? "This changed since. Edit it on the Memory page."
-                  : "Aiden couldn’t undo that.",
-              );
-              throw new Error(result.code);
-            }
-          }}
-          onUndoSettings={(changeId) => respondToSettings(changeId, "undo")}
+          onOpenFile={handleOpenFile}
+          onReply={handleReply}
+          onRetry={handleRetry}
+          onOpenMemory={handleOpenMemory}
+          onViewExchange={handleViewExchange}
+          onRunRoutine={handleRunRoutine}
+          wakeUpPending={handleWakeUpPending}
+          onCancelWakeUp={handleCancelWakeUp}
+          onRespondToProposal={handleRespondToProposal}
+          onNewRoutineLink={handleNewRoutineLink}
+          onRespondToSkill={handleRespondToSkill}
+          onRespondToLesson={handleRespondToLesson}
+          onUndoLearning={handleUndoLearning}
+          onUndoSettings={handleUndoSettings}
         />
         {shownSends.map((send) => {
           const morphFrom = sendMorphs.current.get(send.requestId);
@@ -1778,7 +1932,7 @@ export function BotChatPane({ botId }: { botId: string }) {
               send={send}
               {...(morphFrom ? { morphFrom } : {})}
               onMorphEnd={() => endMorph(send.requestId)}
-              onReply={reply}
+              onReply={handleReply}
             />
           );
         })}
@@ -1790,7 +1944,7 @@ export function BotChatPane({ botId }: { botId: string }) {
         <BotStatusLine
           activity={statusActivity}
           wording={chatActivity.wording}
-          quietSince={quietSince}
+          liveProgressBotId={current.id}
           onLayoutChange={setStatusLayout}
         />
       ) : null}

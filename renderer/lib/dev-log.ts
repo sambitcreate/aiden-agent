@@ -12,7 +12,8 @@ import {
   normalizeDiagnosticErrorType,
   stackWithoutMessage,
 } from "../shared/diagnostics";
-import { diagnosticsApi, onNotification } from "./ipc";
+import { diagnosticsApi } from "./ipc-diagnostics";
+import { onNotification } from "./ipc-bridge";
 
 const FALLBACK_POLICY: RendererDiagnosticPolicy = {
   enabled: false,
@@ -83,6 +84,7 @@ function createReferenceId(): string {
 }
 
 function send(report: RendererDiagnosticReport): void {
+  if (!globalThis.window?.aidenAPI?.ipc) return;
   void diagnosticsApi.reportRendererEvent(report).catch(() => undefined);
 }
 

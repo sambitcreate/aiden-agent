@@ -1,9 +1,13 @@
 import "../main/bots/test-dom";
+import * as React from "react";
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
-import { MessageList } from "./message-list";
+import { LiveTurnStore, useLiveTurnPhase } from "../lib/live-turn-store";
+import { MessageList, preloadHtmlArtifactFrames } from "./message-list";
+
+await preloadHtmlArtifactFrames();
 import { withCommittedRunInput } from "../lib/chat-message-queue";
 import type { AgentActivity } from "../lib/agent-activity";
 import type { ChatMessage } from "../lib/types";
@@ -1128,4 +1132,148 @@ test("a running reply keeps one status slot as steps hand off, and gives it up w
 
   view.rerender(transcript({ messages: [prompt], streamingText: null }));
   assert.ok(slotNow() === null);
+});
+
+test("LiveTurnStore isolates 60 Hz delta updates from phase subscribers and settled rows while preserving settle-in-place identity", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  installBotTestIpc({ "chats:htmlArtifactSrcdoc": () => new Promise(() => undefined) });
+  const earlierPrompt: ChatMessage = {
+    id: "user-0",
+    role: "user",
+    content: "Earlier prompt",
+    createdAt: 1,
+  };
+  const earlierReply: ChatMessage = {
+    id: "assistant-0",
+    role: "assistant",
+    content: "Earlier settled answer.",
+    createdAt: 2,
+  };
+  const nextPrompt: ChatMessage = {
+    id: "user-1",
+    role: "user",
+    content: "Stream this",
+    createdAt: 3,
+  };
+  const intro = "Opening live paragraph.";
+  const store = new LiveTurnStore();
+  let phaseRenders = 0;
+
+  function Host({ messages }: { messages: ChatMessage[] }) {
+    phaseRenders += 1;
+    const phase = useLiveTurnPhase(store);
+    const handleFork = React.useCallback(() => undefined, []);
+    const handleOpenSubagent = React.useCallback(() => undefined, []);
+    return (
+      <div data-generating={phase.hasStreamingText ? "true" : "false"}>
+        <MessageList
+          chatId="chat-store"
+          messages={messages}
+          liveTurnStore={store}
+          subagentsEnabled={false}
+          onOpenSubagent={handleOpenSubagent}
+          onFork={handleFork}
+        />
+      </div>
+    );
+  }
+
+  const baseMessages = [earlierPrompt, earlierReply, nextPrompt];
+  const view = render(<Host messages={baseMessages} />);
+  const settledNode = screen.getByText("Earlier settled answer.").closest("[data-live-item]")!;
+  let settledMutations = 0;
+  const observer = new MutationObserver((records) => {
+    settledMutations += records.length;
+  });
+  observer.observe(settledNode, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+  });
+
+  act(() => {
+    store.update({ canStopGeneration: true, isStartingGeneration: false });
+    store.resetLiveTurnCore("");
+    store.flushStreamFrame(`${intro}\n\n`, "Thinking first.\n", true);
+  });
+  const rendersAfterStart = phaseRenders;
+  const paragraph = screen.getByText(intro).closest("p");
+  assert.ok(paragraph, "initial live paragraph mounted");
+
+  // 25 delta ticks + reasoning deltas + retry view ticks + textStreaming timeout changes:
+  // phase subscribers (ChatPane equivalent) must render ZERO times!
+  act(() => {
+    for (let i = 1; i <= 25; i += 1) {
+      store.flushStreamFrame(
+        `${intro}\n\n\`\`\`ts\nconst n = ${i};\n`,
+        `Thinking step ${i}.\n`,
+        true,
+      );
+    }
+    store.update({
+      modelCallRetry: {
+        attempt: 2,
+        maxAttempts: 3,
+        retryAt: Date.now() + 2_000,
+      },
+    });
+    store.clearTextStreaming();
+  });
+  const revealDeadline = Date.now() + 2_000;
+  while (!screen.queryByText("const n = 25;") && Date.now() < revealDeadline) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+  }
+  observer.disconnect();
+  assert.equal(
+    phaseRenders,
+    rendersAfterStart,
+    "LiveTurnPhase subscriber renders zero times across 60 Hz deltas, retries, and textStreaming flips",
+  );
+  assert.equal(settledMutations, 0, "Settled transcript rows undergo zero DOM mutations");
+  const code = screen.getByText("const n = 25;").closest(".group\\/code");
+  const copy = replyCopyButton();
+  assert.ok(code && copy);
+
+  // Handoff -> settled preserves exact DOM nodes via key handoff even with LiveTurnStore.
+  const fullReply = `${intro}\n\n\`\`\`ts\nconst n = 25;\n\`\`\`\n`;
+  const saved: ChatMessage = {
+    id: "assistant-1",
+    role: "assistant",
+    content: fullReply,
+    createdAt: 4,
+  };
+  act(() => {
+    store.update({
+      streamingText: fullReply,
+      streamComplete: true,
+      persistedHandoffMessageId: saved.id,
+      modelCallRetry: null,
+    });
+  });
+  view.rerender(<Host messages={[...baseMessages, saved]} />);
+  assert.equal(copies(view.container, intro), 1, "one copy during store handoff");
+
+  act(() => {
+    store.update({
+      streamingText: null,
+      streamingReasoning: null,
+      streamComplete: false,
+      persistedHandoffMessageId: null,
+      canStopGeneration: false,
+    });
+  });
+  assert.equal(copies(view.container, intro), 1);
+  assert.equal(screen.getByText(intro).closest("p"), paragraph, "paragraph settles in place");
+  assert.equal(
+    Array.from(view.container.querySelectorAll(".group\\/code")).find((el) =>
+      el.textContent?.includes("const n = 25;"),
+    ),
+    code,
+    "code block settles in place",
+  );
+  assert.equal(replyCopyButton(), copy, "action row settles in place");
+  store.dispose();
 });

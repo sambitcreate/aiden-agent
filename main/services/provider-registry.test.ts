@@ -44,7 +44,7 @@ async function registryHarness(refresh: () => Promise<unknown>) {
       OPENAI_CODEX_PROVIDER_ID: "openai-codex",
     },
     "./concentrate-provider.js": { registerAidenBuiltinProviders: (models: unknown) => models },
-    "./antigravity/index.js": { antigravityEnabled: () => false },
+    "./antigravity/provider.js": { antigravityEnabled: () => false },
     "./provider-login-identity.js": { createProviderLoginDeviceId: () => () => "device" },
     "../platform.js": { app: { getPath: () => "/nonexistent" } },
     "./pi-catalog-refresh.js": { refreshPiCatalogs: refresh, staleCatalogProviderIds: () => [] },

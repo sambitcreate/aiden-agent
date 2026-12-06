@@ -2,7 +2,7 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type React from "react";
+import * as React from "react";
 import {
   AlertDialog,
   Dialog,
@@ -15,6 +15,7 @@ import {
   PopoverTrigger,
   ScrollArea,
   TooltipProvider,
+  useScrollAreaContentGrowth,
 } from "./ui";
 import { Tooltip } from "./ui-primitives";
 
@@ -771,4 +772,81 @@ test("a side panel floating over the conversation closes its open cards once, an
     screen.getAllByText("Copy reply").length > 0,
     "with the panel still floating, the strip's tooltip opens again",
   );
+});
+
+test("useScrollAreaContentGrowth pins synchronously before paint without autoScrollDeps changes", () => {
+  function GrowableChild({ lines }: { lines: number }) {
+    const notifyContentGrew = useScrollAreaContentGrowth();
+    React.useLayoutEffect(() => {
+      notifyContentGrew?.();
+    }, [lines, notifyContentGrew]);
+    return <div data-lines={lines} />;
+  }
+
+  let metrics = { scrollHeight: 500, clientHeight: 200, scrollTop: 300 };
+  const originalScrollHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollHeight",
+  );
+  const originalClientHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientHeight",
+  );
+  const originalScrollTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTop");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.hasAttribute("data-scroll-restoration-id") ? metrics.scrollHeight : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.hasAttribute("data-scroll-restoration-id") ? metrics.clientHeight : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+    configurable: true,
+    get() {
+      return this.hasAttribute("data-scroll-restoration-id") ? metrics.scrollTop : 0;
+    },
+    set(value: number) {
+      if (this.hasAttribute("data-scroll-restoration-id")) metrics.scrollTop = value;
+    },
+  });
+
+  try {
+    const view = render(
+      <ScrollArea
+        scrollRestorationId="grow-test"
+        autoScrollToBottom
+        autoScrollDeps={[true]}
+        streaming
+      >
+        <GrowableChild lines={1} />
+      </ScrollArea>,
+    );
+    metrics = { ...metrics, scrollHeight: 720 };
+    view.rerender(
+      <ScrollArea
+        scrollRestorationId="grow-test"
+        autoScrollToBottom
+        autoScrollDeps={[true]}
+        streaming
+      >
+        <GrowableChild lines={2} />
+      </ScrollArea>,
+    );
+    assert.equal(metrics.scrollTop, 720);
+  } finally {
+    if (originalScrollHeight)
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeight);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    if (originalClientHeight)
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+    else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    if (originalScrollTop)
+      Object.defineProperty(HTMLElement.prototype, "scrollTop", originalScrollTop);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
+  }
 });

@@ -32,9 +32,13 @@ function packageName(specifier) {
 async function mainProcessGraph() {
   const externals = new Set();
   const bundled = new Set();
+  let mainEntryMetafile;
   // Same entry points and options as `npm run build`, analysed in memory.
   for (const options of electronBuildOptions({ production: true })) {
     const result = await build({ ...options, metafile: true, write: false, logLevel: "silent" });
+    if (options.entryPoints?.includes("main/bootstrap.ts")) {
+      mainEntryMetafile = result.metafile;
+    }
     for (const [file, input] of Object.entries(result.metafile.inputs)) {
       const installed = file.match(/(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//u);
       if (installed) bundled.add(installed[1]);
@@ -44,7 +48,7 @@ async function mainProcessGraph() {
       }
     }
   }
-  return { externals, bundled };
+  return { externals, bundled, mainEntryMetafile };
 }
 
 test("every package main and preload load at runtime is installed for production", async () => {
@@ -82,4 +86,88 @@ test("production dependencies hold only what the main process reaches", async ()
     [],
     "renderer-only packages are bundled by Vite and belong in devDependencies so they stay out of app.asar",
   );
+});
+
+test("main initial entry closure stays free of third-party packages and split parser dependencies", async () => {
+  const { mainEntryMetafile } = await mainProcessGraph();
+  assert.ok(mainEntryMetafile, "expected main/bootstrap.ts build metafile");
+
+  const entryKey = Object.keys(mainEntryMetafile.outputs).find(
+    (outputPath) => mainEntryMetafile.outputs[outputPath].entryPoint === "main/bootstrap.ts",
+  );
+  assert.ok(entryKey, "expected build/main/index.js output for main/bootstrap.ts");
+
+  const collectStaticClosure = (startKeys) => {
+    const visitedChunks = new Set();
+    const packages = new Set();
+    const inputFiles = new Set();
+    const visit = (outputKey) => {
+      if (visitedChunks.has(outputKey)) return;
+      visitedChunks.add(outputKey);
+      const output = mainEntryMetafile.outputs[outputKey];
+      assert.ok(output, `missing metafile output ${outputKey}`);
+      for (const inputPath of Object.keys(output.inputs)) {
+        inputFiles.add(inputPath);
+        const installed = inputPath.match(/(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//u);
+        if (installed) packages.add(installed[1]);
+      }
+      for (const imp of output.imports) {
+        if (imp.kind === "dynamic-import") continue;
+        if (imp.external) {
+          const name = packageName(imp.path);
+          if (name) packages.add(name);
+        } else if (mainEntryMetafile.outputs[imp.path]) {
+          visit(imp.path);
+        }
+      }
+    };
+    for (const key of startKeys) visit(key);
+    return { packages, inputFiles };
+  };
+
+  // 1. Walking non-dynamic imports from build/main/index.js reaches zero third-party packages.
+  const bootstrapClosure = collectStaticClosure([entryKey]);
+  assert.deepEqual(
+    [...bootstrapClosure.packages].sort(),
+    [],
+    "expected build/main/index.js static closure to reach zero third-party packages",
+  );
+
+  // 2. Walking non-dynamic imports through bootstrap's dynamic main/index.ts import
+  // stays free of parse5, heavy runtime SDKs, and the split watchdog/genui modules.
+  const mainIndexChunkKeys = mainEntryMetafile.outputs[entryKey].imports
+    .filter(
+      (imp) =>
+        imp.kind === "dynamic-import" && !imp.external && mainEntryMetafile.outputs[imp.path],
+    )
+    .map((imp) => imp.path);
+  const startupClosure = collectStaticClosure([entryKey, ...mainIndexChunkKeys]);
+
+  for (const forbidden of [
+    "parse5",
+    "node-pty",
+    "acorn",
+    "croner",
+    "bonjour-service",
+    "@google/genai",
+    "@earendil-works/pi-agent-core",
+    "@earendil-works/pi-ai",
+  ]) {
+    assert.equal(
+      startupClosure.packages.has(forbidden),
+      false,
+      `expected ${forbidden} out of initial main entry closure, saw: ${[...startupClosure.packages].join(", ")}`,
+    );
+  }
+  for (const splitOutModule of [
+    "main/services/subagents/watchdog/subagent-watchdog-core.ts",
+    "main/services/generative-ui-html.ts",
+    "main/services/generative-ui-html-scan.ts",
+  ]) {
+    assert.equal(
+      startupClosure.inputFiles.has(splitOutModule),
+      false,
+      `expected ${splitOutModule} to stay deferred out of initial main startup closure`,
+    );
+  }
 });

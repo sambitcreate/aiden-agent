@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { composerFloatingRowOffsets, TodoPanel, todoPanelHasVisibleChrome } from "./todo-panel.js";
-import { ScrollArea } from "./ui.js";
+import { ScrollArea } from "./ui-scroll-area.js";
 
 const source = readFileSync(new URL("./todo-panel.tsx", import.meta.url), "utf8");
 
@@ -22,7 +22,7 @@ test("storage-disabled tracking stays hidden because it requires no user action"
   assert.equal(html, "");
   assert.doesNotMatch(source, /Task tracking not enabled|cannot save or update a task list here/u);
 });
-const uiSource = readFileSync(new URL("./ui.tsx", import.meta.url), "utf8");
+const uiSource = readFileSync(new URL("./ui-scroll-area.tsx", import.meta.url), "utf8");
 
 test("visible chrome and scroll clearance share the complete snapshot state matrix", () => {
   const unavailable = (unavailableReason?: "storage_not_enabled" | "invalid_snapshot") => ({

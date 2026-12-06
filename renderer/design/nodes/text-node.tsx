@@ -10,7 +10,7 @@ import { CanvasText, type CanvasRichText } from "./canvas-text";
 import { designColorVar, DESIGN_DRAW_DEFAULTS, DESIGN_TEXT_PX } from "./draw-style";
 import { FormatBar } from "./format-bar";
 import { DesignNodeResizer } from "./frame-parts";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions, useDesignNodeEditing } from "./design-node-context";
 import {
   NO_RICH_TEXT_STATE,
   type RichTextCommand,
@@ -18,10 +18,10 @@ import {
   type RichTextState,
 } from "./rich-text-editor";
 
-export function TextNode({ data, selected }: NodeProps<DesignNode>) {
+export const TextNode = React.memo(function TextNode({ data, selected }: NodeProps<DesignNode>) {
   const { frame } = data;
-  const canvas = useDesignNodeContext();
-  const editing = canvas.editing === frame.id;
+  const { edit, remove } = useDesignNodeActions();
+  const editing = useDesignNodeEditing(frame.id);
   const editorRef = React.useRef<RichTextEditorHandle | null>(null);
   // A format command given before editing started runs once the editor is up.
   const pending = React.useRef<RichTextCommand | null>(null);
@@ -61,12 +61,12 @@ export function TextNode({ data, selected }: NodeProps<DesignNode>) {
         onEdit={(command) => {
           pending.current = command ?? null;
           if (editing) rich.onReady();
-          else canvas.edit(frame.id);
+          else edit(frame.id);
         }}
         onLeave={() => {
           if (!editing) return;
-          canvas.edit(null);
-          if (!plain.trim()) canvas.remove(frame.id);
+          edit(null);
+          if (!plain.trim()) remove(frame.id);
         }}
       />
       <div
@@ -91,4 +91,4 @@ export function TextNode({ data, selected }: NodeProps<DesignNode>) {
       </div>
     </>
   );
-}
+});

@@ -45,7 +45,7 @@ test("Web Search IPC has one fenced, registry-backed channel surface", async () 
 test("preload and renderer IPC expose only the generic Web Search contract", async () => {
   const [preloadChannels, rendererIpc, rendererTypes] = await Promise.all([
     source("renderer/preload-channels.ts"),
-    source("renderer/lib/ipc.ts"),
+    source("renderer/lib/ipc-settings.ts"),
     source("renderer/lib/types.ts"),
   ]);
   assert.equal(INVOKE_PREFIXES.includes("webSearch:"), true);

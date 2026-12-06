@@ -27,9 +27,10 @@ import {
   subagentStateLabel,
   subagentStatusLabel,
 } from "./subagent-chips";
-import { subagentMilestoneLabel } from "./subagent-detail";
+import { subagentMilestoneLabel } from "../lib/subagent-milestone-label";
 import { subagentFailureReason } from "../lib/subagent-helper-chat-state";
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
+import { Badge, Button } from "./ui-core";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
 import { Kbd } from "./ui-primitives";
 
 /** What the pill shows: one batch of runs, live or just finished. */
@@ -555,7 +556,7 @@ export function SubagentComposerPill({
         className={cn(
           // Shrinks ahead of the task chip so both stay legible when they share the row, but
           // never below its marks and count: the headline is the only part that gives way.
-          "pointer-events-auto flex min-h-9 max-w-[min(100%,36rem)] shrink-[4] items-center rounded-pill bg-popover/95 shadow-popover backdrop-blur-xl transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none",
+          "pointer-events-auto flex min-h-9 max-w-[min(100%,36rem)] shrink-[4] items-center rounded-pill bg-popover shadow-popover transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none",
           model.attention && "bg-status-warning-surface hover:bg-status-warning-surface",
           className,
         )}

@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { Button, Input } from "./ui";
+import { Button, Input } from "./ui-core";
 import { useCommandHandler } from "../lib/command-system";
 import {
   chatFindStatus,
@@ -17,6 +17,7 @@ import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus } from "../lib/focus-return";
 
 const REFRESH_DELAY_MS = 120;
+export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
 
 function transcriptOf(element: HTMLElement | null): HTMLElement | null {
   return (
@@ -75,6 +76,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
       returnFocusRef.current = active;
     inputRef.current?.focus();
     inputRef.current?.select();
+    transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
   }, [request]);
 
   // Search now, and again whenever the transcript changes under the query.

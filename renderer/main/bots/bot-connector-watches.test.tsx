@@ -1,5 +1,6 @@
 import "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
@@ -11,7 +12,17 @@ import {
   type BotConnectorWatchUpdateInput,
   type BotConnectorWatchView,
 } from "../../shared/bot-connector-watches";
-import { BotConnectorWatches, type BotConnectorWatchesApi } from "./bot-connector-watches";
+import type { BotConnectorWatchesApi } from "./bot-connector-watches";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotConnectorWatches } = await import("./bot-connector-watches");
 
 afterEach(() => {
   cleanup();

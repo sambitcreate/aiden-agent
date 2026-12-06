@@ -7,7 +7,7 @@ import * as React from "react";
 import type { DesignPoint } from "../../shared/design-canvas/connectors";
 import type { DesignNode } from "../canvas-adapter-core";
 import { designColorVar, DESIGN_DRAW_DEFAULTS } from "./draw-style";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions } from "./design-node-context";
 
 /** How wide the invisible band along a line is that takes the pointer, in canvas units. */
 const HIT_WIDTH = 14;
@@ -31,7 +31,7 @@ export function arrowHead(
   return { points: `${fmt(tip)} ${fmt(left)} ${fmt(right)}`, base };
 }
 
-export function ConnectorNode({
+export const ConnectorNode = React.memo(function ConnectorNode({
   id,
   data,
   selected,
@@ -39,7 +39,7 @@ export function ConnectorNode({
   positionAbsoluteY,
 }: NodeProps<DesignNode>) {
   const { frame } = data;
-  const canvas = useDesignNodeContext();
+  const { moveEnd } = useDesignNodeActions();
   const flow = useReactFlow();
   const [dragging, setDragging] = React.useState<{ index: 0 | 1; point: DesignPoint } | null>(null);
   const ends = data.ends ?? [
@@ -79,7 +79,7 @@ export function ConnectorNode({
       handle.removeEventListener("pointerup", onUp);
       handle.removeEventListener("pointercancel", onCancel);
       setDragging(null);
-      canvas.moveEnd(id, index, at(up));
+      moveEnd(id, index, at(up));
     };
     const onCancel = () => {
       handle.removeEventListener("pointermove", onMove);
@@ -147,4 +147,4 @@ export function ConnectorNode({
         : null}
     </svg>
   );
-}
+});

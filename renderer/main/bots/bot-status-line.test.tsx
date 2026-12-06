@@ -1,9 +1,11 @@
-import "./test-dom";
+import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import type { BotLiveActivity } from "../../shared/bot-live";
 import { BotStatusAnnouncer, BotStatusLine } from "./bot-status-line";
+import { botLiveSnapshotFixture } from "./test-fixtures";
 
 afterEach(() => {
   mock.timers.reset();
@@ -259,4 +261,89 @@ test("running labels share one second clock, stay current across staggered mount
   } finally {
     cleanup();
   }
+});
+
+test("liveProgressBotId tracks progress via ref+timer without parent re-renders and flips only after 10 quiet minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+  t.mock.method(window, "setTimeout", (handler: () => void, delay: number) =>
+    setTimeout(handler, delay),
+  );
+  t.mock.method(window, "clearTimeout", (handle: number) =>
+    clearTimeout(handle as unknown as ReturnType<typeof setTimeout>),
+  );
+  installBotTestIpc({
+    "bots:live:subscribe": () =>
+      botLiveSnapshotFixture({
+        botId: "bot-slow",
+        epoch: "epoch-1",
+        seq: 1,
+        partial: "Working...",
+        state: { kind: "running", submissionId: "sub-1" },
+        activity: { phase: "reading", startedAt: 1_000 },
+      }),
+    "bots:live:unsubscribe": () => undefined,
+  });
+  let hostRenders = 0;
+  function Host() {
+    hostRenders += 1;
+    useBotLiveCommitted("bot-slow");
+    return (
+      <BotStatusLine
+        activity={{
+          phase: "reading",
+          startedAt: 1_000,
+          step: { kind: "reading", label: "Reading", detail: "notes.md" },
+        }}
+        wording="follows"
+        liveProgressBotId="bot-slow"
+      />
+    );
+  }
+  render(<Host />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const rendersAfterMount = hostRenders;
+
+  // Advance 5 minutes, send a partial delta (resets timer without re-rendering Host), advance another 9 minutes:
+  // still under 10 quiet minutes since the last delta.
+  act(() => t.mock.timers.tick(5 * 60_000));
+  act(() => {
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-slow",
+      epoch: "epoch-1",
+      seq: 2,
+      type: "partial",
+      text: "Working... more",
+    });
+  });
+  act(() => t.mock.timers.tick(9 * 60_000));
+  assert.equal(hostRenders, rendersAfterMount, "Host does not re-render on streamed progress");
+  assert.equal(
+    screen.getByRole("note").textContent,
+    "Still going. I'll message you when it's done.",
+  );
+
+  // One more quiet minute reaches 10 minutes since seq=2 -> local timer flips BotStatusLine.
+  act(() => t.mock.timers.tick(60_000));
+  assert.equal(hostRenders, rendersAfterMount, "Host still does not re-render");
+  assert.equal(
+    screen.getByRole("note").textContent,
+    "This is taking longer than usual. You can stop it from the message box.",
+  );
+
+  // Subsequent progress clears the slow-turn warning.
+  act(() => {
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-slow",
+      epoch: "epoch-1",
+      seq: 3,
+      type: "partial",
+      text: "Working... final",
+    });
+  });
+  assert.equal(
+    screen.getByRole("note").textContent,
+    "Still going. I'll message you when it's done.",
+  );
 });

@@ -1,6 +1,7 @@
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
 import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,11 +10,20 @@ import { TooltipProvider } from "./ui";
 import { CommandSystemProvider } from "../lib/command-system";
 import { LIVE_LAUNCH_IDLE, liveLauncher, type LiveLaunchState } from "../lib/live-launcher";
 import { LIVE_PRESS_GUARD_MS, LIVE_SWAP_DELAY_MS } from "./composer-live-button";
-import { AssistantDock, AssistantDockPresentation } from "./assistant/assistant-dock";
 import { idleLiveController } from "./assistant/assistant-live-test-fixture";
 import type { AssistantLiveController } from "./assistant/use-assistant-live";
 import { DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import { mountWithBotRouter } from "../main/bots/test-providers";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { AssistantDock, AssistantDockPresentation } = await import("./assistant/assistant-dock");
 import type { Chat } from "../lib/types";
 import { TEST_WORKSPACE, createTestQueryClient } from "../lib/test-harness";
 

@@ -25,8 +25,11 @@ export interface NativeThemeInfo {
 
 type NotificationHandler = (payload: unknown) => void;
 
+const INVOKE_PREFIX_SET = new Set<string>(INVOKE_PREFIXES);
+
 function assertInvokeChannel(channel: string): void {
-  if (!INVOKE_PREFIXES.some((prefix) => channel.startsWith(prefix))) {
+  const colonIndex = channel.indexOf(":");
+  if (colonIndex === -1 || !INVOKE_PREFIX_SET.has(channel.slice(0, colonIndex + 1))) {
     throw new Error(`IPC channel is not available to the renderer: ${channel}`);
   }
 }

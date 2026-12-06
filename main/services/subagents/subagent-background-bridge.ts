@@ -185,6 +185,7 @@ export interface SubagentBackgroundBridgeInput {
   readonly shellEnabled?: boolean;
   readonly shellBinary?: string;
   readonly mcpInventory?: readonly SubagentMcpScopeV2[];
+  readonly resolveMcpInventory?: (signal?: AbortSignal) => Promise<readonly SubagentMcpScopeV2[]>;
   readonly mcpMutationsEnabled?: boolean;
   readonly mcpMutationHost?: SubagentMcpMutationHostV2;
   readonly compactionEngine?: CompactionEngine;
@@ -380,7 +381,19 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
     const liveWorkspace = await ensureLiveWorkspaceAndChat();
     const effectivePermission = resolveEffectivePermission(liveWorkspace);
 
-    const availableMcpInventory = (input.mcpInventory ?? []).flatMap((mcpScope) => {
+    const needsMcpInventory =
+      (params.requestCapabilities?.mcp?.length ?? 0) > 0 ||
+      (params.requestCapabilities?.mcpMutations?.length ?? 0) > 0 ||
+      params.tasks.some(
+        (task) =>
+          (task.capabilities?.mcp?.length ?? 0) > 0 ||
+          (task.capabilities?.mcpMutations?.length ?? 0) > 0,
+      );
+    const resolvedMcpInventory =
+      needsMcpInventory && input.resolveMcpInventory
+        ? await input.resolveMcpInventory(params.signal)
+        : (input.mcpInventory ?? []);
+    const availableMcpInventory = resolvedMcpInventory.flatMap((mcpScope) => {
       const tools = mcpScope.tools.filter(
         (tool) => tool.effect === "read" || input.mcpMutationsEnabled === true,
       );

@@ -5,7 +5,7 @@
  * stream and input sockets. The connection rules match `device-viewer.tsx`.
  */
 import * as React from "react";
-import { devicesApi } from "./ipc";
+import { devicesApi } from "./ipc-devices";
 import {
   createCanvasFrameSink,
   createDeviceStreamClient,

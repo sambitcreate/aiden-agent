@@ -301,10 +301,61 @@ class CurrentPiSessionPort<Metadata extends PiSessionMetadata> implements PiSess
   }
 }
 
+function cloneJsonElement(value: unknown, seen: Set<object>): JsonValue | undefined {
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+    return undefined;
+  }
+  if (typeof value === "bigint") {
+    throw new TypeError("Do not know how to serialize a BigInt");
+  }
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) {
+      throw new TypeError("Converting circular structure to JSON");
+    }
+    const candidate = value as { toJSON?: unknown };
+    if (typeof candidate.toJSON === "function") {
+      seen.add(value);
+      try {
+        return cloneJsonElement((candidate as { toJSON(): unknown }).toJSON(), seen);
+      } finally {
+        seen.delete(value);
+      }
+    }
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const result: JsonValue[] = [];
+        for (let i = 0; i < value.length; i++) {
+          const item = cloneJsonElement(value[i], seen);
+          result.push(item === undefined ? null : item);
+        }
+        return result;
+      }
+      const result: Record<string, JsonValue> = {};
+      for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        if (item === undefined) continue;
+        const cloned = cloneJsonElement(item, seen);
+        if (cloned !== undefined) result[key] = cloned;
+      }
+      return result;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return undefined;
+}
+
 function jsonValue(value: unknown): JsonValue {
-  const encoded = JSON.stringify(withoutUndefined(value));
-  if (encoded === undefined) throw new Error("Pi session data must be JSON-compatible.");
-  return JSON.parse(encoded) as JsonValue;
+  const cloned = cloneJsonElement(value, new Set<object>());
+  if (cloned === undefined) throw new Error("Pi session data must be JSON-compatible.");
+  return cloned;
 }
 
 /** The only session compatibility adapter that receives the current Pi session object. */

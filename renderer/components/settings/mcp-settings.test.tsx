@@ -9,7 +9,7 @@ import { emitBotTestNotification, installBotTestIpc } from "../../main/bots/test
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
 import type { McpPresetState, McpServer, Provider } from "../../lib/types";
 import { Toaster } from "../ui";
-import { useMcpPresets, useMcpServers } from "../../lib/queries";
+import { useMcpPresets, useMcpServers } from "../../lib/queries-settings";
 import { McpSettings } from "./mcp-settings";
 import { SettingsOpenContext } from "./settings-page";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";

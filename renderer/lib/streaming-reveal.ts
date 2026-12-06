@@ -667,3 +667,231 @@ export function advanceStreamingRevealGate(
 export function streamingRevealHandoffDelay(reduceMotion: boolean): number {
   return reduceMotion ? 0 : STREAMING_REVEAL_HANDOFF_MS;
 }
+
+export interface MarkdownBlock {
+  readonly key: string;
+  readonly start: number;
+  readonly text: string;
+  readonly committed: boolean;
+}
+
+const LINK_REFERENCE_DEFINITION = /^[ ]{0,3}\[[^\]]+\]:/mu;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u;
+const MATH_BLOCK_START_RE = /^ {0,3}\$\$/u;
+const RAW_HTML_BLOCK_START_RE =
+  /^ {0,3}(<!--|<pre(?:\s|>|$)|<script(?:\s|>|$)|<style(?:\s|>|$)|<textarea(?:\s|>|$))/iu;
+const LIST_ITEM_LINE_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/u;
+const INDENTED_CONTINUATION_RE = /^(?: {2,}|\t)/u;
+const INDENTED_CODE_LINE_RE = /^(?: {4}|\t)/u;
+
+function rawHtmlClosesOnSameLine(tag: string, body: string): boolean {
+  const lower = tag.toLowerCase();
+  if (lower === "<!--") return body.includes("-->");
+  return body.toLowerCase().includes(`</${lower.slice(1)}>`);
+}
+
+interface MarkdownBlockScan {
+  blocks: MarkdownBlock[];
+  commitCount: number;
+  commitEnd: number;
+  fallback: boolean;
+}
+
+function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan {
+  if (!text) return { blocks: [], commitCount: 0, commitEnd: baseOffset, fallback: false };
+
+  const blocks: MarkdownBlock[] = [];
+  let commitCount = 0;
+  let commitEnd = baseOffset;
+
+  let blockStart = 0;
+  let pendingSplitEnd = -1;
+  let hasContentInBlock = false;
+  let blockContainsList = false;
+  let blockContainsIndentedCode = false;
+  let fence: { char: string; length: number } | null = null;
+  let inMathBlock = false;
+
+  let offset = 0;
+  while (offset < text.length) {
+    const newline = text.indexOf("\n", offset);
+    const closed = newline >= 0;
+    const lineEnd = closed ? newline + 1 : text.length;
+    const rawBodyEnd = closed ? newline : text.length;
+    const bodyEnd =
+      rawBodyEnd > offset && text[rawBodyEnd - 1] === "\r" ? rawBodyEnd - 1 : rawBodyEnd;
+    const body = text.slice(offset, bodyEnd);
+    const trimmed = body.trim();
+
+    if (fence) {
+      const closeMatch = FENCE_CLOSE_RE.exec(body);
+      if (closeMatch) {
+        const marker = closeMatch[1]!;
+        if (marker[0] === fence.char && marker.length >= fence.length) {
+          fence = null;
+        }
+      }
+      offset = lineEnd;
+      continue;
+    }
+
+    if (inMathBlock) {
+      if (trimmed.includes("$$")) {
+        inMathBlock = false;
+      }
+      offset = lineEnd;
+      continue;
+    }
+
+    if (!trimmed) {
+      if (closed && hasContentInBlock && pendingSplitEnd < 0) {
+        pendingSplitEnd = lineEnd;
+      }
+      offset = lineEnd;
+      continue;
+    }
+
+    if (pendingSplitEnd >= 0) {
+      if (
+        (blockContainsList &&
+          (INDENTED_CONTINUATION_RE.test(body) || LIST_ITEM_LINE_RE.test(body))) ||
+        (blockContainsIndentedCode && INDENTED_CODE_LINE_RE.test(body))
+      ) {
+        return { blocks: [], commitCount: 0, commitEnd: baseOffset, fallback: true };
+      }
+      const start = baseOffset + blockStart;
+      blocks.push({
+        key: `block:${start}`,
+        start,
+        text: text.slice(blockStart, pendingSplitEnd),
+        committed: true,
+      });
+      commitCount = blocks.length;
+      commitEnd = baseOffset + pendingSplitEnd;
+
+      blockStart = pendingSplitEnd;
+      pendingSplitEnd = -1;
+      hasContentInBlock = false;
+      blockContainsList = false;
+      blockContainsIndentedCode = false;
+    }
+
+    hasContentInBlock = true;
+
+    const rawHtml = RAW_HTML_BLOCK_START_RE.exec(body)?.[1];
+    if (rawHtml && !rawHtmlClosesOnSameLine(rawHtml, body)) {
+      return { blocks: [], commitCount: 0, commitEnd: baseOffset, fallback: true };
+    }
+
+    const fenceOpen = FENCE_OPEN_RE.exec(body);
+    if (fenceOpen) {
+      const marker = fenceOpen[1]!;
+      const rest = fenceOpen[2]!;
+      if (marker[0] !== "`" || !rest.includes("`")) {
+        fence = { char: marker[0]!, length: marker.length };
+        offset = lineEnd;
+        continue;
+      }
+    }
+
+    if (MATH_BLOCK_START_RE.test(body)) {
+      if (!trimmed.slice(2).includes("$$")) {
+        inMathBlock = true;
+      }
+      offset = lineEnd;
+      continue;
+    }
+
+    if (LIST_ITEM_LINE_RE.test(body)) {
+      blockContainsList = true;
+    }
+    if (INDENTED_CODE_LINE_RE.test(body)) {
+      blockContainsIndentedCode = true;
+    }
+
+    offset = lineEnd;
+  }
+
+  if (hasContentInBlock) {
+    const start = baseOffset + blockStart;
+    const end = pendingSplitEnd >= 0 ? pendingSplitEnd : text.length;
+    blocks.push({
+      key: `block:${start}`,
+      start,
+      text: text.slice(blockStart, end),
+      committed: pendingSplitEnd >= 0,
+    });
+  }
+
+  return { blocks, commitCount, commitEnd, fallback: false };
+}
+
+function hasCrossBlockReferenceOrFootnote(content: string): boolean {
+  if (content.includes("[^")) return true;
+  if (content.includes("]:") && LINK_REFERENCE_DEFINITION.test(content)) return true;
+  return false;
+}
+
+/**
+ * Splits top-level Markdown blocks at closed blank lines whenever the content
+ * has no cross-block constructs (link reference definitions, footnotes, loose
+ * list continuations, multi-block indented code, or unclosed raw HTML).
+ * Returns `null` when callers must fall back to single-document parsing.
+ */
+export function splitMarkdownBlocks(content: string): MarkdownBlock[] | null {
+  if (!content) return [];
+  if (hasCrossBlockReferenceOrFootnote(content)) return null;
+  const result = scanMarkdownBlocks(content, 0);
+  return result.fallback ? null : result.blocks;
+}
+
+/**
+ * Incremental version of `splitMarkdownBlocks` for streaming Markdown:
+ * committed blocks before the last confirmed safe boundary are preserved by
+ * reference, so only the open tail is scanned per release.
+ */
+export class IncrementalMarkdownBlockSplitter {
+  private committedPrefix = "";
+  private committedBlocks: MarkdownBlock[] = [];
+  private fallbackPrefix: string | null = null;
+
+  parse(content: string): MarkdownBlock[] | null {
+    if (!content) {
+      this.committedPrefix = "";
+      this.committedBlocks = [];
+      this.fallbackPrefix = null;
+      return [];
+    }
+    if (this.fallbackPrefix !== null && content.startsWith(this.fallbackPrefix)) {
+      return null;
+    }
+    this.fallbackPrefix = null;
+    if (hasCrossBlockReferenceOrFootnote(content)) {
+      this.committedPrefix = "";
+      this.committedBlocks = [];
+      this.fallbackPrefix = content;
+      return null;
+    }
+    if (!content.startsWith(this.committedPrefix)) {
+      this.committedPrefix = "";
+      this.committedBlocks = [];
+    }
+    const base = this.committedPrefix.length;
+    const tail = scanMarkdownBlocks(content.slice(base), base);
+    if (tail.fallback) {
+      this.committedPrefix = "";
+      this.committedBlocks = [];
+      this.fallbackPrefix = content;
+      return null;
+    }
+    const blocks = this.committedBlocks.length
+      ? this.committedBlocks.concat(tail.blocks)
+      : tail.blocks;
+    if (tail.commitCount > 0) {
+      this.committedPrefix = content.slice(0, tail.commitEnd);
+      this.committedBlocks = blocks.slice(0, this.committedBlocks.length + tail.commitCount);
+    }
+    return blocks;
+  }
+}

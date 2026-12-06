@@ -9,6 +9,7 @@
 // Floating over a narrow chat, it repeats a waiting hand-off card's buttons.
 
 import * as React from "react";
+import "../settings/settings.css";
 import { LiveGuard } from "../../components/live-guard";
 import {
   WorkbenchPanel,
@@ -22,7 +23,7 @@ import {
 } from "../../lib/environment-panel-layout";
 import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
-import { useBot } from "../../lib/queries";
+import { useBot } from "../../lib/queries-bots";
 import { cn } from "../../lib/ui-utils";
 import { useContainerWidth } from "../../lib/use-container-width";
 import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-advanced";

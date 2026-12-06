@@ -6,7 +6,8 @@ import {
   routeLiveAudioOutput,
 } from "../../lib/live-audio-devices";
 import { playLiveConnectionCue } from "../../lib/dictation-sounds";
-import { assistantLiveApi, computerUseApi } from "../../lib/ipc";
+import { assistantLiveApi } from "../../lib/ipc-bots";
+import { computerUseApi } from "../../lib/ipc-settings";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { useProviders } from "../../lib/queries";
 import type { ComputerUseStatus } from "../../lib/types";

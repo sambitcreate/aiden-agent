@@ -4,7 +4,7 @@ import { Download, Loader2, RefreshCw, Trash2 } from "lucide-react";
 
 import { Button, Text, toast } from "../ui";
 import { Progress } from "../ui-primitives";
-import { harnessApi } from "../../lib/ipc";
+import { harnessApi } from "../../lib/ipc-settings";
 import {
   formatHarnessBytes,
   harnessPhaseLabel,

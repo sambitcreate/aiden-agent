@@ -116,7 +116,12 @@ import type {
   AppUpdateRestartResult,
 } from "../renderer/shared/app-update.js";
 import { devLogPath } from "./services/dev-log.js";
-import { flushDiagnosticJournal, writeDiagnosticEvent } from "./services/diagnostic-journal.js";
+import {
+  flushDiagnosticJournal,
+  pruneExpiredDiagnosticJournal,
+  writeDiagnosticEvent,
+} from "./services/diagnostic-journal.js";
+import { hasPersistedBotState, startBotApplication } from "./services/bot-startup-core.js";
 import { openProcessStartupIpcAdmission } from "./services/startup-ipc-admission.js";
 import { projectDiagnosticError } from "./services/diagnostics-contract.js";
 import { flushDiagnosticHealth } from "./services/diagnostic-health.js";
@@ -214,6 +219,12 @@ import {
 import { isAuxiliaryWindow } from "./windows/auxiliary-windows.js";
 import { hostPlatformCapabilities } from "./services/host-platform-capabilities.js";
 import { reconcileChatScopedStores } from "./services/startup-chat-reconciliation.js";
+import {
+  hasPendingWorktreeDeletionJournals,
+  hasSubagentStartupState,
+  isEmptyChatMigrationCompleted,
+} from "./services/startup-fast-path-checks.js";
+import { chatSurface } from "../renderer/shared/chat-visibility.js";
 import { mcpServerOffersTools } from "../renderer/shared/mcp-exposure.js";
 import { hasPlaintextMcpFields } from "./services/mcp-field-secrets-core.js";
 import { goalTurnHooks, installGoalTurnHooks } from "./services/goal/goal-turn-hooks.js";
@@ -245,9 +256,21 @@ const browserModule = createLazyModule(() => import("./services/browser/service.
 const terminalModule = createLazyModule(async () => {
   const mod = await import("./services/terminal.js");
   mod.terminalService.setOutputObserver(observeTerminalOutputForBrowser);
+  if (!shutdownHasBegun()) {
+    try {
+      const { terminalService } = mod;
+      const { TerminalHistoryStore } = await import("./services/terminal-history.js");
+      terminalService.installHistoryStore(await TerminalHistoryStore.create());
+    } catch (error) {
+      logger.warn(
+        "terminal",
+        "Persisted terminal history is unavailable; terminals will remain session-only.",
+        error,
+      );
+    }
+  }
   return mod;
 });
-const terminalHistoryModule = createLazyModule(() => import("./services/terminal-history.js"));
 const llmClientModule = createLazyModule(() => import("./services/llm-client.js"));
 const subagentRuntimeModule = createLazyModule(
   () => import("./services/subagents/child-agent-runtime.js"),
@@ -263,9 +286,6 @@ const backgroundSubagentModule = createLazyModule(
 );
 const subagentAgentsServiceModule = createLazyModule(
   () => import("./services/subagents/subagent-agents-service-main.js"),
-);
-const subagentMemoryRefinementsModule = createLazyModule(
-  () => import("./services/subagents/subagent-memory-refinements-main.js"),
 );
 const subagentWatchdogServiceModule = createLazyModule(
   () => import("./services/subagents/watchdog/subagent-watchdog-service-main.js"),
@@ -321,21 +341,22 @@ const workspaceArtifactsModule = createLazyModule(
 );
 const onboardingResetModule = createLazyModule(() => import("./services/onboarding-reset.js"));
 const onboardingStateModule = createLazyModule(() => import("./services/onboarding-state.js"));
+const chatDeletionRecoveryModule = createLazyModule(
+  () => import("./services/chat-deletion-reconciliation.js"),
+);
 const gitWorktreeRecoveryModule = createLazyModule(async () => {
-  const [git, worktreeRecovery, chatDeletionRecovery] = await Promise.all([
+  const [git, worktreeRecovery] = await Promise.all([
     import("./services/git.js"),
     import("./services/managed-worktree-deletion-recovery.js"),
-    import("./services/chat-deletion-reconciliation.js"),
   ]);
-  return { ...git, ...worktreeRecovery, ...chatDeletionRecovery };
+  return { ...git, ...worktreeRecovery };
 });
 const botStartupBundleModule = createLazyModule(async () => {
-  const [startup, appService, connectionSetup] = await Promise.all([
-    import("./services/bot-startup-core.js"),
+  const [appService, connectionSetup] = await Promise.all([
     import("./services/bot-application-service-main.js"),
     import("./services/bot-connection-setup.js"),
   ]);
-  return { ...startup, ...appService, ...connectionSetup };
+  return { ...appService, ...connectionSetup };
 });
 
 function isAidenRemoteKeepingAppAlive(): boolean {
@@ -584,7 +605,8 @@ function cleanupApplication(): void {
   const geminiLive = peekLoadedSubsystem("geminiLiveService");
   if (geminiLive) void geminiLive.shutdown();
   peekLoadedSubsystem("telegramService")?.stop();
-  const loadedBackgroundSubagent = backgroundSubagentModule.peek();
+  const loadedBackgroundSubagent =
+    peekLoadedSubsystem("backgroundSubagents") ?? backgroundSubagentModule.peek();
   if (loadedBackgroundSubagent) {
     loadedBackgroundSubagent.backgroundSubagentNoticesMain.dispose();
     loadedBackgroundSubagent.backgroundSubagentMain.abortAll();
@@ -841,7 +863,9 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       () => loadedFollowThrough.shutdownFollowThrough(),
     );
   }
-  const loadedBackgroundSubagents = await backgroundSubagentModule.peekOrAwaitInFlight();
+  const loadedBackgroundSubagents =
+    peekLoadedSubsystem("backgroundSubagents") ??
+    (await backgroundSubagentModule.peekOrAwaitInFlight());
   let backgroundSubagentsSettled = true;
   if (loadedBackgroundSubagents) {
     const backgroundSubagentShutdown = await settleShutdownStep(
@@ -1153,6 +1177,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   await flushSubagentRuntimeDiagnostics(1_000);
   await flushDiagnosticJournal(1_000);
   await flushDiagnosticHealth(1_000);
+  peekLoadedSubsystem("piCredentialStore")?.clearCache();
   forceAppQuit = true;
   if (updateInstall.take()) {
     if (appUpdateService.installDownloadedUpdateAndRestart()) {
@@ -1983,7 +2008,22 @@ const linuxBackgroundTray = createLinuxBackgroundTrayController({
   },
 });
 
-async function createMainWindow(options: { startupAdmissionHeld?: boolean } = {}): Promise<void> {
+function mainWindowDisplayWorkAreas() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const displays = [
+    primaryDisplay,
+    ...screen.getAllDisplays().filter((display) => display.id !== primaryDisplay.id),
+  ];
+  return displays.map((display) => display.workArea);
+}
+
+async function createMainWindow(
+  options: {
+    startupAdmissionHeld?: boolean;
+    preloadedSettings?: AppSettings;
+    preloadedWindowState?: Awaited<ReturnType<typeof mainWindowState.restore>>;
+  } = {},
+): Promise<void> {
   let rendererCrashTimes: number[] = [];
   // macOS activate, a second-instance event, or a newly registered global
   // shortcut can all arrive while whenReady is still initializing. Never let
@@ -1996,20 +2036,14 @@ async function createMainWindow(options: { startupAdmissionHeld?: boolean } = {}
     return;
   }
 
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const displays = [
-    primaryDisplay,
-    ...screen.getAllDisplays().filter((display) => display.id !== primaryDisplay.id),
-  ];
-  const restoredWindowState = await mainWindowState.restore(
-    displays.map((display) => display.workArea),
-  );
+  const restoredWindowState =
+    options.preloadedWindowState ?? (await mainWindowState.restore(mainWindowDisplayWorkAreas()));
   if (mainWindow && !mainWindow.isDestroyed()) {
     await revealExistingMainWindow(mainWindow);
     return;
   }
 
-  const settings = await configStore.getSettings();
+  const settings = options.preloadedSettings ?? (await configStore.getSettings());
   const appearance = appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
   lastMainWindowAppearance = appearance;
   const windowChrome = resolveWindowChrome({
@@ -2624,6 +2658,7 @@ if (!ownsSingleInstanceLock) {
     (event) => !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
     {
       navigateMainWindow: (path) => navigateMainWindowAndWait(path),
+      loadTerminal: () => terminalModule.load(),
     },
   );
   registeredLazyHandlerGroups = [...lazyHandlerGroups, registerLazyBrowserHandlers()];
@@ -2725,6 +2760,7 @@ if (!ownsSingleInstanceLock) {
     logger.info("electron-lifecycle", "Application will-quit");
     disposeVisualSnapshots();
     cleanupApplication();
+    peekLoadedSubsystem("piCredentialStore")?.clearCache();
   });
   app.on("quit", (_event, exitCode) => {
     logger.info("electron-lifecycle", "Application quit", { exitCode });
@@ -2927,9 +2963,11 @@ if (!ownsSingleInstanceLock) {
       // with the reconcile chain below. The startup IPC admission (installed in
       // bootstrap.ts) holds every renderer invoke until that chain finishes,
       // so no renderer reads or writes state before reconciliation.
-      nativeTheme.themeSource = normalizeAppearanceConfig(
-        (await configStore.getSettings()).appearance,
-      ).mode;
+      const [preloadedSettings, preloadedWindowState] = await Promise.all([
+        configStore.getSettings(),
+        mainWindowState.restore(mainWindowDisplayWorkAreas()),
+      ]);
+      nativeTheme.themeSource = normalizeAppearanceConfig(preloadedSettings.appearance).mode;
       // Before the window loads: a document only gets the custom-scheme image
       // loaders that exist when it commits. The store itself opens below.
       installStudioAssetProtocol({
@@ -2946,29 +2984,24 @@ if (!ownsSingleInstanceLock) {
       // handler must exist before the document commits (same Electron URLLoaderFactory rule).
       registerChatAttachmentProtocol();
       registerGenerativeUiProtocol();
-      initialMainWindow = createMainWindow({ startupAdmissionHeld: true });
+      initialMainWindow = createMainWindow({
+        startupAdmissionHeld: true,
+        preloadedSettings,
+        preloadedWindowState,
+      });
       // Observed below after reconciliation; never an unhandled rejection.
       initialMainWindow.catch(() => undefined);
       // Independent: each owns its own userData folder (terminal-history,
       // aiden-live, hooks, subagent trust stores) and module state, and each failure only warns.
       // Each step is skipped once a quit has begun, so no service starts after shutdown.
+      const userDataPath = app.getPath("userData");
+      addProtectedAgentConfigRoots([
+        path.join(userDataPath, "subagent-memory"),
+        path.join(userDataPath, "subagent-refinements"),
+        path.join(userDataPath, "subagent-forks"),
+        path.join(userDataPath, "workflow-resources-trust.json"),
+      ]);
       await Promise.all([
-        (async () => {
-          if (shutdownHasBegun()) return;
-          try {
-            const [{ terminalService }, { TerminalHistoryStore }] = await Promise.all([
-              terminalModule.load(),
-              terminalHistoryModule.load(),
-            ]);
-            terminalService.installHistoryStore(await TerminalHistoryStore.create());
-          } catch (error) {
-            logger.warn(
-              "terminal",
-              "Persisted terminal history is unavailable; terminals will remain session-only.",
-              error,
-            );
-          }
-        })(),
         (async () => {
           if (shutdownHasBegun()) return;
           try {
@@ -2987,19 +3020,18 @@ if (!ownsSingleInstanceLock) {
             const [
               { initializeHookService },
               { initializeSubagentAgentsService },
-              { initializeSubagentMemoryRefinementsService },
               { initializeSubagentWatchdogService },
             ] = await Promise.all([
               hookServiceModule.load(),
               subagentAgentsServiceModule.load(),
-              subagentMemoryRefinementsModule.load(),
               subagentWatchdogServiceModule.load(),
             ]);
             if (shutdownHasBegun()) return;
-            await initializeHookService();
-            await initializeSubagentAgentsService();
-            initializeSubagentMemoryRefinementsService();
-            await initializeSubagentWatchdogService();
+            await Promise.all([
+              initializeHookService(),
+              initializeSubagentAgentsService(),
+              initializeSubagentWatchdogService(),
+            ]);
           } catch (error) {
             logger.warn(
               "hooks",
@@ -3011,30 +3043,24 @@ if (!ownsSingleInstanceLock) {
       ]);
       // Reconcile every persisted active child at the actual restart boundary,
       // before a renderer can read or append run history.
-      await piRuntimeEffectStore.initialize();
-      await displayImageArtifactStore.initialize();
-      await generativeUiArtifactStore.initialize();
+      const [, , , , subagentStartupStatePresent] = await Promise.all([
+        piRuntimeEffectStore.initialize(),
+        displayImageArtifactStore.initialize(),
+        generativeUiArtifactStore.initialize(),
+        startStudioAssets({
+          enabled: studioAssetsEnabled(),
+          store: studioAssetStore,
+          onError: (error) =>
+            logger.warn(
+              "studio",
+              "Studio assets are unavailable; Images will report a storage error.",
+              error,
+            ),
+        }),
+        hasSubagentStartupState(userDataPath),
+      ]);
       // Remove picture files left behind by chats deleted while Aiden was closed.
       chatStore.scheduleImageSweep();
-      // Phones and other clients that cannot draw a visual get its snapshot.
-      const { createMainVisualSnapshotQueue } = await visualSnapshotMainModule.load();
-      installVisualSnapshotQueue(
-        createMainVisualSnapshotQueue({
-          htmlFor: (chatId, mediaId) => generativeUiArtifactStore.htmlFor(chatId, mediaId),
-          addVisualSnapshots: (chatId, messageId, snapshots) =>
-            chatStore.addVisualSnapshots(chatId, messageId, snapshots),
-        }),
-      );
-      await startStudioAssets({
-        enabled: studioAssetsEnabled(),
-        store: studioAssetStore,
-        onError: (error) =>
-          logger.warn(
-            "studio",
-            "Studio assets are unavailable; Images will report a storage error.",
-            error,
-          ),
-      });
       // Directly after the studio assets and before startup IPC admission: the ledger's restart sweep
       // runs here exactly once, before any run can start. With the flag off nothing is created.
       if (createImagesEnabled() && !shutdownHasBegun()) {
@@ -3073,23 +3099,31 @@ if (!ownsSingleInstanceLock) {
           new Error(generativeUiArtifactAvailability.reason),
         );
       }
-      addProtectedAgentConfigRoots([
-        path.join(app.getPath("userData"), "subagent-forks"),
-        path.join(app.getPath("userData"), "workflow-resources-trust.json"),
-      ]);
-      const [
-        { subagentRunStore },
-        {
-          backgroundSubagentMain,
-          backgroundSubagentNoticesMain,
-          installBackgroundSubagentMainControls,
-          runDesktopStartupWorkflowAutoResume,
-          subagentWorktreeManagerMain,
-        },
-      ] = await Promise.all([subagentRunStoreModule.load(), backgroundSubagentModule.load()]);
-      await subagentRunStore.initialize();
-      installBackgroundSubagentMainControls();
-      await backgroundSubagentMain.reconcileStartup();
+      const loadedSubagents = subagentStartupStatePresent
+        ? await (async () => {
+            const [
+              { subagentRunStore },
+              {
+                backgroundSubagentMain,
+                backgroundSubagentNoticesMain,
+                installBackgroundSubagentMainControls,
+                noteBackgroundSubagentStartupReconciled,
+                runDesktopStartupWorkflowAutoResume,
+                subagentWorktreeManagerMain,
+              },
+            ] = await Promise.all([subagentRunStoreModule.load(), backgroundSubagentModule.load()]);
+            await subagentRunStore.initialize();
+            installBackgroundSubagentMainControls();
+            await backgroundSubagentMain.reconcileStartup();
+            noteBackgroundSubagentStartupReconciled();
+            return {
+              subagentRunStore,
+              backgroundSubagentNoticesMain,
+              runDesktopStartupWorkflowAutoResume,
+              subagentWorktreeManagerMain,
+            };
+          })()
+        : undefined;
       // Expiry cleanup is not part of reconciliation; let it run alongside
       // the rest of startup instead of delaying the first window.
       void toolOutputStore.pruneExpired().catch(() => {
@@ -3114,20 +3148,8 @@ if (!ownsSingleInstanceLock) {
           savedFollowThroughGoals,
           startFollowThrough,
         },
-        {
-          gitDeleteManagedWorktree,
-          gitFinalizeManagedWorktreeDeletion,
-          gitFinalizeOrphanedManagedWorktreeDeletionJournals,
-          gitManagedWorktreeDeletionPending,
-          reconcilePendingManagedWorktreeDeletions,
-          reconcilePendingChatDeletions,
-        },
         { piCompactionSessionStore },
-      ] = await Promise.all([
-        followThroughModule.load(),
-        gitWorktreeRecoveryModule.load(),
-        piCompactionSessionStoreModule.load(),
-      ]);
+      ] = await Promise.all([followThroughModule.load(), piCompactionSessionStoreModule.load()]);
       // Design mode's live apps run as background jobs; connect once follow-through loads.
       connectDesignAppJobs({
         jobs: backgroundJobs,
@@ -3149,72 +3171,103 @@ if (!ownsSingleInstanceLock) {
       );
       // Design apps start only once the last session's leftovers are reaped.
       designAppRecoveryDone(processRecoveryReady);
-      await reconcilePendingChatDeletions(subagentRunStore, (chatId) =>
-        designCanvasLoader.track(async () => {
-          backgroundSubagentNoticesMain.chatDeleted(chatId);
-          await subagentWorktreeManagerMain.tombstoneChatWorktrees(chatId);
-          await toolOutputStore.deleteByChat(chatId);
-          if (displayImageArtifactAvailability.available) {
-            await displayImageArtifactStore.deleteChat(chatId);
-          }
-          if (generativeUiArtifactAvailability.available) {
-            await generativeUiArtifactStore.deleteChat(chatId);
-          }
-          await piRuntimeEffectStore.deleteChat(chatId);
-          await piCompactionSessionStore.deleteChat(chatId);
-          // The chat's comments and view leave its workspace's canvas before the
-          // remove, and its claim and artifact frames after it; the canvas stays.
-          const [{ recoverDeletedChatCanvas }, { forgetChatInboxState }] = await Promise.all([
-            import("./services/design-canvas/cleanup.js"),
-            chatInboxForgetModule.load(),
-          ]);
-          await designCanvasLoader.run(({ designCanvasChatCleanup, designWorkspaceCanvasStore }) =>
-            recoverDeletedChatCanvas(
-              {
-                getMeta: (id) => chatStore.getMeta(id),
-                remove: (id) => chatStore.remove(id),
-                cleanup: designCanvasChatCleanup,
-                workspaceIds: () => designWorkspaceCanvasStore.workspaceIds(),
-                onError: (error) =>
-                  logger.warn(
-                    "design",
-                    "Could not remove a deleted chat's page claim and artifacts from its design canvas.",
-                    error,
-                  ),
-              },
+      if (loadedSubagents) {
+        const { reconcilePendingChatDeletions } = await chatDeletionRecoveryModule.load();
+        await reconcilePendingChatDeletions(loadedSubagents.subagentRunStore, (chatId) =>
+          designCanvasLoader.track(async () => {
+            loadedSubagents.backgroundSubagentNoticesMain.chatDeleted(chatId);
+            await loadedSubagents.subagentWorktreeManagerMain.tombstoneChatWorktrees(chatId);
+            await toolOutputStore.deleteByChat(chatId);
+            if (displayImageArtifactAvailability.available) {
+              await displayImageArtifactStore.deleteChat(chatId);
+            }
+            if (generativeUiArtifactAvailability.available) {
+              await generativeUiArtifactStore.deleteChat(chatId);
+            }
+            await piRuntimeEffectStore.deleteChat(chatId);
+            await piCompactionSessionStore.deleteChat(chatId);
+            // The chat's comments and view leave its workspace's canvas before the
+            // remove, and its claim and artifact frames after it; the canvas stays.
+            const [{ recoverDeletedChatCanvas }, { forgetChatInboxState }] = await Promise.all([
+              import("./services/design-canvas/cleanup.js"),
+              chatInboxForgetModule.load(),
+            ]);
+            await designCanvasLoader.run(
+              ({ designCanvasChatCleanup, designWorkspaceCanvasStore }) =>
+                recoverDeletedChatCanvas(
+                  {
+                    getMeta: (id) => chatStore.getMeta(id),
+                    remove: (id) => chatStore.remove(id),
+                    cleanup: designCanvasChatCleanup,
+                    workspaceIds: () => designWorkspaceCanvasStore.workspaceIds(),
+                    onError: (error) =>
+                      logger.warn(
+                        "design",
+                        "Could not remove a deleted chat's page claim and artifacts from its design canvas.",
+                        error,
+                      ),
+                  },
+                  chatId,
+                ),
+            );
+            // The same Inbox cleanup the live delete runs: no snooze or pin is left
+            // behind for a chat whose delete a crash cut short.
+            await forgetChatInboxState(
+              { readMarkers: chatReadMarkers, triage: chatTriage },
               chatId,
-            ),
-          );
-          // The same Inbox cleanup the live delete runs: no snooze or pin is left
-          // behind for a chat whose delete a crash cut short.
-          await forgetChatInboxState(
-            { readMarkers: chatReadMarkers, triage: chatTriage },
-            chatId,
-            (area, message, error) => logger.warn(area, message, error),
-          );
-        }),
-      );
+              (area, message, error) => logger.warn(area, message, error),
+            );
+          }),
+        );
+      }
       // Sweep any temporary floating chats left over from a prior crash, then
       // prepare No workspace folders before any renderer draft exists.
-      const [{ chatApplicationService }, { workspaceApplicationService }] = await Promise.all([
-        chatApplicationModule.load(),
-        workspaceApplicationModule.load(),
+      const [startupChats, startupWorkspaces] = await Promise.all([
+        chatStore.list(),
+        configStore.listWorkspaces(),
       ]);
-      await chatApplicationService.sweepOrphanedEphemeralChats().catch((error: unknown) => {
-        logger.warn("chats", "Could not sweep orphaned temporary chats at startup.", error);
-      });
+      const needsEphemeralSweep = startupChats.some((meta) => chatSurface(meta) === "ephemeral");
+      const chatWorkspaceIds = new Set(
+        startupChats.map((meta) => meta.workspaceId).filter((id): id is string => Boolean(id)),
+      );
+      const needsNoWorkspacePrep = startupWorkspaces.some(
+        (ws) =>
+          (ws.id === "default" && !ws.folderPath && !ws.noWorkspace && !ws.managedWorktree) ||
+          (Boolean(ws.noWorkspace) && ws.id !== "default" && !chatWorkspaceIds.has(ws.id)),
+      );
+      await Promise.all([
+        needsEphemeralSweep
+          ? chatApplicationModule
+              .load()
+              .then(({ chatApplicationService }) =>
+                chatApplicationService.sweepOrphanedEphemeralChats(),
+              )
+              .catch((error: unknown) => {
+                logger.warn("chats", "Could not sweep orphaned temporary chats at startup.", error);
+              })
+          : undefined,
+        needsNoWorkspacePrep
+          ? workspaceApplicationModule
+              .load()
+              .then(({ workspaceApplicationService }) =>
+                workspaceApplicationService.prepareNoWorkspaceChats(),
+              )
+              .catch((error: unknown) => {
+                logger.warn(
+                  "workspace",
+                  "No workspace chats could not be prepared; they keep their current folders.",
+                  error,
+                );
+              })
+          : undefined,
+      ]);
       // 24h auto-resume for interrupted workflows on interactive attended desktop reopen (D6).
       // Suppressed automatically in CI, tests, E2E, smoke, soak, and headless launches.
-      void runDesktopStartupWorkflowAutoResume().catch((error: unknown) => {
-        logger.warn("subagents", "Startup workflow auto-resume failed.", error);
-      });
-      await workspaceApplicationService.prepareNoWorkspaceChats().catch((error: unknown) => {
-        logger.warn(
-          "workspace",
-          "No workspace chats could not be prepared; they keep their current folders.",
-          error,
-        );
-      });
+      if (loadedSubagents) {
+        void loadedSubagents.runDesktopStartupWorkflowAutoResume().catch((error: unknown) => {
+          logger.warn("subagents", "Startup workflow auto-resume failed.", error);
+        });
+      }
       await recoverStagedArtifactsAtStartup({
         available: displayImageArtifactAvailability.available,
         store: displayImageArtifactStore,
@@ -3246,21 +3299,35 @@ if (!ownsSingleInstanceLock) {
           ),
       });
       if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
-        const [
-          { installElectronConnectorWatchTransport },
-          { startBotApplication, initializeBotApplicationService, trackConnectionSetupFocus },
-        ] = await Promise.all([
-          import("./services/bot-routine-events/connector-watch-startup.js"),
-          botStartupBundleModule.load(),
+        const [hasPersistedBots, chats] = await Promise.all([
+          hasPersistedBotState(runtimeProfile.userDataPath),
+          chatStore.list(),
         ]);
-        installElectronConnectorWatchTransport(true);
-        if (!shutdownHasBegun())
-          await startBotApplication({
-            supported: hostPlatformCapabilities().bots,
-            initialize: initializeBotApplicationService,
-            trackConnectionSetupFocus,
-            logError: (message, error) => logger.error("bots", message, error),
-          });
+        const hasBotStateOrChats =
+          hasPersistedBots || chats.some((chat) => chat.botId !== undefined);
+        if (hasBotStateOrChats && !shutdownHasBegun()) {
+          const [
+            { installElectronConnectorWatchTransport },
+            {
+              initializeBotApplicationService,
+              markBotApplicationStarted,
+              trackConnectionSetupFocus,
+            },
+          ] = await Promise.all([
+            import("./services/bot-routine-events/connector-watch-startup.js"),
+            botStartupBundleModule.load(),
+          ]);
+          installElectronConnectorWatchTransport(true);
+          if (!shutdownHasBegun()) {
+            const outcome = await startBotApplication({
+              supported: hostPlatformCapabilities().bots,
+              initialize: initializeBotApplicationService,
+              trackConnectionSetupFocus,
+              logError: (message, error) => logger.error("bots", message, error),
+            });
+            if (outcome === "started") markBotApplicationStarted();
+          }
+        }
       }
       // Bot computers left running by an earlier launch stop, and interrupted ones are
       // marked for Reset. Apple silicon only; a Mac that never chose Set up runs no Lume.
@@ -3274,8 +3341,10 @@ if (!ownsSingleInstanceLock) {
       // One-time legacy cleanup runs after recoverable artifacts and Bot identity
       // restoration, but before renderers, schedules, or remote clients can write.
       try {
-        const { migrateLegacyEmptyWorkspaceChats } = await emptyChatMigrationModule.load();
-        await migrateLegacyEmptyWorkspaceChats();
+        if (!(await isEmptyChatMigrationCompleted(userDataPath))) {
+          const { migrateLegacyEmptyWorkspaceChats } = await emptyChatMigrationModule.load();
+          await migrateLegacyEmptyWorkspaceChats();
+        }
       } catch (error) {
         // Do not admit new writers after an uncertain initial snapshot write:
         // otherwise a restart could mistake their new chats for legacy data.
@@ -3287,76 +3356,86 @@ if (!ownsSingleInstanceLock) {
         );
       }
       await reconcileChatScopedStores(chatStore, [piRuntimeEffectStore, piCompactionSessionStore]);
-      await reconcilePendingManagedWorktreeDeletions({
-        listWorkspaces: () => configStore.listWorkspaces(),
-        deletionPending: (workspace) => {
-          const managed = workspace.managedWorktree;
-          if (!managed?.worktreeGitDir || !managed.ownershipToken) return Promise.resolve(false);
-          return gitManagedWorktreeDeletionPending(
-            managed.worktreePath,
-            managed.worktreeGitDir,
-            managed.ownershipToken,
-          );
-        },
-        blockWorkspace: async (workspaceId) => {
-          const { scheduleService } = await scheduleModule.load();
-          await scheduleService.cancelWorkspace(workspaceId);
-          if (!processRecoveryReady) throw new Error("Background process recovery did not finish.");
-          await backgroundJobs.stopWorkspace(workspaceId, "access-changed");
-        },
-        deleteWorktree: async (workspace) => {
-          const managed = workspace.managedWorktree!;
-          await gitDeleteManagedWorktree(
-            managed.repositoryPath,
-            managed.worktreePath,
-            managed.branch,
-            managed.createdFromHead,
-            undefined,
-            managed.worktreeGitDir,
-            managed.ownershipToken,
-            managed.worktreeDevice,
-            managed.worktreeInode,
-          );
-        },
-        removeWorkspaceRecord: (workspaceId) =>
-          designCanvasLoader.track(async () => {
-            await configStore.removeWorkspace(workspaceId);
-            // Artifacts first, so a design-canvas load failure never leaves them behind.
-            const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
-            await removeWorkspaceArtifacts(workspaceId);
-            await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
-              removeDesignCanvasWorkspace(workspaceId),
+      if (await hasPendingWorktreeDeletionJournals(userDataPath, startupWorkspaces)) {
+        const {
+          gitDeleteManagedWorktree,
+          gitFinalizeManagedWorktreeDeletion,
+          gitFinalizeOrphanedManagedWorktreeDeletionJournals,
+          gitManagedWorktreeDeletionPending,
+          reconcilePendingManagedWorktreeDeletions,
+        } = await gitWorktreeRecoveryModule.load();
+        await reconcilePendingManagedWorktreeDeletions({
+          listWorkspaces: () => configStore.listWorkspaces(),
+          deletionPending: (workspace) => {
+            const managed = workspace.managedWorktree;
+            if (!managed?.worktreeGitDir || !managed.ownershipToken) return Promise.resolve(false);
+            return gitManagedWorktreeDeletionPending(
+              managed.worktreePath,
+              managed.worktreeGitDir,
+              managed.ownershipToken,
             );
-          }),
-        finalizeDeletion: async (workspace) => {
-          const managed = workspace.managedWorktree!;
-          await gitFinalizeManagedWorktreeDeletion(
-            managed.worktreePath,
-            managed.worktreeGitDir!,
-            managed.ownershipToken!,
-          );
-        },
-        finalizeOrphanedDeletions: async (referencedOwnershipTokens) => {
-          await gitFinalizeOrphanedManagedWorktreeDeletionJournals(
-            await ensureUserDataDir("worktrees"),
-            referencedOwnershipTokens,
-            (error) => {
-              logger.error(
-                "git",
-                "Could not finalize an orphaned managed worktree deletion journal; it was preserved.",
-                error,
+          },
+          blockWorkspace: async (workspaceId) => {
+            const { scheduleService } = await scheduleModule.load();
+            await scheduleService.cancelWorkspace(workspaceId);
+            if (!processRecoveryReady)
+              throw new Error("Background process recovery did not finish.");
+            await backgroundJobs.stopWorkspace(workspaceId, "access-changed");
+          },
+          deleteWorktree: async (workspace) => {
+            const managed = workspace.managedWorktree!;
+            await gitDeleteManagedWorktree(
+              managed.repositoryPath,
+              managed.worktreePath,
+              managed.branch,
+              managed.createdFromHead,
+              undefined,
+              managed.worktreeGitDir,
+              managed.ownershipToken,
+              managed.worktreeDevice,
+              managed.worktreeInode,
+            );
+          },
+          removeWorkspaceRecord: (workspaceId) =>
+            designCanvasLoader.track(async () => {
+              await configStore.removeWorkspace(workspaceId);
+              // Artifacts first, so a design-canvas load failure never leaves them behind.
+              const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
+              await removeWorkspaceArtifacts(workspaceId);
+              await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
+                removeDesignCanvasWorkspace(workspaceId),
               );
-            },
-          );
-        },
-        onError: (_workspaceId, error) => {
-          logger.error(
-            "git",
-            "Could not reconcile an interrupted managed worktree deletion; its scheduled work remains blocked.",
-            error,
-          );
-        },
-      });
+            }),
+          finalizeDeletion: async (workspace) => {
+            const managed = workspace.managedWorktree!;
+            await gitFinalizeManagedWorktreeDeletion(
+              managed.worktreePath,
+              managed.worktreeGitDir!,
+              managed.ownershipToken!,
+            );
+          },
+          finalizeOrphanedDeletions: async (referencedOwnershipTokens) => {
+            await gitFinalizeOrphanedManagedWorktreeDeletionJournals(
+              await ensureUserDataDir("worktrees"),
+              referencedOwnershipTokens,
+              (error) => {
+                logger.error(
+                  "git",
+                  "Could not finalize an orphaned managed worktree deletion journal; it was preserved.",
+                  error,
+                );
+              },
+            );
+          },
+          onError: (_workspaceId, error) => {
+            logger.error(
+              "git",
+              "Could not reconcile an interrupted managed worktree deletion; its scheduled work remains blocked.",
+              error,
+            );
+          },
+        });
+      }
       const settings = await configStore.getSettings();
       const [
         { reconcilePendingProviderCredentialRotation },
@@ -3429,7 +3508,6 @@ if (!ownsSingleInstanceLock) {
       const appearance = normalizeAppearanceConfig(settings.appearance);
       nativeTheme.themeSource = appearance.mode;
       applyMainWindowAppearance(appearancePreview.effective(appearance));
-      await restoreDockIconPreference(appearance.dockIcon);
       setupApplicationMenu(settings);
       initShortcutBindingsChanged(setupApplicationMenu);
 
@@ -3476,28 +3554,12 @@ if (!ownsSingleInstanceLock) {
           error,
         );
       }
-      refreshFoundationModelsStatus();
-      // Bot bubbles: the saved heads come back on the same side and height.
-      if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
-        const { startBotBubbles } = await botBubblesModule.load();
-        if (!shutdownHasBegun())
-          startBotBubbles({
-            current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
-            reveal: async () => {
-              await createMainWindow();
-              if (!(await waitForRendererReady())) return null;
-              const window = mainWindow;
-              if (!window || window.isDestroyed()) return null;
-              showAndFocus(window);
-              return window;
-            },
-            openExternal: openExternalUrl,
-          });
-      }
-      // Voice warm-up, a few seconds after launch so it never competes with the
-      // first window: the hidden dictation pill and the on-device voice model.
+      // Warm-ups deferred a few seconds after launch so they never compete with the
+      // first window: Apple Foundation Models probe, hidden dictation pill, and
+      // on-device voice model.
       setTimeout(() => {
         if (shutdownHasBegun()) return;
+        refreshFoundationModelsStatus();
         if (isDictationShortcutActive()) {
           void dictationModule
             .load()
@@ -3560,26 +3622,17 @@ if (!ownsSingleInstanceLock) {
           .catch((error: unknown) =>
             logger.warn("chat-orchestration", "Could not post started chats' owed endings.", error),
           );
-        void backgroundSubagentNoticesMain
-          .recoverUndelivered()
-          .catch((error: unknown) =>
-            logger.warn(
-              "subagents",
-              "Could not post undelivered background helper notices.",
-              error,
-            ),
-          );
-      }
-      // Watches runs, jobs and checks to keep the computer awake while Aiden works.
-      if (!shutdownHasBegun()) {
-        const { startKeepAwake } = await keepAwakeModule.load();
-        await startKeepAwake().catch((error: unknown) => {
-          logger.warn(
-            "keep-awake",
-            "Could not start keeping the computer awake while Aiden works.",
-            error,
-          );
-        });
+        if (loadedSubagents) {
+          void loadedSubagents.backgroundSubagentNoticesMain
+            .recoverUndelivered()
+            .catch((error: unknown) =>
+              logger.warn(
+                "subagents",
+                "Could not post undelivered background helper notices.",
+                error,
+              ),
+            );
+        }
       }
       // Back in front, awake or unlocked: followed pull requests may have
       // moved while nobody looked. These nudges are debounced and read a
@@ -3613,6 +3666,60 @@ if (!ownsSingleInstanceLock) {
 
       openProcessStartupIpcAdmission();
       startupIpcAdmitted = true;
+      void Promise.allSettled([
+        shutdownHasBegun() ? Promise.resolve() : restoreDockIconPreference(appearance.dockIcon),
+        // Phones and other clients that cannot draw a visual get its snapshot.
+        shutdownHasBegun()
+          ? Promise.resolve()
+          : visualSnapshotMainModule.load().then(({ createMainVisualSnapshotQueue }) => {
+              if (shutdownHasBegun()) return;
+              installVisualSnapshotQueue(
+                createMainVisualSnapshotQueue({
+                  htmlFor: (chatId, mediaId) => generativeUiArtifactStore.htmlFor(chatId, mediaId),
+                  addVisualSnapshots: (chatId, messageId, snapshots) =>
+                    chatStore.addVisualSnapshots(chatId, messageId, snapshots),
+                }),
+              );
+            }),
+        // Bot bubbles: the saved heads come back on the same side and height.
+        hostPlatformCapabilities().bots && !shutdownHasBegun()
+          ? botBubblesModule.load().then(({ startBotBubbles }) => {
+              if (shutdownHasBegun()) return;
+              startBotBubbles({
+                current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+                reveal: async () => {
+                  await createMainWindow();
+                  if (!(await waitForRendererReady())) return null;
+                  const window = mainWindow;
+                  if (!window || window.isDestroyed()) return null;
+                  showAndFocus(window);
+                  return window;
+                },
+                openExternal: openExternalUrl,
+              });
+            })
+          : Promise.resolve(),
+        // Watches runs, jobs and checks to keep the computer awake while Aiden works.
+        shutdownHasBegun()
+          ? Promise.resolve()
+          : keepAwakeModule.load().then(async ({ startKeepAwake, stopKeepAwake }) => {
+              if (shutdownHasBegun()) {
+                stopKeepAwake();
+                return;
+              }
+              await startKeepAwake().catch((error: unknown) => {
+                logger.warn(
+                  "keep-awake",
+                  "Could not start keeping the computer awake while Aiden works.",
+                  error,
+                );
+              });
+              if (shutdownHasBegun()) {
+                stopKeepAwake();
+              }
+            }),
+      ]);
+      void pruneExpiredDiagnosticJournal().catch(() => undefined);
       void analyticsService().start();
       writeDiagnosticEvent({
         level: "info",

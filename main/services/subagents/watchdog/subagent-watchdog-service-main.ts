@@ -1,7 +1,7 @@
 // Electron main singleton owning the trusted WATCHDOG.md service (Slice B4).
 
 import { app } from "electron";
-import { workspaceApplicationService } from "../../workspace-application-service-main.js";
+import { configStore } from "../../config-store.js";
 import {
   createSubagentWatchdogService,
   type SubagentWatchdogService,
@@ -14,7 +14,7 @@ export function getSubagentWatchdogService(): SubagentWatchdogService {
     service = createSubagentWatchdogService({
       profileRoot: () => app.getPath("userData"),
       listWorkspaces: async () =>
-        (await workspaceApplicationService.list()).flatMap((ws) =>
+        (await configStore.listWorkspaces()).flatMap((ws) =>
           ws.folderPath && !ws.noWorkspace
             ? [{ id: ws.id, name: ws.name, folderPath: ws.folderPath }]
             : [],

@@ -1,5 +1,6 @@
 import { emitBotTestNotification, installBotTestIpc } from "./bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { createBotTestQueryClient, mountWithBotRouter } from "./bots/test-providers";
@@ -7,7 +8,6 @@ import { hostQueryKeys } from "../lib/hosts/host-query-keys";
 import { detectedKeyboardPlatform } from "../shared/keybindings";
 import type { PeerHostView } from "../shared/peer-host";
 import type { PeerOperation } from "../shared/peer-operation";
-import { RemoteBotChatView } from "./remote-bot-chat-view";
 import { toast } from "../components/ui";
 import { clearHandoffTaken } from "../components/bots/handoff-taken";
 import { RemoteBotsSection } from "../components/remote-bots-section";
@@ -16,6 +16,16 @@ import {
   AIDEN_CONTENT_REGIONS_SOURCE,
   type AidenContentRegionFacts,
 } from "../../main/services/gemini-live/app-control/page-action";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { RemoteBotChatView } = await import("./remote-bot-chat-view");
 
 afterEach(() => {
   cleanup();

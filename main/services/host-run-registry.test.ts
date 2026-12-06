@@ -694,3 +694,83 @@ test("subscribers are woken per append until they unsubscribe, and faulty observ
   assert.equal(registry.summary("run-1")!.lastSequence, 4);
   assert.equal(registry.summary("run-1")!.state, "needs_approval");
 });
+
+test("head-indexed trim across compaction threshold preserves contiguous sequence window and snapshot cursors", () => {
+  const { registry } = harness({
+    maxEventsPerRun: 12,
+    maxEventBytesPerRun: 512 * 1024,
+    maxTotalEventBytes: 2 * 1024 * 1024,
+    deltaCoalesceMs: 0,
+  });
+  registry.begin({ runId: "run-1", chatId: "chat-1", origin: "renderer" });
+  for (let index = 0; index < 700; index += 1) {
+    registry.publish("run-1", "chat:delta", { delta: `chunk-${index}` });
+  }
+  const summary = registry.summary("run-1")!;
+  assert.equal(summary.lastSequence, 701);
+
+  const missed = registry.read("run-1", 0);
+  assert.equal(missed.kind, "snapshot_required");
+  assert.equal(missed.nextSequence, 701 - 12 + 1);
+
+  const tail = events(registry.read("run-1", missed.nextSequence - 1));
+  assert.equal(tail.length, 12);
+  assert.deepEqual(
+    tail.map((event) => event.sequence),
+    Array.from({ length: 12 }, (_, idx) => missed.nextSequence + idx),
+  );
+  assert.equal(tail[0]!.payload.text, "chunk-688");
+  assert.equal(tail[11]!.payload.text, "chunk-699");
+});
+
+test("incremental extendOpenDelta matches JSON UTF-8 byte limits and enforces coalescing ceiling", () => {
+  let now = 1_000;
+  const registry = new HostRunRegistry({
+    now: () => now,
+    deltaCoalesceMs: 60_000,
+    maxEventsPerRun: 100,
+    maxEventBytesPerRun: 2 * 1024 * 1024,
+    maxTotalEventBytes: 4 * 1024 * 1024,
+  });
+  registry.begin({ runId: "run-1", chatId: "chat-1", origin: "renderer" });
+  const multiByteChunk = '😀\n"quote"\\slash'.repeat(500);
+  for (let index = 0; index < 35; index += 1) {
+    now += 1;
+    registry.publish("run-1", "chat:delta", { delta: multiByteChunk });
+  }
+  const retained = events(registry.read("run-1", 1));
+  assert.ok(retained.length >= 2, "expected coalescing to split once 256 KiB ceiling approached");
+  for (const event of retained) {
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(event), "utf8") <= 256 * 1024,
+      "coalesced event must stay within MAX_COALESCED_DELTA_EVENT_BYTES",
+    );
+  }
+  const combined = retained.map((event) => String(event.payload.text)).join("");
+  assert.equal(combined, multiByteChunk.repeat(35));
+});
+
+test("publish throttles expiration sweeps to 30s while read and list prune immediately", () => {
+  let now = 1_000;
+  const registry = new HostRunRegistry({
+    now: () => now,
+    terminalRetentionMs: 5_000,
+  });
+  registry.begin({ runId: "run-expired", chatId: "chat-old", origin: "renderer" });
+  registry.publish("run-expired", "chat:done", {});
+
+  now = 2_000;
+  registry.begin({ runId: "run-live", chatId: "chat-live", origin: "renderer" });
+  // Advance past run-expired's retention (2_000 + 5_000 = 7_000), still within 30s of lastPruneAt (2_000).
+  now = 10_000;
+  registry.publish("run-live", "chat:delta", { delta: "hi" });
+  // Before 30s window elapses, publish skips full prune; explicit read/list prunes immediately.
+  assert.equal(registry.summary("run-expired"), undefined);
+
+  // Advance past 30s since last prune (now = 41_000); publish prunes expired terminal runs itself.
+  registry.begin({ runId: "run-expired-2", chatId: "chat-old-2", origin: "renderer" });
+  registry.publish("run-expired-2", "chat:done", {});
+  now = 80_000;
+  registry.publish("run-live", "chat:delta", { delta: "after-30s" });
+  assert.equal(registry.list().filter((entry) => entry.runId === "run-expired-2").length, 0);
+});

@@ -1,5 +1,11 @@
 import { constants as fsConstants, promises as fsp } from "node:fs";
 import path from "node:path";
+import { isRecord } from "../shared/guards.js";
+import {
+  MAX_AIDEN_REMOTE_APPROVED_ROOTS,
+  parseAidenRemoteApprovedRoot,
+  type AidenRemoteApprovedRoot,
+} from "./aiden-remote-approved-root-schema.js";
 
 /**
  * The Remote Access state document's file name under userData. The service
@@ -76,4 +82,41 @@ export async function shouldRestoreAidenRemoteAtStartup(userDataPath: string): P
     // Corrupt state files fall through to initializeAidenRemoteService() so startup logs the repair error.
   }
   return true;
+}
+
+/**
+ * Read persisted approved folder roots directly from `aiden-remote-v1.json` so
+ * Bot capability catalog checks do not load or initialize the full Aiden Remote
+ * service on profiles where Remote is off. Returns `null` when the file is
+ * refused, unreadable, or corrupt/invalid so callers can fall back to the
+ * full Remote runtime to own recovery.
+ */
+export async function readPersistedApprovedRoots(
+  userDataPath: string,
+): Promise<AidenRemoteApprovedRoot[] | null> {
+  const read = await readStateFile(path.join(userDataPath, AIDEN_REMOTE_STATE_FILE));
+  if (read.kind === "absent") return [];
+  if (read.kind === "refused") return null;
+  try {
+    const raw: unknown = JSON.parse(read.text);
+    if (
+      !isRecord(raw) ||
+      raw.version !== 1 ||
+      !Array.isArray(raw.approvedRoots) ||
+      raw.approvedRoots.length > MAX_AIDEN_REMOTE_APPROVED_ROOTS
+    ) {
+      return null;
+    }
+    const roots: AidenRemoteApprovedRoot[] = [];
+    const seenIds = new Set<string>();
+    for (const entry of raw.approvedRoots) {
+      const parsed = parseAidenRemoteApprovedRoot(entry);
+      if (!parsed || seenIds.has(parsed.id)) return null;
+      seenIds.add(parsed.id);
+      roots.push(parsed);
+    }
+    return roots;
+  } catch {
+    return null;
+  }
 }

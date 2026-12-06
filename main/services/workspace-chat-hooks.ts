@@ -103,6 +103,17 @@ export interface WorkspaceChatHookOptions {
   onMessages?: (lines: string[]) => void;
 }
 
+export interface WorkspaceChatHookExtensionOptions {
+  /** The current prompt's timestamp; without one the last user message carries the context. */
+  promptTimestamp(): number | undefined;
+  /** Turn context that is not journaled, added to this turn's requests only. */
+  turnContext(): string | undefined;
+  /** UserPromptSubmit context for the mid-flight input this user message is, on that message only. */
+  inputContext?(message: { timestamp: number; text: string }): string | undefined;
+  /** True when queued/mid-flight input hook context already exists on this run. */
+  hasInputContext?(): boolean;
+}
+
 export interface WorkspaceChatHooks {
   readonly target: WorkspaceChatHookTarget;
   has(event: HookEvent, toolName?: string): boolean;
@@ -132,6 +143,7 @@ export interface WorkspaceChatHooks {
   stopRequested(): string | undefined;
   /** The harness `onStop` callback: a Stop hook may keep the turn going. */
   onStop(event: PiRuntimeStopEvent): Promise<PiRuntimeStopDecision | undefined>;
+
   /**
    * PostToolUse context, plus per-turn context (UserPromptSubmit and
    * SessionStart) that could not be journaled, placed after the current
@@ -140,14 +152,12 @@ export interface WorkspaceChatHooks {
    * answers only a turn without one. PreToolUse context rides on its tool's
    * result, and a hook's stop ends the turn after the tool batch it came from.
    */
-  extension(options: {
-    /** The current prompt's timestamp; without one the last user message carries the context. */
-    promptTimestamp(): number | undefined;
-    /** Turn context that is not journaled, added to this turn's requests only. */
-    turnContext(): string | undefined;
-    /** UserPromptSubmit context for the mid-flight input this user message is, on that message only. */
-    inputContext?(message: { timestamp: number; text: string }): string | undefined;
-  }): PiAgentRuntimeExtension;
+  extension(options: WorkspaceChatHookExtensionOptions): PiAgentRuntimeExtension;
+  /**
+   * Returns `aiden.hooks` only with handlers that can do work on this turn, or
+   * `undefined` when no active hooks or turn/input context apply.
+   */
+  runtimeExtension(options: WorkspaceChatHookExtensionOptions): PiAgentRuntimeExtension | undefined;
 }
 
 /** "hook a, b" naming the hooks that ran, or "a hook" when none reported a name. */
@@ -267,6 +277,7 @@ export function createRunInputContexts(): {
   attach(input: { timestamp: number; text: string; messageId?: string }, context: string): void;
   lookup(message: { timestamp: number; text: string }): string | undefined;
   forMessage(messageId: string): string | undefined;
+  hasAny(): boolean;
 } {
   const entries = new Map<number, { text: string; context: string }>();
   const byMessage = new Map<string, string>();
@@ -280,6 +291,7 @@ export function createRunInputContexts(): {
       return entry && entry.text === text ? entry.context : undefined;
     },
     forMessage: (messageId) => byMessage.get(messageId),
+    hasAny: () => entries.size > 0 || byMessage.size > 0,
   };
 }
 
@@ -485,81 +497,126 @@ export function createWorkspaceChatHooks(
         continueWith: `[Aiden hook] ${capitalized(hooksLabel(outcome, "Stop hook"))} asked you to keep going before you finish:\n${instruction}`,
       };
     },
-    extension({ promptTimestamp, turnContext, inputContext }) {
-      return {
-        id: "aiden.hooks",
-        transformContext: async (input) => {
-          let messages = input;
-          if (inputContext) {
-            messages = messages.map((message) => {
-              if (message.role !== "user") return message;
-              const own = inputContext({
-                timestamp: message.timestamp,
-                text: plainText(message.content),
-              });
-              return own ? appendText(message, own) : message;
-            });
-          }
-          const context = turnContext();
-          if (!context) return messages;
-          let index = -1;
-          const anchor = promptTimestamp();
-          if (anchor !== undefined) {
-            index = messages.findIndex(
-              (message) => message.role === "user" && message.timestamp === anchor,
-            );
-          }
-          if (index < 0) {
-            for (let at = messages.length - 1; at >= 0; at -= 1) {
-              if (messages[at]?.role === "user") {
-                index = at;
-                break;
-              }
-            }
-          }
-          if (index < 0) return messages;
-          const next = [...messages];
-          next[index] = appendText(next[index]!, context);
-          return next;
-        },
-        afterToolCall: async (context, signal): Promise<AfterToolCallResult | undefined> => {
-          const toolName = context.toolCall.name;
-          const additions: string[] = [];
-          const preContext = preToolContext.get(context.toolCall.id);
-          preToolContext.delete(context.toolCall.id);
-          if (preContext) additions.push(preContext);
-          const outcome = has("PostToolUse", toolName)
-            ? await dispatch(
-                "PostToolUse",
-                {
-                  ...toolPayload(toolName, context.args, context.toolCall.id),
-                  tool_response: { content: textOf(context.result), is_error: context.isError },
-                },
-                { idempotencyKey: `PostToolUse:${target.chatId}:${context.toolCall.id}`, signal },
-              )
-            : undefined;
-          if (outcome) {
-            requestStop(outcome);
-            if (outcome.flaggedResult) {
-              const reason =
-                outcome.reasonForModel ??
-                (outcome.reason ? fenceAsData("Hook feedback", outcome.reason) : undefined);
-              additions.push(
-                `${capitalized(hooksLabel(outcome))} flagged this result.${reason ? `\n${reason}` : ""}`,
-              );
-            }
-            if (outcome.additionalContext) additions.push(outcome.additionalContext);
-          }
-          if (additions.length === 0) return undefined;
-          return {
-            content: [...context.result.content, { type: "text", text: additions.join("\n\n") }],
-          };
-        },
-        // A hook's `continue: false` ends the run once this turn's tools finish.
-        finishTurn: () => (stopReason !== undefined ? { action: "end" } : undefined),
-      };
+    extension(extensionOptions) {
+      return createHooksRuntimeExtension(extensionOptions);
+    },
+    runtimeExtension(extensionOptions) {
+      const needsTransformContext =
+        Boolean(extensionOptions.turnContext()) ||
+        Boolean(
+          extensionOptions.inputContext &&
+          (has("UserPromptSubmit") || extensionOptions.hasInputContext?.()),
+        );
+      const needsAfterToolCall = has("PreToolUse") || has("PostToolUse") || preToolContext.size > 0;
+      const needsFinishTurn = needsAfterToolCall || has("PreCompact") || stopReason !== undefined;
+      if (!needsTransformContext && !needsAfterToolCall && !needsFinishTurn) {
+        return undefined;
+      }
+      return createHooksRuntimeExtension(extensionOptions, {
+        includeTransformContext: needsTransformContext,
+        includeAfterToolCall: needsAfterToolCall,
+        includeFinishTurn: needsFinishTurn,
+      });
     },
   };
+
+  function createHooksRuntimeExtension(
+    { promptTimestamp, turnContext, inputContext }: WorkspaceChatHookExtensionOptions,
+    handlers: {
+      includeTransformContext: boolean;
+      includeAfterToolCall: boolean;
+      includeFinishTurn: boolean;
+    } = {
+      includeTransformContext: true,
+      includeAfterToolCall: true,
+      includeFinishTurn: true,
+    },
+  ): PiAgentRuntimeExtension {
+    const transformContext: NonNullable<PiAgentRuntimeExtension["transformContext"]> = async (
+      input,
+    ) => {
+      let messages = input;
+      if (inputContext) {
+        messages = messages.map((message) => {
+          if (message.role !== "user") return message;
+          const own = inputContext({
+            timestamp: message.timestamp,
+            text: plainText(message.content),
+          });
+          return own ? appendText(message, own) : message;
+        });
+      }
+      const context = turnContext();
+      if (!context) return messages;
+      let index = -1;
+      const anchor = promptTimestamp();
+      if (anchor !== undefined) {
+        index = messages.findIndex(
+          (message) => message.role === "user" && message.timestamp === anchor,
+        );
+      }
+      if (index < 0) {
+        for (let at = messages.length - 1; at >= 0; at -= 1) {
+          if (messages[at]?.role === "user") {
+            index = at;
+            break;
+          }
+        }
+      }
+      if (index < 0) return messages;
+      const next = [...messages];
+      next[index] = appendText(next[index]!, context);
+      return next;
+    };
+
+    const afterToolCall: NonNullable<PiAgentRuntimeExtension["afterToolCall"]> = async (
+      context,
+      signal,
+    ): Promise<AfterToolCallResult | undefined> => {
+      const toolName = context.toolCall.name;
+      const additions: string[] = [];
+      const preContext = preToolContext.get(context.toolCall.id);
+      preToolContext.delete(context.toolCall.id);
+      if (preContext) additions.push(preContext);
+      const outcome = has("PostToolUse", toolName)
+        ? await dispatch(
+            "PostToolUse",
+            {
+              ...toolPayload(toolName, context.args, context.toolCall.id),
+              tool_response: { content: textOf(context.result), is_error: context.isError },
+            },
+            { idempotencyKey: `PostToolUse:${target.chatId}:${context.toolCall.id}`, signal },
+          )
+        : undefined;
+      if (outcome) {
+        requestStop(outcome);
+        if (outcome.flaggedResult) {
+          const reason =
+            outcome.reasonForModel ??
+            (outcome.reason ? fenceAsData("Hook feedback", outcome.reason) : undefined);
+          additions.push(
+            `${capitalized(hooksLabel(outcome))} flagged this result.${reason ? `\n${reason}` : ""}`,
+          );
+        }
+        if (outcome.additionalContext) additions.push(outcome.additionalContext);
+      }
+      if (additions.length === 0) return undefined;
+      return {
+        content: [...context.result.content, { type: "text", text: additions.join("\n\n") }],
+      };
+    };
+
+    // A hook's `continue: false` ends the run once this turn's tools finish.
+    const finishTurn: NonNullable<PiAgentRuntimeExtension["finishTurn"]> = () =>
+      stopReason !== undefined ? { action: "end" } : undefined;
+
+    return {
+      id: "aiden.hooks",
+      ...(handlers.includeTransformContext ? { transformContext } : {}),
+      ...(handlers.includeAfterToolCall ? { afterToolCall } : {}),
+      ...(handlers.includeFinishTurn ? { finishTurn } : {}),
+    };
+  }
 }
 
 /**

@@ -7,7 +7,6 @@ import {
   isSafeChatPullRequestChatId,
   normalizePullRequestRef,
   parseExpectedHeadSha,
-  parseSidebarChatIds,
   parsePullRequestRepository,
 } from "../../renderer/shared/chat-pull-requests.js";
 import { chatPullRequestService } from "../services/chat-pull-request-service-main.js";
@@ -78,16 +77,8 @@ function asDetectInput(value: unknown) {
 }
 
 export function registerPullRequestHandlers(): void {
-  ipcMain.handle("pullRequests:list", async (_event, chatId: unknown) =>
-    chatPullRequestService.list(asChatId(chatId)),
-  );
-
   ipcMain.handle("pullRequests:current", async (_event, chatId: unknown) =>
     chatPullRequestService.current(asChatId(chatId)),
-  );
-
-  ipcMain.handle("pullRequests:sidebar", async (_event, chatIds: unknown) =>
-    chatPullRequestService.sidebar(parseSidebarChatIds(chatIds)),
   );
 
   ipcMain.handle("pullRequests:candidates", async (_event, chatId: unknown, workspaceId: unknown) =>

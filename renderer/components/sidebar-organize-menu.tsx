@@ -5,7 +5,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-} from "./ui";
+} from "./ui-overlays";
 import {
   SIDEBAR_CHAT_SORTS,
   SIDEBAR_PROJECT_GROUPINGS,

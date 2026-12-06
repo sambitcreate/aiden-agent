@@ -43,7 +43,7 @@ const SOURCE_LABELS = {
   subagent: "Helper",
 } as const;
 
-export function AgentNoticeCard({
+export const AgentNoticeCard = React.memo(function AgentNoticeCard({
   notice,
   content,
   imageScope,
@@ -118,4 +118,4 @@ export function AgentNoticeCard({
       </div>
     </div>
   );
-}
+});
