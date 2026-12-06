@@ -503,6 +503,7 @@ import {
   acknowledgeWorkflowResumeClaim,
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
+  ensureBackgroundSubagentReady,
   subagentEscalationRegistryMain,
   workflowProcessRegistryMain,
   subagentWorktreeManagerMain,
@@ -2254,6 +2255,9 @@ async function prepareGeneration(
           })
       : undefined;
   let subagentProjector: SubagentEventProjector | undefined;
+  if (allowSubagents && workspace && folderPath) {
+    await ensureBackgroundSubagentReady();
+  }
   const subagentPersistence =
     allowSubagents && workspace && folderPath
       ? createForegroundSubagentPersistenceV2({

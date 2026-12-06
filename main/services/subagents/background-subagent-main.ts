@@ -45,6 +45,7 @@ import { parseSubagentModelSettings } from "./subagent-model-selection.js";
 import { resolveEffectiveSubagentWatchdogConfig } from "./watchdog/subagent-watchdog-core.js";
 import { cloneSubagentContextMessages, createFreshSubagentContext } from "./forked-context.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
 import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
 import { resolveSubagentShellRunnerBinary } from "./subagent-shell-runner-io.js";
@@ -565,3 +566,41 @@ export function installBackgroundSubagentMainControls(): void {
     }),
   );
 }
+
+let startupReconciled = false;
+let backgroundReadyPromise: Promise<void> | undefined;
+
+/**
+ * Record that desktop startup has already run `backgroundSubagentMain.reconcileStartup()`,
+ * so subsequent lazy `ensureBackgroundSubagentReady()` calls never interrupt live helpers.
+ */
+export function noteBackgroundSubagentStartupReconciled(): void {
+  startupReconciled = true;
+}
+
+/**
+ * Idempotently install `subagentControlMainV2` handlers, initialize `subagentRunStore`,
+ * and run one-time startup reconciliation when cold boot skipped pre-admission loading.
+ */
+export async function ensureBackgroundSubagentReady(): Promise<void> {
+  installBackgroundSubagentMainControls();
+  if (!backgroundReadyPromise) {
+    backgroundReadyPromise = (async () => {
+      await subagentRunStore.initialize();
+      if (!startupReconciled) {
+        startupReconciled = true;
+        await backgroundSubagentMain.reconcileStartup();
+      }
+    })().catch((error) => {
+      backgroundReadyPromise = undefined;
+      throw error;
+    });
+  }
+  await backgroundReadyPromise;
+}
+
+registerLoadedSubsystem("backgroundSubagents", {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentWorktreeManagerMain,
+});

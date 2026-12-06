@@ -1859,3 +1859,54 @@ test("real-TLS key rotation on a paired .local LAN host keeps rejecting while re
   await waitState(() => manager.statuses()[0]?.state.kind === "connected");
   assert.equal(saved[0]!.serverSpkiSha256, host.serverSpkiSha256());
 });
+
+test("onSupervisingChange tracks supervisor transitions between 0 and active hosts", async () => {
+  const host = new FakeHost("host_a", "Plans");
+  let saved = [stored("host_a", false)];
+  const registry = new PeerHostRegistry({
+    storage: {
+      load: async () => saved,
+      save: async (next) => {
+        saved = next;
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: () => host.client(),
+    bootstrap: () => ({
+      observedSpki: undefined,
+      json: async () => {
+        throw new PeerTransportError("identity_changed");
+      },
+    }),
+  });
+  const transitions: number[] = [];
+  const timers = new FakeTimers(1_000_000);
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: () => undefined,
+    onSupervisingChange: (count) => transitions.push(count),
+    now: () => timers.now,
+    random: () => 0.5,
+    timers,
+  });
+  try {
+    await manager.whenReady();
+    assert.equal(manager.supervising, 0);
+    assert.deepEqual(transitions, []);
+
+    await manager.setEnabled("host_a", true);
+    await settle();
+    assert.equal(manager.supervising, 1);
+
+    await manager.setEnabled("host_a", false);
+    await settle();
+    assert.equal(manager.supervising, 0);
+    assert.deepEqual(transitions, [1, 0]);
+  } finally {
+    manager.close();
+    host.close();
+  }
+});

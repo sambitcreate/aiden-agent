@@ -136,7 +136,10 @@ import { piCompactionSessionStore } from "./pi-compaction-session-store.js";
 import { loadDurableTodoSnapshot } from "./rpiv-todo/snapshot.js";
 import { subagentRunStore } from "./subagents/subagent-run-store.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
-import { subagentEscalationRegistryMain } from "./subagents/background-subagent-main.js";
+import {
+  ensureBackgroundSubagentReady,
+  subagentEscalationRegistryMain,
+} from "./subagents/background-subagent-main.js";
 import { subagentWorkflowResumeEnabled } from "./subagents/feature-flag.js";
 import { persistedChatWorkspaceId } from "./chat-workspace-authority.js";
 import { chatActivityRegistry } from "./chat-activity.js";
@@ -1008,6 +1011,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           stopAgent: async ({ chatId, runId }) => {
             const chat = await chatStore.getWithImageReferences(chatId);
             if (!chat || chat.id !== chatId) return false;
+            await ensureBackgroundSubagentReady();
             const result = await subagentControlMainV2.stopForChat(
               { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
               runId,
@@ -1017,6 +1021,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           steerAgent: async ({ chatId, runId, instruction }) => {
             const chat = await chatStore.getWithImageReferences(chatId);
             if (!chat || chat.id !== chatId) return false;
+            await ensureBackgroundSubagentReady();
             await subagentControlMainV2.executeForChat(
               { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
               { version: 2, action: "steer", runId, instruction },
@@ -1026,6 +1031,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           retryAgent: async ({ chatId, runId }) => {
             const chat = await chatStore.getWithImageReferences(chatId);
             if (!chat || chat.id !== chatId) return false;
+            await ensureBackgroundSubagentReady();
             await subagentControlMainV2.executeForChat(
               { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
               { version: 2, action: "retry", runId },
@@ -1035,6 +1041,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           detachAgent: async ({ chatId, runId }) => {
             const chat = await chatStore.getWithImageReferences(chatId);
             if (!chat || chat.id !== chatId) return false;
+            await ensureBackgroundSubagentReady();
             await subagentControlMainV2.executeForChat(
               { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
               { version: 2, action: "detach", runId },
@@ -1044,6 +1051,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           discardAgentWorktree: async ({ chatId, runId, confirmed }) => {
             const chat = await chatStore.getWithImageReferences(chatId);
             if (!chat || chat.id !== chatId) return false;
+            await ensureBackgroundSubagentReady();
             await subagentControlMainV2.executeForChat(
               { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
               { version: 2, action: "discard_worktree", runId, confirmed },
@@ -1078,6 +1086,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                   const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
                   const workspace = await configStore.getWorkspace(workspaceId);
                   if (!workspace || workspace.permission === "none") return false;
+                  await ensureBackgroundSubagentReady();
                   await subagentControlMainV2.executeForChat(
                     { chatId, workspaceId },
                     { version: 2, action: "resume_workflow", workflowId },

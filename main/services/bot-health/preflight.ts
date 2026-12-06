@@ -96,6 +96,8 @@ export interface BotRoutinePreflightDependencies {
   reports: BotHealthReports;
   now(): number;
   setTimer(fn: () => void, ms: number): { cancel(): void };
+  /** Called on rearm with whether any enabled Bot routines exist. */
+  onRearmed?(hasEnabledBotRoutines: boolean): void;
   onError?(error: unknown): void;
 }
 
@@ -159,8 +161,10 @@ export function createBotRoutinePreflight(dependencies: BotRoutinePreflightDepen
       // Re-timed on every rearm: a timer armed before sleep may be hours off.
       for (const { timer } of timers.values()) timer.cancel();
       timers.clear();
+      let hasEnabledBotRoutines = false;
       for (const task of routines) {
         if (!task.botId || !task.enabled || task.nextRunAt === undefined) continue;
+        hasEnabledBotRoutines = true;
         const fireKey = `${task.id}:${task.nextRunAt}`;
         if (checked.has(fireKey)) continue;
         const untilFire = task.nextRunAt - now;
@@ -177,6 +181,7 @@ export function createBotRoutinePreflight(dependencies: BotRoutinePreflightDepen
         }, delay);
         timers.set(task.id, { timer });
       }
+      dependencies.onRearmed?.(hasEnabledBotRoutines);
     },
     dispose() {
       disposed = true;

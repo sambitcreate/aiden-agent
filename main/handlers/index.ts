@@ -761,6 +761,7 @@ export function registerHandlers(
     navigateMainWindow?: (path: string) => Promise<void>;
     capabilities?: Pick<HostPlatformCapabilities, "bots" | "botComputers">;
     createImages?: boolean;
+    loadTerminal?: () => Promise<unknown>;
   },
 ): LazyIpcGroup[] {
   logger.info("handlers", "Registering IPC handlers...");
@@ -915,7 +916,10 @@ export function registerHandlers(
       return () => registerLocalVoiceHandlers();
     }),
     registerLazyIpcGroup("terminal", TERMINAL_CHANNELS, async () => {
-      const { registerTerminalHandlers } = await import("./terminal.js");
+      const [{ registerTerminalHandlers }] = await Promise.all([
+        import("./terminal.js"),
+        options?.loadTerminal?.(),
+      ]);
       return () => registerTerminalHandlers();
     }),
     registerLazyIpcGroup("title-providers", TITLE_PROVIDER_CHANNELS, async () => {
@@ -1063,7 +1067,11 @@ export function registerHandlers(
       return () => registerTelegramHandlers();
     }),
     registerLazyIpcGroup("subagents", SUBAGENT_CHANNELS, async () => {
-      const { registerSubagentHandlers } = await import("./subagents.js");
+      const [{ registerSubagentHandlers }, { ensureBackgroundSubagentReady }] = await Promise.all([
+        import("./subagents.js"),
+        import("../services/subagents/background-subagent-main.js"),
+      ]);
+      await ensureBackgroundSubagentReady();
       return () => registerSubagentHandlers();
     }),
     registerLazyIpcGroup("subagent-agents", SUBAGENT_AGENT_CHANNELS, async () => {

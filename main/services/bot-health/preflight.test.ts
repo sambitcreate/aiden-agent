@@ -243,3 +243,32 @@ test("an older rearm whose routine read finishes last does not bring back the ol
   await h.advance(30 * 60_000);
   assert.deepEqual(h.runs, ["r1"]);
 });
+
+test("onRearmed reports whether any enabled Bot routines exist", async () => {
+  const armedStates: boolean[] = [];
+  let tasks: ScheduledTask[] = [];
+  const preflight = createBotRoutinePreflight({
+    routines: async () => tasks,
+    run: async () => ALL_OK,
+    issues: {
+      raise: async (input) => ({ ...input, id: input.dedupeKey, createdAt: 0 }),
+      resolve: async () => false,
+    },
+    reports: createBotHealthReports(),
+    now: () => 0,
+    setTimer: () => ({ cancel: () => undefined }),
+    onRearmed: (hasEnabled) => armedStates.push(hasEnabled),
+  });
+
+  await preflight.rearm();
+  assert.deepEqual(armedStates, [false]);
+
+  tasks = [routine("r1", 30 * 60_000)];
+  await preflight.rearm();
+  assert.deepEqual(armedStates, [false, true]);
+
+  tasks = [];
+  await preflight.rearm();
+  assert.deepEqual(armedStates, [false, true, false]);
+  preflight.dispose();
+});

@@ -402,21 +402,42 @@ let started = false;
 let interval: ReturnType<typeof setInterval> | undefined;
 
 /** Re-read the routines: watch what's new, stop watching what's gone. */
+let rearmGeneration = 0;
+
 export function rearmBotEventRoutines(): void {
   if (!started) return;
-  void botEventRoutines
-    .all()
-    .then((rows) => botConnectorWatches.rearmSources(rows))
-    .catch((error: unknown) => logger.warn("bots", "Connector session retention failed.", error));
-  void folders
-    .rearm()
-    .catch((error: unknown) => logger.warn("bots", "Could not arm Bot folder watches.", error));
-  void watches
-    .rearm()
-    .catch((error: unknown) => logger.warn("bots", "Could not arm Bot watch checks.", error));
-  void dispatcher
-    .rearm(botEventRoutines.all())
-    .catch((error: unknown) => logger.warn("bots", "Could not resume Bot event receipts.", error));
+  const generation = ++rearmGeneration;
+  void (async () => {
+    const rows = await botEventRoutines.all();
+    if (!started || hostStopped || sleeping || generation !== rearmGeneration) return;
+    if (rows.length > 0) {
+      if (!interval) {
+        interval = setInterval(rearmBotEventRoutines, REARM_INTERVAL_MS);
+        interval.unref?.();
+      }
+    } else if (interval) {
+      clearInterval(interval);
+      interval = undefined;
+    }
+    await Promise.all([
+      Promise.resolve(botConnectorWatches.rearmSources(rows)).catch((error: unknown) =>
+        logger.warn("bots", "Connector session retention failed.", error),
+      ),
+      folders
+        .rearm(rows)
+        .catch((error: unknown) => logger.warn("bots", "Could not arm Bot folder watches.", error)),
+      watches
+        .rearm(rows)
+        .catch((error: unknown) => logger.warn("bots", "Could not arm Bot watch checks.", error)),
+      dispatcher
+        .rearm(rows)
+        .catch((error: unknown) =>
+          logger.warn("bots", "Could not resume Bot event receipts.", error),
+        ),
+    ]);
+  })().catch((error: unknown) => {
+    logger.warn("bots", "Could not reload Bot event routines.", error);
+  });
 }
 
 let listeningForPower = false;
@@ -447,8 +468,6 @@ export function startBotEventRoutines(): void {
   dispatcher.resume();
   watches.resume();
   rearmBotEventRoutines();
-  interval = setInterval(rearmBotEventRoutines, REARM_INTERVAL_MS);
-  interval.unref?.();
 }
 
 /**
@@ -459,6 +478,7 @@ export function startBotEventRoutines(): void {
 export async function stopBotEventRoutines(options: { forSleep?: boolean } = {}): Promise<void> {
   if (!options.forSleep) hostStopped = true;
   started = false;
+  rearmGeneration += 1;
   botConnectorWatches.suspend();
   if (interval) clearInterval(interval);
   interval = undefined;

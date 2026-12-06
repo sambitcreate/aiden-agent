@@ -584,9 +584,9 @@ export function createEventWatches<R extends EventRoutine>(
 
   let rearming: Promise<void> = Promise.resolve();
 
-  async function rearmOnce(epoch: number): Promise<void> {
+  async function rearmOnce(epoch: number, preloadedRoutines?: readonly R[]): Promise<void> {
     const wanted = new Map<string, R>();
-    for (const routine of await dependencies.routines()) {
+    for (const routine of preloadedRoutines ?? (await dependencies.routines())) {
       if (routine.enabled && routine.trigger.kind === "watch") wanted.set(routine.id, routine);
     }
     if (!live(epoch)) return;
@@ -614,9 +614,9 @@ export function createEventWatches<R extends EventRoutine>(
       while (checkWork.size) await Promise.allSettled([...checkWork]);
     },
     /** Serialized: arms one timer per enabled watch at its persisted next-check time; never checks by itself. */
-    rearm(): Promise<void> {
+    rearm(preloadedRoutines?: readonly R[]): Promise<void> {
       const epoch = generation;
-      const next = rearming.catch(() => undefined).then(() => rearmOnce(epoch));
+      const next = rearming.catch(() => undefined).then(() => rearmOnce(epoch, preloadedRoutines));
       rearming = next;
       return next;
     },

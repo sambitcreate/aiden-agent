@@ -845,6 +845,7 @@
         "main/services/devices/ssh-device-host.test.ts",
         "main/services/devices/ssh-host-store.test.ts",
         "main/services/empty-chat-migration.test.ts",
+        "main/services/startup-fast-path-checks.test.ts",
         "main/services/form-fill/artifacts-core.test.ts",
         "main/services/form-fill/batch-core.test.ts",
         "main/services/form-fill/eval-fixtures.test.ts",

@@ -362,21 +362,45 @@ function serialize(database: SubagentRunDatabaseV2): string {
   return serialized;
 }
 
-/** Prepare/commit V2 beside V1 without ever writing or normalizing V1. */
-export async function migrateSubagentRunStoreV2(
+export interface MigrateSubagentRunStoreV2Options {
+  now?: () => number;
+  isV1Missing?: () => Promise<boolean>;
+}
+
+export interface MigrateSubagentRunStoreV2Result {
+  database: SubagentRunDatabaseV2 | MutableSubagentRunDatabaseV2;
+  generation: string;
+  rawBytes?: Buffer;
+}
+
+/**
+ * Prepare/commit V2 beside V1 without ever writing or normalizing V1, returning
+ * the durable V2 generation and raw bytes so the V2 store can reuse the handle.
+ */
+export async function migrateSubagentRunStoreV2WithState(
   v1Storage: SubagentRunStoreStorage,
   v2Storage: SubagentRunStoreStorage,
-  now: () => number = Date.now,
-): Promise<SubagentRunDatabaseV2 | MutableSubagentRunDatabaseV2> {
+  options: MigrateSubagentRunStoreV2Options = {},
+): Promise<MigrateSubagentRunStoreV2Result> {
+  const now = options.now ?? Date.now;
   await v2Storage.cleanup();
-  const existing = parseV2Read(await v2Storage.read());
-  const checkpoint = await readV1Checkpoint(v1Storage);
+  const v2Read = await v2Storage.read();
+  const existing = parseV2Read(v2Read);
   if (existing.database?.migration.status === "committed") {
+    const checkpoint: V1Checkpoint =
+      options.isV1Missing && (await options.isV1Missing())
+        ? { source: "missing", generation: "missing", sha256: sha256(Buffer.alloc(0)) }
+        : await readV1Checkpoint(v1Storage);
     if (!sameCheckpoint(checkpoint, existing.database.migration)) {
       throw new Error("Subagent V1 changed after V2 migration; automatic merge is blocked.");
     }
-    return existing.database;
+    return {
+      database: existing.database,
+      generation: existing.generation,
+      rawBytes: v2Read.contents ? Buffer.from(v2Read.contents) : undefined,
+    };
   }
+  const checkpoint = await readV1Checkpoint(v1Storage);
   let prepared = existing.database ? parseSubagentRunDatabaseV2(existing.database) : undefined;
   if (existing.database && !prepared) {
     throw new Error("A prepared subagent V2 migration cannot contain native run manifests.");
@@ -397,6 +421,21 @@ export async function migrateSubagentRunStoreV2(
     storeRevision: prepared.storeRevision + 1,
     migration: { ...prepared.migration, status: "committed" },
   };
-  await v2Storage.write(generation, serialize(committed));
-  return committed;
+  const committedSerialized = serialize(committed);
+  const committedGeneration = await v2Storage.write(generation, committedSerialized);
+  return {
+    database: committed,
+    generation: committedGeneration,
+    rawBytes: Buffer.from(committedSerialized, "utf8"),
+  };
+}
+
+/** Prepare/commit V2 beside V1 without ever writing or normalizing V1. */
+export async function migrateSubagentRunStoreV2(
+  v1Storage: SubagentRunStoreStorage,
+  v2Storage: SubagentRunStoreStorage,
+  now: () => number = Date.now,
+): Promise<SubagentRunDatabaseV2 | MutableSubagentRunDatabaseV2> {
+  const result = await migrateSubagentRunStoreV2WithState(v1Storage, v2Storage, { now });
+  return result.database;
 }

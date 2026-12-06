@@ -36,6 +36,10 @@ export interface BotRunWatchdog {
   snooze(botId: string): void;
   /** Restart every running Bot's window; call it when the computer wakes from sleep. */
   resume(): void;
+  /** Arm the interval while at least one run is active. */
+  noteRunStarted(): void;
+  /** Disarm the interval and reset sleep-gap tracking when no runs remain. */
+  noteRunEnded(): void;
   /** One pass, for tests and for the interval. */
   check(): Promise<void>;
   dispose(): void;
@@ -46,6 +50,21 @@ export function createBotRunWatchdog(dependencies: BotRunWatchdogDependencies): 
   const handledUntil = new Map<string, number>();
   const acting = new Set<string>();
   let lastCheckAt: number | undefined;
+  let stopped = false;
+  let timer: { cancel(): void } | undefined;
+
+  function syncTimer(): void {
+    const active = dependencies.running().length > 0;
+    if (stopped || !active) {
+      timer?.cancel();
+      timer = undefined;
+      lastCheckAt = undefined;
+      return;
+    }
+    if (!timer) {
+      timer = dependencies.setInterval(() => void check(), BOT_RUN_WATCHDOG_INTERVAL_MS);
+    }
+  }
 
   async function check(): Promise<void> {
     const now = dependencies.now();
@@ -84,14 +103,24 @@ export function createBotRunWatchdog(dependencies: BotRunWatchdogDependencies): 
     for (const botId of dependencies.running()) handledUntil.set(botId, now);
   }
 
-  const timer = dependencies.setInterval(() => void check(), BOT_RUN_WATCHDOG_INTERVAL_MS);
+  async function runCheck(): Promise<void> {
+    await check();
+    syncTimer();
+  }
+
+  syncTimer();
   return {
     snooze(botId) {
       handledUntil.set(botId, dependencies.now());
     },
     resume,
-    check,
-    dispose: () => timer.cancel(),
+    noteRunStarted: syncTimer,
+    noteRunEnded: syncTimer,
+    check: runCheck,
+    dispose: () => {
+      stopped = true;
+      syncTimer();
+    },
   };
 }
 

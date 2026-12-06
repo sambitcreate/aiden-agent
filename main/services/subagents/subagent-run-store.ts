@@ -17,6 +17,7 @@ export const subagentTranscriptStore = createSubagentTranscriptStore(async () =>
 
 export const subagentRunStore = createProductionSubagentRunStore({
   resolveUserDataDirectory: userDataDirectory,
+  autoInitializeOnDemand: true,
   deleteChatTranscripts: (chatId) => subagentTranscriptStore.deleteChat(chatId),
   deleteChatForkOverflows: async (chatId) =>
     deleteChatForkOverflows(await userDataDirectory(), chatId),

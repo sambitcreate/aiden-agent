@@ -16,6 +16,11 @@ import type { subagentHealthMetrics } from "./services/subagents/subagent-health
 import type { flushPendingSubagentTranscripts } from "./services/subagents/subagent-supervisor-core.js";
 import type { subagentRunStore } from "./services/subagents/subagent-run-store.js";
 import type {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentWorktreeManagerMain,
+} from "./services/subagents/background-subagent-main.js";
+import type {
   aidenRemoteServiceKeepsApplicationAlive,
   stopAidenRemoteServiceAndSettle,
 } from "./services/aiden-remote-service-main.js";
@@ -98,6 +103,11 @@ export interface LoadedSubsystemMap {
     flushPendingSubagentTranscripts: typeof flushPendingSubagentTranscripts;
   };
   subagentRunStore: typeof subagentRunStore;
+  backgroundSubagents: {
+    backgroundSubagentMain: typeof backgroundSubagentMain;
+    backgroundSubagentNoticesMain: typeof backgroundSubagentNoticesMain;
+    subagentWorktreeManagerMain: typeof subagentWorktreeManagerMain;
+  };
   aidenRemote: {
     aidenRemoteServiceKeepsApplicationAlive: typeof aidenRemoteServiceKeepsApplicationAlive;
     stopAidenRemoteServiceAndSettle: typeof stopAidenRemoteServiceAndSettle;

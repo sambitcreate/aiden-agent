@@ -19,26 +19,45 @@ const NETWORK_CHECK_MS = 15_000;
  */
 export function getPeerHostManager(): PeerHostManager {
   if (manager) return manager;
+  let closed = false;
+  let watcher: ReturnType<typeof setInterval> | undefined;
+  let network = peerNetworkFingerprint(os.networkInterfaces());
+  let currentRef: PeerHostManager | undefined;
+  const syncWatcher = (supervising: number): void => {
+    if (!closed && supervising > 0) {
+      if (!watcher) {
+        network = peerNetworkFingerprint(os.networkInterfaces());
+        watcher = setInterval(() => {
+          if (!currentRef || currentRef.supervising === 0) return;
+          const next = peerNetworkFingerprint(os.networkInterfaces());
+          if (next === network) return;
+          network = next;
+          currentRef.wake();
+        }, NETWORK_CHECK_MS);
+        watcher.unref?.();
+      }
+      return;
+    }
+    if (watcher) {
+      clearInterval(watcher);
+      watcher = undefined;
+    }
+  };
   const current = new PeerHostManager({
     registry: getPeerHostRegistry(),
     broadcast: (channel, payload) => ipcMain.broadcast(channel as NotificationChannel, payload),
+    onSupervisingChange: syncWatcher,
   });
+  currentRef = current;
   manager = current;
   setActivePeerHostManager(current);
   const wake = (): void => current.wake();
   powerMonitor.on("resume", wake);
   powerMonitor.on("unlock-screen", wake);
-  let network = peerNetworkFingerprint(os.networkInterfaces());
-  const watcher = setInterval(() => {
-    if (current.supervising === 0) return;
-    const next = peerNetworkFingerprint(os.networkInterfaces());
-    if (next === network) return;
-    network = next;
-    current.wake();
-  }, NETWORK_CHECK_MS);
-  watcher.unref?.();
+  syncWatcher(current.supervising);
   app.once("before-quit", () => {
-    clearInterval(watcher);
+    closed = true;
+    syncWatcher(0);
     powerMonitor.removeListener("resume", wake);
     powerMonitor.removeListener("unlock-screen", wake);
     current.close();

@@ -901,6 +901,7 @@ export function createSubagentRunStoreV2(
   let storagePromise: Promise<SubagentRunStoreStorage> | undefined;
   let operationTail: Promise<void> = Promise.resolve();
   let initialized = false;
+  let preparedAndCleanedUp = false;
   let cache: CachedSubagentRunDatabaseV2 | undefined;
   const deletedChats = new Set<string>();
   const localDeletionAttempts = new Set<string>();
@@ -1034,9 +1035,11 @@ export function createSubagentRunStoreV2(
 
   async function mutate(
     transform: (current: CachedSubagentRunDatabaseV2) => MutableSubagentRunDatabaseV2 | undefined,
+    skipInitialRead = false,
   ): Promise<MutableSubagentRunDatabaseV2> {
     for (let attempt = 0; attempt <= MAX_NATIVE_GENERATION_CONFLICT_RETRIES; attempt += 1) {
-      const current = await read(attempt > 0);
+      const current =
+        attempt === 0 && skipInitialRead && cache !== undefined ? cache : await read(attempt > 0);
       const next = transform(current);
       if (!next) return current.database;
       try {
@@ -1332,10 +1335,62 @@ export function createSubagentRunStoreV2(
       runReservations.delete(runId);
     },
 
+    /**
+     * Run a startup preparation callback on this store's single storage handle
+     * and prime its cache so `initialize()` avoids duplicate cleanup, read, and parse.
+     */
+    async prepareWithStorage<T>(
+      fn: (storeStorage: SubagentRunStoreStorage) => Promise<{
+        database:
+          | MutableSubagentRunDatabaseV2
+          | Omit<
+              MutableSubagentRunDatabaseV2,
+              "backgroundRuns" | "acceptanceRecords" | "workflows"
+            >;
+        generation: SubagentRunStoreGeneration;
+        rawBytes?: Buffer;
+        result?: T;
+      }>,
+    ): Promise<T | undefined> {
+      return serialized(async () => {
+        if (initialized) return undefined;
+        const storeStorage = await storage();
+        preparedAndCleanedUp = false;
+        cache = undefined;
+        const prepared = await fn(storeStorage);
+        const normalized: MutableSubagentRunDatabaseV2 = {
+          ...prepared.database,
+          backgroundRuns:
+            "backgroundRuns" in prepared.database ? [...prepared.database.backgroundRuns] : [],
+          acceptanceRecords:
+            "acceptanceRecords" in prepared.database
+              ? [...prepared.database.acceptanceRecords]
+              : [],
+          workflows:
+            "workflows" in prepared.database && prepared.database.workflows
+              ? [...prepared.database.workflows]
+              : [],
+        };
+        cache = {
+          database: normalized,
+          generation: prepared.generation,
+          rawBytes: prepared.rawBytes ? Buffer.from(prepared.rawBytes) : undefined,
+          indexes: buildIndexes(normalized),
+        };
+        reconcileLocalState(cache);
+        preparedAndCleanedUp = true;
+        return prepared.result;
+      });
+    },
+
     async initialize(): Promise<void> {
       await serialized(async () => {
         if (initialized) return;
-        await (await storage()).cleanup();
+        const skipCleanupAndRead = preparedAndCleanedUp && cache !== undefined;
+        preparedAndCleanedUp = false;
+        if (!skipCleanupAndRead) {
+          await (await storage()).cleanup();
+        }
         const restartTime = currentTime();
         await mutate(({ database }) => {
           const snapshots = database.snapshots.map((snapshot) => interrupt(snapshot, restartTime));
@@ -1391,7 +1446,7 @@ export function createSubagentRunStoreV2(
             workflows,
             ...(reconciledEffects ?? {}),
           };
-        });
+        }, skipCleanupAndRead);
         initialized = true;
       });
     },
