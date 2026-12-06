@@ -7,6 +7,7 @@ import * as React from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
+  type Options,
   type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -20,6 +21,10 @@ import {
   subscribeMarkdownMath,
 } from "../lib/markdown-math";
 import { describeRichLink, MAX_RICH_LINKS_PER_MESSAGE } from "../lib/rich-link";
+import {
+  splitMarkdownBlocks,
+  type MarkdownBlock as SplitMarkdownBlock,
+} from "../lib/streaming-reveal";
 import { CodeBlock } from "./code-block";
 import { RichLink } from "./rich-link";
 import { TranscriptImage } from "./transcript-image";
@@ -144,6 +149,15 @@ const urlTransform: UrlTransform = (url, key) =>
  */
 const ignoreMathLoad = () => () => {};
 const noMathVersion = () => 0;
+const NO_REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [];
+const REMARK_BASE: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
+const REMARK_RICH: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkRichLinkLimit];
+const REMARK_STREAMING: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkOpenFence];
+const REMARK_STREAMING_RICH: NonNullable<Options["remarkPlugins"]> = [
+  remarkGfm,
+  remarkRichLinkLimit,
+  remarkOpenFence,
+];
 
 function useMarkdownPlugins(content: string, richLinks: boolean, streaming = false) {
   const needsMath = contentMayContainMath(content);
@@ -157,14 +171,25 @@ function useMarkdownPlugins(content: string, richLinks: boolean, streaming = fal
     if (needsMath) void loadMarkdownMath();
   }, [needsMath]);
   const math = needsMath ? markdownMathPlugins() : null;
-  return {
-    remarkPlugins: [
+  const remarkPlugins = React.useMemo(() => {
+    if (!math) {
+      if (streaming) return richLinks ? REMARK_STREAMING_RICH : REMARK_STREAMING;
+      return richLinks ? REMARK_RICH : REMARK_BASE;
+    }
+    return [
       remarkGfm,
-      ...(math ? [math.remark] : []),
+      math.remark,
       ...(richLinks ? [remarkRichLinkLimit] : []),
       ...(streaming ? [remarkOpenFence] : []),
-    ],
-    rehypePlugins: math ? [streaming ? math.rehypeStreaming : math.rehype] : [],
+    ];
+  }, [math, richLinks, streaming]);
+  const rehypePlugins = React.useMemo(
+    () => (math ? [streaming ? math.rehypeStreaming : math.rehype] : NO_REHYPE_PLUGINS),
+    [math, streaming],
+  );
+  return {
+    remarkPlugins,
+    rehypePlugins,
     urlTransform,
   };
 }
@@ -271,6 +296,75 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   );
 });
 
+export const MarkdownBlock = MarkdownContent;
+
+interface MarkdownBlocksProps extends MarkdownContentProps {
+  blocks?: readonly SplitMarkdownBlock[] | null;
+}
+
+function exceedsRichLinkBudget(content: string): boolean {
+  let count = 0;
+  let offset = 0;
+  while (true) {
+    const next = content.indexOf("://", offset);
+    if (next < 0) return false;
+    count += 1;
+    if (count > MAX_RICH_LINKS_PER_MESSAGE) return true;
+    offset = next + 3;
+  }
+}
+
+/**
+ * Renders top-level blocks as memoized fragments when safe (no cross-block
+ * constructs), falling back seamlessly to single-document `<MarkdownContent>`.
+ */
+export const MarkdownBlocks = React.memo(function MarkdownBlocks({
+  content,
+  blocks: blocksProp,
+  richLinks = false,
+  restricted,
+  streaming = false,
+  imageScope,
+}: MarkdownBlocksProps) {
+  const overRichLinkBudget = React.useMemo(
+    () => richLinks && exceedsRichLinkBudget(content),
+    [content, richLinks],
+  );
+  const computedBlocks = React.useMemo(
+    () => (overRichLinkBudget || blocksProp !== undefined ? null : splitMarkdownBlocks(content)),
+    [blocksProp, content, overRichLinkBudget],
+  );
+  const blocks = overRichLinkBudget ? null : blocksProp === undefined ? computedBlocks : blocksProp;
+  if (blocks === null) {
+    return (
+      <MarkdownContent
+        key="fallback"
+        content={content}
+        richLinks={richLinks}
+        restricted={restricted}
+        streaming={streaming}
+        imageScope={imageScope}
+      />
+    );
+  }
+  return (
+    <>
+      {blocks.map((block, index) => (
+        <React.Fragment key={block.key}>
+          {index > 0 ? "\n" : null}
+          <MarkdownBlock
+            content={block.text}
+            richLinks={richLinks}
+            restricted={restricted}
+            streaming={streaming && !block.committed}
+            imageScope={imageScope}
+          />
+        </React.Fragment>
+      ))}
+    </>
+  );
+});
+
 export const Markdown = React.memo(function Markdown({
   content,
   richLinks = false,
@@ -279,7 +373,7 @@ export const Markdown = React.memo(function Markdown({
 }: MarkdownProps) {
   return (
     <div className={MARKDOWN_CLASSNAME}>
-      <MarkdownContent
+      <MarkdownBlocks
         content={content}
         richLinks={richLinks}
         restricted={restricted}

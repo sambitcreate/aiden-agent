@@ -1,6 +1,7 @@
 // Renders the transcript: persisted messages + the in-progress streaming reply.
 
 import * as React from "react";
+import { flushSync } from "react-dom";
 import { Button, Callout, Text, useScrollAreaContentGrowth } from "./ui";
 import { cn } from "../lib/ui-utils";
 import { AidenActivityMark } from "./aiden-activity-mark";
@@ -15,10 +16,13 @@ import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
 import { AgentNoticeCard } from "./agent-notice-card";
 import type { ReadAloudActionProps } from "./read-aloud-button";
 import {
+  DelegatedForkContextMenu,
   ForkDisabledReasonContext,
-  MessageForkContextMenu,
+  type DelegatedForkMenuHandle,
   type MessageForkAction,
 } from "./fork-message-button";
+import { CHAT_TRANSCRIPT_FLUSH_EVENT } from "./chat-find-bar";
+import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
 import { MessageActions } from "./message-actions";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";
 import { forkSummaryRows } from "../lib/chat-copy-view";
@@ -391,6 +395,116 @@ function resolveShownLiveSubagents(
   );
 }
 
+const ACTIVITY_FRAGMENT_CACHE_LIMIT = 64;
+
+interface CachedActivityFragment {
+  version: GenerationTimeline["version"];
+  generationId: string;
+  status: GenerationTimeline["status"];
+  startedAt: number;
+  finishedAt: number | undefined;
+  cancellationOrigin: GenerationTimeline["cancellationOrigin"];
+  claimCheck: GenerationTimeline["claimCheck"];
+  hasSubagentChips: boolean;
+  rawSteps: readonly AgentStep[];
+  fragment: GenerationTimeline;
+}
+
+function timelineMetadataMatches(
+  cached: CachedActivityFragment,
+  timeline: GenerationTimeline,
+): boolean {
+  return (
+    cached.version === timeline.version &&
+    cached.generationId === timeline.generationId &&
+    cached.status === timeline.status &&
+    cached.startedAt === timeline.startedAt &&
+    cached.finishedAt === timeline.finishedAt &&
+    cached.cancellationOrigin === timeline.cancellationOrigin &&
+    cached.claimCheck === timeline.claimCheck
+  );
+}
+
+function stepsReferenceEqual(a: readonly AgentStep[], b: readonly AgentStep[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}
+
+function resolveCachedActivityFragment(
+  cache: Map<string, CachedActivityFragment>,
+  key: string,
+  timeline: GenerationTimeline,
+  rawSteps: readonly AgentStep[],
+  hasSubagentChips: boolean,
+  selectSteps: () => AgentStep[],
+): GenerationTimeline {
+  const cached = cache.get(key);
+  if (
+    cached &&
+    cached.hasSubagentChips === hasSubagentChips &&
+    timelineMetadataMatches(cached, timeline) &&
+    stepsReferenceEqual(cached.rawSteps, rawSteps)
+  ) {
+    return cached.fragment;
+  }
+  const fragment = activityTimelineFragment(timeline, selectSteps());
+  if (cache.size >= ACTIVITY_FRAGMENT_CACHE_LIMIT) {
+    cache.clear();
+  }
+  cache.set(key, {
+    version: timeline.version,
+    generationId: timeline.generationId,
+    status: timeline.status,
+    startedAt: timeline.startedAt,
+    finishedAt: timeline.finishedAt,
+    cancellationOrigin: timeline.cancellationOrigin,
+    claimCheck: timeline.claimCheck,
+    hasSubagentChips,
+    rawSteps,
+    fragment,
+  });
+  return fragment;
+}
+
+function resolveCachedReasoningFragment(
+  cache: Map<string, CachedActivityFragment>,
+  key: string,
+  timeline: GenerationTimeline,
+  step: AgentStep,
+): GenerationTimeline {
+  const cached = cache.get(key);
+  if (
+    cached &&
+    cached.rawSteps.length === 1 &&
+    cached.rawSteps[0] === step &&
+    timelineMetadataMatches(cached, timeline)
+  ) {
+    return cached.fragment;
+  }
+  const single = [step];
+  const fragment = activityTimelineFragment(timeline, single);
+  if (cache.size >= ACTIVITY_FRAGMENT_CACHE_LIMIT) {
+    cache.clear();
+  }
+  cache.set(key, {
+    version: timeline.version,
+    generationId: timeline.generationId,
+    status: timeline.status,
+    startedAt: timeline.startedAt,
+    finishedAt: timeline.finishedAt,
+    cancellationOrigin: timeline.cancellationOrigin,
+    claimCheck: timeline.claimCheck,
+    hasSubagentChips: false,
+    rawSteps: single,
+    fragment,
+  });
+  return fragment;
+}
+
 function AssistantResponse({
   imageScope,
   workDetails = "standard",
@@ -426,6 +540,7 @@ function AssistantResponse({
   renderUiVisual: renderUiVisualProp,
 }: AssistantResponseProps) {
   const storeLive = useLiveTurnSnapshot(liveActive ? liveTurnStore : undefined);
+  const fragmentCacheRef = React.useRef<Map<string, CachedActivityFragment>>(new Map());
   const usingStore = Boolean(liveActive && liveTurnStore && storeLive);
   const content = usingStore
     ? (storeLive!.streamingText ?? liveTurnContext?.detachedContent ?? "")
@@ -606,16 +721,22 @@ function AssistantResponse({
     </>
   );
   const showReasoning = Boolean(reasoning);
+  const hasSubagentChips = Boolean(subagentChips);
   if (!rows || !timeline) {
     const activityTimeline = timeline
-      ? activityTimelineFragment(
+      ? resolveCachedActivityFragment(
+          fragmentCacheRef.current,
+          "activity-fallback",
           timeline,
-          timeline.steps.filter(
-            (step) =>
-              isToolStep(step) &&
-              !isQuestionnaireStep(step) &&
-              !(subagentChips && isSubagentLaunchStep(step)),
-          ),
+          timeline.steps,
+          hasSubagentChips,
+          () =>
+            timeline.steps.filter(
+              (step) =>
+                isToolStep(step) &&
+                !isQuestionnaireStep(step) &&
+                !(hasSubagentChips && isSubagentLaunchStep(step)),
+            ),
         )
       : null;
     // Same slots as the chronological layout below, with the prose keyed like
@@ -697,7 +818,12 @@ function AssistantResponse({
               streaming={stepActive}
               active={stepActive}
               label={reasoningActivityLabel(
-                activityTimelineFragment(timeline, [row.step]),
+                resolveCachedReasoningFragment(
+                  fragmentCacheRef.current,
+                  row.key,
+                  timeline,
+                  row.step,
+                ),
                 stepActive,
               )}
             />
@@ -718,11 +844,16 @@ function AssistantResponse({
             <React.Fragment key={row.key}>
               <ActivityFeed
                 // The subagent card stands for its launch call, so the call is not listed again here.
-                timeline={activityTimelineFragment(
+                timeline={resolveCachedActivityFragment(
+                  fragmentCacheRef.current,
+                  row.key,
                   timeline,
-                  subagentChips
-                    ? row.steps.filter((step) => !isSubagentLaunchStep(step))
-                    : row.steps,
+                  row.steps,
+                  hasSubagentChips,
+                  () =>
+                    hasSubagentChips
+                      ? row.steps.filter((step) => !isSubagentLaunchStep(step))
+                      : row.steps,
                 )}
                 animate={streaming}
                 mode={workDetails}
@@ -819,12 +950,6 @@ interface SettledMessageRowProps {
   renderSettledUiVisual?: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
   /** False for a chat stored on a paired host: Save and Copy read this Mac's chats. */
   storedImageActions?: boolean;
-  /**
-   * Keep `<MessageForkContextMenu>` mounted even before `onFork` is enabled,
-   * so a draft prompt row settles into `messages[0]` without remounting its
-   * bubble and attachments.
-   */
-  keepForkWrapper?: boolean;
 }
 
 /**
@@ -860,7 +985,6 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   uiVisuals,
   renderSettledUiVisual,
   storedImageActions = true,
-  keepForkWrapper = false,
 }: SettledMessageRowProps) {
   const placements = message?.htmlArtifactPlacements;
   const { visualPlacements, wideVisuals } = React.useMemo(() => {
@@ -918,11 +1042,14 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     !message?.attachments?.length &&
     !message?.grabbedElements?.length &&
     !message?.appPanels?.length;
-  const row = (
+  return (
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
       data-transcript-reply={assistant ? "" : undefined}
       data-live-item=""
+      data-fork-message-id={fork && message ? message.id : undefined}
+      data-fork-kind={fork ? (assistant ? "fork" : "edit") : undefined}
+      data-fork-has-summary={fork?.onForkWithSummary ? "true" : undefined}
       className={`${contained ? "transcript-settled-contained " : ""}${assistant ? "group/reply " : ""}flex min-w-0 flex-col gap-3`}
     >
       {live ? (
@@ -1025,14 +1152,6 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
         <ProviderFailureCallout failure={message.providerFailure} actions={failureActions} />
       ) : null}
     </div>
-  );
-  // A reply (and a pending draft prompt that will settle with fork enabled)
-  // keeps its wrapper before it can fork, so settling does not remount it.
-  if (!fork && !assistant && !keepForkWrapper) return row;
-  return (
-    <MessageForkContextMenu action={fork} kind={assistant ? "fork" : "edit"}>
-      {row}
-    </MessageForkContextMenu>
   );
 });
 
@@ -1203,6 +1322,57 @@ function transcriptRowKey(message: ChatMessage, previous: ChatMessage | undefine
 }
 
 const EMPTY_STRING_ARRAY: readonly string[] = [];
+export const INITIAL_MOUNTED_MESSAGE_COUNT = 30;
+export const PROGRESSIVE_MOUNT_SLICE_SIZE = 40;
+const TOP_FLUSH_THRESHOLD_PX = 400;
+
+interface PrependScrollAnchorProps {
+  chatId: string;
+  startIndex: number;
+  transcriptRef: React.RefObject<HTMLDivElement | null>;
+  skipNextAnchorRef: React.RefObject<boolean>;
+}
+
+interface PrependScrollSnapshot {
+  scrollHeight: number;
+  scrollTop: number;
+}
+
+class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
+  override getSnapshotBeforeUpdate(
+    prevProps: PrependScrollAnchorProps,
+  ): PrependScrollSnapshot | null {
+    if (this.props.skipNextAnchorRef.current) return null;
+    if (prevProps.chatId !== this.props.chatId || this.props.startIndex >= prevProps.startIndex) {
+      return null;
+    }
+    const scroller = this.props.transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    if (!scroller) return null;
+    return {
+      scrollHeight: scroller.scrollHeight,
+      scrollTop: scroller.scrollTop,
+    };
+  }
+
+  override componentDidUpdate(
+    _prevProps: PrependScrollAnchorProps,
+    _prevState: unknown,
+    snapshot: PrependScrollSnapshot | null,
+  ): void {
+    this.props.skipNextAnchorRef.current = false;
+    if (!snapshot) return;
+    const scroller = this.props.transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    if (!scroller) return;
+    const delta = scroller.scrollHeight - snapshot.scrollHeight;
+    if (delta > 0) {
+      scroller.scrollTop = snapshot.scrollTop + delta;
+    }
+  }
+
+  override render() {
+    return null;
+  }
+}
 
 export const MessageList = React.memo(function MessageList({
   chatId,
@@ -1269,6 +1439,60 @@ export const MessageList = React.memo(function MessageList({
     [],
   );
   const transcriptRef = React.useRef<HTMLDivElement | null>(null);
+  const forkMenuHandlerRef = React.useRef<DelegatedForkMenuHandle | null>(null);
+  const skipNextAnchorRef = React.useRef(false);
+  const isBrowser = typeof window !== "undefined";
+  const [mountWindow, setMountWindow] = React.useState<{
+    chatId: string;
+    seeded: boolean;
+    startIndex: number;
+  }>(() => ({
+    chatId,
+    seeded: messages.length > 0,
+    startIndex: isBrowser ? Math.max(0, messages.length - INITIAL_MOUNTED_MESSAGE_COUNT) : 0,
+  }));
+
+  let effectiveStartIndex = mountWindow.startIndex;
+  if (!isBrowser) {
+    effectiveStartIndex = 0;
+  } else if (mountWindow.chatId !== chatId) {
+    const nextStart = Math.max(0, messages.length - INITIAL_MOUNTED_MESSAGE_COUNT);
+    effectiveStartIndex = nextStart;
+    setMountWindow({
+      chatId,
+      seeded: messages.length > 0,
+      startIndex: nextStart,
+    });
+  } else if (!mountWindow.seeded && messages.length > 0) {
+    const nextStart = Math.max(0, messages.length - INITIAL_MOUNTED_MESSAGE_COUNT);
+    effectiveStartIndex = nextStart;
+    setMountWindow({
+      chatId,
+      seeded: true,
+      startIndex: nextStart,
+    });
+  } else if (effectiveStartIndex > 0) {
+    if (messages.length <= INITIAL_MOUNTED_MESSAGE_COUNT) {
+      effectiveStartIndex = 0;
+      setMountWindow({ chatId, seeded: messages.length > 0, startIndex: 0 });
+    } else if (effectiveStartIndex >= messages.length) {
+      const clampedStart = messages.length - INITIAL_MOUNTED_MESSAGE_COUNT;
+      effectiveStartIndex = clampedStart;
+      setMountWindow({ chatId, seeded: true, startIndex: clampedStart });
+    }
+  }
+  if (effectiveStartIndex > 0 && forkSummary) {
+    const summaryIndex = messages.findIndex((message) => message.id === forkSummary.afterMessageId);
+    if (summaryIndex >= 0 && summaryIndex < effectiveStartIndex) {
+      effectiveStartIndex = summaryIndex;
+    }
+  }
+  const flushAllMessages = React.useCallback((scrollToTop = false) => {
+    if (scrollToTop) skipNextAnchorRef.current = true;
+    setMountWindow((current) =>
+      current.startIndex === 0 ? current : { ...current, startIndex: 0 },
+    );
+  }, []);
   const settledReplyKeysRef = React.useRef<ReadonlySet<string>>(new Set());
   const liveKeyRef = React.useRef<{ base: string; key: string } | null>(null);
   const handedOffKeysRef = React.useRef(new Map<string, string>());
@@ -1720,12 +1944,111 @@ export const MessageList = React.memo(function MessageList({
     settledReplyKeysRef.current = settledReplyKeys;
   });
 
+  React.useLayoutEffect(() => {
+    if (!isBrowser || effectiveStartIndex === 0) return;
+    const transcriptEl = transcriptRef.current;
+    const scrollContent =
+      transcriptEl?.closest<HTMLElement>("[data-scroll-content]") ?? transcriptEl;
+    if (!scrollContent) return;
+    const onFlush = () => flushAllMessages(false);
+    scrollContent.addEventListener(CHAT_TRANSCRIPT_FLUSH_EVENT, onFlush);
+    return () => scrollContent.removeEventListener(CHAT_TRANSCRIPT_FLUSH_EVENT, onFlush);
+  }, [effectiveStartIndex, flushAllMessages, isBrowser]);
+
+  React.useEffect(() => {
+    if (!isBrowser || effectiveStartIndex === 0) return;
+    const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    if (!scroller) return;
+    const onScroll = () => {
+      const scrollable = scroller.scrollHeight > scroller.clientHeight + 2;
+      const pinnedBottom = scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 2;
+      if (scrollable && !pinnedBottom && scroller.scrollTop <= TOP_FLUSH_THRESHOLD_PX) {
+        flushSync(() => flushAllMessages(false));
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.key !== "Home" ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
+        if (!scroller.contains(target) && target !== document.body) return;
+      }
+      flushSync(() => flushAllMessages(true));
+      scroller.scrollTop = 0;
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [effectiveStartIndex, flushAllMessages, isBrowser]);
+
+  React.useEffect(() => {
+    if (!isBrowser || effectiveStartIndex === 0) return;
+    const scheduleNextSlice = () => {
+      React.startTransition(() => {
+        setMountWindow((current) => {
+          if (current.chatId !== chatId || current.startIndex <= 0) return current;
+          const nextStart = Math.max(0, current.startIndex - PROGRESSIVE_MOUNT_SLICE_SIZE);
+          return { ...current, startIndex: nextStart };
+        });
+      });
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(scheduleNextSlice, { timeout: 200 });
+      return () => {
+        if (typeof window.cancelIdleCallback === "function") {
+          window.cancelIdleCallback(handle);
+        }
+      };
+    }
+    const timer = window.setTimeout(scheduleNextSlice, 16);
+    return () => window.clearTimeout(timer);
+  }, [chatId, effectiveStartIndex, isBrowser]);
+
+  const handleTranscriptContextMenu = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!event.defaultPrevented) forkMenuHandlerRef.current?.openFromEvent(event);
+    },
+    [],
+  );
+  const handleTranscriptKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        !event.defaultPrevented &&
+        event.target instanceof Element &&
+        event.target.closest("[data-fork-message-id]")
+      ) {
+        openContextMenuFromKeyboard(event);
+      }
+    },
+    [],
+  );
+
   return (
     <MessageAttachmentPreviewProvider>
       <VisualFollowUpBusyContext.Provider value={visualFollowUpBusy}>
         <ForkDisabledReasonContext.Provider value={forkDisabledReason}>
+          <PrependScrollAnchor
+            chatId={chatId}
+            startIndex={effectiveStartIndex}
+            transcriptRef={transcriptRef}
+            skipNextAnchorRef={skipNextAnchorRef}
+          />
           <div
             ref={transcriptRef}
+            onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
+            onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
             className={
               compact
                 ? "flex flex-col gap-4 px-4 py-4"
@@ -1742,6 +2065,7 @@ export const MessageList = React.memo(function MessageList({
               chatId={chatId}
               leadChatLabel={leadChatLabel}
               messages={messages}
+              startIndex={effectiveStartIndex}
               workDetails={workDetails}
               collapseTiming={collapseTiming}
               latestExchangeStart={latestExchangeStart}
@@ -1753,7 +2077,6 @@ export const MessageList = React.memo(function MessageList({
               backgroundSubagents={backgroundSubagents}
               storedImageActions={storedImageActions}
               forkEnabled={forkEnabled}
-              forkBeforeFirstPrompt={forkBeforeFirstPrompt}
               unforkablePromptId={unforkablePromptId}
               summaryRows={summaryRows}
               stableOnFork={stableOnFork}
@@ -1786,6 +2109,13 @@ export const MessageList = React.memo(function MessageList({
               onRetryUsageLimit={onRetryUsageLimit}
             />
           </div>
+          <DelegatedForkContextMenu
+            enabled={forkEnabled}
+            transcriptRef={transcriptRef}
+            handlerRef={forkMenuHandlerRef}
+            onFork={stableOnFork}
+            onForkWithSummary={forkWithSummaryEnabled ? stableOnForkWithSummary : undefined}
+          />
         </ForkDisabledReasonContext.Provider>
       </VisualFollowUpBusyContext.Provider>
     </MessageAttachmentPreviewProvider>
@@ -1796,6 +2126,7 @@ interface SettledTranscriptProps {
   chatId: string;
   leadChatLabel?: string;
   messages: ChatMessage[];
+  startIndex: number;
   workDetails: WorkDetailsMode;
   collapseTiming: ReturnType<typeof useAppearancePreference<"workDetailsCollapseTiming">>;
   latestExchangeStart: number;
@@ -1807,7 +2138,6 @@ interface SettledTranscriptProps {
   backgroundSubagents?: readonly SubagentRunSnapshot[];
   storedImageActions: boolean;
   forkEnabled: boolean;
-  forkBeforeFirstPrompt: boolean;
   unforkablePromptId?: string;
   summaryRows: ReadonlySet<string> | null;
   stableOnFork: (messageId: string, position: ChatForkPosition) => void;
@@ -1833,6 +2163,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
   chatId,
   leadChatLabel,
   messages,
+  startIndex,
   workDetails,
   collapseTiming,
   latestExchangeStart,
@@ -1844,7 +2175,6 @@ const SettledTranscript = React.memo(function SettledTranscript({
   backgroundSubagents,
   storedImageActions,
   forkEnabled,
-  forkBeforeFirstPrompt,
   unforkablePromptId,
   summaryRows,
   stableOnFork,
@@ -1892,12 +2222,12 @@ const SettledTranscript = React.memo(function SettledTranscript({
         subagentsEnabled={false}
         onOpenSubagent={onOpenSubagent}
         storedImageActions={storedImageActions}
-        keepForkWrapper={forkEnabled && forkBeforeFirstPrompt}
       />,
     );
   }
 
-  for (const [messageIndex, message] of messages.entries()) {
+  for (let messageIndex = startIndex; messageIndex < messages.length; messageIndex += 1) {
+    const message = messages[messageIndex]!;
     if (message.id === settlingMessageId) {
       transcriptRows.push(liveRow);
       continue;

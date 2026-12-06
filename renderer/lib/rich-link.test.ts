@@ -213,3 +213,22 @@ test("trailing delimiter trimming stays linear for long generated links", () => 
 test("the rich preview budget remains explicitly bounded", () => {
   assert.equal(MAX_RICH_LINKS_PER_MESSAGE, 50);
 });
+
+test("tokenizeWebLinks fast-paths plain strings without schemes while preserving case-insensitive URLs and backtick exclusion", () => {
+  const plain =
+    "Just normal prose with colons: http//missing-colon and ftp/path, no scheme delimiter.";
+  assert.deepEqual(tokenizeWebLinks(plain), [
+    { kind: "text", text: plain, start: 0, end: plain.length },
+  ]);
+
+  const mixed = "Check HTTP://EXAMPLE.COM/UPPER and `https://ignored.example.com/code` end";
+  const tokens = tokenizeWebLinks(mixed);
+  assert.deepEqual(
+    tokens.map((token) => ({ kind: token.kind, text: token.text })),
+    [
+      { kind: "text", text: "Check " },
+      { kind: "link", text: "HTTP://EXAMPLE.COM/UPPER" },
+      { kind: "text", text: " and `https://ignored.example.com/code` end" },
+    ],
+  );
+});

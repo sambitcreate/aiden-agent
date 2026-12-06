@@ -1,10 +1,11 @@
 import * as React from "react";
-import { MARKDOWN_CLASSNAME, MarkdownContent } from "./markdown";
+import { MARKDOWN_CLASSNAME, MarkdownBlocks } from "./markdown";
 import { useScrollAreaContentGrowth } from "./ui";
 import { useReduceMotion } from "../lib/use-reduce-motion";
 import {
   advanceStreamingRevealGate,
   INITIAL_STREAMING_REVEAL_GATE,
+  IncrementalMarkdownBlockSplitter,
   STREAMING_REVEAL_FADE_MS,
   StreamingRevealParser,
   streamingRevealHandoffDelay,
@@ -25,7 +26,7 @@ interface StreamingMarkdownRevealProps {
   richLinks?: boolean;
 }
 
-export function StreamingMarkdownReveal({
+export const StreamingMarkdownReveal = React.memo(function StreamingMarkdownReveal({
   imageScope,
   content,
   complete = false,
@@ -127,6 +128,11 @@ export function StreamingMarkdownReveal({
     return () => window.clearTimeout(timer);
   }, [complete, notifyHandoffComplete, onHandoffComplete, reducedMotion]);
 
+  const blockSplitterRef = React.useRef<IncrementalMarkdownBlockSplitter | null>(null);
+  blockSplitterRef.current ??= new IncrementalMarkdownBlockSplitter();
+  const blockSplitter = blockSplitterRef.current;
+  const markdownBlocks = React.useMemo(() => blockSplitter.parse(source), [blockSplitter, source]);
+
   return (
     <div
       className={`streaming-reveal ${MARKDOWN_CLASSNAME}`}
@@ -134,12 +140,13 @@ export function StreamingMarkdownReveal({
         fadeDone || (replayedTextLength > 0 && source.length <= replayedTextLength) ? undefined : ""
       }
     >
-      <MarkdownContent
+      <MarkdownBlocks
         content={source}
+        blocks={markdownBlocks}
         richLinks={richLinks}
         streaming={!complete}
         imageScope={imageScope}
       />
     </div>
   );
-}
+});

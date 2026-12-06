@@ -3,6 +3,7 @@
 // number against its source without opening the page. Guesses and values the
 // page does not have are labelled as such, never shown as read.
 
+import * as React from "react";
 import { Globe2 } from "lucide-react";
 import { Badge } from "./ui";
 import {
@@ -46,7 +47,11 @@ function FieldSource({ field }: { field: WebExtractRecapFieldV1 }) {
   ) : null;
 }
 
-export function WebExtractRecap({ recap }: { recap: WebExtractRecapV1 }) {
+export const WebExtractRecap = React.memo(function WebExtractRecap({
+  recap,
+}: {
+  recap: WebExtractRecapV1;
+}) {
   const title = `Values read from ${recap.host}`;
   return (
     <section
@@ -85,4 +90,4 @@ export function WebExtractRecap({ recap }: { recap: WebExtractRecapV1 }) {
       ) : null}
     </section>
   );
-}
+});

@@ -109,9 +109,129 @@ function mathScope(node: Element): boolean {
   );
 }
 
+function appendScopeKey(node: ElementContent, out: string[]): void {
+  if (node.type === "text") {
+    out.push("t", String(node.value.length), node.value);
+    return;
+  }
+  if (node.type === "element") {
+    out.push("e", node.tagName);
+    const properties = node.properties;
+    const keys = Object.keys(properties);
+    if (keys.length > 1) keys.sort();
+    out.push(String(keys.length));
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
+      const value = properties[key];
+      if (value === undefined) continue;
+      out.push(key);
+      if (Array.isArray(value)) {
+        out.push("a", String(value.length));
+        for (let itemIndex = 0; itemIndex < value.length; itemIndex += 1) {
+          const item = value[itemIndex];
+          out.push(typeof item, String(item));
+        }
+      } else {
+        out.push(typeof value, String(value));
+      }
+    }
+    if (node.data !== undefined) {
+      out.push("d", JSON.stringify(node.data));
+    }
+    const { children } = node;
+    out.push(String(children.length));
+    for (let index = 0; index < children.length; index += 1) {
+      appendScopeKey(children[index]!, out);
+    }
+    return;
+  }
+  out.push(
+    "o",
+    JSON.stringify(node, (key, value: unknown) => (key === "position" ? undefined : value)),
+  );
+}
+
 /** The scope without source positions, so the same formula anywhere matches. */
 function formulaKey(scope: Element): string {
-  return JSON.stringify(scope, (key, value: unknown) => (key === "position" ? undefined : value));
+  // Fast path for standard remark-math output: <code class="language-math ...">text</code>
+  // or <pre><code class="language-math ...">text</code></pre>.
+  if (scope.data === undefined && scope.children.length === 1) {
+    const child = scope.children[0]!;
+    if (
+      scope.tagName === "code" &&
+      child.type === "text" &&
+      Array.isArray(scope.properties.className) &&
+      Object.keys(scope.properties).length === 1
+    ) {
+      return `c:${scope.properties.className.length}:${scope.properties.className.join("\0")}\0${child.value}`;
+    }
+    if (
+      scope.tagName === "pre" &&
+      child.type === "element" &&
+      child.tagName === "code" &&
+      child.data === undefined &&
+      child.children.length === 1 &&
+      child.children[0]!.type === "text" &&
+      Object.keys(scope.properties).length === 0 &&
+      Array.isArray(child.properties.className) &&
+      Object.keys(child.properties).length === 1
+    ) {
+      return `p:${child.properties.className.length}:${child.properties.className.join("\0")}\0${child.children[0]!.value}`;
+    }
+  }
+  const parts: string[] = [];
+  appendScopeKey(scope, parts);
+  return `g:${parts.join("\0")}`;
+}
+
+function cloneHastNode(node: ElementContent): ElementContent {
+  if (node.type === "element") {
+    const props: Element["properties"] = {};
+    const keys = Object.keys(node.properties);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
+      const value = node.properties[key];
+      props[key] = Array.isArray(value)
+        ? value.slice()
+        : value !== null && typeof value === "object"
+          ? structuredClone(value)
+          : value;
+    }
+    const children = new Array<ElementContent>(node.children.length);
+    for (let index = 0; index < node.children.length; index += 1) {
+      children[index] = cloneHastNode(node.children[index]!);
+    }
+    const cloned: Element = {
+      type: "element",
+      tagName: node.tagName,
+      properties: props,
+      children,
+    };
+    if (node.position !== undefined) cloned.position = structuredClone(node.position);
+    if (node.data !== undefined) cloned.data = structuredClone(node.data);
+    return cloned;
+  }
+  if (node.type === "text") {
+    const cloned: ElementContent = { type: "text", value: node.value };
+    if (node.position !== undefined) cloned.position = structuredClone(node.position);
+    if (node.data !== undefined) cloned.data = structuredClone(node.data);
+    return cloned;
+  }
+  if (node.type === "comment") {
+    const cloned: ElementContent = { type: "comment", value: node.value };
+    if (node.position !== undefined) cloned.position = structuredClone(node.position);
+    if (node.data !== undefined) cloned.data = structuredClone(node.data);
+    return cloned;
+  }
+  return structuredClone(node);
+}
+
+function cloneHastNodes(nodes: ElementContent[]): ElementContent[] {
+  const cloned = new Array<ElementContent>(nodes.length);
+  for (let index = 0; index < nodes.length; index += 1) {
+    cloned[index] = cloneHastNode(nodes[index]!);
+  }
+  return cloned;
 }
 
 /** The last formula in document order: the one a streaming reply may still be writing. */
@@ -161,7 +281,7 @@ function cachedRehypeMath(rehypeKatex: () => RehypeTransform): Plugin<[CachedMat
         }
       }
       // Later stages may rewrite properties, so each tree gets its own copy.
-      return structuredClone(nodes);
+      return cloneHastNodes(nodes);
     };
     const walk = (parent: Root | Element, file: VFile, unsettled: Element | undefined) => {
       for (let index = 0; index < parent.children.length; index += 1) {

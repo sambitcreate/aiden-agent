@@ -898,8 +898,9 @@ test("sidebar prefetches a chat before the click so the pane does not blank", ()
     sidebar,
     /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.get\(id\),/u,
   );
-  assert.match(sidebar, /onPointerEnter=\{\(\) => prefetchChat\(chat\.id\)\}/u);
-  assert.match(sidebar, /onFocus=\{\(\) => prefetchChat\(chat\.id\)\}/u);
+  assert.match(sidebar, /dispatchRef\.current\.prefetchChat\(chat\.id\)/u);
+  assert.match(sidebar, /onPointerEnter=\{onPointerEnterOrFocus\}/u);
+  assert.match(sidebar, /onFocus=\{onPointerEnterOrFocus\}/u);
 });
 
 test("a revisited detached stream restores the responding window from its last text delta", () => {

@@ -1285,6 +1285,8 @@
         "renderer/components/terminal-drawer.test.tsx",
         "renderer/components/scroll-area-follow.test.tsx",
         "renderer/components/message-list-settle.test.tsx",
+        "renderer/components/message-list.test.tsx",
+        "renderer/components/fork-message-button.test.tsx",
         "renderer/components/provider-failure-callout.test.tsx",
         "renderer/components/streaming-markdown-reveal.test.tsx",
         "renderer/components/todo-panel.test.tsx",

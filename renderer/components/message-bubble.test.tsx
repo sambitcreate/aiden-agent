@@ -1298,3 +1298,30 @@ test("user messages render read-only grabbed element chips and filter linked gra
     "ordinary user photo stays visible",
   );
 });
+
+test("MessageList renders the full long transcript during SSR when window is undefined", () => {
+  assert.equal(typeof window, "undefined");
+  const messages = Array.from({ length: 50 }, (_, index) => ({
+    id: `ssr-msg-${index}`,
+    role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+    content: `SSR message [${index}]`,
+    createdAt: index + 1,
+  }));
+  const markup = renderToStaticMarkup(
+    <MessageList
+      chatId="ssr-long-thread"
+      messages={messages}
+      streamingText={null}
+      streamingReasoning={null}
+      timeline={null}
+      liveSubagents={[]}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+      agentActivity={null}
+      error={null}
+    />,
+  );
+  for (let index = 0; index < 50; index += 1) {
+    assert.ok(markup.includes(`SSR message [${index}]`), `missing SSR message ${index}`);
+  }
+});
