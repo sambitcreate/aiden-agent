@@ -244,11 +244,17 @@ test("rejected responses are read through fetch only where the provider adapter 
     { kind: "text", text: "ok" },
     { kind: "text", text: "ok" },
     { kind: "text", text: "ok" },
+    { kind: "text", text: "ok" },
+    { kind: "text", text: "ok" },
   ]);
   await read(await streamFn(model("anthropic-messages"), context, {}));
   await read(await streamFn(model("google-generative-ai"), context, {}));
+  await read(await streamFn(model("google-vertex"), context, {}));
+  await read(await streamFn(model("bedrock-converse-stream"), context, {}));
   assert.equal(typeof calls[0]?.fetch, "function");
-  assert.equal(calls[1]?.fetch, undefined);
+  assert.equal(typeof calls[1]?.fetch, "function");
+  assert.equal(typeof calls[2]?.fetch, "function");
+  assert.equal(calls[3]?.fetch, undefined);
 
   // The recording fetch calls the host's fetch and keeps only rate-limit headers.
   const seen: string[] = [];
@@ -260,7 +266,7 @@ test("rejected responses are read through fetch only where the provider adapter 
     });
   }) as typeof fetch;
   await read(await streamFn(model("openai-responses"), context, { fetch: hostFetch }));
-  const response = await calls[2]!.fetch!("https://fixture.invalid/v1/responses");
+  const response = await calls[4]!.fetch!("https://fixture.invalid/v1/responses");
   assert.equal(response.status, 429);
   assert.deepEqual(seen, ["https://fixture.invalid/v1/responses"]);
 });

@@ -33,10 +33,12 @@ import {
 
 /**
  * Provider APIs whose adapters take a custom `fetch`, so the headers of a
- * rejected response can be read. The Google adapters refuse one.
+ * rejected response can be read. Bedrock uses the AWS SDK HTTP handler instead.
  */
 const FETCH_OBSERVABLE_APIS: ReadonlySet<string> = new Set([
   "anthropic-messages",
+  "google-generative-ai",
+  "google-vertex",
   "openai-completions",
   "openai-responses",
   "azure-openai-responses",

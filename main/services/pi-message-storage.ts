@@ -66,14 +66,18 @@ function validUsage(value: unknown): boolean {
     ) ||
     (usage.cacheWrite1h !== undefined && !finiteNonnegative(usage.cacheWrite1h)) ||
     (usage.reasoning !== undefined && !finiteNonnegative(usage.reasoning)) ||
+    (usage.imageOutput !== undefined && !finiteNonnegative(usage.imageOutput)) ||
     !usage.cost ||
     typeof usage.cost !== "object" ||
     Array.isArray(usage.cost)
   )
     return false;
   const cost = usage.cost as Record<string, unknown>;
-  return ["input", "output", "cacheRead", "cacheWrite", "total"].every((key) =>
-    finiteNonnegative(cost[key]),
+  return (
+    ["input", "output", "cacheRead", "cacheWrite", "total"].every((key) =>
+      finiteNonnegative(cost[key]),
+    ) &&
+    (cost.totalFromProvider === undefined || typeof cost.totalFromProvider === "boolean")
   );
 }
 

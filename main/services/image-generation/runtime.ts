@@ -16,6 +16,7 @@ import {
   type Models,
   type MutableModels,
 } from "@earendil-works/pi-ai";
+import { openrouterChatImagesApi } from "@earendil-works/pi-ai/api/openrouter-chat-images.lazy";
 import { openrouterImagesApi } from "@earendil-works/pi-ai/api/openrouter-images.lazy";
 import {
   curatedImageModels,
@@ -210,7 +211,7 @@ function piModel(entry: ImageCatalogEntry, bundled?: ImageModel<ImageApi>): Imag
   }
   return {
     ...base,
-    api: "openrouter-images",
+    api: entry.adapter.textOutput ? "openrouter-chat-images" : "openrouter-images",
     baseUrl: OPENROUTER_BASE_URL,
     output: entry.adapter.textOutput ? ["image", "text"] : ["image"],
   };
@@ -347,9 +348,10 @@ export function explainAspectRatioRejection(
 /**
  * Translate Aiden's provider-neutral `metadata.aspectRatio` for the provider.
  * Replicate and fal adapters read the metadata themselves (and send it only
- * where the model supports it). OpenRouter's Pi adapter has no option for it,
- * so it is added to the outgoing body as `image_config.aspect_ratio`, which
- * OpenRouter forwards to models that support it and ignores otherwise.
+ * where the model supports it). OpenRouter's Pi adapters (`openrouter-chat-images`
+ * and `openrouter-images`) accept native `options.aspectRatio` directly and map
+ * it to `image_config.aspect_ratio` on `/chat/completions` or top-level
+ * `aspect_ratio` on `/images`.
  */
 export function imageRequestOptions(
   provider: string,
@@ -357,21 +359,9 @@ export function imageRequestOptions(
 ): ImagesOptions | undefined {
   const aspectRatio = requestedAspectRatio(options);
   if (provider !== "openrouter" || !aspectRatio) return options;
-  const callerOnPayload = options?.onPayload;
   return {
     ...options,
-    onPayload: async (payload, model) => {
-      const replaced = await callerOnPayload?.(payload, model);
-      const body = (replaced === undefined ? payload : replaced) as Record<string, unknown> | null;
-      if (body === null || typeof body !== "object" || Array.isArray(body)) return replaced;
-      const imageConfig =
-        body.image_config !== null &&
-        typeof body.image_config === "object" &&
-        !Array.isArray(body.image_config)
-          ? (body.image_config as Record<string, unknown>)
-          : {};
-      return { ...body, image_config: { ...imageConfig, aspect_ratio: aspectRatio } };
-    },
+    aspectRatio,
   };
 }
 
@@ -639,7 +629,10 @@ export class ImageGenerationRuntime {
     return createProvider({
       ...common,
       baseUrl: OPENROUTER_BASE_URL,
-      images: { "openrouter-images": openrouterImagesApi() },
+      images: {
+        "openrouter-chat-images": openrouterChatImagesApi(),
+        "openrouter-images": openrouterImagesApi(),
+      },
     });
   }
 
