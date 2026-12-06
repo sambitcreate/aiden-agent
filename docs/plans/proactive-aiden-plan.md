@@ -329,21 +329,21 @@ Move run snapshot, wait loop, owned-run tracking and request dedupe from `AidenM
 
 Phones, the headless server and the switched-off experiments wait until the desktop shape has settled.
 
-| #   | What                                                                                                     | Revision | Waits on    |
-| --- | -------------------------------------------------------------------------------------------------------- | -------- | ----------- |
-| A6  | Phones set, pause and clear goals (capability `chat:goal`, routes, feed event, iOS and Android bars)     | Yes      | A5          |
-| A7  | Goals on `aiden serve` (isolated reviewer until serve records the last request)                          | No       | A6          |
-| B5  | Phones see and stop background helpers (roster includes them, `execution` field, interrupt accepts them) | Yes      | B3          |
-| B7  | Helpers that edit files in their own worktree, one approval at launch, no shell                          | No       | B4, B6, Fix |
-| B8  | Packaged soak test and wrap-up                                                                           | No       | B7          |
-| C6  | One-time schedules up to a year ahead; phones can't edit them into a yearly cron                         | Yes      | C4          |
-| C7  | Phones list and cancel check-backs and show "Posts in this chat"                                         | Yes      | C2, C4      |
-| C8  | Keep awake for `aiden serve` (`systemd-inhibit` or `caffeinate`, 60-second grace)                        | No       | C1          |
-| D8  | Phones show Started by and From labels                                                                   | Yes      | D7          |
-| D9  | `child_chats` on `aiden serve` (makes `ajv`, already in the CLI lockfile, a direct pinned dependency)    | No       | D6          |
-| E6  | Phones list trigger tasks, Pause, Resume, Run now, Recent calls (token `chat-task-triggers-v1`)          | Yes      | E3          |
-| E8  | MCP push-events spike, switched off, written decision only                                               | No       | E7          |
-| E9  | No-AI code checks, read-only, switched off (answer 19a)                                                  | Maybe    | E2, E7      |
+| #   | What                                                                                                                                                                                      | Revision | Waits on    |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------- |
+| A6  | Phones set, pause and clear goals (capability `chat:goal`, routes, feed event, iOS and Android bars)                                                                                      | Yes      | A5          |
+| A7  | Goals on `aiden serve` (isolated reviewer until serve records the last request)                                                                                                           | No       | A6          |
+| B5  | Phones see and stop background helpers (roster includes them, `execution` field, interrupt accepts them)                                                                                  | Yes      | B3          |
+| B7  | Helpers that edit files in their own worktree, one approval at launch, no shell                                                                                                           | No       | B4, B6, Fix |
+| B8  | Packaged soak test and wrap-up                                                                                                                                                            | No       | B7          |
+| C6  | One-time schedules up to a year ahead; desktop + `aiden serve` + `?includeTriggers=1` shipped; phone editor UI pending                                                                    | Yes      | C4          |
+| C7  | Phones list and cancel check-backs and show "Posts in this chat"                                                                                                                          | Yes      | C2, C4      |
+| C8  | Keep awake for `aiden serve` (`systemd-inhibit` or `caffeinate`, 60-second grace)                                                                                                         | No       | C1          |
+| D8  | Phones show Started by and From labels                                                                                                                                                    | Yes      | D7          |
+| D9  | `child_chats` on `aiden serve` (makes `ajv`, already in the CLI lockfile, a direct pinned dependency)                                                                                     | No       | D6          |
+| E6  | Host `?includeTriggers=1` + `POST /scheduled-tasks/{id}/test-check` shipped; phone native UI pending (`chat-task-triggers-v1`)                                                            | Yes      | E3          |
+| E8  | MCP push events (`list_mcp_events`, `kind: "mcp_event"`, persisted cursor, live-client-only subscription) — shipped                                                                       | No       | E7          |
+| E9  | No-AI code checks (QuickJS-WASI codemode watch + cron `precheck`, Acorn AST static pre-auth, dry-run `testCodemode`, sub-minute `everySeconds` with `expiresAt` & `done: true`) — shipped | Maybe    | E2, E7      |
 
 ## Risks
 

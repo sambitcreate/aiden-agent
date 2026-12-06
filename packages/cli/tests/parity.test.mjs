@@ -514,6 +514,49 @@ test("the server refuses a task that runs when something changes, from a link or
   assert.deepEqual(await api.scheduleCommand(dir, ["list"]), []);
 });
 
+test("codemode watch wake limiter persists reservations before delivery, survives crash restarts, and refunds known failures", async (t) => {
+  const dir = temporary(t);
+  const statePath = join(dir, "schedule-codemode-state.json");
+  const openLimiter = () => api.createCliCodemodeWakeLimiter(new api.JsonStore(statePath, {}));
+
+  const t0 = Date.UTC(2026, 5, 10, 12, 0, 0);
+  const first = await openLimiter().reserve("task-1", t0);
+  assert.equal(first.admitted, true);
+  assert.equal(first.nextRunsToday, 1);
+
+  // Simulated crash right after delivery starts/completes, before commitState runs:
+  // a restarted daemon reading disk must still enforce the 5-minute gap and count.
+  const afterCrash = await openLimiter().reserve("task-1", t0 + 60_000);
+  assert.equal(afterCrash.admitted, false);
+
+  // After 5 minutes, the next wake is admitted as #2.
+  const second = await openLimiter().reserve("task-1", t0 + 5 * 60_000);
+  assert.equal(second.admitted, true);
+  assert.equal(second.nextRunsToday, 2);
+
+  // A known delivery failure refunds reservation #2 while preserving wake #1.
+  await openLimiter().refund("task-1", second);
+  const retryAfterRefund = await openLimiter().reserve("task-1", t0 + 5 * 60_000 + 1_000);
+  assert.equal(retryAfterRefund.admitted, true);
+  assert.equal(retryAfterRefund.nextRunsToday, 2);
+
+  // Commit state preserves the durable limiter metadata on disk.
+  await openLimiter().commitState("task-1", { hasState: true, state: { cursor: 2 } });
+  const saved = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.deepEqual(saved["task-1"].state, { cursor: 2 });
+  assert.equal(saved["task-1"].runsToday, 2);
+  assert.equal(saved["task-1"].lastWakeAt, t0 + 5 * 60_000 + 1_000);
+
+  // Reaching the 48/day cap blocks wake #49 across a restart, and resets next day.
+  saved["task-1"].runsToday = 48;
+  writeFileSync(statePath, JSON.stringify(saved));
+  const blockedAtCap = await openLimiter().reserve("task-1", t0 + 15 * 60_000);
+  assert.equal(blockedAtCap.admitted, false);
+  const nextDay = await openLimiter().reserve("task-1", t0 + 26 * 60 * 60_000);
+  assert.equal(nextDay.admitted, true);
+  assert.equal(nextDay.nextRunsToday, 1);
+});
+
 test(
   "daemon lifecycle and control refuse unsafe existing directories before touching their contents",
   { skip: process.platform === "win32" },

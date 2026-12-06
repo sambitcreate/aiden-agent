@@ -652,7 +652,10 @@ export interface AidenRemoteRouterDependencies {
   > &
     /** Revision 71: `/server/keep-awake`; `not_found` unless `supportsKeepAwake`. */
     Partial<
-      Pick<AidenRemoteScheduleService, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">
+      Pick<
+        AidenRemoteScheduleService,
+        "keepAwake" | "updateKeepAwake" | "supportsKeepAwake" | "testCheck"
+      >
     >;
   appControls?: typeof remoteAppControls;
   providers?: Pick<AidenRemoteProviderService, "create">;
@@ -1100,6 +1103,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
     "/scheduled-tasks/mcp-servers",
     "/scheduled-tasks/settings",
     "/scheduled-tasks/:id/runs",
+    "/scheduled-tasks/:id/test-check",
     "/scheduled-tasks/:id/:action",
     "/scheduled-tasks/:id",
   ],
@@ -2127,6 +2131,14 @@ function scheduledScriptsQuery(query: string): { workspaceId?: string } {
     );
   }
   return { workspaceId };
+}
+
+function scheduledTriggersQuery(query: string): { includeTriggers: boolean } {
+  const raw = singleRawQueryValue(query, "includeTriggers", "The scheduled-task query is invalid.");
+  if (raw === undefined) return { includeTriggers: false };
+  if (raw === "1" || raw === "true") return { includeTriggers: true };
+  if (raw === "0" || raw === "false") return { includeTriggers: false };
+  throw new AidenRemoteServiceError("invalid_request", "The scheduled-task query is invalid.", 400);
 }
 
 function streamAfter(request: IncomingMessage, query: string): number {
@@ -6643,12 +6655,19 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       if (path === "/scheduled-tasks" && request.method === "GET") {
-        requireNoQuery(query);
+        const { includeTriggers } = scheduledTriggersQuery(query);
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:read");
         if (!dependencies.schedules)
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(response, 200, await dependencies.schedules.list(device.id));
+        writeJson(
+          response,
+          200,
+          await dependencies.schedules.list(
+            device.id,
+            includeTriggers ? { includeTriggers: true } : undefined,
+          ),
+        );
         return;
       }
       if (path === "/scheduled-tasks" && request.method === "POST") {
@@ -6819,18 +6838,40 @@ export function createAidenRemoteRequestHandler(
       }
       const scheduledRunsMatch = /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})\/runs$/u.exec(path);
       if (scheduledRunsMatch && request.method === "GET") {
-        requireNoQuery(query);
+        const { includeTriggers } = scheduledTriggersQuery(query);
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:read");
         if (!dependencies.schedules)
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(response, 200, await dependencies.schedules.runs(scheduledRunsMatch[1]!));
+        writeJson(
+          response,
+          200,
+          await dependencies.schedules.runs(
+            scheduledRunsMatch[1]!,
+            includeTriggers ? { includeTriggers: true } : undefined,
+          ),
+        );
+        return;
+      }
+      const scheduledTestCheckMatch =
+        /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})\/test-check$/u.exec(path);
+      if (scheduledTestCheckMatch && request.method === "POST") {
+        requireNoQuery(query);
+        route = "scheduledTasks";
+        const device = await authenticate(request, dependencies.devices, "schedule:write");
+        if (!dependencies.schedules?.testCheck)
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(
+          response,
+          200,
+          await dependencies.schedules.testCheck(device.id, scheduledTestCheckMatch[1]!),
+        );
         return;
       }
       const scheduledActionMatch =
         /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})\/(pause|resume|run)$/u.exec(path);
       if (scheduledActionMatch && request.method === "POST") {
-        requireNoQuery(query);
+        const { includeTriggers } = scheduledTriggersQuery(query);
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:write");
         if (!dependencies.schedules)
@@ -6839,11 +6880,12 @@ export function createAidenRemoteRequestHandler(
         const action = scheduledActionMatch[2]!;
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
+        const triggerOptions = includeTriggers ? { includeTriggers: true } : undefined;
         if (action === "run") {
           writeJson(
             response,
             202,
-            await dependencies.schedules.run(device.id, taskId, revision, key),
+            await dependencies.schedules.run(device.id, taskId, revision, key, triggerOptions),
           );
           return;
         }
@@ -6851,14 +6893,14 @@ export function createAidenRemoteRequestHandler(
           response,
           202,
           action === "pause"
-            ? await dependencies.schedules.pause(device.id, taskId, revision, key)
-            : await dependencies.schedules.resume(device.id, taskId, revision, key),
+            ? await dependencies.schedules.pause(device.id, taskId, revision, key, triggerOptions)
+            : await dependencies.schedules.resume(device.id, taskId, revision, key, triggerOptions),
         );
         return;
       }
       const scheduledTaskMatch = /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
       if (scheduledTaskMatch && request.method === "GET") {
-        requireNoQuery(query);
+        const { includeTriggers } = scheduledTriggersQuery(query);
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:read");
         if (!dependencies.schedules)
@@ -6866,7 +6908,11 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await dependencies.schedules.get(device.id, scheduledTaskMatch[1]!),
+          await dependencies.schedules.get(
+            device.id,
+            scheduledTaskMatch[1]!,
+            includeTriggers ? { includeTriggers: true } : undefined,
+          ),
         );
         return;
       }
@@ -6886,13 +6932,17 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       if (scheduledTaskMatch && request.method === "DELETE") {
-        requireNoQuery(query);
+        const { includeTriggers } = scheduledTriggersQuery(query);
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:write");
         if (!dependencies.schedules)
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
-        await dependencies.schedules.remove(scheduledTaskMatch[1]!, revision);
+        await dependencies.schedules.remove(
+          scheduledTaskMatch[1]!,
+          revision,
+          includeTriggers ? { includeTriggers: true } : undefined,
+        );
         response.writeHead(204, responseHeaders());
         response.end();
         return;

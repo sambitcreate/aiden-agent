@@ -653,3 +653,40 @@ test("phones never see a task that runs when something changes, its runs, or a w
   assert.equal(kept.trigger?.kind, "watch");
   assert.equal(value.runStarts(), 0);
 });
+
+test("one-shot runAt tasks stay hidden without includeTriggers and redact secrets when opted in", async () => {
+  const value = fixture();
+  const recurring = await value.service.create("device-1", "create-key-111111", llmMutation);
+  const oneShot = await value.service.create("device-1", "create-key-222222", {
+    ...llmMutation,
+    name: "Renewal reminder",
+  });
+  const runAt = Date.UTC(2026, 6, 1, 14, 0, 0);
+  value.tasks.set(oneShot.id, {
+    ...value.tasks.get(oneShot.id)!,
+    cron: "",
+    runAt,
+    precheck: {
+      code: "return { wake: true, prompt: 'token sk-12345678901234567890123456' };",
+      args: { apiKey: "sk-12345678901234567890123456" },
+    },
+  });
+
+  // Legacy rev-74 callers (iOS/Android without includeTriggers) never see empty-cron runAt tasks.
+  assert.deepEqual(
+    (await value.service.list("device-1")).tasks.map((task) => task.id),
+    [recurring.id],
+  );
+  await assert.rejects(
+    value.service.get("device-1", oneShot.id),
+    (error: { status?: number }) => error.status === 404,
+  );
+
+  // Callers opting into includeTriggers see one-shot tasks with redacted precheck data.
+  const optedIn = await value.service.list("device-1", { includeTriggers: true });
+  const projected = optedIn.tasks.find((task) => task.id === oneShot.id);
+  assert.ok(projected);
+  assert.equal(projected.runAt, new Date(runAt).toISOString());
+  assert.ok(projected.precheck);
+  assert.doesNotMatch(JSON.stringify(projected.precheck), /sk-12345678901234567890123456/u);
+});

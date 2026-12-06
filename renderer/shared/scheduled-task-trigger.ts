@@ -18,21 +18,74 @@ import {
   type BotConnectorWatchInterval,
 } from "./bot-connector-watches.js";
 
-/** A watch checks one https address (http only to this computer) or one script from `.aiden/scripts`. */
+/** A watch checks one https address (http only to this computer), one script from `.aiden/scripts`, or a zero-token JS codemode check. */
 export type ScheduledTaskWatchSource =
   | { type: "url"; url: string }
-  | { type: "script"; script: string };
+  | { type: "script"; script: string }
+  | {
+      type: "codemode";
+      /** Plain JS (top-level await allowed) executed in QuickJS-WASI with zero LLM tokens. */
+      code: string;
+      /** Optional JSON arguments passed to every run as `input.args`. */
+      args?: unknown;
+    };
 
 export type ScheduledTaskWatchTrigger = {
   kind: "watch";
   source: ScheduledTaskWatchSource;
   everyMinutes: number;
   /**
+   * Optional sub-minute interval in seconds (15–3600) for zero-token codemode watches.
+   * Sub-minute intervals (< 60s) require `expiresAt` on the task so ephemeral monitors stop automatically.
+   */
+  everySeconds?: number;
+  /**
    * Aiden proposed this address watch (the schedule tool): each check
    * connects only to public addresses, so a name that resolves to this
    * computer or a private network is refused.
    */
   agentProposed?: true;
+};
+
+/** Optional zero-token JS codemode pre-check gate attached to a cron LLM task or Bot cron routine. */
+export type ScheduledTaskCodemodePrecheck = {
+  code: string;
+  args?: unknown;
+};
+
+/** Result of a dry-run test of a codemode watch check or pre-check (never advances state or wakes a model). */
+export interface ScheduledTaskCodemodeTestResult {
+  ok: boolean;
+  wouldWake: boolean;
+  wakePrompt?: string;
+  wakeSummary?: string;
+  nextState?: unknown;
+  done?: boolean;
+  logs: string[];
+  toolCalls: string[];
+  approvedTools: string[];
+  digest?: string;
+  durationMs: number;
+  error?: string;
+}
+
+/**
+ * Push-delivered event from a connected MCP server (resources/subscribe,
+ * standard list_changed notifications, or server push event streams).
+ * Optionally filtered by a zero-token codemode script receiving `input.event`.
+ */
+export type ScheduledTaskMcpEventTrigger = {
+  kind: "mcp_event";
+  /** Configured MCP server ID. */
+  serverId: string;
+  /** Event or notification name (e.g. `notifications/resources/updated` or server event name). */
+  event: string;
+  /** Optional resource URI for `resources/subscribe`. */
+  resourceUri?: string;
+  /** Optional JSON filter arguments for the server subscription. */
+  args?: Record<string, unknown>;
+  /** Optional zero-token codemode filter script receiving `input.event`. */
+  code?: string;
 };
 
 /** A call runs the task only when the JSON value at `path` equals `equals` (compared as text). */
@@ -86,7 +139,28 @@ export const TASK_CONNECTOR_NEEDS_SOURCE =
 export type ScheduledTaskTrigger =
   | ScheduledTaskWatchTrigger
   | ScheduledTaskLinkTrigger
-  | ScheduledTaskConnectorTrigger;
+  | ScheduledTaskConnectorTrigger
+  | ScheduledTaskMcpEventTrigger;
+
+/** Codemode zero-token check bounds. */
+export const SCHEDULED_TASK_CODEMODE_LIMITS = {
+  maxCodeChars: 32_000,
+  maxArgsBytes: 16 * 1024,
+  maxStateBytes: 32 * 1024,
+  maxOutputBytes: 32 * 1024,
+  maxWakePromptChars: 24_000,
+  maxToolCalls: 32,
+  timeoutMs: 30_000,
+  memoryLimitBytes: 32 * 1024 * 1024,
+  minEverySeconds: 15,
+  maxEverySeconds: 3_600,
+  minEveryMinutes: 1,
+} as const;
+
+/** One-shot and expiry horizon limits (up to 1 year ahead). */
+export const SCHEDULED_TASK_TIME_LIMITS = {
+  maxHorizonMs: 366 * 24 * 60 * 60_000,
+} as const;
 
 /** Per-task limits for trigger runs, and the overall cap on trigger runs at once. */
 export const SCHEDULED_TASK_TRIGGER_LIMITS = {
@@ -322,21 +396,143 @@ function parseConnectorTrigger(record: Record<string, unknown>): ScheduledTaskCo
   return trigger;
 }
 
+function boundedJsonArgs(value: unknown, limitBytes: number, errorMessage: string): unknown {
+  if (value === undefined) return undefined;
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(value);
+  } catch {
+    throw new Error(errorMessage);
+  }
+  if (encoded === undefined || new TextEncoder().encode(encoded).byteLength > limitBytes) {
+    throw new Error(errorMessage);
+  }
+  return JSON.parse(encoded);
+}
+
+function validateCodemodeCode(value: unknown): string {
+  if (typeof value !== "string") throw new Error("Provide JavaScript code for the check.");
+  const trimmed = value.trim();
+  if (!trimmed || value.length > SCHEDULED_TASK_CODEMODE_LIMITS.maxCodeChars) {
+    throw new Error(
+      `Check code must be between 1 and ${SCHEDULED_TASK_CODEMODE_LIMITS.maxCodeChars} characters.`,
+    );
+  }
+  if (value.includes("\0")) throw new Error("Check code cannot contain null bytes.");
+  return value;
+}
+
+/** Strict parser for an optional zero-token codemode pre-check attached to a cron task. */
+export function parseScheduledTaskPrecheck(value: unknown): ScheduledTaskCodemodePrecheck {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+  const record = value as Record<string, unknown>;
+  if (!Object.keys(record).every((key) => key === "code" || key === "args")) return invalid();
+  const code = validateCodemodeCode(record.code);
+  const args = boundedJsonArgs(
+    record.args,
+    SCHEDULED_TASK_CODEMODE_LIMITS.maxArgsBytes,
+    "Check arguments must be JSON under 16 KB.",
+  );
+  return { code, ...(args !== undefined ? { args } : {}) };
+}
+
+function parseMcpEventTrigger(record: Record<string, unknown>): ScheduledTaskMcpEventTrigger {
+  const allowed = new Set(["kind", "serverId", "event", "resourceUri", "args", "code"]);
+  if (!Object.keys(record).every((key) => allowed.has(key))) return invalid();
+  const serverId = label(record.serverId, 160);
+  if (!serverId) throw new Error("Choose a connected MCP server for this event trigger.");
+  const event = label(record.event, 200);
+  if (!event) throw new Error("Name the MCP event or notification to listen for.");
+  const trigger: ScheduledTaskMcpEventTrigger = { kind: "mcp_event", serverId, event };
+  if (record.resourceUri !== undefined) {
+    const uri = label(record.resourceUri, 2_000);
+    if (!uri) throw new Error("Resource URI must be a non-empty string under 2,000 characters.");
+    trigger.resourceUri = uri;
+  }
+  if (record.args !== undefined) {
+    const parsed = boundedJsonArgs(
+      record.args,
+      SCHEDULED_TASK_CODEMODE_LIMITS.maxArgsBytes,
+      "Event trigger arguments must be a JSON object under 16 KB.",
+    );
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Event trigger arguments must be a JSON object.");
+    }
+    trigger.args = parsed as Record<string, unknown>;
+  }
+  if (record.code !== undefined) {
+    trigger.code = validateCodemodeCode(record.code);
+  }
+  return trigger;
+}
+
 /** Strict: only these shapes, nothing extra. Throws a message for the person otherwise. */
 export function parseScheduledTaskTrigger(value: unknown): ScheduledTaskTrigger {
   if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
   const record = value as Record<string, unknown>;
   if (record.kind === "webhook") return parseLinkTrigger(record);
   if (record.kind === "connector") return parseConnectorTrigger(record);
+  if (record.kind === "mcp_event") return parseMcpEventTrigger(record);
   if (record.kind !== "watch") return invalid();
   if (
     !Object.keys(record).every(
       (key) =>
-        key === "kind" || key === "source" || key === "everyMinutes" || key === "agentProposed",
+        key === "kind" ||
+        key === "source" ||
+        key === "everyMinutes" ||
+        key === "everySeconds" ||
+        key === "agentProposed",
     )
   )
     return invalid();
   if (record.agentProposed !== undefined && record.agentProposed !== true) return invalid();
+  const source = record.source;
+  if (!source || typeof source !== "object" || Array.isArray(source)) return invalid();
+  const fields = source as Record<string, unknown>;
+  if (fields.type === "codemode") {
+    if (!Object.keys(fields).every((key) => key === "type" || key === "code" || key === "args")) {
+      return invalid();
+    }
+    const code = validateCodemodeCode(fields.code);
+    const args = boundedJsonArgs(
+      fields.args,
+      SCHEDULED_TASK_CODEMODE_LIMITS.maxArgsBytes,
+      "Check arguments must be JSON under 16 KB.",
+    );
+    const everySeconds = record.everySeconds;
+    if (everySeconds !== undefined) {
+      if (
+        typeof everySeconds !== "number" ||
+        !Number.isInteger(everySeconds) ||
+        everySeconds < SCHEDULED_TASK_CODEMODE_LIMITS.minEverySeconds ||
+        everySeconds > SCHEDULED_TASK_CODEMODE_LIMITS.maxEverySeconds
+      ) {
+        throw new Error(
+          `A codemode watch interval in seconds must be between ${SCHEDULED_TASK_CODEMODE_LIMITS.minEverySeconds} and ${SCHEDULED_TASK_CODEMODE_LIMITS.maxEverySeconds}.`,
+        );
+      }
+    }
+    const every = record.everyMinutes;
+    if (
+      typeof every !== "number" ||
+      !Number.isInteger(every) ||
+      every < SCHEDULED_TASK_CODEMODE_LIMITS.minEveryMinutes ||
+      every > BOT_WATCH_LIMITS.maxMinutes
+    ) {
+      throw new Error(
+        `A codemode watch checks every ${SCHEDULED_TASK_CODEMODE_LIMITS.minEveryMinutes} to ${BOT_WATCH_LIMITS.maxMinutes} minutes.`,
+      );
+    }
+    return {
+      kind: "watch",
+      source: { type: "codemode", code, ...(args !== undefined ? { args } : {}) },
+      everyMinutes: every,
+      ...(everySeconds !== undefined ? { everySeconds } : {}),
+    };
+  }
+  if (record.everySeconds !== undefined) {
+    throw new Error("Sub-minute intervals are only supported for zero-token codemode watches.");
+  }
   const every = record.everyMinutes;
   if (
     typeof every !== "number" ||
@@ -348,9 +544,6 @@ export function parseScheduledTaskTrigger(value: unknown): ScheduledTaskTrigger 
       `A watch checks every ${BOT_WATCH_LIMITS.minMinutes} to ${BOT_WATCH_LIMITS.maxMinutes} minutes.`,
     );
   }
-  const source = record.source;
-  if (!source || typeof source !== "object" || Array.isArray(source)) return invalid();
-  const fields = source as Record<string, unknown>;
   if (Object.keys(fields).length !== 2) return invalid();
   if (fields.type === "url") {
     const url = parseBotWatchUrl(fields.url);
@@ -386,6 +579,21 @@ export function formatScheduledTaskTriggerLabel(trigger: ScheduledTaskTrigger): 
     return trigger.condition.kind === "email"
       ? `Every ${every}, when ${where} gets new mail`
       : `Every ${every}, when ${where} has events coming up`;
+  }
+  if (trigger.kind === "mcp_event") {
+    const target = shortened(`${trigger.serverId} (${trigger.event})`, 60);
+    return trigger.code ? `On MCP event ${target} (JS filtered)` : `On MCP event ${target}`;
+  }
+  if (trigger.source.type === "codemode") {
+    const every =
+      trigger.everySeconds !== undefined && trigger.everySeconds < 60
+        ? `${trigger.everySeconds}s`
+        : trigger.everySeconds !== undefined && trigger.everySeconds % 60 === 0
+          ? formatBotWatchInterval(trigger.everySeconds / 60)
+          : trigger.everySeconds !== undefined
+            ? `${trigger.everySeconds}s`
+            : formatBotWatchInterval(trigger.everyMinutes);
+    return `Every ${every}, via JS codemode check`;
   }
   const every = formatBotWatchInterval(trigger.everyMinutes);
   if (trigger.source.type === "url") {

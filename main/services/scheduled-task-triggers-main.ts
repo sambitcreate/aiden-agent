@@ -19,6 +19,7 @@ import {
   TaskConnectorChoiceError,
   type TaskConnectorSource,
 } from "./scheduled-task-connector-trigger.js";
+import { subscribeMcpPushEvent } from "./mcp-push-events.js";
 import type { ScheduledTaskConnectorTrigger } from "../../renderer/shared/scheduled-task-trigger.js";
 import type { BotConnectorWatchSourceList } from "../../renderer/shared/bot-connector-watches.js";
 import {
@@ -108,6 +109,53 @@ const triggers = createScheduledTaskTriggers({
         signal,
       ),
   },
+  runCodemode: async (params) => {
+    const { scheduleExecution } = await scheduleExecutionModule.load();
+    return scheduleExecution.executeCodemodeCheck(params.task, {
+      code: params.code,
+      binding: params.task.codemodeBinding,
+      args: params.args,
+      state: params.state,
+      runs: params.runs,
+      now: Date.now(),
+      ...(params.event ? { event: params.event } : {}),
+      signal: params.signal,
+    });
+  },
+  completeTask: (taskId, reason) => scheduleService.completeTask(taskId, reason),
+  subscribeMcpEvent: async ({ task, trigger, cursor, onEvent, onClosed, signal }) => {
+    const { mcpManager } = await import("./mcp.js");
+    const serverId = trigger.serverId;
+    const client = mcpManager.peekConnectedClient(serverId);
+    if (!client) return undefined;
+    const release = mcpManager.retainExistingConnector(serverId);
+    try {
+      const sub = await subscribeMcpPushEvent({
+        taskId: task.id,
+        trigger,
+        client,
+        cursor,
+        onEvent,
+        onClosed: () => {
+          release?.();
+          onClosed();
+        },
+        signal,
+      });
+      return {
+        async unsubscribe() {
+          try {
+            await sub.unsubscribe();
+          } finally {
+            release?.();
+          }
+        },
+      };
+    } catch (error) {
+      release?.();
+      throw error;
+    }
+  },
   checkStateDir,
   paused: async (task, error, afterFailures) => {
     const { scheduleExecution } = await scheduleExecutionModule.load();
@@ -141,10 +189,22 @@ const triggers = createScheduledTaskTriggers({
 });
 
 let started = false;
+let unsubscribeMcpConnected: (() => void) | undefined;
 
 export async function startScheduledTaskTriggers(): Promise<void> {
   if (started) return;
   started = true;
+  void import("./mcp.js")
+    .then(({ mcpManager }) => {
+      if (!started) return;
+      unsubscribeMcpConnected?.();
+      unsubscribeMcpConnected = mcpManager.onConnected(() => {
+        rearmScheduledTaskTriggers();
+      });
+    })
+    .catch((error: unknown) =>
+      logger.warn("schedule", "Could not subscribe to MCP connection events.", error),
+    );
   await triggers
     .start()
     .catch((error: unknown) => logger.warn("schedule", "Could not arm task triggers.", error));
@@ -169,6 +229,8 @@ export function rearmScheduledTaskTriggers(payload: Record<string, unknown> = {}
 export function stopScheduledTaskTriggers(): void {
   if (!started) return;
   started = false;
+  unsubscribeMcpConnected?.();
+  unsubscribeMcpConnected = undefined;
   triggers.stop();
 }
 

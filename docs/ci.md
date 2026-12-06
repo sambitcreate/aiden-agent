@@ -735,6 +735,13 @@ test-without-building` printed nothing for about 35 minutes, until the
   `npm install`. It was rerun once.
 - iOS (Xcode 27, non-blocking) on #1081 timed out after 30 seconds on
   "EventSource: sandboxed page finishes loading", as on `main`.
+- iOS shell UI on #1084 (which touches no iOS code, after #1082):
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn` failed with
+  `No New chat button after opening Workspaces twice: app in the foreground; Workspaces tab selected; at the Workspaces root; navigation bars ["Workspaces"]; drawer closed; no system alert`
+  while unit tests passed.
+- Runtime-subagents on #1084 hit the known `ENOTEMPTY` teardown flake in
+  `main/services/subagents/forked-context-pruned.test.ts` (`run-retry-fail-1`);
+  the subsequent run passed.
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported

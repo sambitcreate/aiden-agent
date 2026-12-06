@@ -903,6 +903,29 @@ export const scheduleApi = {
   scripts: (workspaceId?: string) => invoke<string[]>("schedule:scripts", workspaceId),
   prepareScript: (script: string, workspaceId?: string) =>
     invoke<{ selection: string; label: string }>("schedule:prepareScript", script, workspaceId),
+  /** Dry-run a zero-token codemode check or pre-check without advancing state or waking a model. */
+  testCodemode: (input: {
+    code: string;
+    args?: unknown;
+    state?: unknown;
+    workspaceId?: string;
+    mcpServerIds?: string[];
+    permission?: "read-only" | "full";
+  }) =>
+    invoke<import("../shared/scheduled-task-trigger.js").ScheduledTaskCodemodeTestResult>(
+      "schedule:testCodemode",
+      input,
+    ),
+  /** List push-capable events advertised by a connected MCP server. */
+  mcpEvents: (serverId: string) =>
+    invoke<
+      Array<{
+        serverId: string;
+        event: string;
+        description?: string;
+        resourceUri?: string;
+      }>
+    >("schedule:mcpEvents", serverId),
   settings: (patch?: Partial<ScheduledTaskSettings>) =>
     invoke<ScheduledTaskSettings>("schedule:settings", patch),
   /** What keeps this computer awake right now (Settings → Scheduled tasks → While you're away). */

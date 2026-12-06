@@ -385,6 +385,10 @@ export interface AppSettings extends AidenLiveSettingsFields {
   scheduledDefaultMcpEnabled?: boolean;
   scheduledDefaultNotify?: boolean;
   scheduledDefaultTimezone?: string;
+  /** Optional quiet hours for scheduled task OS notifications. */
+  scheduledQuietHours?: import("./ipc-chat-schedule-contracts.js").ScheduledTaskQuietHours;
+  /** Optional daily cap on unprompted scheduled task OS notifications (0 = unlimited). */
+  scheduledDailyNotificationLimit?: number;
   /** Workspace chats may promise to check back later (`check_back`). Omitted means on. */
   chatCheckBacks?: boolean;
   /** Settings → Scheduled tasks → While you're away. Omitted means on; only `false` is stored. */

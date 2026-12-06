@@ -15,7 +15,15 @@ import {
   scheduledSettingsRevision,
   scheduledTaskRevision,
 } from "./scheduled-task-application-service.js";
+import { assertAssistantScheduleExecutionBoundary } from "./schedule-guard.js";
 import { validateScriptName } from "./schedule-store-core.js";
+import {
+  formatScheduledTaskTriggerLabel,
+  type ScheduledTaskCodemodePrecheck,
+  type ScheduledTaskCodemodeTestResult,
+  type ScheduledTaskTrigger,
+} from "../../renderer/shared/scheduled-task-trigger.js";
+import type { ScheduledTaskQuietHours } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import type {
   ScheduledRun,
   ScheduledTask,
@@ -61,6 +69,78 @@ export interface AidenRemoteScheduledTaskProjection {
   lastResult?: string;
   createdAt: string;
   updatedAt: string;
+  /** Emitted only when the caller opts in with `includeTriggers: true`. */
+  trigger?: ScheduledTaskTrigger;
+  /** Emitted only when the caller opts in with `includeTriggers: true`. */
+  triggerLabel?: string;
+  /** Emitted only when the caller opts in with `includeTriggers: true`. */
+  runAt?: string;
+  /** Emitted only when the caller opts in with `includeTriggers: true`. */
+  expiresAt?: string;
+  /** Emitted only when the caller opts in with `includeTriggers: true`. */
+  completedAt?: string;
+  /** Emitted only when the caller opts in with `includeTriggers: true`. */
+  precheck?: ScheduledTaskCodemodePrecheck;
+}
+
+export interface AidenRemoteScheduleQueryOptions {
+  includeTriggers?: boolean;
+}
+
+export interface AidenRemoteCodemodeTestInput {
+  code: string;
+  args?: unknown;
+  state?: unknown;
+  workspaceId?: string;
+  mcpServerIds?: string[];
+  mcpServerBindings?: ScheduledTask["mcpServerBindings"];
+  permission?: ScheduledTaskPermission;
+}
+
+export interface AidenRemoteSchedulesOptions {
+  application: Pick<
+    ScheduledTaskApplicationService,
+    | "list"
+    | "get"
+    | "save"
+    | "remove"
+    | "pause"
+    | "resume"
+    | "runNow"
+    | "runs"
+    | "preview"
+    | "scripts"
+    | "mcpServers"
+    | "settings"
+    | "updateSettings"
+    | "isRunning"
+    | "prepareScript"
+    | "existingScriptSelection"
+  >;
+  models: Pick<AidenRemoteModelService, "resolve">;
+  idempotency?: AidenIdempotencyLedger;
+  persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
+  now?: () => number;
+  /**
+   * Contract revision 71: keep-awake on phones. `supported` is this host's
+   * platform policy (`hostPlatformCapabilities().keepAwake`); `holding`
+   * says whether a power-save hold is on right now. Absent (the headless
+   * server): `GET|PATCH /server/keep-awake` are `not_found`.
+   */
+  /**
+   * `apply` hands a saved switch to the keep-awake controller at once, so
+   * the PATCH answer's `active` is what the computer does after the change.
+   */
+  keepAwake?: {
+    supported: boolean;
+    holding?: () => boolean;
+    apply?: (enabled: boolean) => void;
+  };
+  /**
+   * Dry-run a zero-token codemode watch check, MCP event filter, or cron
+   * pre-check without advancing state or calling a model.
+   */
+  testCodemode?: (input: AidenRemoteCodemodeTestInput) => Promise<ScheduledTaskCodemodeTestResult>;
 }
 
 function boundedString(value: unknown, maximum: number): value is string {
@@ -86,8 +166,121 @@ function safeTaskId(value: string): string {
   return value;
 }
 
+const HH_MM_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+
+function isValidQuietHours(value: unknown): value is ScheduledTaskQuietHours {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["enabled", "start", "end"]) &&
+    typeof value.enabled === "boolean" &&
+    typeof value.start === "string" &&
+    typeof value.end === "string" &&
+    HH_MM_PATTERN.test(value.start) &&
+    HH_MM_PATTERN.test(value.end)
+  );
+}
+
+function isValidDailyNotificationLimit(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 50;
+}
+
+function projectTrigger(trigger: ScheduledTaskTrigger): ScheduledTaskTrigger {
+  if (trigger.kind === "webhook") {
+    return {
+      kind: "webhook",
+      gapMinutes: trigger.gapMinutes,
+      ...(trigger.signatureHeader ? { signatureHeader: trigger.signatureHeader } : {}),
+      ...(trigger.filters
+        ? {
+            filters: trigger.filters.map((filter) => ({
+              path: filter.path,
+              equals: filter.equals,
+            })),
+          }
+        : {}),
+      ...(trigger.dedupePath ? { dedupePath: trigger.dedupePath } : {}),
+      ...(trigger.includeFields ? { includeFields: [...trigger.includeFields] } : {}),
+    };
+  }
+  if (trigger.kind === "connector") {
+    return {
+      kind: "connector",
+      everyMinutes: trigger.everyMinutes,
+      condition: structuredClone(trigger.condition),
+      source: {
+        providerLabel: trigger.source.providerLabel,
+        accountLabel: trigger.source.accountLabel,
+        resourceLabel: trigger.source.resourceLabel,
+      },
+    };
+  }
+  if (trigger.kind === "mcp_event") {
+    return {
+      kind: "mcp_event",
+      serverId: trigger.serverId,
+      event: trigger.event,
+      ...(trigger.resourceUri ? { resourceUri: redactSummary(trigger.resourceUri, 500) } : {}),
+      ...(trigger.args !== undefined
+        ? { args: redactJsonValue(trigger.args) as Record<string, unknown> }
+        : {}),
+      ...(trigger.code !== undefined ? { code: redactSummary(trigger.code, 32_000) } : {}),
+    };
+  }
+  if (trigger.source.type === "codemode") {
+    return {
+      kind: "watch",
+      source: {
+        type: "codemode",
+        code: redactSummary(trigger.source.code, 32_000),
+        ...(trigger.source.args !== undefined
+          ? { args: redactJsonValue(trigger.source.args) }
+          : {}),
+      },
+      everyMinutes: trigger.everyMinutes,
+      ...(trigger.everySeconds !== undefined ? { everySeconds: trigger.everySeconds } : {}),
+    };
+  }
+  if (trigger.source.type === "url") {
+    return {
+      kind: "watch",
+      source: { type: "url", url: trigger.source.url },
+      everyMinutes: trigger.everyMinutes,
+      ...(trigger.agentProposed ? { agentProposed: true as const } : {}),
+    };
+  }
+  return {
+    kind: "watch",
+    source: { type: "script", script: trigger.source.script },
+    everyMinutes: trigger.everyMinutes,
+  };
+}
+
+function projectPrecheck(precheck: ScheduledTaskCodemodePrecheck): ScheduledTaskCodemodePrecheck {
+  return {
+    code: redactSummary(precheck.code, 32_000),
+    ...(precheck.args !== undefined ? { args: redactJsonValue(precheck.args) } : {}),
+  };
+}
+
 function timestamp(value: number | undefined): string | undefined {
-  return value === undefined ? undefined : new Date(value).toISOString();
+  if (value === undefined || !Number.isFinite(value) || Math.abs(value) > ISO_EPOCH_MAX) {
+    return undefined;
+  }
+  return new Date(value).toISOString();
+}
+
+function redactJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > 8) return "[truncated]";
+  if (typeof value === "string") return redactSummary(value, 4_000);
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 200).map((item) => redactJsonValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value).slice(0, 200)) {
+    out[key] = redactJsonValue(entry, depth + 1);
+  }
+  return out;
 }
 
 function redactSummary(value: string, limit = 20_000): string {
@@ -147,6 +340,18 @@ function remoteScheduledSettings(value: ScheduledTaskSettings) {
     defaultMcpEnabled: value.defaultMcpEnabled,
     defaultNotify: value.defaultNotify,
     defaultTimezone: value.defaultTimezone,
+    ...(value.quietHours !== undefined
+      ? {
+          quietHours: {
+            enabled: value.quietHours.enabled,
+            start: value.quietHours.start,
+            end: value.quietHours.end,
+          },
+        }
+      : {}),
+    ...(value.dailyNotificationLimit !== undefined
+      ? { dailyNotificationLimit: value.dailyNotificationLimit }
+      : {}),
   };
 }
 
@@ -238,9 +443,11 @@ function mapError(error: unknown): never {
     );
   }
   if (
-    /workspace|script|provider|model|MCP|cron|schedule|timezone|permission|prompt/iu.test(message)
+    /workspace|script|provider|model|MCP|cron|schedule|timezone|permission|prompt|codemode|precheck|trigger|quietHours|dailyNotificationLimit|one-shot|expiry|sub-minute|in the future|one year/iu.test(
+      message,
+    )
   ) {
-    throw new AidenRemoteServiceError("invalid_request", message.slice(0, 500), 400);
+    throw new AidenRemoteServiceError("invalid_request", redactSummary(message, 500), 400);
   }
   throw new AidenRemoteServiceError(
     "internal_error",
@@ -252,49 +459,10 @@ function mapError(error: unknown): never {
 export class AidenRemoteScheduleService {
   private readonly idempotency: AidenIdempotencyLedger;
   private readonly scriptClaims = new Map<string, ScriptClaim>();
+  private readonly activeTestChecks = new Set<string>();
+  private readonly lastTestCheckAt = new Map<string, number>();
 
-  constructor(
-    private readonly options: {
-      application: Pick<
-        ScheduledTaskApplicationService,
-        | "list"
-        | "get"
-        | "save"
-        | "remove"
-        | "pause"
-        | "resume"
-        | "runNow"
-        | "runs"
-        | "preview"
-        | "scripts"
-        | "mcpServers"
-        | "settings"
-        | "updateSettings"
-        | "isRunning"
-        | "prepareScript"
-        | "existingScriptSelection"
-      >;
-      models: Pick<AidenRemoteModelService, "resolve">;
-      idempotency?: AidenIdempotencyLedger;
-      persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
-      now?: () => number;
-      /**
-       * Contract revision 71: keep-awake on phones. `supported` is this host's
-       * platform policy (`hostPlatformCapabilities().keepAwake`); `holding`
-       * says whether a power-save hold is on right now. Absent (the headless
-       * server): `GET|PATCH /server/keep-awake` are `not_found`.
-       */
-      /**
-       * `apply` hands a saved switch to the keep-awake controller at once, so
-       * the PATCH answer's `active` is what the computer does after the change.
-       */
-      keepAwake?: {
-        supported: boolean;
-        holding?: () => boolean;
-        apply?: (enabled: boolean) => void;
-      };
-    },
-  ) {
+  constructor(private readonly options: AidenRemoteSchedulesOptions) {
     this.idempotency = options.idempotency ?? new AidenIdempotencyLedger();
   }
 
@@ -362,8 +530,12 @@ export class AidenRemoteScheduleService {
     return { script: claim.name, scriptSelection: claim.selection };
   }
 
-  private project(deviceId: string, task: ScheduledTask): AidenRemoteScheduledTaskProjection {
-    return {
+  private project(
+    deviceId: string,
+    task: ScheduledTask,
+    includeTriggers = false,
+  ): AidenRemoteScheduledTaskProjection {
+    const projected: AidenRemoteScheduledTaskProjection = {
       id: task.id,
       revision: scheduledTaskRevision(task),
       name: [...task.name].slice(0, 120).join(""),
@@ -395,15 +567,32 @@ export class AidenRemoteScheduleService {
       createdAt: new Date(task.createdAt).toISOString(),
       updatedAt: new Date(task.updatedAt).toISOString(),
     };
+    if (includeTriggers) {
+      if (task.trigger) {
+        projected.trigger = projectTrigger(task.trigger);
+        projected.triggerLabel = formatScheduledTaskTriggerLabel(task.trigger);
+      }
+      const runAt = timestamp(task.runAt);
+      if (runAt) projected.runAt = runAt;
+      const expiresAt = timestamp(task.expiresAt);
+      if (expiresAt) projected.expiresAt = expiresAt;
+      const completedAt = timestamp(task.completedAt);
+      if (completedAt) projected.completedAt = completedAt;
+      if (task.precheck) projected.precheck = projectPrecheck(task.precheck);
+    }
+    return projected;
   }
 
   /**
-   * Until phones learn about triggers (E6), a task that runs when something
-   * happens doesn't exist for them: it has no cron to show or send back.
+   * Until phones opt into triggers (`includeTriggers: true`), tasks that have
+   * no cron expression (trigger tasks and one-shot `runAt` tasks) are excluded
+   * so legacy rev-74 iOS/Android clients never see an empty `schedule: ""`.
    */
-  private async phoneTask(id: string): Promise<ScheduledTask> {
+  private async resolveTask(id: string, includeTriggers = false): Promise<ScheduledTask> {
     const task = await this.options.application.get(id);
-    if (task.trigger) throw new Error(`Scheduled task ${id} not found.`);
+    if (!includeTriggers && (task.trigger || task.runAt !== undefined)) {
+      throw new Error(`Scheduled task ${id} not found.`);
+    }
     return task;
   }
 
@@ -507,17 +696,25 @@ export class AidenRemoteScheduleService {
     );
   }
 
-  async list(deviceId: string) {
+  async list(deviceId: string, options?: AidenRemoteScheduleQueryOptions) {
+    const includeTriggers = options?.includeTriggers === true;
+    const tasks = await this.options.application.list();
     return {
-      tasks: (await this.options.application.list())
-        .filter((task) => !task.trigger)
-        .map((task) => this.project(deviceId, task)),
+      tasks: (includeTriggers
+        ? tasks
+        : tasks.filter((task) => !task.trigger && task.runAt === undefined)
+      ).map((task) => this.project(deviceId, task, includeTriggers)),
     };
   }
 
-  async get(deviceId: string, taskId: string) {
+  async get(deviceId: string, taskId: string, options?: AidenRemoteScheduleQueryOptions) {
+    const includeTriggers = options?.includeTriggers === true;
     try {
-      return this.project(deviceId, await this.phoneTask(safeTaskId(taskId)));
+      return this.project(
+        deviceId,
+        await this.resolveTask(safeTaskId(taskId), includeTriggers),
+        includeTriggers,
+      );
     } catch (error) {
       mapError(error);
     }
@@ -540,7 +737,7 @@ export class AidenRemoteScheduleService {
     const id = safeTaskId(taskId);
     const input = { ...(await this.mutation(deviceId, value)), id };
     try {
-      await this.phoneTask(id);
+      await this.resolveTask(id, false);
       return this.project(
         deviceId,
         await this.options.application.save(input, { expectedRevision: revision }),
@@ -550,51 +747,87 @@ export class AidenRemoteScheduleService {
     }
   }
 
-  async remove(taskId: string, revision: string): Promise<void> {
+  async remove(
+    taskId: string,
+    revision: string,
+    options?: AidenRemoteScheduleQueryOptions,
+  ): Promise<void> {
+    const id = safeTaskId(taskId);
     try {
-      await this.phoneTask(safeTaskId(taskId));
-      await this.options.application.remove(safeTaskId(taskId), revision);
+      await this.resolveTask(id, options?.includeTriggers === true);
+      await this.options.application.remove(id, revision);
     } catch (error) {
       mapError(error);
     }
   }
 
-  async pause(deviceId: string, taskId: string, revision: string, key: string) {
+  async pause(
+    deviceId: string,
+    taskId: string,
+    revision: string,
+    key: string,
+    options?: AidenRemoteScheduleQueryOptions,
+  ) {
     const id = safeTaskId(taskId);
+    const includeTriggers = options?.includeTriggers === true;
     try {
-      await this.phoneTask(id);
+      await this.resolveTask(id, includeTriggers);
       return await this.executeIdempotent(
         { deviceId, route: `POST /scheduled-tasks/${id}/pause`, resourceId: id, key },
-        { revision },
-        async () => this.project(deviceId, await this.options.application.pause(id, revision)),
+        { revision, ...(includeTriggers ? { includeTriggers: true } : {}) },
+        async () =>
+          this.project(
+            deviceId,
+            await this.options.application.pause(id, revision),
+            includeTriggers,
+          ),
       );
     } catch (error) {
       mapError(error);
     }
   }
 
-  async resume(deviceId: string, taskId: string, revision: string, key: string) {
+  async resume(
+    deviceId: string,
+    taskId: string,
+    revision: string,
+    key: string,
+    options?: AidenRemoteScheduleQueryOptions,
+  ) {
     const id = safeTaskId(taskId);
+    const includeTriggers = options?.includeTriggers === true;
     try {
-      await this.phoneTask(id);
+      await this.resolveTask(id, includeTriggers);
       return await this.executeIdempotent(
         { deviceId, route: `POST /scheduled-tasks/${id}/resume`, resourceId: id, key },
-        { revision },
-        async () => this.project(deviceId, await this.options.application.resume(id, revision)),
+        { revision, ...(includeTriggers ? { includeTriggers: true } : {}) },
+        async () =>
+          this.project(
+            deviceId,
+            await this.options.application.resume(id, revision),
+            includeTriggers,
+          ),
       );
     } catch (error) {
       mapError(error);
     }
   }
 
-  async run(deviceId: string, taskId: string, revision: string, key: string) {
+  async run(
+    deviceId: string,
+    taskId: string,
+    revision: string,
+    key: string,
+    options?: AidenRemoteScheduleQueryOptions,
+  ) {
     const id = safeTaskId(taskId);
+    const includeTriggers = options?.includeTriggers === true;
     const runId = `run_${randomBytes(24).toString("base64url")}`;
     try {
-      await this.phoneTask(id);
+      await this.resolveTask(id, includeTriggers);
       return await this.executeIdempotent(
         { deviceId, route: `POST /scheduled-tasks/${id}/run`, resourceId: id, key },
-        { revision },
+        { revision, ...(includeTriggers ? { includeTriggers: true } : {}) },
         async () => {
           await this.options.application.runNow(id, runId, revision);
           return {
@@ -610,10 +843,91 @@ export class AidenRemoteScheduleService {
     }
   }
 
-  async runs(taskId: string) {
+  async testCheck(_deviceId: string, taskId: string): Promise<ScheduledTaskCodemodeTestResult> {
+    const testCodemode = this.options.testCodemode;
+    if (!testCodemode) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    const id = safeTaskId(taskId);
+    const now = this.now();
+    if (this.activeTestChecks.has(id)) {
+      throw new AidenRemoteServiceError(
+        "operation_in_progress",
+        "A test check for this scheduled task is already running.",
+        409,
+        true,
+      );
+    }
+    const lastRun = this.lastTestCheckAt.get(id);
+    if (lastRun !== undefined && now - lastRun < 5_000) {
+      throw new AidenRemoteServiceError(
+        "rate_limited",
+        "Wait a few seconds before testing this scheduled task again.",
+        429,
+        true,
+      );
+    }
+    this.activeTestChecks.add(id);
+    this.lastTestCheckAt.set(id, now);
     try {
-      await this.phoneTask(safeTaskId(taskId));
-      const stored = await this.options.application.runs(safeTaskId(taskId));
+      const task = await this.options.application.get(id);
+      assertAssistantScheduleExecutionBoundary(task);
+      let code: string | undefined;
+      let args: unknown;
+      if (task.trigger?.kind === "watch" && task.trigger.source.type === "codemode") {
+        code = task.trigger.source.code;
+        args = task.trigger.source.args;
+      } else if (task.trigger?.kind === "mcp_event" && task.trigger.code) {
+        code = task.trigger.code;
+        args = task.trigger.args;
+      } else if (task.precheck) {
+        code = task.precheck.code;
+        args = task.precheck.args;
+      } else {
+        throw new AidenRemoteServiceError(
+          "invalid_request",
+          "This scheduled task does not have a codemode check or pre-check.",
+          400,
+        );
+      }
+      const result = await testCodemode({
+        code,
+        ...(args !== undefined ? { args } : {}),
+        ...(task.workspaceId ? { workspaceId: task.workspaceId } : {}),
+        ...(task.mcpServerIds ? { mcpServerIds: [...task.mcpServerIds] } : {}),
+        ...(task.mcpServerBindings ? { mcpServerBindings: task.mcpServerBindings } : {}),
+        permission: task.permission,
+      });
+      return {
+        ok: result.ok,
+        wouldWake: result.wouldWake,
+        ...(result.wakePrompt !== undefined
+          ? { wakePrompt: redactSummary(result.wakePrompt, 24_000) }
+          : {}),
+        ...(result.wakeSummary !== undefined
+          ? { wakeSummary: redactSummary(result.wakeSummary, 500) }
+          : {}),
+        ...(result.nextState !== undefined ? { nextState: redactJsonValue(result.nextState) } : {}),
+        ...(result.done !== undefined ? { done: result.done } : {}),
+        logs: result.logs.slice(0, 100).map((line) => redactSummary(line, 2_000)),
+        toolCalls: [...result.toolCalls],
+        approvedTools: [...result.approvedTools],
+        ...(result.digest !== undefined ? { digest: result.digest } : {}),
+        durationMs: result.durationMs,
+        ...(result.error !== undefined ? { error: redactSummary(result.error, 2_000) } : {}),
+      };
+    } catch (error) {
+      mapError(error);
+    } finally {
+      this.activeTestChecks.delete(id);
+    }
+  }
+
+  async runs(taskId: string, options?: AidenRemoteScheduleQueryOptions) {
+    const id = safeTaskId(taskId);
+    try {
+      await this.resolveTask(id, options?.includeTriggers === true);
+      const stored = await this.options.application.runs(id);
       // A corrupt row (non-finite/out-of-range timestamps, finished before it
       // started) must not poison the whole endpoint.
       const valid = stored.filter(isWellFormedRun);
@@ -831,6 +1145,8 @@ export class AidenRemoteScheduleService {
           "defaultMcpEnabled",
           "defaultNotify",
           "defaultTimezone",
+          "quietHours",
+          "dailyNotificationLimit",
         ],
       ) ||
       Object.keys(record).length < 2
@@ -851,7 +1167,10 @@ export class AidenRemoteScheduleService {
         record.defaultPermission !== "full") ||
       (record.defaultMcpEnabled !== undefined && typeof record.defaultMcpEnabled !== "boolean") ||
       (record.defaultNotify !== undefined && typeof record.defaultNotify !== "boolean") ||
-      (record.defaultTimezone !== undefined && !boundedString(record.defaultTimezone, 120))
+      (record.defaultTimezone !== undefined && !boundedString(record.defaultTimezone, 120)) ||
+      (record.quietHours !== undefined && !isValidQuietHours(record.quietHours)) ||
+      (record.dailyNotificationLimit !== undefined &&
+        !isValidDailyNotificationLimit(record.dailyNotificationLimit))
     ) {
       throw new AidenRemoteServiceError(
         "invalid_request",
