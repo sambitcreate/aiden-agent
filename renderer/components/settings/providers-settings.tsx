@@ -29,19 +29,20 @@ import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { ProviderSetupRow } from "./provider-setup-row";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { CodexProviderSettings } from "./codex-provider-settings";
-import { providersApi, settingsApi, titleProvidersApi } from "../../lib/ipc";
+import { providersApi, settingsApi } from "../../lib/ipc";
+import { titleProvidersApi } from "../../lib/ipc-settings";
 import { availableChatModel } from "../../lib/provider-chat-readiness";
 import { GuidedProviderChooser, type ConnectionRoute } from "../guided-provider-chooser";
 import { ProviderKeyDialog } from "../provider-key-dialog";
 import { LocalProviderDialog } from "../local-provider-dialog";
 import {
   queryKeys,
-  useFoundationModelsConnection,
   useCodexProviderStatus,
   useModelCatalogStatus,
   useProviders,
   useSettings,
 } from "../../lib/queries";
+import { useFoundationModelsConnection } from "../../lib/queries-settings";
 import {
   OPENAI_CODEX_PROVIDER_ID,
   type AppSettings,

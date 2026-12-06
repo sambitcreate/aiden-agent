@@ -85,12 +85,8 @@ import type { AidenUiNodeV1 } from "../../shared/aiden-ui/types";
 import { cn } from "../../lib/ui-utils";
 import { CodeBlock } from "../code-block";
 import { Markdown, MarkdownInline, type RestrictedMarkdown } from "../markdown";
+import { Badge, type BadgeColor, Button, Callout, Input, Separator } from "../ui-core";
 import {
-  Badge,
-  type BadgeColor,
-  Button,
-  Callout,
-  Input,
   RadioGroup,
   RadioGroupItem,
   Select,
@@ -98,9 +94,8 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Separator,
   Switch,
-} from "../ui";
+} from "../ui-form";
 import {
   Checkbox,
   DataTable,

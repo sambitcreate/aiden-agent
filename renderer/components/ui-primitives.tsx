@@ -11,7 +11,8 @@ import {
 } from "radix-ui";
 import { isRestoringFocus } from "../lib/focus-return";
 import { cn } from "../lib/ui-utils";
-import { Button, useDismissibleHoverOpen, useSurfaceCovered } from "./ui";
+import { Button } from "./ui-core";
+import { useDismissibleHoverOpen, useSurfaceCovered } from "./ui-overlay-core";
 
 /**
  * Shared selection, progress, and data primitives. The app and Aiden UI

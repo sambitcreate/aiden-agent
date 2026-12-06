@@ -5,7 +5,8 @@
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useEnvironmentGuards } from "./environment-panel";
-import { Button, toast } from "./ui";
+import { Button } from "./ui-core";
+import { toast } from "./ui-toast";
 import {
   environmentWorkBlockedReason,
   historyNavigationAvailability,

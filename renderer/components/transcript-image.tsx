@@ -1,5 +1,5 @@
 import * as React from "react";
-import { transcriptImagesApi } from "../lib/ipc";
+import { transcriptImagesApi } from "../lib/ipc-images";
 import type { TranscriptImage as LoadedImage } from "../shared/transcript-images";
 import { Button } from "./ui";
 

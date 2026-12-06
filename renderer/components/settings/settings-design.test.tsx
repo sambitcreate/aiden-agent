@@ -52,7 +52,7 @@ test("every settings destination uses the shared page and grouped row system", (
   ]) {
     assert.ok(!read(`./${page}-settings.tsx`).includes(`<FieldSet title="${title}">`));
   }
-  const ui = read("../ui.tsx");
+  const ui = read("../ui-core.tsx");
   assert.match(ui, /settings-group-card/u);
   assert.match(ui, /settings-field-control/u);
   const css = read("../../main/settings/settings.css");

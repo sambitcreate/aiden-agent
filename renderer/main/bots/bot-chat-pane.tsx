@@ -37,7 +37,7 @@ import {
   type NeedsYouItem,
 } from "../../components/bots/needs-you-slot";
 import { PlanCard } from "../../components/bots/plan-card";
-import { ApprovalStatusLine } from "../../components/chat-approval-card";
+import { ApprovalStatusLine } from "../../components/approval-card-parts";
 import { useApprovalStatusLine } from "../../lib/use-approval-status-line";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachmentPreviewProvider } from "../../components/message-attachments";
@@ -56,13 +56,14 @@ import {
 import { BotNoticeCard } from "../../components/bots/bot-notice-card";
 import { botListLocation } from "../../lib/bot-routes";
 import { settingsLocation } from "../../lib/settings-section";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { useReportGoalView } from "../../lib/use-report-goal-view";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { Attachment } from "../../lib/types";
 import { textAttachmentBody } from "../../shared/attachment-contract";
 import { botChatActivityOnDevice, showsBotToolActivity } from "../../shared/bots";
-import { queryKeys, useBot, useBots } from "../../lib/queries";
+import { queryKeys } from "../../lib/queries";
+import { useBot, useBots } from "../../lib/queries-bots";
 import { useBotComputersStatus } from "../../lib/use-bot-computers";
 import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import { BOT_COMPUTER_SHARED_DEFAULT_NAME } from "../../shared/bot-computers";

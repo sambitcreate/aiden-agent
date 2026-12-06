@@ -1,6 +1,6 @@
 import * as React from "react";
 import { MARKDOWN_CLASSNAME, MarkdownBlocks } from "./markdown";
-import { useScrollAreaContentGrowth } from "./ui";
+import { useScrollAreaContentGrowth } from "./ui-scroll-area";
 import { useReduceMotion } from "../lib/use-reduce-motion";
 import {
   advanceStreamingRevealGate,

@@ -14,7 +14,7 @@ import {
   Dialog,
 } from "./ui";
 import { MemoryCardIcon } from "./memory-card-icon";
-import { appControlsApi } from "../lib/ipc";
+import { appControlsApi } from "../lib/ipc-settings";
 import type {
   AppControlPanel,
   AppControlRow,

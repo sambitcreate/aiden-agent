@@ -2,7 +2,7 @@
 
 import "../styles.css";
 import "./quick-chat.css";
-import { Toaster } from "../components/ui";
+import { Toaster } from "../components/ui-toast";
 import { mountSecondaryWindow } from "../lib/secondary-window-root";
 import { FloatingChatApp } from "./floating-chat-app";
 

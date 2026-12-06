@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { Button, Input } from "./ui";
+import { Button, Input } from "./ui-core";
 import { useCommandHandler } from "../lib/command-system";
 import {
   chatFindStatus,

@@ -11,7 +11,7 @@ import {
   Switch,
   Text,
 } from "../ui";
-import { devicesApi } from "../../lib/ipc";
+import { devicesApi } from "../../lib/ipc-devices";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import {
   DEVICE_SETUP_NOTICE,

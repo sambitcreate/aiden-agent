@@ -13,7 +13,9 @@ import { cn } from "../lib/ui-utils";
 import { returnFocus } from "../lib/focus-return";
 import { useCollapsibleBody } from "../lib/use-collapsible-body";
 import { inlineImageSource } from "./message-attachments";
-import { Badge, Button, Popover, PopoverContent, Text, toast } from "./ui";
+import { Badge, Button, Text } from "./ui-core";
+import { Popover, PopoverContent } from "./ui-overlays";
+import { toast } from "./ui-toast";
 
 /** Hover preview timing: rest before opening and grace before closing. */
 export const GRAB_POPOVER_OPEN_DELAY_MS = 250;

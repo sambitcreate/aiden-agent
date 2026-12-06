@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DeviceRow } from "./remote-connection-popover";
+import { DeviceRow } from "./remote-connection-popover-body";
 import type { AidenRemoteDeviceView } from "../shared/aiden-remote";
 const device = (type: AidenRemoteDeviceView["type"]): AidenRemoteDeviceView => ({
   id: "device_1",

@@ -3,7 +3,7 @@
 // the worktree's progress, or the failure and what the user can do next.
 
 import { AlertCircle, Check } from "lucide-react";
-import { Button, Text } from "./ui";
+import { Button, Text } from "./ui-core";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { MessageBubble } from "./message-bubble";
 import type { Attachment } from "../lib/types";

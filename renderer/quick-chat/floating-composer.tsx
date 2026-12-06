@@ -20,8 +20,8 @@ import {
   X,
 } from "lucide-react";
 import { AidenActivityMark } from "../components/aiden-activity-mark";
+import { Button, Text, Textarea } from "../components/ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -29,10 +29,8 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Text,
-  Textarea,
-  toast,
-} from "../components/ui";
+} from "../components/ui-overlays";
+import { toast } from "../components/ui-toast";
 import { AgentModelPopover } from "../components/agent-model-popover";
 import type { AgentSliderSettings } from "../shared/agent-slider";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";

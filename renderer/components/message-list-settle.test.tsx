@@ -5,7 +5,9 @@ import { afterEach, mock, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { LiveTurnStore, useLiveTurnPhase } from "../lib/live-turn-store";
-import { MessageList } from "./message-list";
+import { MessageList, preloadHtmlArtifactFrames } from "./message-list";
+
+await preloadHtmlArtifactFrames();
 import { withCommittedRunInput } from "../lib/chat-message-queue";
 import type { AgentActivity } from "../lib/agent-activity";
 import type { ChatMessage } from "../lib/types";

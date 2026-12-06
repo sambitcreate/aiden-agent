@@ -10,7 +10,7 @@ import { parseAssistantTurnStatsV1 } from "../shared/assistant-turn-stats";
 import { ContextBreakdown } from "./context-breakdown";
 import { ProviderIcon } from "./provider-icon";
 import type { ProviderArtwork } from "../shared/provider-artwork";
-import { Badge, Text } from "./ui";
+import { Badge, Text } from "./ui-core";
 
 export interface ChatContextDetails {
   chat: Chat;

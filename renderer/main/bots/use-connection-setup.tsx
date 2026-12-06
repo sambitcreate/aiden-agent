@@ -1,7 +1,7 @@
 import * as React from "react";
 import { PresetSetupDialog } from "../../components/settings/mcp-preset-setup";
 import { toast } from "../../components/ui";
-import { useMcpPresets, useMcpServers } from "../../lib/queries";
+import { useMcpPresets, useMcpServers } from "../../lib/queries-settings";
 import type { McpPresetState, McpServer } from "../../lib/types";
 import { connectionSuggestionFor } from "../../shared/bot-connections";
 

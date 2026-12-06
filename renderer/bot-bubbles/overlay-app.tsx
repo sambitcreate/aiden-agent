@@ -8,7 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useBotBubbles, botBubblesApi } from "../lib/bot-bubbles-api";
 import { invalidateForBotsChanged } from "../lib/bot-notifications-sync";
 import { onNotification } from "../lib/ipc-bridge";
-import { queryKeys } from "../lib/queries";
+import { queryKeys } from "../lib/query-keys";
 import { invalidateBotCanonicalPhotos } from "../lib/bot-canonical-photo-cache";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import type { BotBubble, BotBubbleOverlayInfo, BotBubbleTransition } from "../shared/bot-bubbles";

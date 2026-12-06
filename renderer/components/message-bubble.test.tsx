@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageBubble } from "./message-bubble.js";
-import { MessageList } from "./message-list.js";
+import { MessageList, preloadHtmlArtifactFrames } from "./message-list.js";
+
+await preloadHtmlArtifactFrames();
 import { Markdown } from "./markdown.js";
 import { htmlArtifactTranscriptPlan } from "../lib/html-artifact-transcript.js";
 import {

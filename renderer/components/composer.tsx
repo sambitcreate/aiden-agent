@@ -13,7 +13,9 @@ import { formatContextTokenCount, type ChatContextPressureV1 } from "../shared/c
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { AlertDialog, Button, Dialog, Input, Textarea, Text, toast } from "./ui";
+import { Button, Input, Text, Textarea } from "./ui-core";
+import { AlertDialog, Dialog } from "./ui-overlays";
+import { toast } from "./ui-toast";
 import { ProviderIcon } from "./provider-icon";
 import { cn } from "../lib/ui-utils";
 import {
@@ -68,7 +70,7 @@ import { ChatPullRequestsChip } from "./chat-pull-requests";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
 import { isWorktreeSendCancelled } from "../lib/draft-worktree-send";
 import { WorkspacePicker, type WorkspaceMenuRequest } from "./workspace-picker";
-import { workspaceChangeBusyReason } from "../lib/workspace-menu";
+import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import { useVoiceRecorder } from "../lib/use-voice-recorder";
 import { dictationInsertion } from "../lib/dictation-insertion";
 import {

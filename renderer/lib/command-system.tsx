@@ -9,7 +9,7 @@ import {
   type CommandId,
 } from "../shared/keybindings";
 import { commandExecutionAllowed, resolveCommandForKeyEvent } from "./command-system-core";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import { useAppCapabilities } from "./app-capabilities";
 import { handleAreaFocusKey } from "./focus-regions";
 import { hasOpenLayer, type Layer } from "./layer-stack";

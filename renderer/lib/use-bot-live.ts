@@ -1,5 +1,5 @@
 import * as React from "react";
-import { botsApi } from "./ipc";
+import { botsApi } from "./ipc-bots";
 import { applyBotLiveEvent, type BotLiveEvent, type BotLiveSnapshot } from "../shared/bot-live";
 
 const MAX_RESUBSCRIBE_RETRIES = 3;

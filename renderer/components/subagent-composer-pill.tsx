@@ -27,9 +27,10 @@ import {
   subagentStateLabel,
   subagentStatusLabel,
 } from "./subagent-chips";
-import { subagentMilestoneLabel } from "./subagent-detail";
+import { subagentMilestoneLabel } from "../lib/subagent-milestone-label";
 import { subagentFailureReason } from "../lib/subagent-helper-chat-state";
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
+import { Badge, Button } from "./ui-core";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
 import { Kbd } from "./ui-primitives";
 
 /** What the pill shows: one batch of runs, live or just finished. */

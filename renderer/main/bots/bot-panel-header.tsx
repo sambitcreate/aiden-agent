@@ -8,7 +8,7 @@ import { invalidateBotCanonicalPhotos } from "../../lib/bot-canonical-photo-cach
 import { useShortcutBinding, useShortcutLabel } from "../../lib/command-system";
 import { isEscapeKey } from "../../lib/dismiss-key";
 import { returnFocus } from "../../lib/focus-return";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { cn } from "../../lib/ui-utils";
 import { useTrailingWindowControlsClearance } from "../../lib/window-chrome";

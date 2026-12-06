@@ -1,5 +1,5 @@
 import type { ClassifierApprovalDetails } from "../shared/classifier-approval";
-import { Text } from "./ui";
+import { Text } from "./ui-core";
 
 export function ClassifierApproval({
   details,

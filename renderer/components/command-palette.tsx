@@ -24,16 +24,10 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import {
-  Button,
-  Command,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  keepOpenWhileComposing,
-  toast,
-} from "./ui";
+import { Button } from "./ui-core";
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "./ui-command";
+import { keepOpenWhileComposing } from "./ui-overlay-core";
+import { toast } from "./ui-toast";
 import { Kbd } from "./ui-primitives";
 import { ProviderIcon } from "./provider-icon";
 import { cn } from "../lib/ui-utils";
@@ -68,7 +62,8 @@ import { useOpenWorkspacePathRow, useWorkspacePathIntake } from "../lib/use-work
 import type { WorkspacePathRow } from "../lib/workspace-menu";
 import { formatWorkspacePath, workspaceDisplayName } from "../lib/workspace-path-display";
 import { useWorkspacePathPreferences } from "../lib/use-workspace-path-preferences";
-import { botsApi, providersApi, settingsApi } from "../lib/ipc";
+import { botsApi } from "../lib/ipc-bots";
+import { providersApi, settingsApi } from "../lib/ipc";
 import { botChatPath } from "../lib/bot-routes";
 import {
   readActiveChatModelTarget,

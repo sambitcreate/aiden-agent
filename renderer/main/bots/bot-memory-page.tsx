@@ -18,7 +18,7 @@ import {
   Textarea,
   toast,
 } from "../../components/ui";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import {
   BOT_MEMORY_LIMITS,

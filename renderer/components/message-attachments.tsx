@@ -6,15 +6,15 @@ import { imagePixelSize } from "../shared/image-dimensions";
 import { isCanonicalRasterImageMimeType } from "../shared/attachment-contract";
 import { withoutGrabbedElementThumbnails } from "../shared/browser-element-grab";
 import { chatsApi } from "../lib/ipc";
+import { Button } from "./ui-core";
 import {
-  Button,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
   Dialog,
-  toast,
-} from "./ui";
+} from "./ui-overlays";
+import { toast } from "./ui-toast";
 
 const EMPTY_FAILED_IMAGE_IDS: ReadonlySet<string> = new Set();
 

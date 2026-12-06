@@ -13,7 +13,8 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "../lib/ui-utils";
-import type { ApprovalPrompt, SubagentWorktreeDiffResult } from "../lib/ipc";
+import type { ApprovalPrompt } from "../lib/ipc";
+import type { SubagentWorktreeDiffResult } from "../lib/ipc-subagents";
 import {
   MAX_SUBAGENT_ESCALATION_REPLY_CHARS,
   type SubagentPendingEscalationView,

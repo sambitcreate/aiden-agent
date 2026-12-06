@@ -7,7 +7,7 @@
 @source "./**/*.{ts,tsx}";
 @source not "./**/*.test.{ts,tsx}";
 @source "../components/aiden-activity-mark.tsx";
-@source "../components/ui.tsx";
+@source "../components/ui-core.tsx";
 
 @theme inline {
   --color-primary: var(--text-primary);

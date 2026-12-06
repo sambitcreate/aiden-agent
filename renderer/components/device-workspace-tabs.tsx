@@ -8,7 +8,7 @@ import {
   Input,
   toast,
 } from "./ui";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import {
   closeDevicePicker,
   closeDeviceTab,

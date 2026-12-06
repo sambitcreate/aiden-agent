@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { Button, Callout, Text, useScrollAreaContentGrowth } from "./ui";
+import { Button, Callout, Text } from "./ui-core";
+import { useScrollAreaContentGrowth } from "./ui-scroll-area";
 import { cn } from "../lib/ui-utils";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { ActivityFeed } from "./activity-feed";
@@ -56,11 +57,8 @@ import type {
 } from "../shared/chat-artifacts";
 import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
 import { attachmentsShownWithVisuals } from "../shared/visual-snapshots";
-import {
-  HtmlArtifactDraftFrame,
-  HtmlArtifactFrame,
-  type GuestPromptHandler,
-} from "./html-artifact-frame";
+import type { GuestPromptHandler } from "../lib/html-artifact-preview-cache";
+import type { HtmlArtifactFrame } from "./html-artifact-frame";
 import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
 import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";
 import { AIDEN_UI_LIMITS, type ChatUiVisualV1 } from "../shared/aiden-ui/types";
@@ -312,16 +310,43 @@ function isSubagentLaunchStep(step: AgentStep): boolean {
   return isToolStep(step) && step.toolName === "subagent";
 }
 
+type HtmlArtifactFrameModule = typeof import("./html-artifact-frame");
+let htmlArtifactFrameModule: HtmlArtifactFrameModule | null = null;
+let htmlArtifactFramePromise: Promise<HtmlArtifactFrameModule> | null = null;
+
+function loadHtmlArtifactFrameModule(): Promise<HtmlArtifactFrameModule> {
+  if (htmlArtifactFrameModule) return Promise.resolve(htmlArtifactFrameModule);
+  htmlArtifactFramePromise ??= import("./html-artifact-frame").then((module) => {
+    htmlArtifactFrameModule = module;
+    return module;
+  });
+  return htmlArtifactFramePromise;
+}
+
+export function preloadHtmlArtifactFrames(): Promise<void> {
+  return loadHtmlArtifactFrameModule().then(() => undefined);
+}
+
+const LazyHtmlArtifactFrame = React.lazy(() =>
+  loadHtmlArtifactFrameModule().then((module) => ({ default: module.HtmlArtifactFrame })),
+);
+const LazyHtmlArtifactDraftFrame = React.lazy(() =>
+  loadHtmlArtifactFrameModule().then((module) => ({ default: module.HtmlArtifactDraftFrame })),
+);
+
 function FollowUpAwareHtmlArtifactFrame(
   props: Omit<React.ComponentProps<typeof HtmlArtifactFrame>, "followUpBusy" | "actions">,
 ) {
   const actions = useSendToCanvasActions(props.chatId, props.artifact.mediaId);
+  const followUpBusy = React.useContext(VisualFollowUpBusyContext);
+  if (htmlArtifactFrameModule) {
+    const LoadedFrame = htmlArtifactFrameModule.HtmlArtifactFrame;
+    return <LoadedFrame {...props} actions={actions} followUpBusy={followUpBusy} />;
+  }
   return (
-    <HtmlArtifactFrame
-      {...props}
-      actions={actions}
-      followUpBusy={React.useContext(VisualFollowUpBusyContext)}
-    />
+    <React.Suspense fallback={null}>
+      <LazyHtmlArtifactFrame {...props} actions={actions} followUpBusy={followUpBusy} />
+    </React.Suspense>
   );
 }
 
@@ -687,15 +712,30 @@ function AssistantResponse({
         )
       : null;
   const draftNodes = (drafts: readonly PlacedVisualDraft[] | undefined) =>
-    drafts?.map((draft) => (
-      <HtmlArtifactDraftFrame
-        key={`draft:${draft.toolCallId}`}
-        src={draft.src}
-        title={draft.title}
-        toolCallId={draft.toolCallId}
-        layout={draft.layout}
-      />
-    )) ?? null;
+    drafts?.map((draft) => {
+      if (htmlArtifactFrameModule) {
+        const LoadedDraftFrame = htmlArtifactFrameModule.HtmlArtifactDraftFrame;
+        return (
+          <LoadedDraftFrame
+            key={`draft:${draft.toolCallId}`}
+            src={draft.src}
+            title={draft.title}
+            toolCallId={draft.toolCallId}
+            layout={draft.layout}
+          />
+        );
+      }
+      return (
+        <React.Suspense key={`draft:${draft.toolCallId}`} fallback={null}>
+          <LazyHtmlArtifactDraftFrame
+            src={draft.src}
+            title={draft.title}
+            toolCallId={draft.toolCallId}
+            layout={draft.layout}
+          />
+        </React.Suspense>
+      );
+    }) ?? null;
   const reasoningActive = hasActiveThinkingStep(timeline ?? null);
   const active = streaming && !streamComplete && (reasoningActive || (!timeline && !content));
   const reasoningLabel = reasoningActivityLabel(timeline, active);

@@ -5,13 +5,12 @@
 import * as React from "react";
 import { Pause } from "lucide-react";
 import { BotNoticeCard } from "../../components/bots/bot-notice-card";
-import { Button } from "../../components/ui";
+import { Button } from "../../components/ui-core";
 import type { BotDefinition } from "../../shared/bots";
 import { setBotPaused } from "./bot-menu";
+import { botPausedText } from "./bot-paused-text";
 
-export function botPausedText(name: string): string {
-  return `${name} is paused.`;
-}
+export { botPausedText };
 
 /**
  * The paused card itself. `onResume` lifts the pause wherever the Bot lives:

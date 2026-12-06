@@ -10,7 +10,7 @@ import * as React from "react";
 import { ClipboardCopy, ClipboardPaste } from "lucide-react";
 import { Button, Text, toast } from "./ui";
 import { ToolsSection } from "./device-tools-panel";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import { pasteHostClipboardToDevice } from "../lib/device-clipboard";
 import type { DeviceFeatureAvailability, DeviceFeatureTarget } from "../shared/device-features";
 

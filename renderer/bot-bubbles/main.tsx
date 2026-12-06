@@ -4,7 +4,7 @@
 
 import "../styles.css";
 import "./bot-bubbles.css";
-import { Toaster } from "../components/ui";
+import { Toaster } from "../components/ui-toast";
 import { mountSecondaryWindow } from "../lib/secondary-window-root";
 import { BotBubbleOverlayApp } from "./overlay-app";
 

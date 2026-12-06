@@ -5,8 +5,9 @@
 
 import * as React from "react";
 import { useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { botsApi } from "../../lib/ipc";
-import { queryKeys, useBots } from "../../lib/queries";
+import { botsApi } from "../../lib/ipc-bots";
+import { queryKeys } from "../../lib/queries";
+import { useBots } from "../../lib/queries-bots";
 import { matchesSearch } from "../../lib/search-fold";
 import type { BotLiveSummary } from "../../shared/bot-live";
 import type { BotDefinition } from "../../shared/bots";

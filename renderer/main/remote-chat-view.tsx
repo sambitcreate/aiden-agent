@@ -34,7 +34,8 @@ import {
   Text,
   toast,
 } from "../components/ui";
-import { createChatTurnId, peerHostsApi, type ApprovalPrompt } from "../lib/ipc";
+import { createChatTurnId, type ApprovalPrompt } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import {
   committedRunInputNotice,

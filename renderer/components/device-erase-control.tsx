@@ -11,7 +11,7 @@ import { Eraser } from "lucide-react";
 import { AlertDialog, Button, Dialog, Text, toast } from "./ui";
 import { ToolsSection } from "./device-tools-panel";
 import { LiveGuard } from "./live-guard";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import type { DeviceFeatureTarget } from "../shared/device-features";
 
 export interface DeviceEraseApi {

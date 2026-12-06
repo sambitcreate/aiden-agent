@@ -1,7 +1,6 @@
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
-import { PeerProjectCloneDialog } from "./peer-project-clone-dialog";
 import { ChatLineageLine } from "./chat-lineage-line";
-import { remoteNewChatDraftKey } from "../lib/hosts/remote-new-chat";
+import { remoteNewChatDraftKey } from "../lib/hosts/remote-new-chat-draft-key";
 import {
   beginChatDraftSend,
   createChatDraft,
@@ -52,7 +51,7 @@ import {
   type DraftWorkspaceMenuView,
 } from "../lib/draft-workspace-menu";
 import { adoptWorkspace } from "../lib/use-workspace-path-intake";
-import { workspaceChangeBusyReason } from "../lib/workspace-menu";
+import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import {
   discardComposerDraft,
   getActiveWorktreeGrabbedElements,
@@ -74,9 +73,8 @@ import { reduceUiDrafts, reduceUiVisuals } from "../lib/ui-visual-transcript";
 import {
   primeInlineVisualPreview,
   type GuestPromptHandler,
-} from "../components/html-artifact-frame";
+} from "../lib/html-artifact-preview-cache";
 import { forkSummaryHoldsSend, type ChatForkPosition } from "../shared/chat-copy-contract";
-import { ForkSummaryCard, ForkSummaryDialog } from "../components/fork-summary-card";
 import {
   admitRunInputOnceStarted,
   chatMessageQueue,
@@ -117,15 +115,10 @@ import {
   type WorkspaceFolderPresenceResult,
 } from "../shared/workspace-folder-presence";
 import { useOptionalNewChatActions } from "../lib/new-chat-actions";
-import {
-  Badge,
-  Button,
-  DismissHoverSurfaces,
-  EmptyState,
-  ScrollArea,
-  ScrollAreaFooterStack,
-  toast,
-} from "../components/ui";
+import { Badge, Button, EmptyState } from "../components/ui-core";
+import { DismissHoverSurfaces } from "../components/ui-overlay-core";
+import { ScrollArea, ScrollAreaFooterStack } from "../components/ui-scroll-area";
+import { toast } from "../components/ui-toast";
 import {
   agentsInstructionNoticeMessage,
   createAgentsInstructionNoticeLog,
@@ -197,6 +190,7 @@ import {
 } from "../components/subagent-composer-pill";
 import { BtwCard, reduceBtwView, type BtwLiveView } from "../components/btw-card";
 import { AgentModelPopover } from "../components/agent-model-popover";
+import type { SettingsSection } from "../shared/settings-section";
 import {
   agentSliderComposerState,
   agentSliderStepTarget,
@@ -211,7 +205,6 @@ import {
   WorkspaceChip,
   WorkspaceToolButtons,
 } from "../components/chat-top-bar";
-import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { OpenInEditorPicker } from "../components/open-in-editor-picker";
 import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-shell";
 import {
@@ -241,11 +234,33 @@ import { ContextMeter } from "../components/context-meter";
 import { ContextPressureFeed } from "../lib/context-pressure-feed";
 import type { ChatContextPressureV1 } from "../shared/context-pressure";
 import { ReasoningVisibilityControl } from "../components/reasoning-visibility-control";
-import {
-  ApprovalStatusLine,
-  ChatApprovalCard,
-  revealApprovalCard,
-} from "../components/chat-approval-card";
+import { ApprovalStatusLine, revealApprovalCard } from "../components/approval-card-parts";
+
+const LazyPeerProjectCloneDialog = React.lazy(() =>
+  import("./peer-project-clone-dialog").then((module) => ({
+    default: module.PeerProjectCloneDialog,
+  })),
+);
+const LazyChatApprovalCard = React.lazy(() =>
+  import("../components/chat-approval-card").then((module) => ({
+    default: module.ChatApprovalCard,
+  })),
+);
+const LazyForkSummaryCard = React.lazy(() =>
+  import("../components/fork-summary-card").then((module) => ({
+    default: module.ForkSummaryCard,
+  })),
+);
+const LazyForkSummaryDialog = React.lazy(() =>
+  import("../components/fork-summary-dialog").then((module) => ({
+    default: module.ForkSummaryDialog,
+  })),
+);
+const LazyAttachWorkspaceDialog = React.lazy(() =>
+  import("../components/attach-workspace-dialog").then((module) => ({
+    default: module.AttachWorkspaceDialog,
+  })),
+);
 import {
   noteWorkspaceAllow,
   repeatableApproval,
@@ -269,7 +284,6 @@ import {
 import {
   attachGenerationStream,
   chatsApi,
-  aidenRemoteApi,
   claimChatHandoff,
   createChatTurnId,
   goalRoundStart,
@@ -283,6 +297,7 @@ import {
   type GenerationHandle,
   type StreamCallbacks,
 } from "../lib/ipc";
+import { aidenRemoteApi } from "../lib/ipc-remote";
 import { consumePendingChatHandoff, subscribePendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { isNoWorkspace, NO_WORKSPACE_LABEL, noWorkspaceHome } from "../lib/no-workspace";
 import { continueInWorkspaceChoices } from "../lib/new-chat-workspaces";
@@ -295,13 +310,13 @@ import {
   refreshCodexProviderState,
   upsertCreatedWorkspaceInCache,
   useAllRegularChats,
-  useBots,
   useChat,
   useGitInfo,
   useModelInfo,
   useProviders,
   useSettings,
 } from "../lib/queries";
+import { useBots } from "../lib/queries-bots";
 import { forkedFromLabel, withForkLineage } from "../lib/chat-copy-view";
 import {
   fromLeadLabel,
@@ -1065,7 +1080,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     stopRequestedRef.current = isStoppingGeneration;
   }, [isStoppingGeneration]);
   // Read aloud: one controller per chat surface; main owns eligibility.
-  const { state: readAloudState, controller: readAloudController } = useReadAloud(chatId);
+  const { state: readAloudState, controller: readAloudController } = useReadAloud(chatId, {
+    skipInitialStatus: true,
+  });
   const readAloudRef = React.useRef(readAloudController);
   readAloudRef.current = readAloudController;
   const [approvals, setApprovals] = React.useState<ApprovalPrompt[]>(NO_APPROVALS);
@@ -3764,6 +3781,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
     return subscribePendingChatHandoff(chatId, run);
   }, [chatId]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
+  const [attachDialogMounted, setAttachDialogMounted] = React.useState(false);
+  React.useEffect(() => {
+    if (attachDialogOpen) setAttachDialogMounted(true);
+  }, [attachDialogOpen]);
   const [promotingEphemeral, setPromotingEphemeral] = React.useState(false);
   const hasRefusedDesignCanvasForWorkspace = React.useSyncExternalStore(
     subscribeRefusedDesignCanvas,
@@ -4531,8 +4552,27 @@ export function ChatPane({ chatId }: { chatId: string }) {
   ]);
 
   React.useEffect(() => {
-    void readAloudController.refreshStatus(chatId);
-    return () => readAloudController.stop();
+    if (!readAloudCandidateId) return () => readAloudController.stop();
+    let cancelled = false;
+    const run = () => {
+      if (!cancelled) void readAloudController.refreshStatus(chatId);
+    };
+    const idleApi = window as unknown as {
+      requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const idleHandle = idleApi.requestIdleCallback
+      ? idleApi.requestIdleCallback(run, { timeout: 250 })
+      : window.setTimeout(run, 150);
+    return () => {
+      cancelled = true;
+      if (idleApi.requestIdleCallback && idleApi.cancelIdleCallback) {
+        idleApi.cancelIdleCallback(idleHandle);
+      } else {
+        window.clearTimeout(idleHandle);
+      }
+      readAloudController.stop();
+    };
   }, [chatId, readAloudCandidateId, readAloudController]);
 
   const readAloudActive =
@@ -4624,6 +4664,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
     },
     [chatId, select],
   );
+  const handleOpenModelSettings = React.useCallback(
+    (section: SettingsSection) => {
+      void navigate({ to: "/settings", search: { section } });
+    },
+    [navigate],
+  );
   const seedThinkingLevelValue = React.useMemo(
     () =>
       turnThinkingLevel(selectionThinkingLevel, {
@@ -4644,8 +4690,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
       selectionThinkingLevel,
     ],
   );
-  const latestReadAloudSource = readAloudState.latestSource;
-  const readAloudSynthesisReady = Boolean(readAloudState.status?.synthesisReady);
   const readAloudPaused = readAloudState.paused;
   const readAloudErrorMessage = readAloudState.error?.message;
   const readAloudProps: ReadAloudActionProps | undefined = React.useMemo(
@@ -4659,16 +4703,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
             omissions: readAloudState.job?.omissions ?? [],
             error: readAloudErrorMessage,
             onActivate: () => {
-              const source = latestReadAloudSource?.source;
-              if (!readAloudSynthesisReady) {
+              void readAloudController.activateOrStart(chatId, readAloudCandidateId, () => {
                 void navigate({ to: "/settings", search: { section: "tts" } });
-                return;
-              }
-              if (!source || source.messageId !== readAloudCandidateId) {
-                void readAloudController.refreshStatus(chatId);
-                return;
-              }
-              void readAloudController.start(source);
+              });
             },
             onStop: () => readAloudController.stop(),
             onTogglePause: () => {
@@ -4679,7 +4716,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
         : undefined,
     [
       chatId,
-      latestReadAloudSource,
       navigate,
       readAloudActive,
       readAloudCandidateId,
@@ -4690,7 +4726,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
       readAloudState.busy,
       readAloudState.job?.omissions,
       readAloudState.latestSource,
-      readAloudSynthesisReady,
     ],
   );
   const liveTurnContext = React.useMemo<LiveTurnMessageListContext>(
@@ -4960,17 +4995,21 @@ export function ChatPane({ chatId }: { chatId: string }) {
               className="aiden-dock-inset chat-content-column flex min-h-0 flex-col pb-2"
             >
               {pending ? (
-                <ChatApprovalCard
-                  pending={pending}
-                  deciding={decidingApprovalId === pending.approvalId}
-                  onDecide={(decision, options) => void decideApproval(pending, decision, options)}
-                  cardRef={approvalCardRef}
-                  denyRef={approvalDenyRef}
-                  pendingCount={approvals.length}
-                  keyboardShortcuts={!helperChatExpanded}
-                  liveVoice={pendingLiveVoice}
-                  {...repeatNudge}
-                />
+                <React.Suspense fallback={null}>
+                  <LazyChatApprovalCard
+                    pending={pending}
+                    deciding={decidingApprovalId === pending.approvalId}
+                    onDecide={(decision, options) =>
+                      void decideApproval(pending, decision, options)
+                    }
+                    cardRef={approvalCardRef}
+                    denyRef={approvalDenyRef}
+                    pendingCount={approvals.length}
+                    keyboardShortcuts={!helperChatExpanded}
+                    liveVoice={pendingLiveVoice}
+                    {...repeatNudge}
+                  />
+                </React.Suspense>
               ) : approvalStatus.status ? (
                 <ApprovalStatusLine status={approvalStatus.status} />
               ) : null}
@@ -5387,6 +5426,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       disabled={modelChangeBlocked}
                       settingsBlockedReason={settingsBlockedReason}
                       hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
+                      onOpenSettings={handleOpenModelSettings}
                     />
                   }
                 />
@@ -5488,14 +5528,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     ? {
                         afterMessageId: forkSummary.afterMessageId,
                         node: (
-                          <ForkSummaryCard
-                            key={`${forkSummary.state}:${forkSummary.afterMessageId}`}
-                            summary={forkSummary}
-                            busy={forkSummaryBusy}
-                            onCancel={() => void runForkSummaryAction("cancel")}
-                            onRetry={() => void runForkSummaryAction("retry")}
-                            onSkip={() => void runForkSummaryAction("skip")}
-                          />
+                          <React.Suspense fallback={null}>
+                            <LazyForkSummaryCard
+                              key={`${forkSummary.state}:${forkSummary.afterMessageId}`}
+                              summary={forkSummary}
+                              busy={forkSummaryBusy}
+                              onCancel={() => void runForkSummaryAction("cancel")}
+                              onRetry={() => void runForkSummaryAction("retry")}
+                              onSkip={() => void runForkSummaryAction("skip")}
+                            />
+                          </React.Suspense>
                         ),
                       }
                     : undefined
@@ -5513,96 +5555,107 @@ export function ChatPane({ chatId }: { chatId: string }) {
         )}
       </ScrollArea>
       {cloningProject && isNewChat && effectiveWorkspace ? (
-        <PeerProjectCloneDialog
-          workspaceId={effectiveWorkspace.id}
-          onClose={() => setCloningProject(false)}
-          onCreated={(hostId, workspace) => {
-            const key = remoteNewChatDraftKey(hostId);
-            if (!loadComposerDraft(key).text) {
-              saveComposerDraftText(key, cloneDraftRef.current.text);
-              seedComposerAttachments(key, cloneDraftRef.current.attachments);
-            } else if (cloneDraftRef.current.text || cloneDraftRef.current.attachments.length) {
-              toast.info(
-                `The paired computer already has a draft. Your current prompt remains saved on this ${localComputerNoun(capabilities.platform)}.`,
+        <React.Suspense fallback={null}>
+          <LazyPeerProjectCloneDialog
+            workspaceId={effectiveWorkspace.id}
+            onClose={() => setCloningProject(false)}
+            onCreated={(hostId, workspace) => {
+              const key = remoteNewChatDraftKey(hostId);
+              if (!loadComposerDraft(key).text) {
+                saveComposerDraftText(key, cloneDraftRef.current.text);
+                seedComposerAttachments(key, cloneDraftRef.current.attachments);
+              } else if (cloneDraftRef.current.text || cloneDraftRef.current.attachments.length) {
+                toast.info(
+                  `The paired computer already has a draft. Your current prompt remains saved on this ${localComputerNoun(capabilities.platform)}.`,
+                );
+              }
+              qc.setQueryData<import("../shared/peer-host").PeerHostFeedSnapshot | null>(
+                hostQueryKeys.feed(hostId),
+                (current) =>
+                  current
+                    ? {
+                        ...current,
+                        workspaces: [
+                          ...current.workspaces.filter((row) => row.id !== workspace.id),
+                          workspace,
+                        ],
+                      }
+                    : current,
               );
-            }
-            qc.setQueryData<import("../shared/peer-host").PeerHostFeedSnapshot | null>(
-              hostQueryKeys.feed(hostId),
-              (current) =>
-                current
-                  ? {
-                      ...current,
-                      workspaces: [
-                        ...current.workspaces.filter((row) => row.id !== workspace.id),
-                        workspace,
-                      ],
-                    }
-                  : current,
-            );
-            void navigate({
-              to: "/host/$hostId/new",
-              params: { hostId },
-              search: { workspaceId: workspace.id },
-            });
-          }}
-        />
+              void navigate({
+                to: "/host/$hostId/new",
+                params: { hostId },
+                search: { workspaceId: workspace.id },
+              });
+            }}
+          />
+        </React.Suspense>
       ) : null}
-      <ForkSummaryDialog
-        open={forkSummaryRequest !== null}
-        kind={forkSummaryRequest?.position === "before" ? "edit" : "fork"}
-        onOpenChange={(open) => {
-          if (!open) setForkSummaryRequest(null);
-        }}
-        onConfirm={forkWithSummary}
-      />
-      <AttachWorkspaceDialog
-        open={attachDialogOpen}
-        onOpenChange={setAttachDialogOpen}
-        chatId={chatId}
-        workspaces={workspaces}
-        {...(effectiveWorkspace ? { sourceWorkspace: effectiveWorkspace } : {})}
-        beforeAttach={() => {
-          if (attachWorkspaceBlockedReason) throw new Error(attachWorkspaceBlockedReason);
-        }}
-        onWorkspaceCreated={(created) => {
-          qc.setQueryData<Workspace[]>(queryKeys.workspaces, (current) => {
-            const list = current ?? [];
-            return list.some((item) => item.id === created.id) ? list : [...list, created];
-          });
-        }}
-        onAttached={async (result, targetWorkspace) => {
-          // A move to No workspace lands in a fresh hidden workspace main just made.
-          const targetWorkspaceId = persistedChatWorkspaceId(result.chat.workspaceId);
-          const moved = effectiveWorkspace !== undefined && effectiveWorkspace.noWorkspace !== true;
-          effectiveWorkspaceIdRef.current = targetWorkspaceId;
-          // The workspace list must hold a new hidden record before the chat
-          // names it. Otherwise the pane briefly finds no workspace for the
-          // chat: it closes the terminal and tool panels, and the selection
-          // bounces through the first workspace (saving it as the last used).
-          await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-          await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-          qc.setQueryData(queryKeys.chat(chatId), result.chat);
-          selectWorkspace(targetWorkspaceId);
-          await Promise.all([
-            qc.invalidateQueries({ queryKey: queryKeys.chats }),
-            qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspaceId) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspaceId) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspaceId) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspaceId) }),
-            qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspaceId) }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspaceId) }),
-            qc.invalidateQueries({
-              queryKey: queryKeys.workspaceFolderPresence(targetWorkspaceId),
-            }),
-          ]);
-          const suffix =
-            result.copiedPaths.length > 0
-              ? ` (${result.copiedPaths.length} file${result.copiedPaths.length === 1 ? "" : "s"} copied)`
-              : "";
-          const destination = targetWorkspace?.name ?? NO_WORKSPACE_LABEL;
-          toast.success(`${moved ? "Moved" : "Attached"} to ${destination}${suffix}`);
-        }}
-      />
+      {forkSummaryRequest !== null ? (
+        <React.Suspense fallback={null}>
+          <LazyForkSummaryDialog
+            open
+            kind={forkSummaryRequest.position === "before" ? "edit" : "fork"}
+            onOpenChange={(open) => {
+              if (!open) setForkSummaryRequest(null);
+            }}
+            onConfirm={forkWithSummary}
+          />
+        </React.Suspense>
+      ) : null}
+      {attachDialogMounted || attachDialogOpen ? (
+        <React.Suspense fallback={null}>
+          <LazyAttachWorkspaceDialog
+            open={attachDialogOpen}
+            onOpenChange={setAttachDialogOpen}
+            chatId={chatId}
+            workspaces={workspaces}
+            {...(effectiveWorkspace ? { sourceWorkspace: effectiveWorkspace } : {})}
+            beforeAttach={() => {
+              if (attachWorkspaceBlockedReason) throw new Error(attachWorkspaceBlockedReason);
+            }}
+            onWorkspaceCreated={(created) => {
+              qc.setQueryData<Workspace[]>(queryKeys.workspaces, (current) => {
+                const list = current ?? [];
+                return list.some((item) => item.id === created.id) ? list : [...list, created];
+              });
+            }}
+            onAttached={async (result, targetWorkspace) => {
+              // A move to No workspace lands in a fresh hidden workspace main just made.
+              const targetWorkspaceId = persistedChatWorkspaceId(result.chat.workspaceId);
+              const moved =
+                effectiveWorkspace !== undefined && effectiveWorkspace.noWorkspace !== true;
+              effectiveWorkspaceIdRef.current = targetWorkspaceId;
+              // The workspace list must hold a new hidden record before the chat
+              // names it. Otherwise the pane briefly finds no workspace for the
+              // chat: it closes the terminal and tool panels, and the selection
+              // bounces through the first workspace (saving it as the last used).
+              await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+              await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+              qc.setQueryData(queryKeys.chat(chatId), result.chat);
+              selectWorkspace(targetWorkspaceId);
+              await Promise.all([
+                qc.invalidateQueries({ queryKey: queryKeys.chats }),
+                qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspaceId) }),
+                qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspaceId) }),
+                qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspaceId) }),
+                qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspaceId) }),
+                qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspaceId) }),
+                qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspaceId) }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.workspaceFolderPresence(targetWorkspaceId),
+                }),
+              ]);
+              const suffix =
+                result.copiedPaths.length > 0
+                  ? ` (${result.copiedPaths.length} file${result.copiedPaths.length === 1 ? "" : "s"} copied)`
+                  : "";
+              const destination = targetWorkspace?.name ?? NO_WORKSPACE_LABEL;
+              toast.success(`${moved ? "Moved" : "Attached"} to ${destination}${suffix}`);
+            }}
+          />
+        </React.Suspense>
+      ) : null}
     </>
   );
 }

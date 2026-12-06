@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { BotRendererCanonicalPhoto } from "../shared/bots";
-import { botsApi } from "./ipc";
+import { botsApi } from "./ipc-bots";
 
 export const BOT_CANONICAL_PHOTO_MAX_CONCURRENT = 4;
 export const BOT_CANONICAL_PHOTO_CACHE_MAX_BYTES = 32 * 1_048_576;

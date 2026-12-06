@@ -11,7 +11,7 @@
 import * as React from "react";
 import { LoaderCircle, RotateCw } from "lucide-react";
 import { Button, Text } from "./ui";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import type { DeviceHostInfo, DeviceServiceState } from "../shared/devices";
 import { previousToolVersion, type DeviceToolVersion } from "../shared/device-ssh-hosts";
 

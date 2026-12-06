@@ -8,7 +8,7 @@ import {
 } from "../lib/scroll-follow";
 import type { TodoSnapshotViewV1, TodoTaskViewV1 } from "../shared/todo";
 import { AidenActivityMark } from "./aiden-activity-mark";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui-overlays";
 
 function taskIcon(task: TodoTaskViewV1) {
   if (task.status === "completed") return <Check className="size-3.5" aria-hidden="true" />;

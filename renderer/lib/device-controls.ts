@@ -7,7 +7,7 @@
  * value the simulator did not confirm.
  */
 import * as React from "react";
-import { devicesApi } from "./ipc";
+import { devicesApi } from "./ipc-devices";
 import { subscribeDeviceForeground, type DeviceForegroundApp } from "./device-foreground";
 import type {
   DeviceActionInput,

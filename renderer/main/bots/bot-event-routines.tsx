@@ -26,7 +26,7 @@ import {
   toast,
 } from "../../components/ui";
 import { routineLinkDescription } from "../../components/bots/routine-proposal-card";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { formatRelativeTime } from "../../lib/relative-time";
 import type { BotEventRoutineView, BotWatchStatusView } from "../../shared/bot-event-routines";

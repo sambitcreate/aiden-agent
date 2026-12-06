@@ -28,13 +28,17 @@ import { BACKGROUND_RESPONSE_READINESS_MESSAGE } from "../lib/composer-placehold
 async function loadComposer() {
   const directory = await mkdtemp(path.resolve("node_modules/.composer-attachments-test-"));
   const outfile = path.join(directory, "composer.cjs");
-  const stubs: Record<string, string> = {
-    "./ui": `import React from 'react';
+  const uiStub = `import React from 'react';
       const primitive = tag => ({children, ...props}) => React.createElement(tag,
         Object.fromEntries(Object.entries(props).filter(([key]) => /^(aria-|data-|on)/.test(key) || ['ref','value','disabled','readOnly','className','role','placeholder'].includes(key))), children);
       export const Button=primitive('button'), Textarea=primitive('textarea'), Input=primitive('input'), Text=primitive('span');
       export const Dialog=()=>null, AlertDialog=()=>null, DropdownMenu=()=>null, DropdownMenuContent=()=>null, DropdownMenuItem=()=>null, DropdownMenuTrigger=()=>null;
-      export const toast=Object.fromEntries(['info','error','success'].map(level => [level, message => (globalThis.__composerToasts ??= []).push(message)]));`,
+      export const toast=Object.fromEntries(['info','error','success'].map(level => [level, message => (globalThis.__composerToasts ??= []).push(message)]));`;
+  const stubs: Record<string, string> = {
+    "./ui": uiStub,
+    "./ui-core": uiStub,
+    "./ui-overlays": uiStub,
+    "./ui-toast": uiStub,
     "../lib/use-voice-recorder":
       'export const useVoiceRecorder=()=>({liveTranscript:{committed:"",tentative:""}});',
     "../lib/queries":

@@ -1,5 +1,5 @@
 import type { SubagentMcpMutationApprovalDetails } from "../shared/assistant";
-import { Text } from "./ui";
+import { Text } from "./ui-core";
 
 const CLASSIFICATION_LABELS: Record<SubagentMcpMutationApprovalDetails["classification"], string> =
   {

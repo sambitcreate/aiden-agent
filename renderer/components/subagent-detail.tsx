@@ -14,11 +14,12 @@ import {
   subagentRunUsageTotalTokens,
   type SubagentAcceptanceStatus,
   type SubagentEffectActivityV1,
-  type SubagentMilestoneKind,
   type SubagentRunSnapshot,
   type SubagentWatchdogStatus,
   type SubagentWorkflowLaneStatus,
 } from "../shared/subagent-runs";
+import { subagentMilestoneLabel } from "../lib/subagent-milestone-label";
+export { subagentMilestoneLabel };
 import {
   subagentContextIsApproachingLimit,
   subagentContextUsageLabels,
@@ -39,21 +40,6 @@ export function formatSubagentElapsed(startedAt: number, endedAt: number): strin
   const minutes = totalMinutes % 60;
   return `${hours}h ${minutes}m`;
 }
-
-const SUBAGENT_MILESTONE_LABELS: Record<SubagentMilestoneKind, string> = {
-  reading: "Read a file",
-  listing: "Looked in a folder",
-  matching: "Found files by name",
-  searching: "Searched the files",
-  inspecting: "Used a tool",
-  composing: "Wrote its report",
-  verifying: "Verified the work",
-  workflow_started: "Started workflow lane",
-  stage_completed: "Completed stage",
-  lane_blocked: "Blocked lane",
-  stage_skipped: "Skipped stage",
-  stage_reused: "Reused verified stage",
-};
 
 const SUBAGENT_WORKFLOW_BADGE: Record<
   SubagentWorkflowLaneStatus,
@@ -124,19 +110,6 @@ const SUBAGENT_WATCHDOG_BADGE: Record<
     className: "bg-surface-secondary text-secondary",
   },
 };
-
-/**
- * What a step says in a helper's list of what it did. `inProgress` marks the
- * newest step of a helper that is still working: its report is still being written.
- */
-export function subagentMilestoneLabel(
-  milestone: SubagentMilestoneKind,
-  options: { inProgress?: boolean } = {},
-): string {
-  if (milestone === "composing" && options.inProgress) return "Writing its report";
-  if (milestone === "verifying" && options.inProgress) return "Verifying the work";
-  return SUBAGENT_MILESTONE_LABELS[milestone];
-}
 
 function UnrenderableSubagentUpdate({ content }: { content: string }) {
   return (

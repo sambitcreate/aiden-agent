@@ -36,8 +36,8 @@ import {
 } from "./environment-panel";
 import { ToolbarPresence, ToolbarPresenceScopeContext } from "./toolbar-presence";
 import { useLinkOpener } from "../lib/link-opener";
+import { Button, Input } from "./ui-core";
 import {
-  Button,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -45,10 +45,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Input,
-  toast,
-} from "./ui";
-import { WORKSPACE_TOOLS } from "./workspace-tool-launcher";
+} from "./ui-overlays";
+import { toast } from "./ui-toast";
+import { WORKSPACE_TOOLS } from "../lib/workspace-tools";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useDesignModeControls } from "../lib/design-mode";
 import { useDesignPane, type DesignPane } from "../design/design-shell";

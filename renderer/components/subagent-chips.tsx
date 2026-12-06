@@ -30,9 +30,10 @@ import {
   askMainChatToRetrySubagent,
   useSubagentHelperChatStore,
 } from "../lib/subagent-helper-chat-store";
-import { subagentsApi } from "../lib/ipc";
+import { subagentsApi } from "../lib/ipc-subagents";
 import { Markdown } from "./markdown";
-import { Badge, Button, HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
+import { Badge, Button } from "./ui-core";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui-overlays";
 
 function fallbackMarkForRole(role: SubagentRunViewRole | undefined): ActivityMark {
   if (role === "scout") return "scan-grid";

@@ -48,7 +48,8 @@ import {
   remoteBotSessionGapDescription,
 } from "../lib/hosts/remote-bot-session";
 import { useRemoteBotSession } from "../lib/hosts/use-remote-bot-session";
-import { browserApi, peerHostsApi } from "../lib/ipc";
+import { browserApi } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import type { Attachment } from "../lib/types";
 import { textAttachmentBody } from "../shared/attachment-contract";
 import type { AskUserQuestionResponseV1 } from "../shared/ask-user-question";
@@ -60,7 +61,7 @@ import {
   type BotAvatar,
 } from "../shared/bots";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
-import { useBots } from "../lib/queries";
+import { useBots } from "../lib/queries-bots";
 import {
   BOT_HANDOFF_NOTE_MAX_CHARS,
   botHandoffTakesNote,
@@ -96,7 +97,7 @@ import {
 } from "./bots/bot-chat-pane";
 import { BotApprovalCard, questionPrompt } from "./bots/bot-approvals";
 import { TranscriptEntries } from "./bots/bot-transcript-entries";
-import { ApprovalStatusLine } from "../components/chat-approval-card";
+import { ApprovalStatusLine } from "../components/approval-card-parts";
 import { useApprovalStatusLine } from "../lib/use-approval-status-line";
 import { BOT_CHAT_COMPOSER_SURFACES } from "./bots/bot-chat-mode";
 import { botReplyQuote } from "./bots/bot-message-actions";

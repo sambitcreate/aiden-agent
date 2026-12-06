@@ -30,32 +30,23 @@ import {
 } from "../lib/no-workspace";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
-  discardRefusedDesignCanvas,
   getRefusedDesignCanvasVersion,
-  hasRefusedDesignCanvas,
   subscribeRefusedDesignCanvas,
 } from "../design/design-refused-store";
 import { useWorkspacePathPreferences } from "../lib/use-workspace-path-preferences";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge, Button, EmptyState } from "./ui-core";
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui-overlays";
 import {
-  AlertDialog,
-  Badge,
-  Button,
-  Dialog,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  EmptyState,
-  Input,
   Sidebar,
   SidebarFooter,
   SidebarList,
   SidebarListGroup,
   SidebarListItem,
   SplitView,
-  Text,
-  toast,
-} from "./ui";
+} from "./ui-split-view";
+import { toast } from "./ui-toast";
 import { Progress } from "./ui-primitives";
 import {
   ChevronLeft,
@@ -69,7 +60,8 @@ import {
   UserRound,
 } from "lucide-react";
 import { SidebarPrimaryNav } from "./sidebar-primary-nav";
-import { appUpdatesApi, chatsApi, gitApi, peerHostsApi, workspacesApi } from "../lib/ipc";
+import { appUpdatesApi, chatsApi, workspacesApi } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
 import {
   CHAT_TITLE_FADE_OUT_MS,
@@ -83,29 +75,20 @@ import {
   sidebarChatNavigationTargets,
 } from "../lib/sidebar-chat-shortcuts";
 import { useHeldModifierReveal } from "../lib/use-held-modifier-reveal";
-import {
-  queryKeys,
-  useAllRegularChats,
-  useBots,
-  useFoundationModelsConnection,
-  useScheduledTasks,
-  useSidebarChatPullRequests,
-} from "../lib/queries";
-import { chatDeleteTaskNote } from "./chat-task-chips";
+import { queryKeys, useAllRegularChats, useSidebarChatPullRequests } from "../lib/queries";
+import { useBots } from "../lib/queries-bots";
+import { useFoundationModelsConnection } from "../lib/queries-settings";
 import {
   MAX_SIDEBAR_PULL_REQUEST_CHATS,
   type ChatSidebarPullRequests,
 } from "../shared/chat-pull-requests";
 import type { ChatTriageEntry } from "../shared/chat-triage";
-import { localComputerNoun } from "../shared/computer-noun";
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { useEnvironmentActions, useEnvironmentGuards } from "./environment-panel";
-import type { FilesEditorState } from "./files-panel";
 import type { ChatMeta, Workspace } from "../lib/types";
 import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import type { CommandId } from "../shared/keybindings";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
-import { removeDeletedChatFromCache } from "../lib/chat-deletion-cache";
 import { useAppUpdateSnapshot } from "../lib/use-app-update-snapshot";
 import { usePresence } from "../lib/use-presence";
 import { updateRestartError, type AppUpdateSnapshot } from "../shared/app-update";
@@ -118,7 +101,13 @@ import {
   type ChatRowInbox,
   type ChatRowMenu,
 } from "./sidebar/chat-row";
-import { InboxView, type InboxRowContext, type InboxViewHandle } from "./sidebar/inbox-view";
+import type { InboxRowContext, InboxViewHandle } from "./sidebar/inbox-view";
+import type {
+  RemoteRenameTarget,
+  SidebarModalCommand,
+  SidebarModalsContext,
+  SidebarModalsHandle,
+} from "./sidebar/sidebar-modals";
 import {
   botInboxRows,
   botInboxKey,
@@ -143,8 +132,8 @@ import { useInboxTriage, type InboxTriageRow } from "../lib/use-inbox-triage";
 import { inboxTriageOffer, settledInboxReads, withInboxReadsPending } from "../lib/inbox-triage";
 import { userFacingErrorMessage } from "../lib/ipc-error";
 import { environmentWorkBlockedReason } from "../lib/history-navigation";
-import { RemoteHostAdapter, remoteHostCapabilities } from "../lib/hosts/remote-host-adapter";
-import { isRevisionConflict, type HostChatCapability } from "../lib/hosts/host-chat-adapter";
+import { remoteHostCapabilities } from "../lib/hosts/remote-host-capabilities";
+import type { HostChatCapability } from "../lib/hosts/host-chat-adapter";
 import { ChatRowContextGlyphs } from "./chat-row-context";
 import { sidebarPullRequestChatIds } from "../lib/chat-row-context";
 import { RemoteConnectionPopover } from "./remote-connection-popover";
@@ -157,13 +146,27 @@ import {
   sidebarShowsBotList,
 } from "../lib/bot-routes";
 import { useRemoteBots } from "../main/remote-bots";
-import { rovingItems, useRovingRows } from "../lib/roving-rows";
+import { useRovingRows } from "../lib/roving-rows";
 import { useRowSelection } from "../lib/use-row-selection";
-import { focusAfterRemoval } from "../lib/focus-recovery";
-import { bulkFailureMessage, runInOrder } from "../lib/bulk-delete";
 import { SelectionBar } from "./sidebar/selection-bar";
-import { BotSidebar } from "../main/bots/bot-sidebar";
 import { useBotRows } from "../main/bots/bot-sidebar-rows";
+
+let botSidebarModulePromise: Promise<typeof import("../main/bots/bot-sidebar")> | null = null;
+export function preloadBotSidebar(): Promise<void> {
+  botSidebarModulePromise ??= import("../main/bots/bot-sidebar");
+  return botSidebarModulePromise.then(() => undefined);
+}
+const LazyBotSidebar = React.lazy(() =>
+  (botSidebarModulePromise ??= import("../main/bots/bot-sidebar")).then((module) => ({
+    default: module.BotSidebar,
+  })),
+);
+const LazyInboxView = React.lazy(() =>
+  import("./sidebar/inbox-view").then((module) => ({ default: module.InboxView })),
+);
+const LazySidebarModals = React.lazy(() =>
+  import("./sidebar/sidebar-modals").then((module) => ({ default: module.SidebarModals })),
+);
 import {
   botSidebarPreferenceActions,
   useBotSidebarPreferencesWhen,
@@ -273,17 +276,6 @@ type SyncedSidebarField =
   | "expandedWorkspaceIds"
   | "machineFilter"
   | "projectGrouping";
-
-/**
- * The remote chat a rename dialog is for. It names the chat, not a revision:
- * the host moves the revision on every write (a Working chat moves it often),
- * so the rename reads it from the newest feed row when it is saved.
- */
-interface RemoteRenameTarget {
-  hostId: string;
-  chatId: string;
-  hostLabel: string;
-}
 
 function workspaceAccessibleName(
   workspace: Workspace,
@@ -1077,560 +1069,6 @@ const RemoteBotInboxSidebarRow = React.memo(function RemoteBotInboxSidebarRow({
   );
 });
 
-interface SidebarModalsContext {
-  activeId: string | null | undefined;
-  activeChatId: string | undefined;
-  agentBusy: boolean;
-  cancelAgent: (() => void) | undefined;
-  gitOperationBusy: boolean;
-  setGitOperationBusy: (busy: boolean) => void;
-  editorState: FilesEditorState;
-  workspaces: Workspace[];
-  clearRowSelection: () => void;
-  rovingRef: React.RefObject<HTMLDivElement | null>;
-  enterWorkspace: (id: string, allowDirtyDiscard?: boolean) => Promise<boolean>;
-  workspaceHiddenWithoutRemainingChats: (
-    workspaceId: string,
-    excludingChatIds: ReadonlySet<string>,
-  ) => boolean;
-  peerHostViews: PeerHostSidebarData["views"];
-  remoteRowsRef: React.RefObject<ReturnType<typeof remoteSidebarRows>[]>;
-  platform: ReturnType<typeof useAppCapabilities>["platform"];
-  renamingWithAppleId: string | null;
-  navigate: ReturnType<typeof useNavigate>;
-}
-
-interface SidebarModalsHandle {
-  openRename: (chat: ChatMeta) => void;
-  openRemoteRename: (target: RemoteRenameTarget, initialTitle: string) => void;
-  openDelete: (chat: ChatMeta, returnTo: HTMLElement | null) => void;
-  openBulkDelete: (targets: ChatMeta[]) => void;
-  openDeleteWorktree: (workspace: Workspace) => void;
-  openRemoveWorkspace: (workspace: Workspace) => void;
-}
-
-function SidebarRenameChatDialog({
-  renaming,
-  onClose,
-}: {
-  renaming: ChatMeta | null;
-  onClose: () => void;
-}) {
-  const qc = useQueryClient();
-  const [renameValue, setRenameValue] = React.useState("");
-
-  React.useEffect(() => {
-    if (renaming) setRenameValue(renaming.title);
-  }, [renaming]);
-
-  const commitRename = async () => {
-    if (!renaming) return;
-    const title = renameValue.trim();
-    if (!title) return;
-    await chatsApi.rename(renaming.id, title);
-    await qc.invalidateQueries({ queryKey: queryKeys.chats });
-    await qc.invalidateQueries({ queryKey: queryKeys.chat(renaming.id) });
-    onClose();
-  };
-
-  return (
-    <Dialog
-      open={renaming !== null}
-      onOpenChange={(open) => !open && onClose()}
-      title="Rename chat"
-      description="Choose the name shown for this conversation in the sidebar."
-      confirmLabel="Save"
-      confirmDisabled={!renameValue.trim()}
-      onConfirm={commitRename}
-    >
-      <Input
-        value={renameValue}
-        onChange={(e) => setRenameValue(e.target.value)}
-        placeholder="Chat name"
-        autoFocus
-      />
-    </Dialog>
-  );
-}
-
-function SidebarRemoteRenameChatDialog({
-  state,
-  contextRef,
-  onClose,
-}: {
-  state: { target: RemoteRenameTarget; initialTitle: string } | null;
-  contextRef: React.RefObject<SidebarModalsContext>;
-  onClose: () => void;
-}) {
-  const [renameValue, setRenameValue] = React.useState("");
-  const [remoteRenameBusy, setRemoteRenameBusy] = React.useState(false);
-
-  React.useEffect(() => {
-    if (state) setRenameValue(state.initialTitle);
-  }, [state]);
-
-  const commitRemoteRename = async () => {
-    const target = state?.target;
-    const title = renameValue.trim();
-    if (!target || !title) return;
-    const ctx = contextRef.current;
-    const view = ctx.peerHostViews.get(target.hostId);
-    if (!view) {
-      onClose();
-      toast.error(
-        `${target.hostLabel} is no longer paired with this ${localComputerNoun(ctx.platform)}.`,
-      );
-      return;
-    }
-    const currentRevision = () =>
-      ctx.remoteRowsRef.current
-        .flatMap((rows) => rows.chats)
-        .find((chat) => chat.hostId === target.hostId && chat.chatId === target.chatId)?.revision;
-    const revision = currentRevision();
-    if (!revision) {
-      onClose();
-      toast.error(`That chat is no longer on ${target.hostLabel}.`);
-      return;
-    }
-    setRemoteRenameBusy(true);
-    const adapter = new RemoteHostAdapter(view);
-    try {
-      await adapter.ready();
-      try {
-        // The host's feed broadcasts the new title; the row updates from it.
-        await adapter.rename(target.chatId, { title, revision });
-      } catch (error) {
-        // The chat moved on the host since the row was read; one retry against its newer row.
-        const newer = isRevisionConflict(error) ? currentRevision() : undefined;
-        if (!newer || newer === revision) throw error;
-        await adapter.rename(target.chatId, { title, revision: newer });
-      }
-      onClose();
-    } catch (error) {
-      toast.error(
-        isRevisionConflict(error)
-          ? `This chat changed on ${target.hostLabel}. Try again.`
-          : error instanceof Error
-            ? error.message
-            : "Aiden could not rename that chat.",
-      );
-    } finally {
-      adapter.dispose();
-      setRemoteRenameBusy(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={state !== null}
-      onOpenChange={(open) => !open && !remoteRenameBusy && onClose()}
-      title="Rename chat"
-      description={
-        state
-          ? `Choose the name shown for this conversation on ${state.target.hostLabel}.`
-          : undefined
-      }
-      confirmLabel="Save"
-      confirmDisabled={!renameValue.trim() || remoteRenameBusy}
-      busy={remoteRenameBusy}
-      onConfirm={commitRemoteRename}
-    >
-      <Input
-        value={renameValue}
-        onChange={(e) => setRenameValue(e.target.value)}
-        placeholder="Chat name"
-        autoFocus
-      />
-    </Dialog>
-  );
-}
-
-function SidebarDeleteChatDialog({
-  deleting,
-  deleteTaskNote,
-  deleteRefusedDesignNote,
-  deleteReturnRef,
-  contextRef,
-  onClose,
-}: {
-  deleting: ChatMeta | null;
-  deleteTaskNote: string;
-  deleteRefusedDesignNote: string | null;
-  deleteReturnRef: React.RefObject<HTMLElement | null>;
-  contextRef: React.RefObject<SidebarModalsContext>;
-  onClose: () => void;
-}) {
-  const qc = useQueryClient();
-
-  const commitDelete = async () => {
-    if (!deleting) return;
-    const ctx = contextRef.current;
-    if (deleting.id === ctx.activeChatId && ctx.agentBusy) {
-      ctx.cancelAgent?.();
-    }
-    const deletingWorkspaceId = persistedChatWorkspaceId(deleting.workspaceId);
-    await chatsApi.remove(deleting.id);
-    if (ctx.workspaceHiddenWithoutRemainingChats(deletingWorkspaceId, new Set([deleting.id]))) {
-      discardRefusedDesignCanvas(deletingWorkspaceId);
-    }
-    await removeDeletedChatFromCache(qc, deleting.id);
-    await qc.invalidateQueries({ queryKey: queryKeys.chats });
-    if (deleting.id === ctx.activeChatId) void ctx.navigate({ to: "/" });
-    onClose();
-  };
-
-  return (
-    <AlertDialog
-      open={deleting !== null}
-      onOpenChange={(open) => !open && onClose()}
-      title="Delete this chat?"
-      description={
-        deleting ? (
-          <Text variant="small" color="secondary">
-            “{deleting.title}” and its messages will be permanently removed.
-            {deleteTaskNote ? ` ${deleteTaskNote}` : null}
-            {deleteRefusedDesignNote ? ` ${deleteRefusedDesignNote}` : null}
-          </Text>
-        ) : null
-      }
-      confirmLabel="Delete"
-      confirmVariant="destructive"
-      returnFocus={() => deleteReturnRef.current}
-      onConfirm={commitDelete}
-    />
-  );
-}
-
-function SidebarBulkDeleteChatsDialog({
-  bulkDeleting,
-  bulkDeleteTaskNote,
-  bulkDeleteRefusedDesignNote,
-  contextRef,
-  onClose,
-}: {
-  bulkDeleting: ChatMeta[] | null;
-  bulkDeleteTaskNote: string;
-  bulkDeleteRefusedDesignNote: string | null;
-  contextRef: React.RefObject<SidebarModalsContext>;
-  onClose: () => void;
-}) {
-  const qc = useQueryClient();
-  const [bulkDeleteBusy, setBulkDeleteBusy] = React.useState(false);
-  const bulkDeleteReturnRef = React.useRef<HTMLElement | null>(null);
-
-  // Deletes one by one with the same calls as a single Delete; a failure stops
-  // there and leaves the rest selected. Focus goes to the row after the
-  // selection once the dialog closes.
-  const commitBulkDelete = async () => {
-    const targets = bulkDeleting;
-    if (!targets || bulkDeleteBusy) return;
-    const ctx = contextRef.current;
-    const ordered = targets.filter((chat) => chat.id !== ctx.renamingWithAppleId);
-    const ids = new Set(ordered.map((chat) => chat.id));
-    const container = ctx.rovingRef.current;
-    if (container) {
-      const rows = rovingItems(container);
-      const removed = new Set(rows.filter((row) => ids.has(row.dataset.selectId ?? "")));
-      bulkDeleteReturnRef.current = focusAfterRemoval(rows, removed, () => true);
-    }
-    setBulkDeleteBusy(true);
-    const orderedById = new Map(ordered.map((chat) => [chat.id, chat] as const));
-    const deletedIds = new Set<string>();
-    const result = await runInOrder(
-      ordered.map((chat) => chat.id),
-      async (id) => {
-        if (id === ctx.activeChatId && ctx.agentBusy) ctx.cancelAgent?.();
-        await chatsApi.remove(id);
-        deletedIds.add(id);
-        const removedChat = orderedById.get(id);
-        if (removedChat) {
-          const wsId = persistedChatWorkspaceId(removedChat.workspaceId);
-          if (ctx.workspaceHiddenWithoutRemainingChats(wsId, deletedIds)) {
-            discardRefusedDesignCanvas(wsId);
-          }
-        }
-        await removeDeletedChatFromCache(qc, id);
-      },
-    );
-    if (result.error === null) ctx.clearRowSelection();
-    else {
-      toast.error(
-        bulkFailureMessage(
-          "Deleted",
-          result,
-          ordered.length,
-          userFacingErrorMessage(result.error, "Aiden couldn't delete the rest."),
-        ),
-      );
-    }
-    await qc.invalidateQueries({ queryKey: queryKeys.chats });
-    if (ctx.activeChatId && result.done.includes(ctx.activeChatId)) void ctx.navigate({ to: "/" });
-    setBulkDeleteBusy(false);
-    onClose();
-  };
-
-  return (
-    <AlertDialog
-      open={bulkDeleting !== null}
-      onOpenChange={(open) => !open && !bulkDeleteBusy && onClose()}
-      title={`Delete ${bulkDeleting?.length ?? 0} chats?`}
-      description={
-        <Text variant="small" color="secondary">
-          These chats and their messages will be permanently removed.
-          {bulkDeleteTaskNote ? ` ${bulkDeleteTaskNote}` : null}
-          {bulkDeleteRefusedDesignNote ? ` ${bulkDeleteRefusedDesignNote}` : null}
-        </Text>
-      }
-      confirmLabel={bulkDeleteBusy ? "Deleting…" : "Delete"}
-      confirmVariant="destructive"
-      busy={bulkDeleteBusy}
-      keepOpenOnConfirm
-      returnFocus={() => bulkDeleteReturnRef.current}
-      onConfirm={commitBulkDelete}
-    >
-      <ul className="flex flex-col gap-1">
-        {bulkDeleting?.map((chat) => (
-          <li key={chat.id} className="truncate">
-            {chat.title}
-          </li>
-        ))}
-      </ul>
-    </AlertDialog>
-  );
-}
-
-function SidebarModals({
-  contextRef,
-  editorState,
-  refusedDesignVersion,
-  ref,
-}: {
-  contextRef: React.RefObject<SidebarModalsContext>;
-  editorState: FilesEditorState;
-  refusedDesignVersion: number;
-  ref: React.Ref<SidebarModalsHandle>;
-}) {
-  const qc = useQueryClient();
-  const [renaming, setRenaming] = React.useState<ChatMeta | null>(null);
-  const [remoteRenameState, setRemoteRenameState] = React.useState<{
-    target: RemoteRenameTarget;
-    initialTitle: string;
-  } | null>(null);
-  const [deleting, setDeleting] = React.useState<ChatMeta | null>(null);
-  const [bulkDeleting, setBulkDeleting] = React.useState<ChatMeta[] | null>(null);
-  const [deletingWorktree, setDeletingWorktree] = React.useState<Workspace | null>(null);
-  const [deletingWorktreeBusy, setDeletingWorktreeBusy] = React.useState(false);
-  const [removingWorkspace, setRemovingWorkspace] = React.useState<Workspace | null>(null);
-  const [removingWorkspaceBusy, setRemovingWorkspaceBusy] = React.useState(false);
-  // The row a Delete from its menu returns focus to; it leaves once the chat
-  // is gone and focus recovery moves on to the next row.
-  const deleteReturnRef = React.useRef<HTMLElement | null>(null);
-  const scheduledTasks = useScheduledTasks(Boolean(deleting || bulkDeleting));
-
-  React.useImperativeHandle(
-    ref,
-    () => ({
-      openRename: (chat) => setRenaming(chat),
-      openRemoteRename: (target, initialTitle) => setRemoteRenameState({ target, initialTitle }),
-      openDelete: (chat, returnTo) => {
-        deleteReturnRef.current = returnTo;
-        setDeleting(chat);
-      },
-      openBulkDelete: (targets) => setBulkDeleting(targets),
-      openDeleteWorktree: (workspace) => setDeletingWorktree(workspace),
-      openRemoveWorkspace: (workspace) => setRemovingWorkspace(workspace),
-    }),
-    [],
-  );
-
-  const deleteTaskNote = deleting ? chatDeleteTaskNote(scheduledTasks.data, [deleting.id]) : "";
-  const bulkDeleteTaskNote = bulkDeleting
-    ? chatDeleteTaskNote(
-        scheduledTasks.data,
-        bulkDeleting.map((chat) => chat.id),
-      )
-    : "";
-
-  const deleteRefusedDesignNote = React.useMemo(() => {
-    void refusedDesignVersion;
-    if (!deleting) return null;
-    const wsId = persistedChatWorkspaceId(deleting.workspaceId);
-    if (
-      !hasRefusedDesignCanvas(wsId) ||
-      !contextRef.current.workspaceHiddenWithoutRemainingChats(wsId, new Set([deleting.id]))
-    ) {
-      return null;
-    }
-    return "Unsaved Design canvas edits that couldn't be saved will be discarded.";
-  }, [contextRef, deleting, refusedDesignVersion]);
-
-  const bulkDeleteRefusedDesignNote = React.useMemo(() => {
-    void refusedDesignVersion;
-    if (!bulkDeleting || bulkDeleting.length === 0) return null;
-    const excluded = new Set(bulkDeleting.map((chat) => chat.id));
-    const discards = bulkDeleting.some((chat) => {
-      const wsId = persistedChatWorkspaceId(chat.workspaceId);
-      return (
-        hasRefusedDesignCanvas(wsId) &&
-        contextRef.current.workspaceHiddenWithoutRemainingChats(wsId, excluded)
-      );
-    });
-    return discards
-      ? "Unsaved Design canvas edits that couldn't be saved will be discarded."
-      : null;
-  }, [bulkDeleting, contextRef, refusedDesignVersion]);
-
-  const commitRemoveWorkspace = async () => {
-    if (!removingWorkspace || removingWorkspaceBusy) return;
-    const ctx = contextRef.current;
-    const blocked = environmentWorkBlockedReason(
-      { gitBusy: ctx.gitOperationBusy, saving: ctx.editorState.saving },
-      "removing this workspace",
-    );
-    if (blocked) {
-      toast.info(blocked);
-      return;
-    }
-    const remaining = ctx.workspaces.filter((w) => w.id !== removingWorkspace.id);
-    if (!remaining[0]) return;
-    setRemovingWorkspaceBusy(true);
-    try {
-      if (removingWorkspace.id === ctx.activeId) {
-        const switched = await ctx.enterWorkspace(remaining[0].id, true);
-        if (!switched) return;
-      }
-      await workspacesApi.remove(removingWorkspace.id);
-      discardRefusedDesignCanvas(removingWorkspace.id);
-      await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-      setRemovingWorkspace(null);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn't remove that workspace.");
-    } finally {
-      setRemovingWorkspaceBusy(false);
-    }
-  };
-
-  const commitDeleteWorktree = async () => {
-    const target = deletingWorktree;
-    if (!target || deletingWorktreeBusy) return;
-    const ctx = contextRef.current;
-    const blocked = environmentWorkBlockedReason(
-      { gitBusy: ctx.gitOperationBusy, saving: ctx.editorState.saving },
-      "deleting this worktree",
-    );
-    if (blocked) {
-      toast.info(blocked);
-      return;
-    }
-    const remaining = ctx.workspaces.filter((workspace) => workspace.id !== target.id);
-    if (!remaining[0]) return;
-    setDeletingWorktreeBusy(true);
-    let gitBusy = false;
-    try {
-      if (target.id === ctx.activeId) {
-        if (ctx.agentBusy) ctx.cancelAgent?.();
-        const switched = await ctx.enterWorkspace(remaining[0].id, true);
-        if (!switched) return;
-      }
-      ctx.setGitOperationBusy(true);
-      gitBusy = true;
-      const result = await gitApi.deleteManagedWorktree(target.id);
-      discardRefusedDesignCanvas(target.id);
-      await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-      setDeletingWorktree(null);
-      toast.success(
-        result.branchDeleted
-          ? "Worktree and unchanged branch deleted."
-          : "Worktree deleted; branch kept.",
-      );
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn't delete that worktree.");
-    } finally {
-      if (gitBusy) ctx.setGitOperationBusy(false);
-      setDeletingWorktreeBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <SidebarRenameChatDialog renaming={renaming} onClose={() => setRenaming(null)} />
-      <SidebarRemoteRenameChatDialog
-        state={remoteRenameState}
-        contextRef={contextRef}
-        onClose={() => setRemoteRenameState(null)}
-      />
-      <SidebarDeleteChatDialog
-        deleting={deleting}
-        deleteTaskNote={deleteTaskNote}
-        deleteRefusedDesignNote={deleteRefusedDesignNote}
-        deleteReturnRef={deleteReturnRef}
-        contextRef={contextRef}
-        onClose={() => setDeleting(null)}
-      />
-      <SidebarBulkDeleteChatsDialog
-        bulkDeleting={bulkDeleting}
-        bulkDeleteTaskNote={bulkDeleteTaskNote}
-        bulkDeleteRefusedDesignNote={bulkDeleteRefusedDesignNote}
-        contextRef={contextRef}
-        onClose={() => setBulkDeleting(null)}
-      />
-
-      <AlertDialog
-        open={deletingWorktree !== null}
-        onOpenChange={(open) => !open && !deletingWorktreeBusy && setDeletingWorktree(null)}
-        title="Delete this worktree?"
-        description={
-          deletingWorktree ? (
-            <Text variant="small" color="secondary">
-              The clean checkout for “{deletingWorktree.name}” will be removed. Its branch is
-              deleted only if it has no commits beyond where Aiden created it. Chats stay on disk.
-              Dirty worktrees are refused. Target:{" "}
-              {deletingWorktree.folderPath ?? deletingWorktree.name}.
-              {editorState.workspaceId === deletingWorktree.id && editorState.dirty
-                ? ` The unsaved edit to ${editorState.path ?? "the open file"} will be discarded.`
-                : ""}
-              {refusedDesignVersion >= 0 && hasRefusedDesignCanvas(deletingWorktree.id)
-                ? " Unsaved Design canvas edits that couldn't be saved will be discarded."
-                : ""}
-            </Text>
-          ) : null
-        }
-        confirmLabel={deletingWorktreeBusy ? "Deleting…" : "Delete worktree"}
-        confirmVariant="destructive"
-        busy={deletingWorktreeBusy}
-        keepOpenOnConfirm
-        onConfirm={commitDeleteWorktree}
-      />
-
-      <AlertDialog
-        open={removingWorkspace !== null}
-        onOpenChange={(open) => !open && !removingWorkspaceBusy && setRemovingWorkspace(null)}
-        title="Remove this workspace?"
-        description={
-          removingWorkspace ? (
-            <Text variant="small" color="secondary">
-              “{removingWorkspace.name}” will be removed. Its chats stay on disk but won’t be
-              listed. The folder itself is not touched. Target:{" "}
-              {removingWorkspace.folderPath ?? removingWorkspace.name}.
-              {editorState.workspaceId === removingWorkspace.id && editorState.dirty
-                ? ` The unsaved edit to ${editorState.path ?? "the open file"} will be discarded.`
-                : ""}
-              {refusedDesignVersion >= 0 && hasRefusedDesignCanvas(removingWorkspace.id)
-                ? " Unsaved Design canvas edits that couldn't be saved will be discarded."
-                : ""}
-            </Text>
-          ) : null
-        }
-        confirmLabel={removingWorkspaceBusy ? "Removing…" : "Remove"}
-        confirmVariant="destructive"
-        busy={removingWorkspaceBusy}
-        keepOpenOnConfirm
-        onConfirm={commitRemoveWorkspace}
-      />
-    </>
-  );
-}
-
 /**
  * On any Bots page the sidebar lists only Bots (spec §9); everywhere else it is
  * the workspace outline. With the Inbox as the view, a Bot opened from the
@@ -1650,7 +1088,9 @@ export function ChatSidebar(props: ChatSidebarProps) {
   // paired Mac's Bot chat read the same host caches this keeps current.
   const peerHosts = usePeerHostSidebar();
   return capabilities.bots && showsBotList ? (
-    <BotSidebar />
+    <React.Suspense fallback={null}>
+      <LazyBotSidebar />
+    </React.Suspense>
   ) : (
     <WorkspaceChatSidebar {...props} peerHosts={peerHosts} />
   );
@@ -1761,7 +1201,27 @@ function WorkspaceChatSidebar({
   const shownMachines = effectiveMachineFilter(machineFilter, peerHosts.hosts);
   const initializedExpansionRef = React.useRef(false);
   const [renamingWithAppleId, setRenamingWithAppleId] = React.useState<string | null>(null);
-  const modalsRef = React.useRef<SidebarModalsHandle>(null);
+  const modalCommandSeqRef = React.useRef(0);
+  const [modalCommand, setModalCommand] = React.useState<SidebarModalCommand | null>(null);
+  const modalsRef = React.useRef<SidebarModalsHandle>({
+    openRename: (chat) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "rename", chat }),
+    openRemoteRename: (target, initialTitle) =>
+      setModalCommand({
+        seq: ++modalCommandSeqRef.current,
+        kind: "remoteRename",
+        target,
+        initialTitle,
+      }),
+    openDelete: (chat, returnTo) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "delete", chat, returnTo }),
+    openBulkDelete: (targets) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "bulkDelete", targets }),
+    openDeleteWorktree: (workspace) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "deleteWorktree", workspace }),
+    openRemoveWorkspace: (workspace) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "removeWorkspace", workspace }),
+  });
   const workspaceNameMap = React.useMemo(() => workspaceDisplayNameMap(workspaces), [workspaces]);
   const refusedDesignVersion = React.useSyncExternalStore(
     subscribeRefusedDesignCanvas,
@@ -2227,6 +1687,7 @@ function WorkspaceChatSidebar({
     async (chat: RemoteSidebarChat) => {
       const view = peerHosts.views.get(chat.hostId);
       if (!view) throw new Error("That computer is no longer paired with this one.");
+      const { RemoteHostAdapter } = await import("../lib/hosts/remote-host-adapter");
       const adapter = new RemoteHostAdapter(view);
       try {
         await adapter.ready();
@@ -3595,35 +3056,37 @@ function WorkspaceChatSidebar({
               </div>
             </SidebarListGroup>
           ) : inboxActive ? (
-            <InboxView
-              entries={inboxEntries}
-              present={inboxPresent}
-              unlisted={inboxUnlisted}
-              searching={searching}
-              resetKey={`${search.trim()}\u0000${shownMachines}`}
-              activeKey={activeInboxKey}
-              headerAccessory={
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <Badge color="gray" size="compact" className="text-tertiary">
-                    Beta
-                  </Badge>
-                  {machineFilterChip}
-                </span>
-              }
-              headerActions={sidebarOrganizationMenu}
-              shelfHost={inboxShelfHost}
-              onShortcutOrderChange={updateInboxShortcutKeys}
-              handleRef={inboxViewRef}
-              renderRow={(entry, context) =>
-                entry.source.kind === "remote"
-                  ? renderRemoteChatRow(entry.source.chat, false, { entry, context })
-                  : entry.source.kind === "bot"
-                    ? renderBotInboxRow(entry, entry.source, context)
-                    : entry.source.kind === "remoteBot"
-                      ? renderRemoteBotInboxRow(entry, entry.source, context)
-                      : renderChatRow(entry.source.chat, false, false, { entry, context })
-              }
-            />
+            <React.Suspense fallback={null}>
+              <LazyInboxView
+                entries={inboxEntries}
+                present={inboxPresent}
+                unlisted={inboxUnlisted}
+                searching={searching}
+                resetKey={`${search.trim()}\u0000${shownMachines}`}
+                activeKey={activeInboxKey}
+                headerAccessory={
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Badge color="gray" size="compact" className="text-tertiary">
+                      Beta
+                    </Badge>
+                    {machineFilterChip}
+                  </span>
+                }
+                headerActions={sidebarOrganizationMenu}
+                shelfHost={inboxShelfHost}
+                onShortcutOrderChange={updateInboxShortcutKeys}
+                handleRef={inboxViewRef}
+                renderRow={(entry, context) =>
+                  entry.source.kind === "remote"
+                    ? renderRemoteChatRow(entry.source.chat, false, { entry, context })
+                    : entry.source.kind === "bot"
+                      ? renderBotInboxRow(entry, entry.source, context)
+                      : entry.source.kind === "remoteBot"
+                        ? renderRemoteBotInboxRow(entry, entry.source, context)
+                        : renderChatRow(entry.source.chat, false, false, { entry, context })
+                }
+              />
+            </React.Suspense>
           ) : organized.chatSections.length === 0 ? (
             <SidebarListGroup title={chatListHeader}>
               <EmptyState
@@ -3659,12 +3122,16 @@ function WorkspaceChatSidebar({
         </SidebarList>
       </Sidebar>
 
-      <SidebarModals
-        ref={modalsRef}
-        contextRef={modalsContextRef}
-        editorState={environmentGuards.editorState}
-        refusedDesignVersion={refusedDesignVersion}
-      />
+      {modalCommand !== null ? (
+        <React.Suspense fallback={null}>
+          <LazySidebarModals
+            command={modalCommand}
+            contextRef={modalsContextRef}
+            editorState={environmentGuards.editorState}
+            refusedDesignVersion={refusedDesignVersion}
+          />
+        </React.Suspense>
+      ) : null}
     </>
   );
 }

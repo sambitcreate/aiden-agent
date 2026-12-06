@@ -36,15 +36,9 @@ import { McpPresetIcon } from "./settings/mcp-preset-icons";
 import { MemoryCardIcon } from "./memory-card-icon";
 import { cn } from "../lib/ui-utils";
 import { workspacesApi } from "../lib/ipc";
-import {
-  queryKeys,
-  useMcpLiveStatus,
-  useMcpServers,
-  useProviders,
-  useSettings,
-  useWorkspaceSkillChoices,
-  useWorkspaces,
-} from "../lib/queries";
+import { queryKeys, useProviders, useSettings, useWorkspaces } from "../lib/queries";
+import { useWorkspaceSkillChoices } from "../lib/queries-settings";
+import { useMcpLiveStatus, useMcpServers } from "../lib/queries-settings";
 import { useCommandHandler } from "../lib/command-system";
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { mcpLiveStatusView } from "../lib/mcp-preset-state";

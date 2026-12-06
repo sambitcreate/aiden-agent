@@ -28,7 +28,7 @@ import { LiveGuard } from "../../components/live-guard";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
 import { Button, Switch, Text, toast } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { cn } from "../../lib/ui-utils";
 import { useBotLive } from "../../lib/use-bot-live";

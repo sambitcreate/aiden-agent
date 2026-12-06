@@ -7,10 +7,10 @@ import {
   detachHandoffStream,
   startGeneration,
   stopDetachedGeneration,
-  subagentsApi,
   pullRequestsApi,
   type StreamCallbacks,
 } from "./ipc.js";
+import { subagentsApi } from "./ipc-subagents.js";
 import { onNotification } from "./ipc-bridge.js";
 import {
   detachedLifecycleChatProjection,

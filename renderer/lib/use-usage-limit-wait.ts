@@ -3,7 +3,7 @@
  * listens over IPC only while a chat or Bot that shows waits is mounted.
  */
 import * as React from "react";
-import { usageLimitsApi } from "./ipc";
+import { usageLimitsApi } from "./ipc-settings";
 import { createSharedSnapshot } from "./shared-snapshot";
 import { usageLimitWaitFor, type UsageLimitWaitView } from "../shared/usage-limits";
 

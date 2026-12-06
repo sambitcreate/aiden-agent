@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ReadAloudController } from "./tts-client.js";
 import { defaultTtsSettings, type TtsJobSnapshot, type TtsSourceRef } from "../shared/tts.js";
-import type { ttsApi } from "./ipc.js";
+import type { ttsApi } from "./ipc-tts.js";
 import { deferred } from "../../main/shared/async-test-support.js";
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));

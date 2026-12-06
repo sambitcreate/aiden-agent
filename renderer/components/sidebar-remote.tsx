@@ -1,6 +1,6 @@
 import * as React from "react";
 import { CloudOff, Globe, KeyRound, Loader2, X } from "lucide-react";
-import { Button } from "./ui";
+import { Button } from "./ui-core";
 import { cn } from "../lib/ui-utils";
 import type { SidebarMachineFilter } from "../lib/sidebar-organization";
 import { machineFilterForHost, type SidebarHost } from "../lib/sidebar-remote-groups";

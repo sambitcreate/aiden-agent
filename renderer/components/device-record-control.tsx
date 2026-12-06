@@ -8,7 +8,7 @@
 import * as React from "react";
 import { Square, Video } from "lucide-react";
 import { Button, toast } from "./ui";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import {
   deviceRecordingMaxMs,

@@ -4,7 +4,7 @@ import { useCollapsibleBody } from "../lib/use-collapsible-body";
 import { dragTargetIndex, type QuickViewSectionId } from "../lib/quick-view-layout";
 import type { ReorderHandleProps } from "../lib/reorder-draft";
 import { cn } from "../lib/ui-utils";
-import { Button } from "./ui";
+import { Button } from "./ui-core";
 
 export interface QuickViewSectionProps {
   id: QuickViewSectionId;

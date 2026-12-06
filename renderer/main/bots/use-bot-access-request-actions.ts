@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "../../components/ui";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotAccessChoice, BotPendingAccessRequest } from "../../shared/bot-access-requests";
 

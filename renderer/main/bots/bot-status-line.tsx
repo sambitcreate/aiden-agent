@@ -10,7 +10,7 @@
 import * as React from "react";
 import { useNowSecond } from "../../lib/second-clock";
 import { AidenActivityMark } from "../../components/aiden-activity-mark";
-import { Text } from "../../components/ui";
+import { Text } from "../../components/ui-core";
 import {
   BOT_STILL_GOING_AFTER_MS,
   BOT_TAKING_LONGER_AFTER_MS,

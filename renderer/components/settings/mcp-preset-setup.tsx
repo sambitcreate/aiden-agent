@@ -28,7 +28,7 @@ import {
   normalizeConnectorUrl,
 } from "../../shared/connector-catalog";
 import { McpSignInControls } from "./mcp-sign-in-controls";
-import { mcpApi } from "../../lib/ipc";
+import { mcpApi } from "../../lib/ipc-settings";
 import { queryKeys } from "../../lib/queries";
 import { mcpPresetCredentialReady } from "../../lib/mcp-preset-state";
 import type { McpPresetState, McpServer } from "../../lib/types";

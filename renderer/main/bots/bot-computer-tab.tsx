@@ -24,9 +24,9 @@ import {
   DEVICE_SCREEN_CONTAINER_STYLE,
   fittedScreenStyle,
 } from "../../lib/device-display-rotation";
-import { botComputersApi } from "../../lib/ipc";
+import { botComputersApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { useBots } from "../../lib/queries";
+import { useBots } from "../../lib/queries-bots";
 import { useBotComputersCache, useBotComputersStatus } from "../../lib/use-bot-computers";
 import { useBotLive } from "../../lib/use-bot-live";
 import { useDeviceScreenWheel } from "../../lib/use-device-screen-wheel";

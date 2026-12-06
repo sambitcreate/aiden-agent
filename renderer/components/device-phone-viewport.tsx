@@ -1,6 +1,6 @@
 // Adapted from t3code apps/web/src/components/device/DevicePhoneViewport.tsx @ a6ec88f7 (MIT).
 import * as React from "react";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import type { DeviceScreenSize } from "../lib/device-stream";
 import {
   createPhoneInteraction,

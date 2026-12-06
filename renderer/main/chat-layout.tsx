@@ -6,7 +6,9 @@ import { createChatDraft, discardChatDraft } from "../lib/chat-draft";
 import { Outlet, useNavigate, useParams, useRouter, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
-import { SplitView, Text, toast } from "../components/ui";
+import { Text } from "../components/ui-core";
+import { SplitView } from "../components/ui-split-view";
+import { toast } from "../components/ui-toast";
 import { ChatSidebar } from "../components/chat-sidebar";
 import { onNotification } from "../lib/ipc";
 import {

@@ -26,15 +26,9 @@ import { ProviderIcon } from "./provider-icon";
 import { handleRadioNavigation } from "./settings/radio-navigation";
 import { Badge, Button, Input, Text, toast } from "./ui";
 import { UsageDataNotice, UsageDataOnboardingRow } from "./usage-data";
-import {
-  analyticsApi,
-  appApi,
-  botsApi,
-  profileApi,
-  providersApi,
-  settingsApi,
-  workspacesApi,
-} from "../lib/ipc";
+import { analyticsApi, profileApi } from "../lib/ipc-settings";
+import { appApi, providersApi, settingsApi, workspacesApi } from "../lib/ipc";
+import { botsApi } from "../lib/ipc-bots";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import {
   APPEARANCE_CHANGE_EVENT,

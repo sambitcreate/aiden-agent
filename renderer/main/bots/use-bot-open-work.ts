@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import type { BotOpenWorkSnapshot } from "../../shared/bot-open-work";
 
 export type BotOpenWorkApi = typeof botsApi.openWork;

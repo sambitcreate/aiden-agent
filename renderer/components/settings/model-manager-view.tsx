@@ -12,7 +12,8 @@ import { Check, ChevronLeft, Download, Globe, Loader2, Trash2 } from "lucide-rea
 import { localVoiceApi, settingsApi } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
 import { onNotification } from "../../lib/ipc";
-import { queryKeys, useLocalModels, useSettings } from "../../lib/queries";
+import { queryKeys, useSettings } from "../../lib/queries";
+import { useLocalModels } from "../../lib/queries-settings";
 import type { LocalVoiceModel } from "../../lib/types";
 
 function Meter({ label, value }: { label: string; value: number }) {

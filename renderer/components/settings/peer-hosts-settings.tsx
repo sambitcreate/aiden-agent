@@ -20,7 +20,7 @@ import {
   toast,
 } from "../ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { peerHostsApi } from "../../lib/ipc";
+import { peerHostsApi } from "../../lib/ipc-remote";
 import { errorMessage } from "../../lib/ipc-error";
 import { useNow } from "../../lib/use-now";
 import { hostQueryKeys } from "../../lib/hosts/host-query-keys";

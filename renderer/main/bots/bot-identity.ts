@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { queryKeys } from "../../lib/queries";
 import {
   resolveBotChatActivity,

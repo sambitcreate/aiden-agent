@@ -249,7 +249,7 @@ test("archived subagent references remain stored but are invisible while disable
 });
 
 test("the Environment work surface owns one mounted Subagents destination", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
 
   assert.match(
     environment,
@@ -347,7 +347,7 @@ test("live snapshots are owner-checked, revisioned, and released across route tr
 });
 
 test("saved detail failures expose a versioned retry path", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
   const panel = source("./subagents-panel.tsx");
 
   assert.match(environment, /setSubagentDetailRequestVersion\(\(version\) => version \+ 1\)/u);
@@ -361,7 +361,7 @@ test("saved detail failures expose a versioned retry path", () => {
 });
 
 test("production V2 detail wires Stop without advertising unavailable retry", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
   const panel = source("./subagents-panel.tsx");
   const detail = source("./subagent-detail.tsx");
 
@@ -515,7 +515,7 @@ test("persisted and live chips share one transcript integration path", () => {
 });
 
 test("the composed Subagents UI routes activity and detail lifecycle through one polite region", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
   const announcer = source("./subagent-live-announcer.tsx");
   const panel = source("./subagents-panel.tsx");
   const detail = source("./subagent-detail.tsx");
@@ -590,7 +590,7 @@ test("the shell reconciles lifecycle-detached terminal chats without per-stream 
 });
 
 test("chip focus survives live-to-persisted replacement by run identity", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = source("./environment-panel-surface.tsx");
   const chips = source("./subagent-chips.tsx");
   const messages = source("./message-list.tsx");
 

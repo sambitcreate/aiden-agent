@@ -33,7 +33,7 @@ import { InfoHint } from "../ui-info-hint";
 import { cn } from "../../lib/ui-utils";
 import { ListSearchField } from "../list-search-field";
 import { MoreHorizontal, Plus } from "lucide-react";
-import { mcpApi } from "../../lib/ipc";
+import { mcpApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import {
   mcpConnectionChanged,
@@ -42,15 +42,14 @@ import {
   mcpServerEditorKind,
   mcpServerTileStatus,
 } from "../../lib/mcp-preset-state";
+import { queryKeys, useProviders } from "../../lib/queries";
 import {
-  queryKeys,
   useMcpDependents,
   useMcpLaunchApprovals,
   useMcpLiveStatus,
   useMcpPresets,
   useMcpServers,
-  useProviders,
-} from "../../lib/queries";
+} from "../../lib/queries-settings";
 import type {
   McpPendingLaunchApproval,
   McpPresetState,

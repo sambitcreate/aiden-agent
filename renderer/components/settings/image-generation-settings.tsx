@@ -31,7 +31,7 @@ import {
 } from "../ui";
 import { ListSearchField } from "../list-search-field";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
-import { imageGenerationApi } from "../../lib/ipc";
+import { imageGenerationApi } from "../../lib/ipc-images";
 import { formatRelativeTime } from "../../lib/relative-time";
 import { ImageModelLogo, ImageProviderLogo } from "../image-model-logo";
 import { InfoHint } from "../ui-info-hint";

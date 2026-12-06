@@ -13,21 +13,17 @@ import {
   SquareArrowOutUpRight,
   UploadCloud,
 } from "lucide-react";
+import { Button, EmptyState, Text } from "./ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  EmptyState,
-  Text,
-  toast,
-} from "./ui";
+} from "./ui-overlays";
+import { toast } from "./ui-toast";
 import { ChatPullRequestStateIcon, chatPullRequestStateLabel } from "./chat-pull-requests";
 import { useLinkOpener } from "../lib/link-opener";
 import { GitBranchPicker } from "./git-branch-picker";
-import { GitCommitDialog } from "./git-commit-dialog";
-import { GitPushDialog } from "./git-push-dialog";
 import { usePreferredEditor } from "./open-in-editor-picker";
 import { workspacesApi } from "../lib/ipc";
 import {
@@ -40,6 +36,13 @@ import { truncatePathMiddle } from "../lib/truncate-path";
 import { cn } from "../lib/ui-utils";
 import type { GitPushCapability, GitReview, GitReviewSummary, Workspace } from "../lib/types";
 import type { ChatPullRequestView } from "../shared/chat-pull-requests";
+
+const LazyGitCommitDialog = React.lazy(() =>
+  import("./git-commit-dialog").then((module) => ({ default: module.GitCommitDialog })),
+);
+const LazyGitPushDialog = React.lazy(() =>
+  import("./git-push-dialog").then((module) => ({ default: module.GitPushDialog })),
+);
 
 /** Shared Quick View row: Aiden list-row density (see SidebarListItem). */
 const ROW =
@@ -391,9 +394,17 @@ export function ChangesRows({
   onDialogOpenChange?: (open: boolean) => void;
 }) {
   const [commitOpen, setCommitOpen] = React.useState(false);
+  const [commitMounted, setCommitMounted] = React.useState(false);
   const [commitReview, setCommitReview] = React.useState<GitReview | null>(null);
   const [pushOpen, setPushOpen] = React.useState(false);
+  const [pushMounted, setPushMounted] = React.useState(false);
   const [pushCapability, setPushCapability] = React.useState<GitPushCapability | null>(null);
+  React.useEffect(() => {
+    if (commitOpen) setCommitMounted(true);
+  }, [commitOpen]);
+  React.useEffect(() => {
+    if (pushOpen) setPushMounted(true);
+  }, [pushOpen]);
   const changesButtonRef = React.useRef<HTMLButtonElement>(null);
   const gitActionButtonRef = React.useRef<HTMLButtonElement>(null);
   const available = workspaceAvailable(workspace);
@@ -585,28 +596,36 @@ export function ChangesRows({
         </Text>
       ) : null}
 
-      <GitCommitDialog
-        workspaceId={workspace.id}
-        branch={commitReview?.branch ?? branchLabel ?? "current branch"}
-        review={commitReview}
-        blockedReason={mutationBlockedReason}
-        open={commitOpen}
-        onOpenChange={setCommitOpen}
-        onBusyChange={onGitOperationBusyChange}
-        onReviewChange={setCommitReview}
-        returnFocus={returnFocus}
-      />
-      <GitPushDialog
-        workspaceId={workspace.id}
-        chatId={chatId}
-        capability={pushCapability}
-        blockedReason={mutationBlockedReason}
-        open={pushOpen}
-        onOpenChange={setPushOpen}
-        onBusyChange={onGitOperationBusyChange}
-        onCapabilityChange={setPushCapability}
-        returnFocus={returnFocus}
-      />
+      {commitMounted || commitOpen ? (
+        <React.Suspense fallback={null}>
+          <LazyGitCommitDialog
+            workspaceId={workspace.id}
+            branch={commitReview?.branch ?? branchLabel ?? "current branch"}
+            review={commitReview}
+            blockedReason={mutationBlockedReason}
+            open={commitOpen}
+            onOpenChange={setCommitOpen}
+            onBusyChange={onGitOperationBusyChange}
+            onReviewChange={setCommitReview}
+            returnFocus={returnFocus}
+          />
+        </React.Suspense>
+      ) : null}
+      {pushMounted || pushOpen ? (
+        <React.Suspense fallback={null}>
+          <LazyGitPushDialog
+            workspaceId={workspace.id}
+            chatId={chatId}
+            capability={pushCapability}
+            blockedReason={mutationBlockedReason}
+            open={pushOpen}
+            onOpenChange={setPushOpen}
+            onBusyChange={onGitOperationBusyChange}
+            onCapabilityChange={setPushCapability}
+            returnFocus={returnFocus}
+          />
+        </React.Suspense>
+      ) : null}
     </>
   );
 }

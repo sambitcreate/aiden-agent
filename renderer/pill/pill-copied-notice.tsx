@@ -2,7 +2,7 @@
 // clipboard instead of being pasted automatically.
 
 import { ClipboardCopy, ShieldAlert } from "lucide-react";
-import { Text } from "../components/ui";
+import { Text } from "../components/ui-core";
 import type { DictationCopiedReason } from "../shared/dictation";
 
 export interface PillCopiedNoticeProps {

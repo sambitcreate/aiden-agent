@@ -4,13 +4,13 @@
 
 import * as React from "react";
 import { Bot, LayoutTemplate, Plus } from "lucide-react";
+import { Button } from "../../components/ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "../../components/ui";
+} from "../../components/ui-overlays";
 import type { BotDefinition } from "../../shared/bots";
 import { BotCreateFlow } from "./bot-create-flow";
 import { BotTemplatesDialog } from "./bot-templates-dialog";

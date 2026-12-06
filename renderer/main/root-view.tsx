@@ -13,7 +13,8 @@ import type { Workspace } from "../lib/types";
 import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { historyNavigationAvailability } from "../lib/history-navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { aidenRemoteApi, appControlsApi } from "../lib/ipc";
+import { aidenRemoteApi } from "../lib/ipc-remote";
+import { appControlsApi } from "../lib/ipc-settings";
 import * as React from "react";
 import {
   appApi,
@@ -47,7 +48,7 @@ import {
   useEnvironmentDockInset,
   useEnvironmentGuards,
 } from "../components/environment-panel";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import { RoutedBotPanelProvider, useBotPanelActions } from "./bots/bot-panel-context";
 import {
   botChatPath,

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { FileArchive, FolderOpen, Loader2, ShieldAlert, Trash2 } from "lucide-react";
 
-import { diagnosticsApi } from "../../lib/ipc";
+import { diagnosticsApi } from "../../lib/ipc-diagnostics";
 import { quarantinedChatsNotice, type DiagnosticSupportStatusView } from "../../shared/diagnostics";
 import { AlertDialog, Button, Field, FieldSet, toast } from "../ui";
 import { InfoHint } from "../ui-info-hint";

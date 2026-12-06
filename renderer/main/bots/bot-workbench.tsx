@@ -23,7 +23,7 @@ import {
 } from "../../lib/environment-panel-layout";
 import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
-import { useBot } from "../../lib/queries";
+import { useBot } from "../../lib/queries-bots";
 import { cn } from "../../lib/ui-utils";
 import { useContainerWidth } from "../../lib/use-container-width";
 import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-advanced";

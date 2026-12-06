@@ -21,7 +21,8 @@ import { MatchText } from "../../components/match-text";
 import { Button, Callout, EmptyState, Input, Text } from "../../components/ui";
 import { isEscapeKey } from "../../lib/dismiss-key";
 import { returnFocus } from "../../lib/focus-return";
-import { botsApi, onNotification } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
+import { onNotification } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type {
   WorkspaceFileDocument,

@@ -3,7 +3,7 @@
 
 import * as React from "react";
 import { ChevronDown, MessagesSquare, Mic } from "lucide-react";
-import { Button, Callout, ErrorBoundary, Text } from "./ui";
+import { Button, Callout, ErrorBoundary, Text } from "./ui-core";
 import { AidenIcon } from "./aiden-icon";
 import { Markdown } from "./markdown";
 import { StreamingMarkdownReveal } from "./streaming-markdown-reveal";

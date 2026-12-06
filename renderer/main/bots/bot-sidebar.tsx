@@ -9,17 +9,8 @@ import { ChevronLeft, Plug, RotateCcw, Search, Star, UserRound, X } from "lucide
 import { BotAvatar, useBotAvatarState } from "../../components/bot-avatar";
 import { BotNeedsYouBadge } from "../../components/bot-needs-you-badge";
 import { HistoryNavButtons } from "../../components/history-nav";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  Input,
-  Sidebar,
-  SidebarFooter,
-  SidebarListItem,
-  SplitView,
-  Text,
-} from "../../components/ui";
+import { Badge, Button, EmptyState, Input, Text } from "../../components/ui-core";
+import { Sidebar, SidebarFooter, SidebarListItem, SplitView } from "../../components/ui-split-view";
 import {
   botChatPath,
   botChatRouteBotId,
@@ -29,7 +20,7 @@ import {
 } from "../../lib/bot-routes";
 import { isBotUnread } from "../../lib/bot-sidebar-preferences";
 import { botsLoadError } from "../../lib/bots-load-error";
-import { useProfile } from "../../lib/queries";
+import { useProfile } from "../../lib/queries-settings";
 import { cn } from "../../lib/ui-utils";
 import type { BotDefinition } from "../../shared/bots";
 import { RemoteBotsSection, remoteBotGroupsMatching } from "../../components/remote-bots-section";

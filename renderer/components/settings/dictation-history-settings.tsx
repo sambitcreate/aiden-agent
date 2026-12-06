@@ -24,7 +24,8 @@ import {
 } from "../ui";
 import { Tooltip } from "../ui-primitives";
 import { dictationHistoryApi, settingsApi } from "../../lib/ipc";
-import { queryKeys, useLocalModels, useSettings } from "../../lib/queries";
+import { queryKeys, useSettings } from "../../lib/queries";
+import { useLocalModels } from "../../lib/queries-settings";
 import type { LocalVoiceModel } from "../../lib/types";
 import { cloudVoiceModelLabel } from "../../shared/voice-models";
 import { blobToMono16k } from "../../lib/voice-recorder-core";

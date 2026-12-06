@@ -7,7 +7,7 @@ import { DeviceFloatingPlaceholder } from "./device-floating-placeholder";
 import { deviceTabKey } from "../lib/device-tabs";
 import { DeviceHostDiagnostics } from "./device-host-diagnostics";
 import { LiveGuard } from "./live-guard";
-import { devicesApi } from "../lib/ipc";
+import { devicesApi } from "../lib/ipc-devices";
 import { useDocumentVisible } from "../lib/use-document-visible";
 import {
   DEVICE_PLATFORM_LABELS,

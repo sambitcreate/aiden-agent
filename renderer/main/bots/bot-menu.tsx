@@ -31,7 +31,7 @@ import {
   DropdownMenuTrigger,
   toast,
 } from "../../components/ui";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { applyBotBubbleChange, botBubblesApi, useBotBubbles } from "../../lib/bot-bubbles-api";
 import { botChatRouteBotId } from "../../lib/bot-routes";
 import { useOptionalShortcutLabel } from "../../lib/command-system";

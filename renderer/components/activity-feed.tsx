@@ -4,7 +4,7 @@
 
 import * as React from "react";
 import { ChevronRight, CircleAlert } from "lucide-react";
-import { Text } from "./ui";
+import { Text } from "./ui-core";
 import { useStickySectionCollapse } from "../lib/sticky-section";
 import {
   activityIssueCount,

@@ -6,7 +6,7 @@
 
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import { isAcpHarnessProvider } from "../shared/acp-harness";
 import {
   effectiveApprovalMode,
