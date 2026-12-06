@@ -1,16 +1,26 @@
 import { installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { BotDefinition, BotUpdateInput } from "../../shared/bots";
 import type { BotRoutineThinkingLevel } from "../../shared/bot-routine-models";
 import { DEFAULT_BOT_AVATAR } from "../../shared/bots";
 import { useRouterState } from "@tanstack/react-router";
-import { BotsView } from "../bots-view";
-import { forgetUnsavedBotSettings } from "./bot-advanced";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture, catalogFixture } from "./test-fixtures";
 import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("../bots-view");
+const { forgetUnsavedBotSettings } = await import("./bot-advanced");
 
 beforeEach(() => {
   localStorage.clear();

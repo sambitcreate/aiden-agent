@@ -1,11 +1,18 @@
 import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
-import type * as React from "react";
+import * as React from "react";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createPortal } from "react-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { CommandSystemProvider, useCommandHandler } from "./command-system";
+import {
+  CommandSystemProvider,
+  useCommandActions,
+  useCommandAvailability,
+  useCommandHandler,
+  useCommandPalette,
+  useShortcutBinding,
+} from "./command-system";
 import { effectiveBindings } from "../shared/keybindings";
 
 const clients: QueryClient[] = [];
@@ -94,4 +101,81 @@ test("4c: ⌘F inside a portalled element carrying data-command-scope=designCanv
   commandF(view.getByRole("button", { name: "Copy" }));
   commandF(view.getByRole("button", { name: "Composer" }));
   assert.deepEqual(ran, ["designCanvas.find", "chat.find"]);
+});
+
+test("dynamic handler registration and palette open isolate CommandActions from availability/palette subscribers", () => {
+  const renders = {
+    actions: 0,
+    shortcut: 0,
+    palette: 0,
+    closedAvailability: 0,
+    openAvailability: 0,
+  };
+  let unregister: (() => void) | null = null;
+  let actionsApi!: ReturnType<typeof useCommandActions>;
+
+  const ActionsConsumer = React.memo(function ActionsConsumer() {
+    actionsApi = useCommandActions();
+    renders.actions += 1;
+    return null;
+  });
+  const ShortcutConsumer = React.memo(function ShortcutConsumer() {
+    useShortcutBinding("composer.attach");
+    renders.shortcut += 1;
+    return null;
+  });
+  const PaletteConsumer = React.memo(function PaletteConsumer() {
+    useCommandPalette();
+    renders.palette += 1;
+    return null;
+  });
+  const ClosedAvailabilityConsumer = React.memo(function ClosedAvailabilityConsumer() {
+    useCommandAvailability(false);
+    renders.closedAvailability += 1;
+    return null;
+  });
+  const OpenAvailabilityConsumer = React.memo(function OpenAvailabilityConsumer() {
+    useCommandAvailability(true);
+    renders.openAvailability += 1;
+    return null;
+  });
+
+  renderCommands(
+    <>
+      <ActionsConsumer />
+      <ShortcutConsumer />
+      <PaletteConsumer />
+      <ClosedAvailabilityConsumer />
+      <OpenAvailabilityConsumer />
+    </>,
+  );
+
+  const baseline = { ...renders };
+
+  act(() => {
+    unregister = actionsApi.register("chat.find", () => undefined);
+  });
+
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.shortcut, baseline.shortcut);
+  assert.equal(renders.palette, baseline.palette);
+  assert.equal(renders.closedAvailability, baseline.closedAvailability);
+  assert.equal(renders.openAvailability, baseline.openAvailability + 1);
+
+  act(() => {
+    actionsApi.setPaletteOpen(true);
+  });
+
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.shortcut, baseline.shortcut);
+  assert.equal(renders.palette, baseline.palette + 1);
+  assert.equal(renders.closedAvailability, baseline.closedAvailability);
+  assert.equal(renders.openAvailability, baseline.openAvailability + 1);
+
+  act(() => {
+    unregister?.();
+  });
+
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.shortcut, baseline.shortcut);
 });

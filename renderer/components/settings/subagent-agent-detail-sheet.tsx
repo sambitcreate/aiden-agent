@@ -21,7 +21,7 @@ import {
   toast,
 } from "../ui";
 import { MemoryCardIcon } from "../memory-card-icon";
-import { subagentMemoryApi, subagentRefinementsApi } from "../../lib/ipc";
+import { subagentMemoryApi, subagentRefinementsApi } from "../../lib/ipc-subagents";
 import type {
   SubagentAgentListingItem,
   SubagentAgentProfileScope,

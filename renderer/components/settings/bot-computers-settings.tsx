@@ -20,9 +20,9 @@ import {
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { Progress } from "../ui-primitives";
-import { botComputersApi } from "../../lib/ipc";
+import { botComputersApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { useBots } from "../../lib/queries";
+import { useBots } from "../../lib/queries-bots";
 import { useBotComputersCache, useBotComputersStatus } from "../../lib/use-bot-computers";
 import {
   approximateBotComputerBytes,

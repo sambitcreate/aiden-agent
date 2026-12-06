@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceSummary } from "../shared/devices.js";
-import { DeviceMiniPlayer } from "./device-mini-player.js";
 import {
   AUTO_FLOAT_DEVICE_LABEL,
   DeviceWorkspaceSettingsView,
 } from "./settings/device-workspace-settings.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { DeviceMiniPlayer } = await import("./device-mini-player.js");
 
 const IPHONE: DeviceSummary = {
   hostId: "local",

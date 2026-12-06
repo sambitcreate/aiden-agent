@@ -25,6 +25,7 @@ import {
 } from "./background-subagent-coordinator-v2.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
 import {
+  createBackgroundSubagentReadinessGate,
   createBackgroundSubagentRuntimeV2,
   type BackgroundSubagentLaunchInputV2,
 } from "./background-subagent-runtime-core.js";
@@ -1969,4 +1970,54 @@ test("foreground discard_worktree synchronizes SubagentControlMainV2 registry re
     "registry status must reflect bumped post-discard revision",
   );
   assert.equal(status.snapshot.worktreeSummary?.disposition, "discarded");
+});
+
+test("createBackgroundSubagentReadinessGate retries startup reconciliation after a transient failure and runs once after success", async () => {
+  let installs = 0;
+  let inits = 0;
+  let reconciles = 0;
+  let failNextReconcile = true;
+
+  const gate = createBackgroundSubagentReadinessGate({
+    installControls: () => {
+      installs += 1;
+    },
+    initializeStore: async () => {
+      inits += 1;
+    },
+    reconcileStartup: async () => {
+      reconciles += 1;
+      if (failNextReconcile) {
+        failNextReconcile = false;
+        throw new Error("transient startup reconcile error");
+      }
+    },
+  });
+
+  await assert.rejects(() => gate.ensureReady(), /transient startup reconcile error/u);
+  assert.equal(reconciles, 1);
+
+  // Subsequent caller must retry startup reconciliation rather than skipping it.
+  await gate.ensureReady();
+  assert.equal(reconciles, 2);
+  assert.equal(inits, 2);
+
+  // Once succeeded, later callers reuse the ready promise without re-running reconciliation.
+  await gate.ensureReady();
+  assert.equal(reconciles, 2);
+  assert.equal(inits, 2);
+  assert.equal(installs, 3);
+
+  // Pre-marked startup reconciliation is skipped cleanly.
+  let skippedReconciles = 0;
+  const preReconciled = createBackgroundSubagentReadinessGate({
+    installControls: () => {},
+    initializeStore: async () => {},
+    reconcileStartup: async () => {
+      skippedReconciles += 1;
+    },
+  });
+  preReconciled.noteStartupReconciled();
+  await preReconciled.ensureReady();
+  assert.equal(skippedReconciles, 0);
 });

@@ -277,6 +277,18 @@ interface ParsedStatus {
   behind: number;
 }
 
+interface ParsedStatusDetails {
+  status: ParsedStatus;
+  headOid?: string;
+}
+
+interface RootReadIdentity {
+  paths: string[];
+  configFiles: string[];
+  signature: string;
+  commonDir: string;
+}
+
 interface RemoteRefs {
   branches: string[];
   defaultBranch?: string;
@@ -654,10 +666,10 @@ function gitCommandConfigEnvironment(options: GitRunOptions): NodeJS.ProcessEnv 
   return env;
 }
 
-/** Parse `git status --porcelain=v2 --branch -z` without line/path splitting. */
-export function parseGitStatus(raw: string): ParsedStatus {
+function parseStatusDetails(raw: string): ParsedStatusDetails {
   const records = raw.split("\u0000");
   let branch: string | undefined;
+  let headOid: string | undefined;
   let detached = false;
   let unborn = false;
   let upstream: string | undefined;
@@ -676,10 +688,11 @@ export function parseGitStatus(raw: string): ParsedStatus {
       if (!detached && head !== "(unknown)") branch = head;
       continue;
     }
-    if (record.startsWith("# branch.oid ") && !branch) {
+    if (record.startsWith("# branch.oid ")) {
       const oid = record.slice("# branch.oid ".length);
+      headOid = oid;
       unborn = oid === "(initial)";
-      if (!unborn) branch = oid.slice(0, 8);
+      if (!unborn && !branch) branch = oid.slice(0, 8);
       continue;
     }
     if (record.startsWith("# branch.upstream ")) {
@@ -711,23 +724,44 @@ export function parseGitStatus(raw: string): ParsedStatus {
   }
 
   return {
-    branch,
-    detached,
-    unborn,
-    uncommitted,
-    ignored,
-    ignoredPaths,
-    upstream,
-    ahead,
-    behind,
+    status: {
+      branch,
+      detached,
+      unborn,
+      uncommitted,
+      ignored,
+      ignoredPaths,
+      upstream,
+      ahead,
+      behind,
+    },
+    headOid,
   };
 }
 
-function parseRefList(raw: string): string[] {
-  return raw
-    .split("\u0000")
-    .map((value) => value.replace(/^\n+|\n+$/g, ""))
-    .filter(Boolean);
+/** Parse `git status --porcelain=v2 --branch -z` without line/path splitting. */
+export function parseGitStatus(raw: string): ParsedStatus {
+  return parseStatusDetails(raw).status;
+}
+
+function parseNullConfig(raw: string): Array<{ key: string; value: string | null }> {
+  const records = raw.split("\u0000");
+  const entries: Array<{ key: string; value: string | null }> = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (!record) continue;
+    const newline = record.indexOf("\n");
+    if (newline === -1) {
+      entries.push({ key: record, value: null });
+    } else {
+      entries.push({ key: record.slice(0, newline), value: record.slice(newline + 1) });
+    }
+  }
+  return entries;
+}
+
+function escapePosixEre(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 function valueAfterFields(record: string, fieldCount: number): string {
@@ -919,32 +953,76 @@ function workspaceRelativeStatusPath(repo: GitRepository, gitPath: string): stri
   return gitPath.startsWith(`${prefix}/`) ? gitPath.slice(prefix.length + 1) : gitPath;
 }
 
+function accumulateRemoteRef(
+  ref: string,
+  symbolicTarget: string | undefined,
+  branches: string[],
+  defaults: Array<{ branch: string; remote: string }>,
+): void {
+  const short = ref.slice("refs/remotes/".length);
+  if (!symbolicTarget) {
+    branches.push(short);
+    return;
+  }
+  if (!ref.endsWith("/HEAD")) return;
+  const prefix = ref.slice(0, -"/HEAD".length);
+  if (!symbolicTarget.startsWith(`${prefix}/`)) return;
+  defaults.push({
+    branch: symbolicTarget.slice(prefix.length + 1),
+    remote: prefix.slice("refs/remotes/".length),
+  });
+}
+
+function selectPreferredRemoteBranch(
+  defaults: readonly { branch: string; remote: string }[],
+): string | undefined {
+  const preferred =
+    defaults.find((entry) => entry.remote === "origin") ??
+    defaults.find((entry) => entry.remote === "upstream") ??
+    defaults[0];
+  return preferred?.branch;
+}
+
 export function parseRemoteRefs(raw: string): RemoteRefs {
   const fields = raw.split("\u0000").map((value) => value.replace(/^\n+|\n+$/g, ""));
   const branches: string[] = [];
   const defaults: Array<{ branch: string; remote: string }> = [];
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const ref = fields[index];
-    const symbolicTarget = fields[index + 1];
     if (!ref.startsWith("refs/remotes/")) continue;
-    const short = ref.slice("refs/remotes/".length);
-    if (!symbolicTarget) {
-      branches.push(short);
+    accumulateRemoteRef(ref, fields[index + 1], branches, defaults);
+  }
+  return { branches, defaultBranch: selectPreferredRemoteBranch(defaults) };
+}
+
+function parseCombinedBranchAndRemoteRefs(raw: string): {
+  localBranches: string[];
+  remoteRefs: RemoteRefs;
+} {
+  const fields = raw.split("\u0000").map((value) => value.replace(/^\n+|\n+$/g, ""));
+  const localBranches: string[] = [];
+  const remoteBranches: string[] = [];
+  const defaults: Array<{ branch: string; remote: string }> = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const ref = fields[index];
+    const symbolicTarget = fields[index + 1];
+    if (ref.startsWith("refs/heads/")) {
+      if (!symbolicTarget) {
+        localBranches.push(ref.slice("refs/heads/".length));
+      }
       continue;
     }
-    if (!ref.endsWith("/HEAD")) continue;
-    const prefix = ref.slice(0, -"/HEAD".length);
-    if (!symbolicTarget.startsWith(`${prefix}/`)) continue;
-    defaults.push({
-      branch: symbolicTarget.slice(prefix.length + 1),
-      remote: prefix.slice("refs/remotes/".length),
-    });
+    if (ref.startsWith("refs/remotes/")) {
+      accumulateRemoteRef(ref, symbolicTarget, remoteBranches, defaults);
+    }
   }
-  const preferred =
-    defaults.find((entry) => entry.remote === "origin") ??
-    defaults.find((entry) => entry.remote === "upstream") ??
-    defaults[0];
-  return { branches, defaultBranch: preferred?.branch };
+  return {
+    localBranches,
+    remoteRefs: {
+      branches: remoteBranches,
+      defaultBranch: selectPreferredRemoteBranch(defaults),
+    },
+  };
 }
 
 function parseGitWorktrees(raw: string, currentPath: string): GitWorktree[] {
@@ -1205,7 +1283,12 @@ export class GitService {
    */
   private readonly repoRemoteHints = new Map<
     string,
-    { configSignature: string; hasRemote: boolean; defaultBranch?: string }
+    {
+      configSignature: string;
+      hasRemote: boolean;
+      defaultBranch?: string;
+      canonicalKey?: string;
+    }
   >();
   /**
    * Git-verified repository routing & config signatures keyed by canonical root
@@ -2172,11 +2255,7 @@ export class GitService {
     }
   }
 
-  private async rootReadIdentity(
-    cwd: string,
-  ): Promise<
-    { paths: string[]; configFiles: string[]; signature: string; commonDir: string } | undefined
-  > {
+  private async rootReadIdentity(cwd: string): Promise<RootReadIdentity | undefined> {
     try {
       const marker = path.join(cwd, ".git");
       const basePaths = [cwd, marker];
@@ -2240,14 +2319,19 @@ export class GitService {
     cwd: string,
     signal: AbortSignal,
     share = true,
+    precomputed?: { canonical: string; identity?: RootReadIdentity },
   ): Promise<GitRepository | null> {
     if (!share) return this.repository(cwd, signal);
     // Resolve aliases on every read, including after a workspace symlink swaps.
     let canonical: string;
-    try {
-      canonical = await fs.realpath(cwd);
-    } catch {
-      return null;
+    if (precomputed) {
+      canonical = precomputed.canonical;
+    } else {
+      try {
+        canonical = await fs.realpath(cwd);
+      } catch {
+        return null;
+      }
     }
     const discovered = await this.sharedRead(`repository:${canonical}`, signal, async (owner) => {
       // Match the existing display TTL: included/global Git configuration can
@@ -2263,7 +2347,10 @@ export class GitService {
       this.infoCache.delete(canonical);
       this.branchCache.delete(canonical);
       for (let attempt = 0; attempt < 3; attempt++) {
-        const identity = await this.rootReadIdentity(canonical);
+        const identity =
+          attempt === 0 && precomputed?.identity !== undefined
+            ? precomputed.identity
+            : await this.rootReadIdentity(canonical);
         let repo: GitRepository | null;
         try {
           repo = await this.repository(canonical, owner);
@@ -2301,6 +2388,20 @@ export class GitService {
     return discovered?.readIdentity ? discovered : this.repository(cwd, signal);
   }
 
+  private async resolveRepositoryForRead(
+    cwd: string,
+    signal: AbortSignal,
+  ): Promise<GitRepository | null> {
+    const canonical = await fs.realpath(cwd).catch(() => undefined);
+    const candidateIdentity = canonical ? await this.rootReadIdentity(canonical) : undefined;
+    return this.readRepository(
+      cwd,
+      signal,
+      Boolean(candidateIdentity),
+      canonical ? { canonical, identity: candidateIdentity } : undefined,
+    );
+  }
+
   private async displayRead<T>(
     cwd: string,
     key: string,
@@ -2309,11 +2410,9 @@ export class GitService {
   ): Promise<T> {
     if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
     const callerSignal = signal ?? new AbortController().signal;
-    const canonical = await fs.realpath(cwd).catch(() => undefined);
-    const candidateIdentity = canonical ? await this.rootReadIdentity(canonical) : undefined;
     // Discovery must confirm root identity before a query may join a flight.
     // Nested and indirect core.worktree layouts keep independent query owners.
-    const admitted = await this.readRepository(cwd, callerSignal, Boolean(candidateIdentity));
+    const admitted = await this.resolveRepositoryForRead(cwd, callerSignal);
     const read = async (owner: AbortSignal) => {
       let current = admitted;
       for (;;) {
@@ -2469,6 +2568,29 @@ export class GitService {
 
   private async status(repo: GitRepository, signal?: AbortSignal): Promise<GitInfo> {
     const beforeHintSignature = await this.repoRemoteHintSignature(repo.commonDir);
+    const cachedHint = beforeHintSignature ? this.repoRemoteHints.get(repo.commonDir) : undefined;
+    if (cachedHint && cachedHint.configSignature === beforeHintSignature) {
+      const raw = await this.run(
+        repo.cwd,
+        ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"],
+        { signal },
+      );
+      const parsed = parseGitStatus(raw.stdout);
+      this.setRepositoryIdentity(repo, cachedHint.canonicalKey);
+      return {
+        isRepo: true,
+        branch: parsed.branch,
+        detached: parsed.detached,
+        unborn: parsed.unborn,
+        uncommitted: parsed.uncommitted,
+        upstream: parsed.upstream,
+        ahead: parsed.ahead,
+        behind: parsed.behind,
+        defaultBranch: cachedHint.defaultBranch,
+        hasRemote: cachedHint.hasRemote,
+        remoteState: parsed.upstream ? "local-ref" : undefined,
+      };
+    }
     const [raw, remotesResult, remoteRefs] = await Promise.all([
       this.run(
         repo.cwd,
@@ -2479,7 +2601,7 @@ export class GitService {
       this.readRemoteRefs(repo, signal),
     ]);
     const parsed = parseGitStatus(raw.stdout);
-    this.rememberRepositoryIdentity(repo, remotesResult.stdout);
+    const canonicalKey = this.rememberRepositoryIdentity(repo, remotesResult.stdout);
     const hasRemote = remotesResult.stdout.trim().length > 0;
     if (beforeHintSignature) {
       await this.rememberRepoRemoteHint(
@@ -2487,6 +2609,8 @@ export class GitService {
         beforeHintSignature,
         hasRemote,
         remoteRefs.defaultBranch,
+        canonicalKey,
+        remotesResult.stdout,
       );
     }
     return {
@@ -2504,12 +2628,82 @@ export class GitService {
     };
   }
 
-  private async repoRemoteHintSignature(commonDir: string): Promise<string | undefined> {
-    return this.repositorySignature([
+  private remoteHintConfigFiles(commonDir: string): {
+    configFiles: string[];
+    signaturePaths: string[];
+    envKey: string;
+  } {
+    const env = gitEnvironment(false);
+    const globalAndSystem = this.admissionConfigPaths(
+      commonDir,
+      env,
+      [],
+      [],
+      env.GIT_CONFIG_SYSTEM && env.GIT_CONFIG_SYSTEM !== "/dev/null"
+        ? [path.resolve(commonDir, env.GIT_CONFIG_SYSTEM)]
+        : [],
+    ).configFiles;
+    const configFiles = [
       path.join(commonDir, "config"),
-      path.join(commonDir, "packed-refs"),
-      path.join(commonDir, "refs", "remotes"),
+      path.join(commonDir, "config.worktree"),
+      ...globalAndSystem,
+    ];
+    return {
+      configFiles,
+      signaturePaths: [...configFiles, path.join(commonDir, "packed-refs")],
+      envKey: this.systemConfigEnvKey(env),
+    };
+  }
+
+  private async repoRemoteHintSignature(commonDir: string): Promise<string | undefined> {
+    const { signaturePaths, envKey } = this.remoteHintConfigFiles(commonDir);
+    const [baseSignature, remotesPresent, refsRemotesSignature] = await Promise.all([
+      this.repositorySignature(signaturePaths),
+      (async () => {
+        try {
+          await fs.lstat(path.join(commonDir, "remotes"));
+          return true;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code !== "ENOENT";
+        }
+      })(),
+      (async (): Promise<string | undefined> => {
+        const refsRemotesDir = path.join(commonDir, "refs", "remotes");
+        try {
+          const dirStat = await fs.lstat(refsRemotesDir, { bigint: true });
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
+          const entries = await fs.readdir(refsRemotesDir, { withFileTypes: true });
+          if (entries.length > 32) return undefined;
+          entries.sort((left, right) =>
+            left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+          );
+          const childSignatures = await Promise.all(
+            entries.map(async (entry) => {
+              if (entry.isSymbolicLink() || !entry.isDirectory()) return undefined;
+              const childDir = path.join(refsRemotesDir, entry.name);
+              const headPath = path.join(childDir, "HEAD");
+              try {
+                const headStat = await fs.lstat(headPath, { bigint: true });
+                if (headStat.isSymbolicLink() || !headStat.isFile()) return undefined;
+                return `${entry.name}:${reviewFileSignature(headStat)}`;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                  return `${entry.name}:missing`;
+                }
+                return undefined;
+              }
+            }),
+          );
+          if (childSignatures.some((entry) => entry === undefined)) return undefined;
+          return `${dirStat.dev}:${dirStat.ino}:${dirStat.mode}:${childSignatures.join(",")}`;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+          return undefined;
+        }
+      })(),
     ]);
+    if (!baseSignature || remotesPresent || !refsRemotesSignature) return undefined;
+    return `${baseSignature}#${envKey}#${refsRemotesSignature}`;
   }
 
   private async rememberRepoRemoteHint(
@@ -2517,7 +2711,31 @@ export class GitService {
     expectedSignature: string,
     hasRemote: boolean,
     defaultBranch: string | undefined,
+    canonicalKey: string | undefined,
+    remoteVerbose?: string,
   ): Promise<void> {
+    if (remoteVerbose) {
+      for (const line of remoteVerbose.split(/\r?\n/u)) {
+        const remoteName = line.split(/\s/u, 1)[0];
+        if (remoteName?.includes("/")) {
+          this.repoRemoteHints.delete(commonDir);
+          return;
+        }
+      }
+    }
+    const { configFiles } = this.remoteHintConfigFiles(commonDir);
+    for (const filePath of configFiles) {
+      const read = await this.readBoundedNoFollowFile(filePath, 256 * 1024);
+      if (!read.ok) {
+        if (read.code === "ENOENT") continue;
+        this.repoRemoteHints.delete(commonDir);
+        return;
+      }
+      if (/^\uFEFF?\s*\[\s*include(?:if)?(?:\s|"|\])/im.test(read.text)) {
+        this.repoRemoteHints.delete(commonDir);
+        return;
+      }
+    }
     const afterSignature = await this.repoRemoteHintSignature(commonDir);
     if (!afterSignature || afterSignature !== expectedSignature) return;
     this.repoRemoteHints.delete(commonDir);
@@ -2525,6 +2743,7 @@ export class GitService {
       configSignature: afterSignature,
       hasRemote,
       defaultBranch,
+      canonicalKey,
     });
     trimBounded(this.repoRemoteHints, this.cacheEntries);
   }
@@ -2645,13 +2864,21 @@ export class GitService {
       : read(signal);
   }
 
-  private rememberRepositoryIdentity(repo: GitRepository, remoteVerbose: string): void {
-    const remote = primaryRemoteUrl(remoteVerbose);
-    const canonicalKey = remote === undefined ? undefined : canonicalRepositoryKey(remote);
+  private setRepositoryIdentity(repo: GitRepository, canonicalKey: string | undefined): void {
     this.repositoryIdentities.delete(repo.cwd);
     if (!canonicalKey) return;
     this.repositoryIdentities.set(repo.cwd, { topLevel: repo.topLevel, canonicalKey });
     trimBounded(this.repositoryIdentities, MAX_REPOSITORY_IDENTITIES);
+  }
+
+  private rememberRepositoryIdentity(
+    repo: GitRepository,
+    remoteVerbose: string,
+  ): string | undefined {
+    const remote = primaryRemoteUrl(remoteVerbose);
+    const canonicalKey = remote === undefined ? undefined : canonicalRepositoryKey(remote);
+    this.setRepositoryIdentity(repo, canonicalKey);
+    return canonicalKey;
   }
 
   /**
@@ -2687,22 +2914,38 @@ export class GitService {
   ): Promise<{ root: string; info: GitInfo }> {
     if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
     const canonical = await fs.realpath(cwd);
+    const result = await this.displayRead(
+      canonical,
+      "workspaceSummary",
+      signal,
+      async (repo, owner) => {
+        if (!repo) return null;
+        return { root: repo.topLevel, info: await this.repositoryInfo(repo, owner) };
+      },
+    );
+    if (result) {
+      if (!result.info.isRepo) {
+        throw new GitServiceError("command_failed", "Git could not read this folder.");
+      }
+      return result;
+    }
     const probe = await this.run(canonical, ["rev-parse", "--show-toplevel"], {
       allowExitCodes: [128],
       signal,
     });
-    if (probe.exitCode !== 0) {
-      if (/not a git repository/iu.test(probe.stderr) && !(await hasGitEntryAtOrAbove(canonical))) {
-        return { root: canonical, info: { isRepo: false } };
+    if (probe.exitCode === 0) {
+      const root = probe.stdout.replace(/\r?\n$/u, "");
+      if (!root) throw new GitServiceError("command_failed", "Git could not read this folder.");
+      const info = await this.info(canonical, signal);
+      if (!info.isRepo) {
+        throw new GitServiceError("command_failed", "Git could not read this folder.");
       }
-      throw new GitServiceError("command_failed", "Git could not read this folder.");
+      return { root, info };
     }
-    const root = probe.stdout.replace(/\r?\n$/u, "");
-    if (!root) throw new GitServiceError("command_failed", "Git could not read this folder.");
-    const info = await this.info(canonical, signal);
-    if (!info.isRepo)
-      throw new GitServiceError("command_failed", "Git could not read this folder.");
-    return { root, info };
+    if (/not a git repository/iu.test(probe.stderr) && !(await hasGitEntryAtOrAbove(canonical))) {
+      return { root: canonical, info: { isRepo: false } };
+    }
+    throw new GitServiceError("command_failed", "Git could not read this folder.");
   }
 
   async branches(cwd: string, signal?: AbortSignal): Promise<GitBranches> {
@@ -2721,7 +2964,7 @@ export class GitService {
             ? this.getCached(this.branchCache, repo.cwd, repo.readIdentity.signature)
             : undefined;
           if (cached) return cached;
-          const [info, localResult, remoteRefs] = await Promise.all([
+          const [info, refsResult] = await Promise.all([
             // Reuse admission and share raw status; outer reads each validate
             // routing after completion, including when the display TTL is zero.
             this.repositoryInfo(repo, signal),
@@ -2730,14 +2973,16 @@ export class GitService {
               [
                 "for-each-ref",
                 "--sort=-committerdate",
-                "--format=%(refname:short)%00",
+                "--format=%(refname)%00%(symref)%00",
                 "refs/heads",
+                "refs/remotes",
               ],
               { signal },
             ),
-            this.readRemoteRefs(repo, signal),
           ]);
-          const local = parseRefList(localResult.stdout);
+          const { localBranches: local, remoteRefs } = parseCombinedBranchAndRemoteRefs(
+            refsResult.stdout,
+          );
           if (info.unborn && info.branch && !local.includes(info.branch))
             local.unshift(info.branch);
           const value: GitBranches = {
@@ -2776,67 +3021,179 @@ export class GitService {
     hash.update(rawStatus);
     hash.update(`\u0000core.fileMode:${coreFileMode}\u0000`);
     let totalBytes = Buffer.byteLength(rawStatus);
-    for (const file of files) {
+    const SNAPSHOT_BATCH_CONCURRENCY = 16;
+    type PreparedEntry =
+      | { kind: "missing"; file: GitReviewFile }
+      | { kind: "abort"; file: GitReviewFile; mode?: number }
+      | {
+          kind: "symlink";
+          file: GitReviewFile;
+          lexicalPath: string;
+          mode: number;
+          stats: BigIntStats;
+        }
+      | {
+          kind: "file";
+          file: GitReviewFile;
+          lexicalPath: string;
+          mode: number;
+          size: number;
+          signature: string;
+          cacheKey: string;
+          digest?: string;
+        };
+
+    for (let start = 0; start < files.length; start += SNAPSHOT_BATCH_CONCURRENCY) {
       if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
-      hash.update("\u0000path\u0000");
-      hash.update(file.path);
-      const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
-      try {
-        const stats = await fs.lstat(lexicalPath);
-        hash.update(`\u0000mode:${stats.mode.toString(8)}\u0000`);
-        if (stats.isSymbolicLink()) {
-          const linkStats = await fs.lstat(lexicalPath, { bigint: true });
-          if (!linkStats.isSymbolicLink()) return { complete: false, symlinkStats };
-          const target = await fs.readlink(lexicalPath);
-          const signature = reviewFileSignature(linkStats);
-          if (
-            Buffer.byteLength(target) === Number(linkStats.size) &&
-            reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) === signature
-          ) {
-            symlinkStats.set(file.path, { signature, additions: countTextLines(target) });
+      const batch = files.slice(start, start + SNAPSHOT_BATCH_CONCURRENCY);
+      const prepared = await Promise.all(
+        batch.map(async (file): Promise<PreparedEntry> => {
+          const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
+          try {
+            const stats = await fs.lstat(lexicalPath, { bigint: true });
+            const mode = Number(stats.mode);
+            if (stats.isSymbolicLink()) {
+              return { kind: "symlink", file, lexicalPath, mode, stats };
+            }
+            if (!stats.isFile()) return { kind: "abort", file, mode };
+            if (stats.size > BigInt(this.snapshotMaxBytes)) {
+              return { kind: "abort", file, mode };
+            }
+            const size = Number(stats.size);
+            const cacheKey = `${repo.cwd}\u0000${file.path}`;
+            const signature = reviewFileSignature(stats);
+            const cached = this.snapshotFileCache.get(cacheKey);
+            const digest = cached?.signature === signature ? cached.digest : undefined;
+            return { kind: "file", file, lexicalPath, mode, size, signature, cacheKey, digest };
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+              return { kind: "missing", file };
+            }
+            return { kind: "abort", file };
           }
-          totalBytes += Buffer.byteLength(target);
-          if (totalBytes > this.snapshotMaxBytes) return { complete: false, symlinkStats };
-          hash.update("symlink\u0000");
-          hash.update(target);
+        }),
+      );
+
+      let simulatedTotalBytes = totalBytes;
+      let stoppedAt = prepared.length;
+      const toReadIndices: number[] = [];
+      const symlinkIndices: number[] = [];
+      for (let index = 0; index < prepared.length; index += 1) {
+        const entry = prepared[index]!;
+        if (entry.kind === "abort") {
+          stoppedAt = index;
+          break;
+        }
+        if (entry.kind === "missing") continue;
+        if (entry.kind === "symlink") {
+          if (BigInt(simulatedTotalBytes) + entry.stats.size > BigInt(this.snapshotMaxBytes)) {
+            stoppedAt = index;
+            break;
+          }
+          simulatedTotalBytes += Number(entry.stats.size);
+          symlinkIndices.push(index);
           continue;
         }
-        if (!stats.isFile()) return { complete: false, symlinkStats };
-        if (totalBytes + stats.size > this.snapshotMaxBytes)
-          return { complete: false, symlinkStats };
-        totalBytes += stats.size;
-        const cacheKey = `${repo.cwd}\u0000${file.path}`;
-        const signature = [
-          stats.dev,
-          stats.ino,
-          stats.mode,
-          stats.size,
-          stats.mtimeMs,
-          stats.ctimeMs,
-        ].join(":");
-        let digest =
-          this.snapshotFileCache.get(cacheKey)?.signature === signature
-            ? this.snapshotFileCache.get(cacheKey)?.digest
-            : undefined;
-        if (!digest) {
-          const contents = await fs.readFile(lexicalPath);
-          if (
-            contents.byteLength !== stats.size ||
-            totalBytes - stats.size + contents.byteLength > this.snapshotMaxBytes
-          ) {
-            return { complete: false, symlinkStats };
+        if (simulatedTotalBytes + entry.size > this.snapshotMaxBytes) {
+          stoppedAt = index;
+          break;
+        }
+        simulatedTotalBytes += entry.size;
+        if (entry.digest === undefined) toReadIndices.push(index);
+      }
+
+      const symlinkResults = new Map<
+        number,
+        { ok: true; target: string; verifiedSignature?: string } | { ok: false }
+      >();
+      const fileReadResults = new Map<
+        number,
+        { ok: true; digest: string; byteLength: number } | { ok: false }
+      >();
+
+      await Promise.all([
+        ...symlinkIndices.map(async (index) => {
+          const entry = prepared[index]!;
+          if (entry.kind !== "symlink") return;
+          try {
+            const target = await fs.readlink(entry.lexicalPath);
+            const signature = reviewFileSignature(entry.stats);
+            let verifiedSignature: string | undefined;
+            if (
+              Buffer.byteLength(target) === Number(entry.stats.size) &&
+              reviewFileSignature(await fs.lstat(entry.lexicalPath, { bigint: true })) === signature
+            ) {
+              verifiedSignature = signature;
+            }
+            symlinkResults.set(index, { ok: true, target, verifiedSignature });
+          } catch {
+            symlinkResults.set(index, { ok: false });
           }
-          digest = createHash("sha256").update(contents).digest("hex");
-          this.snapshotFileCache.delete(cacheKey);
-          this.snapshotFileCache.set(cacheKey, { digest, signature });
+        }),
+        ...toReadIndices.map(async (index) => {
+          const entry = prepared[index]!;
+          if (entry.kind !== "file") return;
+          try {
+            const contents = await fs.readFile(entry.lexicalPath);
+            if (contents.byteLength !== entry.size) {
+              fileReadResults.set(index, { ok: false });
+              return;
+            }
+            const digest = createHash("sha256").update(contents).digest("hex");
+            fileReadResults.set(index, { ok: true, digest, byteLength: contents.byteLength });
+          } catch {
+            fileReadResults.set(index, { ok: false });
+          }
+        }),
+      ]);
+
+      for (let index = 0; index < prepared.length; index += 1) {
+        if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
+        const entry = prepared[index]!;
+        hash.update("\u0000path\u0000");
+        hash.update(entry.file.path);
+        if (entry.kind === "abort") {
+          if (entry.mode !== undefined) {
+            hash.update(`\u0000mode:${entry.mode.toString(8)}\u0000`);
+          }
+          return { complete: false, symlinkStats };
+        }
+        if (entry.kind === "missing") {
+          hash.update("missing\u0000");
+          continue;
+        }
+        hash.update(`\u0000mode:${entry.mode.toString(8)}\u0000`);
+        if (entry.kind === "symlink") {
+          if (index >= stoppedAt) return { complete: false, symlinkStats };
+          const symlinkOutcome = symlinkResults.get(index);
+          if (!symlinkOutcome || !symlinkOutcome.ok) return { complete: false, symlinkStats };
+          if (symlinkOutcome.verifiedSignature) {
+            symlinkStats.set(entry.file.path, {
+              signature: symlinkOutcome.verifiedSignature,
+              additions: countTextLines(symlinkOutcome.target),
+            });
+          }
+          totalBytes += Buffer.byteLength(symlinkOutcome.target);
+          if (totalBytes > this.snapshotMaxBytes) return { complete: false, symlinkStats };
+          hash.update("symlink\u0000");
+          hash.update(symlinkOutcome.target);
+          continue;
+        }
+        if (index >= stoppedAt || totalBytes + entry.size > this.snapshotMaxBytes) {
+          return { complete: false, symlinkStats };
+        }
+        totalBytes += entry.size;
+        let digest = entry.digest;
+        if (!digest) {
+          const readOutcome = fileReadResults.get(index);
+          if (!readOutcome || !readOutcome.ok) return { complete: false, symlinkStats };
+          digest = readOutcome.digest;
+          this.snapshotFileCache.delete(entry.cacheKey);
+          this.snapshotFileCache.set(entry.cacheKey, { digest, signature: entry.signature });
           trimBounded(this.snapshotFileCache, SNAPSHOT_CACHE_ENTRIES);
         }
         hash.update("file\u0000");
         hash.update(digest);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-          return { complete: false, symlinkStats };
-        hash.update("missing\u0000");
       }
     }
     return { complete: true, value: hash.digest("hex"), symlinkStats };
@@ -2848,6 +3205,55 @@ export class GitService {
       signal,
     });
     return result.exitCode !== 0 || result.stdout.trim() !== "false";
+  }
+
+  private async reviewSnapshotOnly(
+    repo: GitRepository,
+    signal?: AbortSignal,
+  ): Promise<{
+    snapshot: ReviewSnapshot;
+    files: GitReviewFile[];
+    hasHead: boolean;
+    coreFileMode: boolean;
+  }> {
+    const [statusResult, coreFileMode] = await Promise.all([
+      this.run(
+        repo.cwd,
+        [
+          "-c",
+          "status.relativePaths=true",
+          "status",
+          "--porcelain=v2",
+          "--branch",
+          "-z",
+          "--untracked-files=all",
+          "--",
+          ".",
+        ],
+        { signal },
+      ),
+      this.coreFileMode(repo, signal),
+    ]);
+    const statusDetails = parseStatusDetails(statusResult.stdout);
+    const hasHead =
+      !statusDetails.status.unborn &&
+      statusDetails.headOid !== undefined &&
+      statusDetails.headOid !== "(initial)";
+    const files = parseGitReviewStatus(statusResult.stdout).map((file) => ({
+      ...file,
+      path: workspaceRelativeStatusPath(repo, file.path),
+      ...(file.previousPath
+        ? { previousPath: workspaceRelativeStatusPath(repo, file.previousPath) }
+        : {}),
+    }));
+    const snapshot = await this.reviewSnapshot(
+      repo,
+      statusResult.stdout,
+      files,
+      coreFileMode,
+      signal,
+    );
+    return { snapshot, files, hasHead, coreFileMode };
   }
 
   private async inspectReview(repo: GitRepository, signal?: AbortSignal): Promise<GitReview> {
@@ -2869,7 +3275,12 @@ export class GitService {
       ),
       this.coreFileMode(repo, signal),
     ]);
-    const parsedStatus = parseGitStatus(statusResult.stdout);
+    const statusDetails = parseStatusDetails(statusResult.stdout);
+    const parsedStatus = statusDetails.status;
+    const hasHead =
+      !parsedStatus.unborn &&
+      statusDetails.headOid !== undefined &&
+      statusDetails.headOid !== "(initial)";
     const files = parseGitReviewStatus(statusResult.stdout).map((file) => ({
       ...file,
       path: workspaceRelativeStatusPath(repo, file.path),
@@ -2877,143 +3288,195 @@ export class GitService {
         ? { previousPath: workspaceRelativeStatusPath(repo, file.previousPath) }
         : {}),
     }));
-    const [head, snapshot] = await Promise.all([
-      this.run(repo.cwd, ["rev-parse", "--verify", "HEAD"], {
-        allowExitCodes: [128],
-        signal,
-      }),
-      this.reviewSnapshot(repo, statusResult.stdout, files, coreFileMode, signal),
+    const stagedFiles = files.filter((file) => file.staged).length;
+    const unstagedFiles = files.filter((file) => file.unstaged).length;
+    const conflictedFiles = files.filter((file) => file.status === "conflicted").length;
+    const repositoryRoot = path.resolve(repo.cwd) === path.resolve(repo.topLevel);
+    const needsCommitChecks =
+      repositoryRoot &&
+      !parsedStatus.detached &&
+      conflictedFiles === 0 &&
+      files.length > 0 &&
+      Boolean(parsedStatus.branch);
+
+    const [numstat, commitBlocker, authorIdent, snapshot] = await Promise.all([
+      hasHead && files.length > 0
+        ? this.run(
+            repo.cwd,
+            [
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--numstat",
+              "-z",
+              "--relative",
+              "HEAD",
+              "--",
+              ".",
+            ],
+            { signal },
+          )
+        : Promise.resolve(null),
+      needsCommitChecks ? this.commitStateBlocker(repo, signal) : Promise.resolve(undefined),
+      needsCommitChecks
+        ? this.run(repo.cwd, ["var", "GIT_AUTHOR_IDENT"], {
+            allowExitCodes: [1, 128],
+            signal,
+          })
+        : Promise.resolve(null),
+      (async (): Promise<ReviewSnapshot> => {
+        // Serial single-pass fallback bounds active descriptors/buffers
+        // independently of file count and seeds snapshotFileCache for regular
+        // cold untracked files so reviewSnapshot avoids re-reading them.
+        let remainingStatsBytes = this.reviewStatsMaxBytes;
+        for (const file of files) {
+          if (signal?.aborted) {
+            throw new GitServiceError("aborted", "Git operation was cancelled.");
+          }
+          // With no HEAD, report the working copy rather than an older staged blob.
+          if (hasHead && file.status !== "untracked") continue;
+          let handle: fs.FileHandle | undefined;
+          try {
+            const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
+            const lexicalStats = await fs.lstat(lexicalPath, { bigint: true });
+            if (lexicalStats.isSymbolicLink()) {
+              // Symlink target counts reuse reviewSnapshot output in Phase C.
+              continue;
+            }
+            const canonicalPath = await fs.realpath(lexicalPath);
+            const relative = path.relative(repo.cwd, canonicalPath);
+            if (
+              relative === ".." ||
+              relative.startsWith(`..${path.sep}`) ||
+              path.isAbsolute(relative)
+            )
+              continue;
+            if (!lexicalStats.isFile() || lexicalStats.size > BigInt(this.maxBufferBytes)) continue;
+            const before = reviewFileSignature(lexicalStats);
+            const cacheKey = `${repo.cwd}\u0000${file.path}`;
+            const cached = this.reviewStatsCache.get(cacheKey);
+            const capacity = Number(lexicalStats.size) + 1;
+            if (cached?.signature !== before && capacity > remainingStatsBytes) continue;
+            handle = await fs.open(
+              canonicalPath,
+              fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+            );
+            if (reviewFileSignature(await handle.stat({ bigint: true })) !== before) continue;
+            if (cached?.signature === before) {
+              if (reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) !== before) {
+                continue;
+              }
+              file.additions = cached.additions;
+              file.deletions = cached.deletions;
+              file.binary = cached.binary;
+              continue;
+            }
+            // Reserve the EOF probe as well; post-stat growth never expands a read.
+            remainingStatsBytes -= capacity;
+            const buffer = Buffer.allocUnsafe(capacity);
+            let length = 0;
+            while (length < capacity) {
+              if (signal?.aborted) {
+                throw new GitServiceError("aborted", "Git operation was cancelled.");
+              }
+              const { bytesRead } = await handle.read(
+                buffer,
+                length,
+                Math.min(64 * 1024, capacity - length),
+                length,
+              );
+              if (!bytesRead) break;
+              length += bytesRead;
+            }
+            if (signal?.aborted) {
+              throw new GitServiceError("aborted", "Git operation was cancelled.");
+            }
+            if (
+              length !== Number(lexicalStats.size) ||
+              reviewFileSignature(await handle.stat({ bigint: true })) !== before ||
+              reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) !== before
+            )
+              continue;
+            const contents = buffer.subarray(0, length);
+            const binary = contents.subarray(0, 8_192).includes(0);
+            const additions = binary ? undefined : countTextLines(contents.toString("utf8"));
+            file.binary = binary;
+            file.additions = additions;
+            file.deletions = binary ? undefined : 0;
+            this.reviewStatsCache.delete(cacheKey);
+            this.reviewStatsCache.set(cacheKey, {
+              signature: before,
+              additions,
+              deletions: file.deletions,
+              binary,
+            });
+            trimBounded(this.reviewStatsCache, SNAPSHOT_CACHE_ENTRIES);
+            if (length <= this.snapshotMaxBytes) {
+              const digest = createHash("sha256").update(contents).digest("hex");
+              this.snapshotFileCache.delete(cacheKey);
+              this.snapshotFileCache.set(cacheKey, { digest, signature: before });
+              trimBounded(this.snapshotFileCache, SNAPSHOT_CACHE_ENTRIES);
+            }
+          } catch (error) {
+            if (signal?.aborted || (error instanceof GitServiceError && error.code === "aborted")) {
+              throw new GitServiceError("aborted", "Git operation was cancelled.");
+            }
+            // Changed, unsupported or over-budget files retain unavailable counts.
+          } finally {
+            await handle?.close();
+          }
+        }
+        const computedSnapshot = await this.reviewSnapshot(
+          repo,
+          statusResult.stdout,
+          files,
+          coreFileMode,
+          signal,
+        );
+        for (const file of files) {
+          if (signal?.aborted) {
+            throw new GitServiceError("aborted", "Git operation was cancelled.");
+          }
+          if (hasHead && file.status !== "untracked") continue;
+          const captured = computedSnapshot.symlinkStats?.get(file.path);
+          if (!captured) continue;
+          try {
+            const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
+            const lexicalStats = await fs.lstat(lexicalPath, { bigint: true });
+            if (!lexicalStats.isSymbolicLink()) continue;
+            if (
+              captured.signature === reviewFileSignature(lexicalStats) &&
+              reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) ===
+                captured.signature
+            ) {
+              file.additions = captured.additions;
+              file.deletions = 0;
+              file.binary = false;
+            }
+          } catch {
+            // Changed symlinks retain unavailable counts.
+          }
+        }
+        return computedSnapshot;
+      })(),
     ]);
-    const hasHead = head.exitCode === 0;
-    const numstat = hasHead
-      ? await this.run(
-          repo.cwd,
-          [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--numstat",
-            "-z",
-            "--relative",
-            "HEAD",
-            "--",
-            ".",
-          ],
-          { signal },
-        )
-      : null;
+
     const stats = new Map(
       parseGitNumstat(numstat?.stdout ?? "").map((entry) => [entry.path, entry] as const),
     );
-
-    // Serial inspection bounds active descriptors/buffers independently of file
-    // count. The budget is separate from the authoritative commit snapshot.
-    let remainingStatsBytes = this.reviewStatsMaxBytes;
     for (const file of files) {
-      if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
       const stat = stats.get(file.path);
-      if (stat) {
-        file.additions = stat.additions;
-        file.deletions = stat.deletions;
-        file.binary = stat.binary;
-        continue;
-      }
-      // With no HEAD, report the working copy rather than an older staged blob.
-      if (hasHead && file.status !== "untracked") continue;
-      let handle: fs.FileHandle | undefined;
-      try {
-        const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
-        const lexicalStats = await fs.lstat(lexicalPath, { bigint: true });
-        if (lexicalStats.isSymbolicLink()) {
-          // Node readlink cannot limit target allocation. Reuse the independent
-          // snapshot's already-read target count instead of doing another read
-          // against an earlier lstat-sized reservation.
-          const captured = snapshot.symlinkStats?.get(file.path);
-          if (
-            captured?.signature === reviewFileSignature(lexicalStats) &&
-            reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) ===
-              captured.signature
-          ) {
-            file.additions = captured.additions;
-            file.deletions = 0;
-            file.binary = false;
-          }
-          continue;
-        }
-        const canonicalPath = await fs.realpath(lexicalPath);
-        const relative = path.relative(repo.cwd, canonicalPath);
-        if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-          continue;
-        if (!lexicalStats.isFile() || lexicalStats.size > BigInt(this.maxBufferBytes)) continue;
-        const signature = reviewFileSignature;
-        const before = signature(lexicalStats);
-        const cacheKey = `${repo.cwd}\u0000${file.path}`;
-        const cached = this.reviewStatsCache.get(cacheKey);
-        const capacity = Number(lexicalStats.size) + 1;
-        if (cached?.signature !== before && capacity > remainingStatsBytes) continue;
-        handle = await fs.open(
-          canonicalPath,
-          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-        );
-        if (signature(await handle.stat({ bigint: true })) !== before) continue;
-        if (cached?.signature === before) {
-          if (signature(await fs.lstat(lexicalPath, { bigint: true })) !== before) continue;
-          file.additions = cached.additions;
-          file.deletions = cached.deletions;
-          file.binary = cached.binary;
-          continue;
-        }
-        // Reserve the EOF probe as well; post-stat growth never expands a read.
-        remainingStatsBytes -= capacity;
-        const buffer = Buffer.alloc(capacity);
-        let length = 0;
-        while (length < capacity) {
-          if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
-          const { bytesRead } = await handle.read(
-            buffer,
-            length,
-            Math.min(64 * 1024, capacity - length),
-            length,
-          );
-          if (!bytesRead) break;
-          length += bytesRead;
-        }
-        if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
-        if (
-          length !== Number(lexicalStats.size) ||
-          signature(await handle.stat({ bigint: true })) !== before ||
-          signature(await fs.lstat(lexicalPath, { bigint: true })) !== before
-        )
-          continue;
-        const contents = buffer.subarray(0, length);
-        const binary = contents.subarray(0, 8_192).includes(0);
-        const additions = binary ? undefined : countTextLines(contents.toString("utf8"));
-        file.binary = binary;
-        file.additions = additions;
-        file.deletions = binary ? undefined : 0;
-        this.reviewStatsCache.delete(cacheKey);
-        this.reviewStatsCache.set(cacheKey, {
-          signature: before,
-          additions,
-          deletions: file.deletions,
-          binary,
-        });
-        trimBounded(this.reviewStatsCache, SNAPSHOT_CACHE_ENTRIES);
-      } catch (error) {
-        if (signal?.aborted || (error instanceof GitServiceError && error.code === "aborted")) {
-          throw new GitServiceError("aborted", "Git operation was cancelled.");
-        }
-        // Changed, unsupported or over-budget files retain unavailable counts.
-      } finally {
-        await handle?.close();
-      }
+      if (!stat) continue;
+      file.additions = stat.additions;
+      file.deletions = stat.deletions;
+      file.binary = stat.binary;
     }
+
     const summary = reviewSummary(files, {
-      stagedFiles: files.filter((file) => file.staged).length,
-      unstagedFiles: files.filter((file) => file.unstaged).length,
-      conflictedFiles: files.filter((file) => file.status === "conflicted").length,
+      stagedFiles,
+      unstagedFiles,
+      conflictedFiles,
     });
-    const repositoryRoot = path.resolve(repo.cwd) === path.resolve(repo.topLevel);
     let reason: string | undefined;
     if (!repositoryRoot) {
       reason = "Commit from Aiden is available only when the workspace is the repository root.";
@@ -3029,15 +3492,9 @@ export class GitService {
     } else if (!parsedStatus.branch) {
       reason = "Aiden could not determine the current branch.";
     } else {
-      reason = await this.commitStateBlocker(repo, signal);
-      if (!reason) {
-        const identity = await this.run(repo.cwd, ["var", "GIT_AUTHOR_IDENT"], {
-          allowExitCodes: [1, 128],
-          signal,
-        });
-        if (identity.exitCode !== 0) {
-          reason = "Configure Git user.name and user.email before committing.";
-        }
+      reason = commitBlocker;
+      if (!reason && authorIdent && authorIdent.exitCode !== 0) {
+        reason = "Configure Git user.name and user.email before committing.";
       }
     }
     return {
@@ -3086,12 +3543,14 @@ export class GitService {
     repo: GitRepository,
     relativePath: string,
     signal?: AbortSignal,
+    knownCoreFileMode?: boolean,
   ): Promise<GitFileDiff> {
     const lexicalPath = lexicalWorkspacePath(repo.cwd, relativePath);
     const lexicalStats = await fs.lstat(lexicalPath);
     const symbolic = lexicalStats.isSymbolicLink();
     const executable = !symbolic && (lexicalStats.mode & 0o111) !== 0;
-    const coreFileMode = await this.coreFileMode(repo, signal);
+    const coreFileMode =
+      knownCoreFileMode !== undefined ? knownCoreFileMode : await this.coreFileMode(repo, signal);
     const gitMode = symbolic ? "120000" : executable && coreFileMode ? "100755" : "100644";
     let buffer: Buffer;
     if (symbolic) {
@@ -3149,26 +3608,24 @@ export class GitService {
   }
 
   async diff(cwd: string, input: GitDiffInput, signal?: AbortSignal): Promise<GitFileDiff> {
-    const repo = this.requireRepository(await this.repository(cwd));
+    if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
+    const callerSignal = signal ?? new AbortController().signal;
+    const repo = this.requireRepository(await this.resolveRepositoryForRead(cwd, callerSignal));
     const relativePath = input.path;
     lexicalWorkspacePath(repo.cwd, relativePath);
-    const review = await this.inspectReview(repo, signal);
-    if (!review.commit.snapshot || review.commit.snapshot !== input.expectedSnapshot) {
+    const initial = await this.reviewSnapshotOnly(repo, signal);
+    if (!initial.snapshot.complete || initial.snapshot.value !== input.expectedSnapshot) {
       throw new GitServiceError(
         "stale_snapshot",
         "The working tree changed after this review. Refresh changes before opening the diff.",
       );
     }
-    const file = review.files.find((candidate) => candidate.path === relativePath);
+    const file = initial.files.find((candidate) => candidate.path === relativePath);
     if (!file)
       throw new GitServiceError("stale_snapshot", "That file is no longer part of this review.");
-    const head = await this.run(repo.cwd, ["rev-parse", "--verify", "HEAD"], {
-      allowExitCodes: [128],
-      signal,
-    });
     let diff: GitFileDiff;
-    if (file.status === "untracked" || head.exitCode !== 0) {
-      diff = await this.currentFilePatch(repo, relativePath, signal);
+    if (file.status === "untracked" || !initial.hasHead) {
+      diff = await this.currentFilePatch(repo, relativePath, signal, initial.coreFileMode);
     } else {
       const pathspecs = file.previousPath ? [file.previousPath, file.path] : [file.path];
       pathspecs.forEach((pathspec) => lexicalWorkspacePath(repo.cwd, pathspec));
@@ -3196,8 +3653,8 @@ export class GitService {
         truncated: result.truncated === true,
       };
     }
-    const verifiedReview = await this.inspectReview(repo, signal);
-    if (verifiedReview.commit.snapshot !== input.expectedSnapshot) {
+    const verified = await this.reviewSnapshotOnly(repo, signal);
+    if (verified.snapshot.value !== input.expectedSnapshot) {
       throw new GitServiceError(
         "stale_snapshot",
         "The working tree changed while Aiden prepared this diff. Refresh changes and try again.",
@@ -3219,9 +3676,10 @@ export class GitService {
     return path.isAbsolute(value) ? value : path.resolve(repo.cwd, value);
   }
 
-  private async inProgressOperation(
+  private async inspectOperationState(
     repo: GitRepository,
     action: "committing" | "pushing",
+    includeSharedIndex: boolean,
     signal?: AbortSignal,
   ): Promise<string | undefined> {
     const inProgress = [
@@ -3231,34 +3689,94 @@ export class GitService {
       ["rebase-merge", "rebase"],
       ["rebase-apply", "rebase"],
     ] as const;
-    for (const [gitPath, operation] of inProgress) {
-      const resolvedPath = await this.repositoryGitPath(repo, gitPath, signal);
-      try {
-        await fs.access(resolvedPath);
-        return `Finish or abort the ${operation} before ${action} from Aiden.`;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          return "Aiden could not verify whether another Git operation is in progress.";
-        }
+    const args = [
+      "rev-parse",
+      ...inProgress.flatMap(([gitPath]) => ["--git-path", gitPath]),
+      ...(includeSharedIndex ? ["--shared-index-path"] : []),
+    ];
+    let resolvedPaths: string[] | undefined;
+    let hasSharedIndex = false;
+    const batched = await this.run(repo.cwd, args, {
+      allowExitCodes: [128],
+      signal,
+    });
+    if (batched.exitCode === 0) {
+      const lines = batched.stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
+      const validCount =
+        lines.length === inProgress.length ||
+        (includeSharedIndex && lines.length === inProgress.length + 1);
+      if (validCount && lines.slice(0, inProgress.length).every((line) => line.length > 0)) {
+        resolvedPaths = lines
+          .slice(0, inProgress.length)
+          .map((value) => (path.isAbsolute(value) ? value : path.resolve(repo.cwd, value)));
+        hasSharedIndex =
+          includeSharedIndex &&
+          lines.length === inProgress.length + 1 &&
+          lines[inProgress.length].trim().length > 0;
       }
     }
+    if (!resolvedPaths) {
+      for (const [gitPath, operation] of inProgress) {
+        const resolvedPath = await this.repositoryGitPath(repo, gitPath, signal);
+        try {
+          await fs.access(resolvedPath);
+          return `Finish or abort the ${operation} before ${action} from Aiden.`;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            return "Aiden could not verify whether another Git operation is in progress.";
+          }
+        }
+      }
+      if (includeSharedIndex) {
+        const sharedIndex = await this.run(repo.cwd, ["rev-parse", "--shared-index-path"], {
+          allowExitCodes: [128],
+          signal,
+        });
+        if (sharedIndex.exitCode === 0 && sharedIndex.stdout.trim()) {
+          return "Disable Git split-index mode before committing from Aiden.";
+        }
+      }
+      return undefined;
+    }
+    const states = await Promise.all(
+      resolvedPaths.map(async (resolvedPath) => {
+        try {
+          await fs.access(resolvedPath);
+          return "present" as const;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing" as const;
+          return "error" as const;
+        }
+      }),
+    );
+    for (let index = 0; index < inProgress.length; index += 1) {
+      const state = states[index];
+      if (state === "present") {
+        return `Finish or abort the ${inProgress[index][1]} before ${action} from Aiden.`;
+      }
+      if (state === "error") {
+        return "Aiden could not verify whether another Git operation is in progress.";
+      }
+    }
+    if (hasSharedIndex) {
+      return "Disable Git split-index mode before committing from Aiden.";
+    }
     return undefined;
+  }
+
+  private async inProgressOperation(
+    repo: GitRepository,
+    action: "committing" | "pushing",
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    return this.inspectOperationState(repo, action, false, signal);
   }
 
   private async commitStateBlocker(
     repo: GitRepository,
     signal?: AbortSignal,
   ): Promise<string | undefined> {
-    const blocker = await this.inProgressOperation(repo, "committing", signal);
-    if (blocker) return blocker;
-    const sharedIndex = await this.run(repo.cwd, ["rev-parse", "--shared-index-path"], {
-      allowExitCodes: [128],
-      signal,
-    });
-    if (sharedIndex.exitCode === 0 && sharedIndex.stdout.trim()) {
-      return "Disable Git split-index mode before committing from Aiden.";
-    }
-    return undefined;
+    return this.inspectOperationState(repo, "committing", true, signal);
   }
 
   private async beginIndexTransaction(repo: GitRepository): Promise<GitIndexTransaction> {
@@ -3547,8 +4065,8 @@ export class GitService {
             signal,
           })
         ).stdout.trim();
-        const verifiedReview = await this.inspectReview(repo, signal);
-        if (verifiedReview.commit.snapshot !== input.expectedSnapshot) {
+        const verifiedReview = await this.reviewSnapshotOnly(repo, signal);
+        if (verifiedReview.snapshot.value !== input.expectedSnapshot) {
           throw new GitServiceError(
             "stale_snapshot",
             "The working tree changed while Aiden prepared the commit. Refresh Review before retrying.",
@@ -3809,28 +4327,37 @@ export class GitService {
     branch?: string;
     branchRef?: string;
     expectedHead?: string;
+    upstreamRemote?: string;
+    upstreamRef?: string;
     status: GitInfo;
   }> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const symbolicBefore = await this.run(repo.cwd, ["symbolic-ref", "--quiet", "HEAD"], {
-        allowExitCodes: [1],
-        signal,
-      });
-      const headBefore = await this.run(repo.cwd, ["rev-parse", "--verify", "HEAD"], {
-        allowExitCodes: [128],
-        signal,
-      });
+      const [symbolicBefore, headBefore] = await Promise.all([
+        this.run(repo.cwd, ["symbolic-ref", "--quiet", "HEAD"], {
+          allowExitCodes: [1],
+          signal,
+        }),
+        this.run(repo.cwd, ["rev-parse", "--verify", "HEAD"], {
+          allowExitCodes: [128],
+          signal,
+        }),
+      ]);
       const branchRef = symbolicBefore.exitCode === 0 ? symbolicBefore.stdout.trim() : undefined;
       const branch = branchRef?.startsWith("refs/heads/")
         ? branchRef.slice("refs/heads/".length)
         : undefined;
-      const [status, branchHead] = await Promise.all([
+      const [status, branchMeta] = await Promise.all([
         this.status(repo, signal),
         branchRef
-          ? this.run(repo.cwd, ["rev-parse", "--verify", branchRef], {
-              allowExitCodes: [128],
-              signal,
-            })
+          ? this.run(
+              repo.cwd,
+              [
+                "for-each-ref",
+                "--format=%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00",
+                branchRef,
+              ],
+              { signal },
+            )
           : Promise.resolve(null),
       ]);
       const [symbolicAfter, headAfter] = await Promise.all([
@@ -3843,27 +4370,36 @@ export class GitService {
           signal,
         }),
       ]);
+      const metaFields = branchMeta?.stdout ? branchMeta.stdout.split("\u0000") : [];
+      const branchHead =
+        metaFields.length >= 3 && metaFields[0]
+          ? metaFields[0].replace(/^\n+|\n+$/gu, "")
+          : undefined;
+      const upstreamRemote = metaFields[1] || undefined;
+      const upstreamRef = metaFields[2] || undefined;
       const symbolicStable =
         symbolicBefore.exitCode === symbolicAfter.exitCode &&
         symbolicBefore.stdout.trim() === symbolicAfter.stdout.trim();
       const headStable =
         headBefore.exitCode === headAfter.exitCode &&
         headBefore.stdout.trim() === headAfter.stdout.trim();
-      const expectedHead = headBefore.exitCode === 0 ? headBefore.stdout.trim() : undefined;
+      const headExists = headBefore.exitCode === 0;
+      const expectedHead = headExists ? headBefore.stdout.trim() : undefined;
       const branchMatchesHead = branchRef
-        ? branchHead?.exitCode === headBefore.exitCode &&
-          branchHead?.stdout.trim() === headBefore.stdout.trim() &&
+        ? headExists &&
+          branchHead !== undefined &&
+          branchHead === expectedHead &&
           status.branch === branch &&
           !status.detached
         : status.detached && !status.unborn;
       const unbornBranch =
         branchRef &&
-        headBefore.exitCode !== 0 &&
-        branchHead?.exitCode !== 0 &&
+        !headExists &&
+        branchHead === undefined &&
         status.unborn &&
         status.branch === branch;
       if (symbolicStable && headStable && (branchMatchesHead || unbornBranch)) {
-        return { branch, branchRef, expectedHead, status };
+        return { branch, branchRef, expectedHead, upstreamRemote, upstreamRef, status };
       }
     }
     throw new GitServiceError(
@@ -3892,19 +4428,9 @@ export class GitService {
     }
   }
 
-  private async remoteConfigValue(
-    repo: GitRepository,
-    remote: string,
-    key: "proxy" | "proxyAuthMethod" | "receivepack",
-    signal?: AbortSignal,
-  ): Promise<string | undefined> {
-    const result = await this.run(repo.cwd, ["config", "--get", `remote.${remote}.${key}`], {
-      allowExitCodes: [1],
-      signal,
-    });
-    if (result.exitCode !== 0) return undefined;
-    const value = result.stdout.replace(/\r?\n$/, "");
-    return value.includes("\u0000") ? undefined : value;
+  private sanitizeRemoteConfigValue(value: string | null): string | undefined {
+    const normalized = value === null ? "" : value.replace(/\r?\n$/, "");
+    return normalized.includes("\u0000") ? undefined : normalized;
   }
 
   private async pushTransport(
@@ -3912,13 +4438,29 @@ export class GitService {
     remote: string,
     signal?: AbortSignal,
   ): Promise<GitPushTransport | undefined> {
-    const endpoint = await this.pushEndpoint(repo, remote, signal);
-    if (!endpoint) return undefined;
-    const [proxy, proxyAuthMethod, receivePack] = await Promise.all([
-      this.remoteConfigValue(repo, remote, "proxy", signal),
-      this.remoteConfigValue(repo, remote, "proxyAuthMethod", signal),
-      this.remoteConfigValue(repo, remote, "receivepack", signal),
+    const remotePattern = `^remote\\.${escapePosixEre(remote)}\\.(proxy|proxyauthmethod|receivepack)$`;
+    const [endpoint, configResult] = await Promise.all([
+      this.pushEndpoint(repo, remote, signal),
+      this.run(repo.cwd, ["config", "--null", "--get-regexp", remotePattern], {
+        allowExitCodes: [1],
+        signal,
+      }),
     ]);
+    if (!endpoint) return undefined;
+    let proxy: string | undefined;
+    let proxyAuthMethod: string | undefined;
+    let receivePack: string | undefined;
+    if (configResult.exitCode === 0) {
+      const prefix = `remote.${remote}.`;
+      for (const entry of parseNullConfig(configResult.stdout)) {
+        if (!entry.key.startsWith(prefix)) continue;
+        const field = entry.key.slice(prefix.length);
+        const value = this.sanitizeRemoteConfigValue(entry.value);
+        if (field === "proxy") proxy = value;
+        else if (field === "proxyauthmethod") proxyAuthMethod = value;
+        else if (field === "receivepack") receivePack = value;
+      }
+    }
     return {
       endpoint,
       ...(proxy !== undefined ? { proxy } : {}),
@@ -3945,31 +4487,82 @@ export class GitService {
     repo: GitRepository,
     signal?: AbortSignal,
   ): Promise<GitPushCapability> {
-    const [{ branch, branchRef, expectedHead, status }, remotesResult, pushDefault] =
-      await Promise.all([
-        this.cohesivePushHead(repo, signal),
-        this.run(repo.cwd, ["remote"], { signal }),
-        this.run(repo.cwd, ["config", "--get", "remote.pushDefault"], {
-          allowExitCodes: [1],
-          signal,
-        }),
-      ]);
-    const upstream = branchRef
-      ? await this.run(
-          repo.cwd,
-          ["for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)%00", branchRef],
-          { signal },
-        )
-      : null;
-    const [upstreamRemote, upstreamRef] = upstream?.stdout.split("\u0000") ?? [];
-    const configuredRemotes = remotesResult.stdout
-      .split(/\r?\n/)
-      .map((value) => value.trim())
-      .filter(Boolean);
+    const [
+      { branch, expectedHead, upstreamRemote, upstreamRef, status },
+      remoteConfigResult,
+      legacyRemotesResult,
+      stateBlocker,
+    ] = await Promise.all([
+      this.cohesivePushHead(repo, signal),
+      this.run(repo.cwd, ["config", "--null", "--get-regexp", "^remote\\."], {
+        allowExitCodes: [1],
+        signal,
+      }),
+      fs.readdir(path.join(repo.commonDir, "remotes")).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        return null;
+      }),
+      this.pushStateBlocker(repo, signal),
+    ]);
+    let configuredPushDefault: string | undefined;
+    const configuredRemoteSet = new Set<string>();
+    const transportFields = new Map<
+      string,
+      { proxy?: string; proxyAuthMethod?: string; receivePack?: string }
+    >();
+    if (remoteConfigResult.exitCode === 0) {
+      for (const entry of parseNullConfig(remoteConfigResult.stdout)) {
+        if (entry.key === "remote.pushdefault") {
+          const val = entry.value?.trim();
+          if (val && !val.includes("\u0000")) configuredPushDefault = val;
+          else if (entry.value === null) configuredPushDefault = undefined;
+          continue;
+        }
+        if (!entry.key.startsWith("remote.")) continue;
+        const lastDot = entry.key.lastIndexOf(".");
+        if (lastDot <= "remote.".length) continue;
+        const remote = entry.key.slice("remote.".length, lastDot);
+        const field = entry.key.slice(lastDot + 1);
+        if (field === "url") {
+          configuredRemoteSet.add(remote);
+          continue;
+        }
+        if (field === "proxy" || field === "proxyauthmethod" || field === "receivepack") {
+          let record = transportFields.get(remote);
+          if (!record) {
+            record = {};
+            transportFields.set(remote, record);
+          }
+          const sanitized = this.sanitizeRemoteConfigValue(entry.value);
+          if (field === "proxy") record.proxy = sanitized;
+          else if (field === "proxyauthmethod") record.proxyAuthMethod = sanitized;
+          else record.receivePack = sanitized;
+        }
+      }
+    }
+    let configuredRemotes = [...configuredRemoteSet];
+    if (legacyRemotesResult === null || legacyRemotesResult.length > 0) {
+      const remotesResult = await this.run(repo.cwd, ["remote"], { signal });
+      configuredRemotes = remotesResult.stdout
+        .split(/\r?\n/)
+        .map((value) => value.trim())
+        .filter(Boolean);
+    }
     const transportEntries = await Promise.all(
-      configuredRemotes.map(
-        async (remote) => [remote, await this.pushTransport(repo, remote, signal)] as const,
-      ),
+      configuredRemotes.map(async (remote) => {
+        const endpoint = await this.pushEndpoint(repo, remote, signal);
+        if (!endpoint) return [remote, undefined] as const;
+        const fields = transportFields.get(remote);
+        const transport: GitPushTransport = {
+          endpoint,
+          ...(fields?.proxy !== undefined ? { proxy: fields.proxy } : {}),
+          ...(fields?.proxyAuthMethod !== undefined
+            ? { proxyAuthMethod: fields.proxyAuthMethod }
+            : {}),
+          ...(fields?.receivePack !== undefined ? { receivePack: fields.receivePack } : {}),
+        };
+        return [remote, transport] as const;
+      }),
     );
     const remoteIdentities = Object.fromEntries(
       transportEntries
@@ -3977,8 +4570,6 @@ export class GitService {
         .map(([remote, transport]) => [remote, this.pushTransportIdentity(transport)]),
     );
     const remotes = configuredRemotes.filter((remote) => remote in remoteIdentities);
-    const configuredPushDefault =
-      pushDefault.exitCode === 0 ? pushDefault.stdout.trim() : undefined;
     const suggestedRemote = [
       upstreamRemote,
       configuredPushDefault,
@@ -4003,7 +4594,7 @@ export class GitService {
     else if (configuredRemotes.length === 0) reason = "Add a Git remote before pushing from Aiden.";
     else if (remotes.length === 0)
       reason = "Configure exactly one push URL for a remote before pushing from Aiden.";
-    else reason = await this.pushStateBlocker(repo, signal);
+    else reason = stateBlocker;
     return {
       allowed: !reason,
       reason,
@@ -4647,27 +5238,100 @@ export class GitService {
         );
       }
     }
-    const repo = this.requireRepository(await this.repository(cwd));
-    lexicalWorkspacePath(repo.cwd, input.path);
-    const comparison = await this.stableRead(repo, () =>
-      this.inspectComparison(repo, input.targetRef, signal),
-    );
     if (
-      comparison.expectedHead !== input.expectedHead ||
-      comparison.expectedTarget !== input.expectedTarget ||
-      comparison.mergeBase !== input.mergeBase
+      input.targetRef.includes("\u0000") ||
+      (!input.targetRef.startsWith("refs/heads/") && !input.targetRef.startsWith("refs/remotes/"))
     ) {
-      throw new GitServiceError(
-        "stale_snapshot",
-        "The comparison changed. Refresh before opening this diff.",
-      );
+      throw new GitServiceError("invalid_ref", "Choose a local or last-fetched branch to compare.");
     }
-    const file = comparison.files.find((candidate) => candidate.path === input.path);
-    if (!file)
-      throw new GitServiceError(
-        "stale_snapshot",
-        "That file is no longer part of this comparison.",
-      );
+    if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
+    const callerSignal = signal ?? new AbortController().signal;
+    const repo = this.requireRepository(await this.resolveRepositoryForRead(cwd, callerSignal));
+    lexicalWorkspacePath(repo.cwd, input.path);
+    const file = await this.stableRead(
+      repo,
+      async () => {
+        const [valid, head, target, mergeBaseResult, names] = await Promise.all([
+          this.run(repo.cwd, ["check-ref-format", input.targetRef], {
+            allowExitCodes: [1],
+            signal,
+          }),
+          this.run(repo.cwd, ["rev-parse", "--verify", "HEAD"], {
+            allowExitCodes: [128],
+            signal,
+          }),
+          this.run(repo.cwd, ["show-ref", "--verify", "--hash", input.targetRef], {
+            allowExitCodes: [1],
+            signal,
+          }),
+          this.run(repo.cwd, ["merge-base", input.expectedTarget, input.expectedHead], {
+            allowExitCodes: [1, 128],
+            signal,
+          }),
+          this.run(
+            repo.cwd,
+            [
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--name-status",
+              "-z",
+              "--find-renames",
+              "--relative",
+              `${input.mergeBase}..${input.expectedHead}`,
+              "--",
+              ".",
+            ],
+            { allowExitCodes: [128], signal },
+          ),
+        ]);
+        if (valid.exitCode !== 0) {
+          throw new GitServiceError(
+            "invalid_ref",
+            "Choose a valid local or last-fetched branch to compare.",
+          );
+        }
+        if (head.exitCode !== 0) {
+          throw new GitServiceError("unborn", "Create the first commit before comparing branches.");
+        }
+        if (target.exitCode !== 0) {
+          throw new GitServiceError(
+            "invalid_ref",
+            "That comparison branch no longer exists locally.",
+          );
+        }
+        const currentHead = head.stdout.trim();
+        const currentTarget = target.stdout.trim();
+        if (currentHead !== input.expectedHead || currentTarget !== input.expectedTarget) {
+          throw new GitServiceError(
+            "stale_snapshot",
+            "The comparison changed. Refresh before opening this diff.",
+          );
+        }
+        if (mergeBaseResult.exitCode !== 0) {
+          throw new GitServiceError("invalid_ref", "These branches do not share a common commit.");
+        }
+        if (mergeBaseResult.stdout.trim() !== input.mergeBase) {
+          throw new GitServiceError(
+            "stale_snapshot",
+            "The comparison changed. Refresh before opening this diff.",
+          );
+        }
+        if (names.exitCode !== 0) {
+          throw new GitServiceError("command_failed", publicGitMessage(names.stderr, repo.cwd));
+        }
+        const files = parseGitNameStatus(names.stdout);
+        const matched = files.find((candidate) => candidate.path === input.path);
+        if (!matched) {
+          throw new GitServiceError(
+            "stale_snapshot",
+            "That file is no longer part of this comparison.",
+          );
+        }
+        return matched;
+      },
+      signal,
+    );
     const pathspecs = file.previousPath ? [file.previousPath, file.path] : [file.path];
     pathspecs.forEach((pathspec) => lexicalWorkspacePath(repo.cwd, pathspec));
     const result = await this.run(

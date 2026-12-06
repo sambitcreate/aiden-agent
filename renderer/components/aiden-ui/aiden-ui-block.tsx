@@ -12,10 +12,10 @@ import { ownEntry, ownField } from "../../shared/aiden-ui/own";
 import { parseAidenUiData } from "../../shared/aiden-ui/props";
 import { MAX_GUEST_PROMPT_CHARS } from "../../shared/generative-ui-bridge";
 import { cn } from "../../lib/ui-utils";
-import { Button, ErrorBoundary, toast } from "../ui";
+import { Button, ErrorBoundary } from "../ui-core";
 import { CATALOG_COMPONENTS } from "./components";
 import { AidenUiContext, asString, type AidenUiRenderContext } from "./render-context";
-import { useLinkOpener } from "../../lib/link-opener";
+import { useLinkOpener } from "../../lib/link-opener-context";
 import { VisualCaptionActions, type VisualMenuAction } from "../visual-actions-menu";
 
 /**
@@ -198,8 +198,14 @@ function AidenUiVisualBody({
 
   const copyText = React.useCallback((text: string) => {
     void navigator.clipboard?.writeText(text).then(
-      () => toast.success("Copied"),
-      () => toast.error("Could not copy"),
+      () =>
+        void import("../ui-toast").then(({ toast }) => {
+          toast.success("Copied");
+        }),
+      () =>
+        void import("../ui-toast").then(({ toast }) => {
+          toast.error("Could not copy");
+        }),
     );
   }, []);
 

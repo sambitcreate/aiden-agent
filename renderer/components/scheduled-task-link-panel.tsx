@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Copy, Link2 } from "lucide-react";
-import { scheduleApi } from "../lib/ipc";
+import { scheduleApi } from "../lib/ipc-schedule";
 import { Button, Callout, Text } from "./ui";
 
 type LinkState = Awaited<ReturnType<typeof scheduleApi.triggerLinkState>>;

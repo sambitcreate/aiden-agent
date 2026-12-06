@@ -768,3 +768,20 @@ test("a retry whose stream failed recovers the admitted answer after restart", a
   assert.deepEqual(h.sends, [requestId]);
   assert.deepEqual(h.deliveries, [requestId]);
 });
+
+test("scheduler start does not arm the pending retry interval when no pending fires exist", async (t) => {
+  const h = harness();
+  t.after(() => h.scheduler.stop());
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  await h.scheduler.start();
+  let listReads = 0;
+  const originalList = h.store.list.bind(h.store);
+  h.store.list = async () => {
+    listReads += 1;
+    return originalList();
+  };
+
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(listReads, 0, "idle scheduler must not poll store.list() for pending routines");
+});

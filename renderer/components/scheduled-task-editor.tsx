@@ -17,7 +17,7 @@ import {
   Text,
   Textarea,
 } from "./ui";
-import { scheduleApi } from "../lib/ipc";
+import { scheduleApi } from "../lib/ipc-schedule";
 import { isUsable } from "../lib/model-picker-data";
 import { resolveModelDisplay } from "../lib/model-display";
 import { ProviderIcon } from "./provider-icon";

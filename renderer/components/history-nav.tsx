@@ -4,8 +4,9 @@
 
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useEnvironmentPanelCore } from "./environment-panel";
-import { Button, toast } from "./ui";
+import { useEnvironmentGuards } from "./environment-panel";
+import { Button } from "./ui-core";
+import { toast } from "./ui-toast";
 import {
   environmentWorkBlockedReason,
   historyNavigationAvailability,
@@ -23,15 +24,15 @@ const UNAVAILABLE = "no-drag aria-disabled:opacity-45 aria-disabled:hover:bg-tra
 
 export function HistoryNavButtons() {
   const router = useRouter();
-  const environmentPanel = useEnvironmentPanelCore();
+  const environmentGuards = useEnvironmentGuards();
   // The same protections as opening another chat or Settings from the sidebar:
   // the Files editor keeps unsaved text only while it is mounted, and leaving
   // mid-Git-operation would hide its outcome. These are action checks, not
   // registered route blockers, so traversal must consult them itself.
   const blockedReason = environmentWorkBlockedReason({
-    gitBusy: environmentPanel.gitOperationBusy,
-    saving: environmentPanel.editorState.saving,
-    dirty: environmentPanel.editorState.dirty,
+    gitBusy: environmentGuards.gitOperationBusy,
+    saving: environmentGuards.editorState.saving,
+    dirty: environmentGuards.editorState.dirty,
   });
   const traverse = (go: () => void) => {
     if (blockedReason) {

@@ -1,5 +1,6 @@
 import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Toaster } from "../../components/ui";
@@ -10,9 +11,18 @@ import type {
   BotMemoryEntry,
   BotMemoryView,
 } from "../../shared/bot-memory";
-import { BotsView } from "../bots-view";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture } from "./test-fixtures";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("../bots-view");
 
 afterEach(cleanup);
 

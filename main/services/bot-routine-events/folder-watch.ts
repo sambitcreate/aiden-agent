@@ -188,9 +188,12 @@ export function createBotFolderWatches(dependencies: BotFolderWatchDependencies)
   /** Bumped by dispose(): a rearm still awaiting must not reopen watches. */
   let generation = 0;
 
-  async function rearmOnce(armedFor: number): Promise<void> {
+  async function rearmOnce(
+    armedFor: number,
+    preloadedRoutines?: readonly BotEventRoutine[],
+  ): Promise<void> {
     const wanted = new Map<string, BotEventRoutine>();
-    for (const routine of await dependencies.routines()) {
+    for (const routine of preloadedRoutines ?? (await dependencies.routines())) {
       if (routine.enabled && routine.trigger.kind === "file_change")
         wanted.set(routine.id, routine);
     }
@@ -234,9 +237,11 @@ export function createBotFolderWatches(dependencies: BotFolderWatchDependencies)
 
   return {
     /** Serialized: overlapping rearms never open two watches for one routine. */
-    rearm(): Promise<void> {
+    rearm(preloadedRoutines?: readonly BotEventRoutine[]): Promise<void> {
       const armedFor = generation;
-      const next = rearming.catch(() => undefined).then(() => rearmOnce(armedFor));
+      const next = rearming
+        .catch(() => undefined)
+        .then(() => rearmOnce(armedFor, preloadedRoutines));
       rearming = next;
       return next;
     },

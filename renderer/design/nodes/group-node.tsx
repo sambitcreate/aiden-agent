@@ -2,12 +2,13 @@
 // no border; selection shows as the list-selection fill.
 
 import type { NodeProps } from "@xyflow/react";
+import * as React from "react";
 import { cn } from "../../lib/ui-utils";
 import type { DesignNode } from "../canvas-adapter-core";
 import { DesignNodeResizer } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 
-export function GroupNode({ data, selected }: NodeProps<DesignNode>) {
+export const GroupNode = React.memo(function GroupNode({ data, selected }: NodeProps<DesignNode>) {
   const { frame } = data;
   return (
     <>
@@ -27,4 +28,4 @@ export function GroupNode({ data, selected }: NodeProps<DesignNode>) {
       </div>
     </>
   );
-}
+});

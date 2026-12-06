@@ -17,7 +17,16 @@ export interface LegacyApiKeyMigrationDependencies {
    * Must reject when the marker cannot be read, not report it absent.
    */
   signedOut: (legacyId: string) => Promise<boolean>;
-  credentials: Pick<CredentialStore, "read" | "modify">;
+  credentials: Pick<CredentialStore, "read" | "modify"> & {
+    list?: CredentialStore["list"];
+  };
+  /** Optional raw presence check used to distinguish absent vs unreadable legacy secrets. */
+  hasLegacy?: (legacyId: string) => Promise<boolean>;
+}
+
+export interface LegacyApiKeyMigrationOutcome {
+  /** True only when migration confirmed no unmigrated legacy credentials remain. */
+  readonly complete: boolean;
 }
 
 /**
@@ -27,14 +36,42 @@ export interface LegacyApiKeyMigrationDependencies {
  */
 export async function migrateLegacyApiKeysToPi(
   dependencies: LegacyApiKeyMigrationDependencies,
-): Promise<void> {
+): Promise<LegacyApiKeyMigrationOutcome> {
+  // Check presence via metadata listing first so existing Pi credentials never
+  // pay a Keychain/safeStorage decrypt just to confirm they are present.
+  const listedProviders = dependencies.credentials.list
+    ? new Set((await dependencies.credentials.list()).map((info) => info.providerId))
+    : null;
+  let complete = true;
+
   await Promise.all(
     Object.entries(LEGACY_API_KEY_PROVIDER_IDS).map(async ([legacyId, piId]) => {
-      if (await dependencies.credentials.read(piId)) return;
+      if (listedProviders ? listedProviders.has(piId) : await dependencies.credentials.read(piId)) {
+        return;
+      }
       // A marker that cannot be read fails closed: skip this run rather than undo a logout.
-      if (await dependencies.signedOut(legacyId).catch(() => true)) return;
-      const key = await dependencies.readLegacy(legacyId);
-      if (!key?.trim()) return;
+      let isSignedOut: boolean;
+      try {
+        isSignedOut = await dependencies.signedOut(legacyId);
+      } catch {
+        complete = false;
+        return;
+      }
+      if (isSignedOut) return;
+
+      let key: string | null;
+      try {
+        key = await dependencies.readLegacy(legacyId);
+      } catch {
+        complete = false;
+        return;
+      }
+      if (!key?.trim()) {
+        if (dependencies.hasLegacy && (await dependencies.hasLegacy(legacyId).catch(() => true))) {
+          complete = false;
+        }
+        return;
+      }
       await dependencies.credentials.modify(
         piId,
         async (current) => current ?? { type: "api_key", key: key.trim() },
@@ -42,6 +79,8 @@ export async function migrateLegacyApiKeysToPi(
       await dependencies.deleteLegacy(legacyId);
     }),
   );
+
+  return { complete };
 }
 
 export interface LegacyApiKeyLogoutDependencies {

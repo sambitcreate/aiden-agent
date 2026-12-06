@@ -8,7 +8,8 @@
 
 import * as React from "react";
 import { BrowserPanel } from "../../components/browser-panel";
-import { botsApi, browserApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
+import { browserApi } from "../../lib/ipc";
 import type { BrowserState } from "../../shared/browser";
 
 export interface BotBrowserPresence {

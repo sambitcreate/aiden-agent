@@ -4,11 +4,35 @@ import { resolvePiModelImageInputs, type PiModelToolsHost } from "./pi-model-too
 
 /** A generation can reference its admitted transcript plus images it presented itself. */
 export function createPiModelImageReferences(options: {
-  snapshot: readonly Attachment[];
+  snapshot?: readonly Attachment[];
+  loadSnapshot?: (signal?: AbortSignal) => Promise<readonly Attachment[]>;
   readCurrent(signal?: AbortSignal): Promise<readonly Attachment[]>;
   generated(): readonly Attachment[];
 }) {
-  const initial = options.snapshot.map((item) => ({ ...item }));
+  let initial: Attachment[] | undefined = options.snapshot
+    ? options.snapshot.map((item) => ({ ...item }))
+    : undefined;
+  let loadingInitial: Promise<Attachment[]> | undefined;
+  const loadInitial = (signal?: AbortSignal): Promise<Attachment[]> => {
+    if (initial) return Promise.resolve(initial);
+    if (!options.loadSnapshot) {
+      initial = [];
+      return Promise.resolve(initial);
+    }
+    if (!loadingInitial) {
+      loadingInitial = options
+        .loadSnapshot(signal)
+        .then((items) => {
+          initial = items.map((item) => ({ ...item }));
+          return initial;
+        })
+        .catch((error) => {
+          loadingInitial = undefined;
+          throw error;
+        });
+    }
+    return loadingInitial;
+  };
   const sameImage = (a: Attachment, b: Attachment) =>
     a.id === b.id &&
     a.kind === "image" &&
@@ -24,10 +48,13 @@ export function createPiModelImageReferences(options: {
       .trim() || "Image";
   const inventory = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    const current = await options.readCurrent(signal);
+    const [admittedInitial, current] = await Promise.all([
+      loadInitial(signal),
+      options.readCurrent(signal),
+    ]);
     signal?.throwIfAborted();
     const available = [
-      ...initial.filter(
+      ...admittedInitial.filter(
         (item) =>
           current.some((candidate) => sameImage(item, candidate)) &&
           current.every((candidate) => candidate.id !== item.id || sameImage(item, candidate)),

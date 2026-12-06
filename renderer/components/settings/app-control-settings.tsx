@@ -1,5 +1,6 @@
 import * as React from "react";
-import { settingsApi, appControlsApi } from "../../lib/ipc";
+import { settingsApi } from "../../lib/ipc";
+import { appControlsApi } from "../../lib/ipc-settings";
 import {
   Button,
   Field,

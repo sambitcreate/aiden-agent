@@ -3,6 +3,7 @@
 // needs from you, with the last lines of the conversation above it.
 
 import * as React from "react";
+import "../gemini-live/gemini-live.css";
 import { Ellipsis, Mic, MicOff, Monitor, X } from "lucide-react";
 import type { LiveActivity } from "../../lib/live-activity";
 import {

@@ -1,13 +1,13 @@
 import * as React from "react";
 import { skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
 import { remoteBotGroups, type RemoteBotGroup } from "../lib/hosts/new-chat-targets";
 import { hostSharesBotSessions } from "../lib/hosts/remote-bot-session";
-import { RemoteHostAdapter } from "../lib/hosts/remote-host-adapter";
-import { RemoteNewChatControl } from "../lib/hosts/remote-new-chat";
+import type { RemoteHostAdapter } from "../lib/hosts/remote-host-adapter";
+import type { RemoteNewChatControl } from "../lib/hosts/remote-new-chat";
 import type { PeerHostFeedSnapshot, PeerHostStatus, PeerHostView } from "../shared/peer-host";
 
 interface HostBotControl {
@@ -80,6 +80,10 @@ export function useRemoteBots(): {
       current.detach();
       current.adapter.dispose();
     }
+    const [{ RemoteHostAdapter }, { RemoteNewChatControl }] = await Promise.all([
+      import("../lib/hosts/remote-host-adapter"),
+      import("../lib/hosts/remote-new-chat"),
+    ]);
     const adapter = new RemoteHostAdapter(view);
     const control = new RemoteNewChatControl(adapter);
     const detach = control.attach();

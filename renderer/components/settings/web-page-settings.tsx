@@ -8,9 +8,10 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { Badge, Button, Field, FieldSet, Input, Switch, Text } from "../ui";
-import { webFetchApi } from "../../lib/ipc";
+import { webFetchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
-import { queryKeys, useWebFetch } from "../../lib/queries";
+import { queryKeys } from "../../lib/queries";
+import { useWebFetch } from "../../lib/queries-settings";
 import {
   WEB_EXTRACT_MODELS,
   normalizeWebExtractAccountId,

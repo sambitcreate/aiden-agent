@@ -44,8 +44,9 @@ import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { CopyButton } from "../copy-button";
 import { InfoHint } from "../ui-info-hint";
 import { AcceptConnectionRequestsField } from "./remote-connection-requests-field";
-import { aidenRemoteApi } from "../../lib/ipc";
-import { queryKeys, useAidenRemoteSettings } from "../../lib/queries";
+import { aidenRemoteApi } from "../../lib/ipc-remote";
+import { queryKeys } from "../../lib/queries";
+import { useAidenRemoteSettings } from "../../lib/queries-remote";
 import type {
   AidenRemoteConnectionMode,
   AidenRemoteDeviceView,

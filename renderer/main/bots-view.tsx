@@ -6,7 +6,7 @@ import { botChatPath, botListLocation } from "../lib/bot-routes";
 import { settingsLocation } from "../lib/settings-section";
 import { lastViewedBotId } from "../lib/bot-sidebar-preferences";
 import { botsLoadError } from "../lib/bots-load-error";
-import { useBot } from "../lib/queries";
+import { useBot } from "../lib/queries-bots";
 import type { BotDefinition } from "../shared/bots";
 import { BotLearningPage } from "./bots/bot-learning-page";
 import { BotCreateMenu, useBotCreateDialogs } from "./bots/bot-create-menu";

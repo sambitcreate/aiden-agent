@@ -4,6 +4,7 @@ import { cn } from "../../lib/ui-utils";
 import { EmptyState, SidebarListItem } from "../ui";
 import { SectionHeader } from "./section-header";
 import { prefersReducedMotion } from "../../lib/appearance-runtime";
+import { hasOpenOverlayLayer, subscribeOverlayLayers } from "../../lib/layer-stack";
 import { useWorkingShelfCollapsed } from "../../lib/use-sidebar-view";
 import {
   freezeInboxOrder,
@@ -94,7 +95,6 @@ const CLOCK_TICK_MS = 30_000;
 const FLIP_DURATION_MS = 150;
 const FLIP_MAX_OFFSET_PX = 40;
 const FLIP_MAX_ROWS = 40;
-const OVERLAY_SELECTOR = '[role="menu"], [role="dialog"], [role="alertdialog"]';
 
 const MAIN_SECTIONS = [
   { id: "needs_you", label: "Needs you" },
@@ -113,8 +113,13 @@ function matchesFocusVisible(target: EventTarget | null): boolean {
   }
 }
 
-function overlayOpen(): boolean {
-  return typeof document !== "undefined" && document.querySelector(OVERLAY_SELECTOR) !== null;
+function isElementHovered(element: HTMLElement | null): boolean {
+  if (!element) return false;
+  try {
+    return element.matches(":hover");
+  } catch {
+    return false;
+  }
 }
 
 function windowIsActive(): boolean {
@@ -145,14 +150,18 @@ function inboxRows(regions: Regions): HTMLElement[] {
  * those through portals, so a row's menu would count as the list. The list
  * can span two regions (the rows and the Working shelf under them).
  */
-function useListInUse(regions: Regions) {
+function useListInUse(regions: Regions, rootEl: HTMLElement | null, shelfEl: HTMLElement | null) {
   const [pointerInside, setPointerInside] = React.useState(false);
   const [focusInside, setFocusInside] = React.useState(false);
-  const [overlay, setOverlay] = React.useState(overlayOpen);
+  const overlay = React.useSyncExternalStore(
+    subscribeOverlayLayers,
+    hasOpenOverlayLayer,
+    () => false,
+  );
   const [windowActive, setWindowActive] = React.useState(windowIsActive);
   const regionsRef = React.useRef(regions);
   regionsRef.current = regions;
-  const lastPointerRef = React.useRef<{ x: number; y: number } | null>(null);
+  const prevOverlayRef = React.useRef(overlay);
 
   const checkFocus = React.useCallback(() => {
     const active = document.activeElement;
@@ -161,72 +170,72 @@ function useListInUse(regions: Regions) {
 
   React.useEffect(() => {
     const inside = (node: unknown) => insideRegions(regionsRef.current, node);
-    // A menu that closes leaves no pointer event behind: look at what is
-    // under the pointer now, and again once the closing menu's styles go.
-    let frame = 0;
-    const checkPointer = () => {
-      const at = lastPointerRef.current;
-      if (!at || typeof document.elementFromPoint !== "function") return;
-      setPointerInside(inside(document.elementFromPoint(at.x, at.y)));
+    const onPointerOver = () => {
+      setPointerInside(true);
     };
-    const onPointerOver = (event: PointerEvent) => {
-      lastPointerRef.current = { x: event.clientX, y: event.clientY };
-      setPointerInside(inside(event.target));
-    };
-    const onPointerMove = (event: PointerEvent) => {
-      lastPointerRef.current = { x: event.clientX, y: event.clientY };
-    };
-    const onPointerOut = (event: PointerEvent) => {
-      // No related target: the pointer left the window.
-      if (event.relatedTarget === null) setPointerInside(false);
+    const onPointerLeave = (event: PointerEvent) => {
+      if (!inside(event.relatedTarget)) setPointerInside(false);
     };
     const onFocusIn = () => checkFocus();
     const onFocusOut = (event: FocusEvent) => {
       if (!inside(event.relatedTarget)) setFocusInside(false);
     };
+    const elements = [rootEl, shelfEl].filter((el): el is HTMLElement => el !== null);
+    for (const element of elements) {
+      element.addEventListener("pointerover", onPointerOver);
+      element.addEventListener("pointerleave", onPointerLeave);
+      element.addEventListener("focusin", onFocusIn);
+      element.addEventListener("focusout", onFocusOut);
+    }
     const onBlur = () => setWindowActive(false);
     const onFocus = () => setWindowActive(windowIsActive());
     const onVisibility = () => setWindowActive(windowIsActive() && (document.hasFocus?.() ?? true));
-    document.addEventListener("pointerover", onPointerOver);
-    document.addEventListener("pointermove", onPointerMove, { passive: true });
-    document.addEventListener("pointerout", onPointerOut);
-    document.addEventListener("focusin", onFocusIn);
-    document.addEventListener("focusout", onFocusOut);
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    // Menus and dialogs mount in portals directly under <body>.
-    let wasOpen = overlayOpen();
-    const observer =
-      typeof MutationObserver === "function"
-        ? new MutationObserver(() => {
-            const open = overlayOpen();
-            setOverlay(open);
-            if (wasOpen && !open) {
-              checkPointer();
-              cancelAnimationFrame(frame);
-              frame = requestAnimationFrame(checkPointer);
-            }
-            wasOpen = open;
-          })
-        : null;
-    observer?.observe(document.body, { childList: true });
-    // The menu that switched the sidebar to the Inbox can close between the
-    // first render and this effect, with no mutation left to report it.
-    setOverlay(wasOpen);
     return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener("pointerover", onPointerOver);
-      document.removeEventListener("pointermove", onPointerMove);
-      document.removeEventListener("pointerout", onPointerOut);
-      document.removeEventListener("focusin", onFocusIn);
-      document.removeEventListener("focusout", onFocusOut);
+      for (const element of elements) {
+        element.removeEventListener("pointerover", onPointerOver);
+        element.removeEventListener("pointerleave", onPointerLeave);
+        element.removeEventListener("focusin", onFocusIn);
+        element.removeEventListener("focusout", onFocusOut);
+      }
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
-      observer?.disconnect();
     };
-  }, [checkFocus]);
+  }, [checkFocus, rootEl, shelfEl]);
+
+  // Only watch document pointer exit while the pointer is actually inside the list.
+  React.useEffect(() => {
+    if (!pointerInside) return;
+    const inside = (node: unknown) => insideRegions(regionsRef.current, node);
+    const onDocPointerOver = (event: PointerEvent) => {
+      if (!inside(event.target)) setPointerInside(false);
+    };
+    const onDocPointerOut = (event: PointerEvent) => {
+      if (event.relatedTarget === null) setPointerInside(false);
+    };
+    document.addEventListener("pointerover", onDocPointerOver);
+    document.addEventListener("pointerout", onDocPointerOut);
+    return () => {
+      document.removeEventListener("pointerover", onDocPointerOver);
+      document.removeEventListener("pointerout", onDocPointerOut);
+    };
+  }, [pointerInside]);
+
+  // A menu or dialog that closes may have released pointer capture outside the list.
+  React.useEffect(() => {
+    const wasOpen = prevOverlayRef.current;
+    prevOverlayRef.current = overlay;
+    if (!wasOpen || overlay) return;
+    const checkHover = () => {
+      setPointerInside(regionsRef.current().some(isElementHovered));
+    };
+    checkHover();
+    const frame = requestAnimationFrame(checkHover);
+    return () => cancelAnimationFrame(frame);
+  }, [overlay]);
 
   // A focused row that goes (deleted, or moved out by a filter) fires no
   // focusout, so read focus again after every render.
@@ -277,13 +286,23 @@ export function InboxView({
 }: InboxViewProps) {
   const rootRef = React.useRef<HTMLDivElement>(null);
   const shelfRef = React.useRef<HTMLElement>(null);
+  const [rootEl, setRootEl] = React.useState<HTMLDivElement | null>(null);
+  const [shelfEl, setShelfEl] = React.useState<HTMLElement | null>(null);
+  const assignRootRef = React.useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    setRootEl(node);
+  }, []);
+  const assignShelfRef = React.useCallback((node: HTMLElement | null) => {
+    shelfRef.current = node;
+    setShelfEl(node);
+  }, []);
   const regions = React.useCallback(() => [rootRef.current, shelfRef.current], []);
-  const [, tick] = React.useReducer((count: number) => count + 1, 0);
+  const [clockTick, tick] = React.useReducer((count: number) => count + 1, 0);
   const [showAllEarlier, setShowAllEarlier] = React.useState(false);
   const [touched, setTouched] = React.useState<ReadonlySet<string>>(() => new Set());
   const { collapsed: workingCollapsed, setCollapsed: setWorkingCollapsed } =
     useWorkingShelfCollapsed();
-  const inUse = useListInUse(regions);
+  const inUse = useListInUse(regions, rootEl, shelfEl);
   const sidebarHeight = useSidebarHeight(rootRef);
   const frozen = inUse && !searching;
   React.useImperativeHandle(
@@ -320,21 +339,57 @@ export function InboxView({
   const lastEntriesRef = React.useRef<ReadonlyMap<string, InboxEntry>>(new Map());
   const offlineSinceRef = React.useRef(new Map<string, number>());
   const wasFrozenRef = React.useRef(false);
+  const stableNowRef = React.useRef<{
+    entries: readonly InboxEntry[];
+    fullResetKey: string;
+    clockTick: number;
+    now: number;
+  } | null>(null);
 
-  const now = clock();
+  const rawNow = clock();
   const fullResetKey = `${resetKey}\u0000${showAllEarlier ? "all" : "capped"}\u0000${searching ? "search" : ""}`;
+  let now = rawNow;
+  if (clock === Date.now) {
+    const prev = stableNowRef.current;
+    if (
+      prev &&
+      prev.entries === entries &&
+      prev.fullResetKey === fullResetKey &&
+      prev.clockTick === clockTick &&
+      rawNow - prev.now < 400
+    ) {
+      now = prev.now;
+    } else {
+      stableNowRef.current = { entries, fullResetKey, clockTick, now: rawNow };
+    }
+  }
   const reset = resetRef.current !== fullResetKey;
-  const entryByKey = new Map(entries.map((entry) => [entry.key, entry] as const));
-  const present = presentProp ?? new Set([...entryByKey.keys(), ...(unlisted?.keys() ?? [])]);
-  const organization = organizeInbox(
-    entries,
-    now,
-    searching
-      ? { recentWindowMs: Number.POSITIVE_INFINITY, showAllEarlier: true, includeTriaged: true }
-      : { showAllEarlier },
+  const entryByKey = React.useMemo(
+    () => new Map(entries.map((entry) => [entry.key, entry] as const)),
+    [entries],
   );
-  const live = inboxDisplayOrder(organization);
-  const earlierOverflow = organization.earlierOverflow.map((row) => row.key);
+  const present = React.useMemo(
+    () => presentProp ?? new Set([...entryByKey.keys(), ...(unlisted?.keys() ?? [])]),
+    [entryByKey, presentProp, unlisted],
+  );
+  const organization = React.useMemo(
+    () =>
+      organizeInbox(
+        entries,
+        now,
+        searching
+          ? { recentWindowMs: Number.POSITIVE_INFINITY, showAllEarlier: true, includeTriaged: true }
+          : { showAllEarlier },
+      ),
+    [entries, now, searching, showAllEarlier],
+  );
+  const { live, earlierOverflow } = React.useMemo(
+    () => ({
+      live: inboxDisplayOrder(organization),
+      earlierOverflow: organization.earlierOverflow.map((row) => row.key),
+    }),
+    [organization],
+  );
   const debounced = debounceNeedsYouLeave({
     previous: reset ? [] : shownNeedsYouRef.current,
     next: live,
@@ -420,8 +475,37 @@ export function InboxView({
     onShortcutOrderChangeRef.current?.(shortcutSignature ? shortcutSignature.split("\u0000") : []);
   }, [shortcutSignature]);
 
-  useFlip(rootRef, regions, { skip: reset || releasing });
+  const mainEmpty = MAIN_SECTIONS.every(({ id }) => sectionRows[id].length === 0);
+  const workingRows = sectionRows.working;
+  // A search that only matches working chats shows them on the shelf, not "No matches".
+  const showEmpty = mainEmpty && (!searching || workingRows.length === 0);
+  const shelfMaxHeight = sidebarHeight ? `${Math.round(sidebarHeight * 0.4)}px` : "40vh";
+  const apart = shelfHost !== null;
+  const flipOrderKey = [
+    MAIN_SECTIONS.map(
+      ({ id }) => `${id}:${sectionRows[id].map(({ row }) => row.key).join(",")}`,
+    ).join(";"),
+    workingCollapsed
+      ? "working:collapsed"
+      : `working:${workingRows.map(({ row }) => row.key).join(",")}`,
+    `more:${moreCount > 0 ? 1 : 0}`,
+    `empty:${showEmpty ? 1 : 0}`,
+    `apart:${apart ? 1 : 0}`,
+  ].join("|");
+
+  useFlip(rootRef, regions, flipOrderKey, { skip: reset || releasing });
   useFocusFollowsRemoval(regions);
+
+  const touchHandlersRef = React.useRef(new Map<string, () => void>());
+  const getTouchHandler = React.useCallback((key: string) => {
+    let handler = touchHandlersRef.current.get(key);
+    if (!handler) {
+      handler = () =>
+        setTouched((current) => (current.has(key) ? current : new Set(current).add(key)));
+      touchHandlersRef.current.set(key, handler);
+    }
+    return handler;
+  }, []);
 
   const focusAfterShowMoreRef = React.useRef<number | null>(null);
   React.useLayoutEffect(() => {
@@ -448,26 +532,16 @@ export function InboxView({
           status,
           ...(description ? { description } : {}),
           dimmed: row.leaving || !entry.signals.hostOnline,
-          touch: () =>
-            setTouched((current) =>
-              current.has(row.key) ? current : new Set(current).add(row.key),
-            ),
+          touch: getTouchHandler(row.key),
         })}
       </div>
     );
   };
 
-  const mainEmpty = MAIN_SECTIONS.every(({ id }) => sectionRows[id].length === 0);
-  const workingRows = sectionRows.working;
-  // A search that only matches working chats shows them on the shelf, not "No matches".
-  const showEmpty = mainEmpty && (!searching || workingRows.length === 0);
-  const shelfMaxHeight = sidebarHeight ? `${Math.round(sidebarHeight * 0.4)}px` : "40vh";
-  const apart = shelfHost !== null;
-
   const shelf =
     workingRows.length > 0 ? (
       <section
-        ref={shelfRef}
+        ref={assignShelfRef}
         role="group"
         aria-label="Working"
         data-inbox-section="working"
@@ -514,7 +588,7 @@ export function InboxView({
 
   return (
     <div
-      ref={rootRef}
+      ref={assignRootRef}
       data-inbox-view=""
       data-inbox-frozen={frozen ? "true" : undefined}
       data-inbox-flip-root=""
@@ -592,15 +666,20 @@ export function InboxView({
 function useFlip(
   rootRef: React.RefObject<HTMLElement | null>,
   regions: Regions,
+  orderKey: string,
   { skip }: { skip: boolean },
 ) {
   const positionsRef = React.useRef(new Map<string, { frame: Element; top: number }>());
+  const regionsRef = React.useRef(regions);
+  regionsRef.current = regions;
+  const skipRef = React.useRef(skip);
+  skipRef.current = skip;
   React.useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     const next = new Map<string, { frame: Element; top: number }>();
     const shifts = new Map<HTMLElement, number>();
-    const rows = inboxRows(regions);
+    const rows = inboxRows(regionsRef.current);
     for (const row of rows) {
       const frame = row.parentElement?.closest("[data-inbox-flip-root]") ?? root;
       const shift = translateY(row);
@@ -630,7 +709,7 @@ function useFlip(
         moves.push({ row, offset: before.top + shifts.get(row)! - after.top });
     }
     if (moves.length === 0) return;
-    const animate = !skip && moves.length <= FLIP_MAX_ROWS && !prefersReducedMotion();
+    const animate = !skipRef.current && moves.length <= FLIP_MAX_ROWS && !prefersReducedMotion();
     for (const { row, offset } of moves) {
       for (const animation of row.getAnimations?.() ?? []) animation.cancel();
       if (
@@ -647,7 +726,7 @@ function useFlip(
         { duration: FLIP_DURATION_MS, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
     }
-  });
+  }, [orderKey, rootRef]);
 }
 
 /** The vertical offset a running slide has the row at, from its computed transform. */

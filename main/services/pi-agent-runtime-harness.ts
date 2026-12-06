@@ -516,22 +516,31 @@ function validateExtensions(extensions: readonly PiAgentRuntimeExtension[]): voi
   }
 }
 
+/** Deep-frozen host snapshots need not be cloned or frozen again across passes. */
+const frozenHostSnapshots = new WeakSet<object>();
+
 function snapshotExtension(extension: PiAgentRuntimeExtension): PiAgentRuntimeExtension {
+  if (frozenHostSnapshots.has(extension)) return extension;
   const seen = new Map<object, object>();
-  const tools = extension.tools?.map((tool) => snapshotAgentTool(tool, seen));
-  return Object.freeze({
+  const tools = extension.tools
+    ? Object.freeze(extension.tools.map((tool) => snapshotAgentTool(tool, seen)))
+    : undefined;
+  if (tools) frozenHostSnapshots.add(tools);
+  const entryProjectors = extension.entryProjectors
+    ? Object.freeze({ ...extension.entryProjectors })
+    : undefined;
+  if (entryProjectors) frozenHostSnapshots.add(entryProjectors);
+  const snapshot = Object.freeze({
     id: extension.id.trim(),
     ...(extension.systemPrompt === undefined ? {} : { systemPrompt: extension.systemPrompt }),
     ...(extension.volatileSystemPrompt === undefined
       ? {}
       : { volatileSystemPrompt: extension.volatileSystemPrompt }),
-    ...(tools === undefined ? {} : { tools: Object.freeze(tools) }),
+    ...(tools === undefined ? {} : { tools }),
     ...(extension.resources === undefined
       ? {}
       : { resources: snapshotResources(extension.resources) }),
-    ...(extension.entryProjectors === undefined
-      ? {}
-      : { entryProjectors: Object.freeze({ ...extension.entryProjectors }) }),
+    ...(entryProjectors === undefined ? {} : { entryProjectors }),
     ...(extension.transformContext === undefined
       ? {}
       : { transformContext: extension.transformContext }),
@@ -550,35 +559,47 @@ function snapshotExtension(extension: PiAgentRuntimeExtension): PiAgentRuntimeEx
     ...(extension.onRuntimeEvent === undefined ? {} : { onRuntimeEvent: extension.onRuntimeEvent }),
     ...(extension.onEvent === undefined ? {} : { onEvent: extension.onEvent }),
   });
+  frozenHostSnapshots.add(snapshot);
+  return snapshot;
 }
 
 /** `seen` is shared across one inventory so tools that reference one server's discovery record keep sharing one frozen copy. */
 function snapshotAgentTool(tool: AgentTool, seen: Map<object, object>): AgentTool {
+  if (frozenHostSnapshots.has(tool)) return tool;
+  const cached = seen.get(tool);
+  if (cached) return cached as AgentTool;
   const discovery = (tool as AgentTool & { discovery?: unknown }).discovery;
-  return Object.freeze({
+  const snapshot = Object.freeze({
     ...tool,
     parameters: cloneAndDeepFreeze(tool.parameters, seen),
     ...(discovery === undefined ? {} : { discovery: cloneAndDeepFreeze(discovery, seen) }),
   });
+  seen.set(tool, snapshot);
+  frozenHostSnapshots.add(snapshot);
+  return snapshot;
 }
 
 function snapshotResources(resources: AgentHarnessResources): AgentHarnessResources {
-  return Object.freeze({
-    ...(resources.skills
-      ? { skills: Object.freeze(resources.skills.map((skill) => cloneAndDeepFreeze(skill))) }
-      : {}),
-    ...(resources.promptTemplates
-      ? {
-          promptTemplates: Object.freeze(
-            resources.promptTemplates.map((template) => cloneAndDeepFreeze(template)),
-          ),
-        }
-      : {}),
+  if (frozenHostSnapshots.has(resources)) return resources;
+  const skills = resources.skills
+    ? Object.freeze(resources.skills.map((skill) => cloneAndDeepFreeze(skill)))
+    : undefined;
+  if (skills) frozenHostSnapshots.add(skills);
+  const promptTemplates = resources.promptTemplates
+    ? Object.freeze(resources.promptTemplates.map((template) => cloneAndDeepFreeze(template)))
+    : undefined;
+  if (promptTemplates) frozenHostSnapshots.add(promptTemplates);
+  const snapshot = Object.freeze({
+    ...(skills ? { skills } : {}),
+    ...(promptTemplates ? { promptTemplates } : {}),
   }) as AgentHarnessResources;
+  frozenHostSnapshots.add(snapshot);
+  return snapshot;
 }
 
-function cloneAndDeepFreeze<T>(value: T, seen = new Map<object, object>()): T {
+function cloneAndDeepFreeze<T>(value: T, seen = new Map<object, object>(), depth = 0): T {
   if (!value || typeof value !== "object") return value;
+  if (frozenHostSnapshots.has(value)) return value;
   const existing = seen.get(value);
   if (existing) return existing as T;
   const clone: object = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
@@ -592,12 +613,52 @@ function cloneAndDeepFreeze<T>(value: T, seen = new Map<object, object>()): T {
       "value" in descriptor
         ? {
             ...descriptor,
-            value: cloneAndDeepFreeze(descriptor.value, seen),
+            value: cloneAndDeepFreeze(descriptor.value, seen, depth + 1),
           }
         : descriptor,
     );
   }
-  return Object.freeze(clone) as T;
+  const frozen = Object.freeze(clone) as T;
+  if (depth === 0) {
+    for (const frozenClone of seen.values()) {
+      frozenHostSnapshots.add(frozenClone);
+    }
+  }
+  return frozen;
+}
+
+/**
+ * Freezes immediate tool-call hook inputs while deferring deep cloning of
+ * `context` (`messages` / `tools`) until an extension explicitly accesses it.
+ */
+function snapshotToolHookContext<
+  T extends {
+    toolCall: unknown;
+    args: unknown;
+    context: unknown;
+    result?: unknown;
+    isError?: boolean;
+  },
+>(value: T): T {
+  const snapshot: Record<string, unknown> = {
+    toolCall: cloneAndDeepFreeze(value.toolCall),
+    args: cloneAndDeepFreeze(value.args),
+    ...("result" in value ? { result: cloneAndDeepFreeze(value.result) } : {}),
+    ...("isError" in value ? { isError: value.isError } : {}),
+  };
+  let frozenNestedContext: unknown;
+  let hasFrozenNestedContext = false;
+  Object.defineProperty(snapshot, "context", {
+    enumerable: true,
+    get() {
+      if (!hasFrozenNestedContext) {
+        frozenNestedContext = cloneAndDeepFreeze(value.context);
+        hasFrozenNestedContext = true;
+      }
+      return frozenNestedContext;
+    },
+  });
+  return Object.freeze(snapshot) as T;
 }
 
 function composeTools(
@@ -1432,7 +1493,7 @@ export class PiAgentRuntimeHarness {
                 if (!extension.beforeToolCall) continue;
                 try {
                   const result = await extension.beforeToolCall(
-                    cloneAndDeepFreeze(context),
+                    snapshotToolHookContext(context),
                     signal,
                   );
                   if (result?.block) return result;
@@ -1514,7 +1575,7 @@ export class PiAgentRuntimeHarness {
                 if (!extension.afterToolCall) continue;
                 try {
                   const extensionPatch = await extension.afterToolCall(
-                    cloneAndDeepFreeze(current),
+                    snapshotToolHookContext(current),
                     signal,
                   );
                   if (!extensionPatch) continue;

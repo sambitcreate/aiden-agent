@@ -116,7 +116,7 @@ type CapabilityStorePort = Pick<
   | "invalidateBotAuthority"
   | "invalidateChatAuthority"
 > &
-  Partial<Pick<BotCapabilityStore, "getBotVisionModelAuthority">>;
+  Partial<Pick<BotCapabilityStore, "getBotVisionModelAuthority" | "isLegacyMigrationSealed">>;
 
 type ManagedWorkspacePort = Pick<
   BotManagedWorkspaceCore,
@@ -212,6 +212,7 @@ export interface BotApplicationDependencies {
     clearChatJournal(chatId: string): Promise<void>;
   };
   assertChatDeletionAllowed?: (botId: string, chatId: string) => Promise<void>;
+  onBotCreated?: (bot: BotDefinition) => void;
   mintBotId?(): string;
   mintChatId?(): string;
   mintOperationId?(): string;
@@ -893,7 +894,8 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
     const botChats = (await deps.chatStore.list()).filter(
       (chat): chat is typeof chat & { botId: string } => chat.botId !== undefined,
     );
-    const runtimeCatalog = await deps.catalog.snapshotForRuntime();
+    let runtimeCatalogPromise: ReturnType<CatalogPort["snapshotForRuntime"]> | undefined;
+    const getRuntimeCatalog = () => (runtimeCatalogPromise ??= deps.catalog.snapshotForRuntime());
     const externallySealed = await deps.migrationSeal.isSealed();
     const audit = await deps.capabilityStore.auditBotInventory(botIds);
     if (audit.orphanedBotIds.length > 0) {
@@ -910,12 +912,21 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
         }
       }
     }
-    await deps.capabilityStore.migrateLegacyBotsToFull({
+    const legacyMigrationSealed = (await deps.capabilityStore.isLegacyMigrationSealed?.()) ?? false;
+    const migrateInput = {
       botIds,
       chats: botChats.map(({ id: chatId, botId }) => ({ chatId, botId })),
-      catalogRevision: runtimeCatalog.catalog.revision,
-      confirmedExplicitFull: true,
-    });
+      confirmedExplicitFull: true as const,
+    };
+    if (legacyMigrationSealed) {
+      await deps.capabilityStore.migrateLegacyBotsToFull(migrateInput);
+    } else {
+      const runtimeCatalog = await getRuntimeCatalog();
+      await deps.capabilityStore.migrateLegacyBotsToFull({
+        ...migrateInput,
+        catalogRevision: runtimeCatalog.catalog.revision,
+      });
+    }
 
     // Provider/model belongs to the Bot. Older Full policies predate that
     // invariant, so adopt their canonical chat selection (or the first
@@ -997,6 +1008,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
           (chatPolicy.custom.providerId !== authority.selection.providerId ||
             chatPolicy.custom.modelId !== authority.selection.modelId)
         ) {
+          const runtimeCatalog = await getRuntimeCatalog();
           await deps.capabilityStore.updateChatPolicy({
             chatId: canonical.id,
             expectedRevision: chatPolicy.revision,
@@ -2004,6 +2016,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
           operation = await advance(operation, "identity_committed");
           await deps.lifecycleJournal.complete(operationId, "identity_committed");
           reportBotCreated(input.presetId, input.source);
+          deps.onBotCreated?.(bot);
           return bot;
         } catch (error) {
           const visible = await deps.botStore.get(botId);
@@ -2015,6 +2028,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
               await requirePolicyForVisibleBot(botId);
             });
             reportBotCreated(input.presetId, input.source);
+            deps.onBotCreated?.(visible);
             return (await deps.botStore.get(botId))!;
           }
           try {

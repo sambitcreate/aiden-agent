@@ -47,9 +47,10 @@ import {
   Text,
 } from "../ui";
 import { ProviderIcon } from "../provider-icon";
-import { webSearchApi } from "../../lib/ipc";
+import { webSearchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
-import { queryKeys, useWebSearch } from "../../lib/queries";
+import { queryKeys } from "../../lib/queries";
+import { useWebSearch } from "../../lib/queries-settings";
 import type {
   BoundedNonSecretProviderConfig,
   WebSearchProviderId,

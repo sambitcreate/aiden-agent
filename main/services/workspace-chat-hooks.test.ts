@@ -1303,3 +1303,38 @@ test("input the run ended before reading is screened once, and its hook context 
   );
   assert.match(sent, /then run the tests/u);
 });
+
+test("runtimeExtension omits aiden.hooks or unused handlers when no matching hooks apply", () => {
+  const emptyHooks = createWorkspaceChatHooks({ chatId: "c" }, fakeDispatcher({}).dispatcher);
+  assert.equal(
+    emptyHooks.runtimeExtension({
+      promptTimestamp: () => undefined,
+      turnContext: () => undefined,
+    }),
+    undefined,
+  );
+
+  // With turn context but no tool hooks, only transformContext is attached.
+  const turnOnly = emptyHooks.runtimeExtension({
+    promptTimestamp: () => 1,
+    turnContext: () => "session context",
+  });
+  assert.ok(turnOnly);
+  assert.ok(turnOnly.transformContext);
+  assert.equal(turnOnly.afterToolCall, undefined);
+  assert.equal(turnOnly.finishTurn, undefined);
+
+  // With PostToolUse hooks and no turn/input context, transformContext is omitted.
+  const postOnlyHooks = createWorkspaceChatHooks(
+    { chatId: "c" },
+    fakeDispatcher({ PostToolUse: { ranHooks: ["check"] } }).dispatcher,
+  );
+  const postOnly = postOnlyHooks.runtimeExtension({
+    promptTimestamp: () => undefined,
+    turnContext: () => undefined,
+  });
+  assert.ok(postOnly);
+  assert.equal(postOnly.transformContext, undefined);
+  assert.ok(postOnly.afterToolCall);
+  assert.ok(postOnly.finishTurn);
+});

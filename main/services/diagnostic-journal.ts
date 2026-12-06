@@ -44,6 +44,8 @@ export interface DiagnosticJournalOptions {
   targetPath: string;
   profile: DiagnosticRuntimeProfile;
   writeMode?: "all" | "fatal-only";
+  /** Skip synchronous startup pruning so initialization runs non-blocking post-admission. */
+  deferPrune?: boolean;
   now?: () => Date;
   sessionId?: string;
 }
@@ -204,23 +206,43 @@ function removeLegacyDevelopmentLogs(target: string): void {
   }
 }
 
+function parseOldestRecordTimestamp(prefix: Buffer): number | null {
+  const firstLine = prefix.toString("utf8").split("\n", 1)[0];
+  if (!firstLine) return null;
+  const at = (JSON.parse(firstLine) as { at?: unknown }).at;
+  if (typeof at !== "string") return null;
+  const value = Date.parse(at);
+  return Number.isFinite(value) ? value : null;
+}
+
 function oldestRecordAtMs(target: string): number | null {
   const descriptor = openSync(target, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
   try {
     const metadata = fstatSync(descriptor);
     if (!metadata.isFile() || metadata.nlink !== 1 || metadata.size === 0) return null;
     const prefix = Buffer.alloc(Math.min(MAX_DIAGNOSTIC_EVENT_BYTES + 1, metadata.size));
-    readSync(descriptor, prefix, 0, prefix.length, 0);
-    const firstLine = prefix.toString("utf8").split("\n", 1)[0];
-    if (!firstLine) return null;
-    const at = (JSON.parse(firstLine) as { at?: unknown }).at;
-    if (typeof at !== "string") return null;
-    const value = Date.parse(at);
-    return Number.isFinite(value) ? value : null;
+    const bytesRead = readSync(descriptor, prefix, 0, prefix.length, 0);
+    return parseOldestRecordTimestamp(prefix.subarray(0, bytesRead));
   } catch {
     return null;
   } finally {
     closeSync(descriptor);
+  }
+}
+
+async function oldestRecordAtMsAsync(target: string): Promise<number | null> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(target, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const metadata = await handle.stat();
+    if (!metadata.isFile() || metadata.nlink !== 1 || metadata.size === 0) return null;
+    const prefix = Buffer.alloc(Math.min(MAX_DIAGNOSTIC_EVENT_BYTES + 1, metadata.size));
+    const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0);
+    return parseOldestRecordTimestamp(prefix.subarray(0, bytesRead));
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -367,7 +389,7 @@ async function pruneExpired(target: string): Promise<void> {
     const candidate = rotatedPath(target, index);
     try {
       const metadata = await fs.lstat(candidate);
-      const oldestAtMs = oldestRecordAtMs(candidate);
+      const oldestAtMs = await oldestRecordAtMsAsync(candidate);
       if (
         !metadata.isFile() ||
         metadata.isSymbolicLink() ||
@@ -438,7 +460,7 @@ async function pruneGeneralRetentionAt(target: string, currentMs: number): Promi
         await fs.rm(candidate, { force: true });
         return true;
       }
-      const oldestAtMs = oldestRecordAtMs(candidate);
+      const oldestAtMs = await oldestRecordAtMsAsync(candidate);
       if (
         metadata.size > 0 &&
         (oldestAtMs === null ? metadata.mtimeMs < cutoff : oldestAtMs < cutoff)
@@ -522,6 +544,17 @@ export function pruneDiagnosticJournalRetention(at = new Date()): Promise<void> 
   return sweep;
 }
 
+export function pruneExpiredDiagnosticJournal(): Promise<void> {
+  if (!targetPath) return Promise.resolve();
+  const target = targetPath;
+  openBatch = null;
+  const sweep = queue.then(() => pruneExpired(target));
+  queue = sweep.catch(() => {
+    writeFailed = true;
+  });
+  return sweep;
+}
+
 export function initDiagnosticJournal(options: DiagnosticJournalOptions): void {
   if (retentionTimer) clearInterval(retentionTimer);
   targetPath = options.targetPath;
@@ -557,7 +590,7 @@ export function initDiagnosticJournal(options: DiagnosticJournalOptions): void {
     } else if (currentMetadata.size > 0) {
       rotateSync(options.targetPath);
     }
-    pruneExpiredSync(options.targetPath);
+    if (!options.deferPrune) pruneExpiredSync(options.targetPath);
     const fatal = fatalPath(options.targetPath);
     ensureJournalFile(fatal);
     const fatalMetadata = lstatSync(fatal);

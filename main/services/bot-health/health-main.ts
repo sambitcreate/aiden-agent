@@ -126,6 +126,14 @@ let preflight: ReturnType<typeof createBotRoutinePreflight> | undefined;
 let rearmTimer: ReturnType<typeof setInterval> | undefined;
 let onResume: (() => void) | undefined;
 
+/** Trigger a preflight re-arm when Bot scheduled routines change. */
+export function rearmBotHealth(): void {
+  if (!preflight) return;
+  void preflight
+    .rearm()
+    .catch((error: unknown) => logger.warn("bots", "Could not arm Bot pre-fire checks.", error));
+}
+
 export function startBotHealth(): void {
   if (preflight) return;
   void import("../bot-delivery/funnel-main.js").then(({ startBotDeliveryFlush }) =>
@@ -137,6 +145,20 @@ export function startBotHealth(): void {
   void import("../bot-routine-events/sources-main.js").then(({ startBotEventRoutines }) =>
     startBotEventRoutines(),
   );
+  const syncRearmTimer = (hasEnabledBotRoutines: boolean): void => {
+    if (!preflight) return;
+    if (hasEnabledBotRoutines) {
+      if (!rearmTimer) {
+        rearmTimer = setInterval(rearmBotHealth, REARM_INTERVAL_MS);
+        rearmTimer.unref?.();
+      }
+      return;
+    }
+    if (rearmTimer) {
+      clearInterval(rearmTimer);
+      rearmTimer = undefined;
+    }
+  };
   preflight = createBotRoutinePreflight({
     routines: () => scheduleStore.list(),
     run: (botId, routineId, signal) =>
@@ -152,16 +174,11 @@ export function startBotHealth(): void {
       timer.unref?.();
       return { cancel: () => clearTimeout(timer) };
     },
+    onRearmed: syncRearmTimer,
     onError: (error) => logger.warn("bots", "A Bot pre-fire check failed.", error),
   });
-  const rearm = () =>
-    void preflight
-      ?.rearm()
-      .catch((error: unknown) => logger.warn("bots", "Could not arm Bot pre-fire checks.", error));
-  rearm();
-  rearmTimer = setInterval(rearm, REARM_INTERVAL_MS);
-  rearmTimer.unref?.();
-  onResume = rearm;
+  rearmBotHealth();
+  onResume = rearmBotHealth;
   powerMonitor.on("resume", onResume);
   setBotRoutineAfterPersonFailure((botId, routineId) => {
     void checkBotHealth(botId, "after_failure", routineId).catch((error: unknown) =>

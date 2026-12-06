@@ -4,7 +4,8 @@
 // chat composer and Quick Chat use AgentModelPopover instead.
 
 import * as React from "react";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
+import { Button } from "./ui-core";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
 import { cn } from "../lib/ui-utils";
 import {
   alsoViaLabel,

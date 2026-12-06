@@ -24,7 +24,7 @@ import {
   Text,
   type BadgeColor,
 } from "../ui";
-import { devicesApi } from "../../lib/ipc";
+import { devicesApi } from "../../lib/ipc-devices";
 import type { DeviceHostInfo, DeviceServiceState } from "../../shared/devices";
 import {
   describeDeviceHostCheck,

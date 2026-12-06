@@ -2,7 +2,15 @@
 // the oracle for what each handler did.
 
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "node:test";
+import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
+import { hasPersistedGoals } from "../services/goal/goal-persisted-check.js";
+import {
+  cacheBufferedGoalWindowView,
+  drainBufferedGoalWindowViews,
+} from "../services/goal/goal-window-view-cache.js";
 import { GoalLoop } from "../services/goal/goal-loop.js";
 import {
   GOAL_CLEAR_CHANNEL,
@@ -273,4 +281,90 @@ test("a suggested goal is read and dismissed with Not now, and Start (a goal set
   })) as { source: string };
   assert.equal(set.source, "proposal");
   assert.equal(await invoke(GOAL_PROPOSAL_CHANNEL, "chat-1"), null);
+});
+
+test("hasPersistedGoals is fail-closed and stays false when follow-through has no saved goals", async (t) => {
+  const userData = await temporaryDirectory(t, "aiden-goals-check-");
+  assert.equal(await hasPersistedGoals(userData), false);
+
+  const ftDir = path.join(userData, "follow-through");
+  await mkdir(ftDir, { recursive: true });
+  await writeFile(
+    path.join(ftDir, "state.json"),
+    JSON.stringify({ version: 1, follows: [], checks: [], goals: [] }),
+  );
+  assert.equal(await hasPersistedGoals(userData), false);
+
+  await writeFile(path.join(ftDir, "state.json"), "{corrupt-json");
+  assert.equal(await hasPersistedGoals(userData), true);
+
+  await writeFile(
+    path.join(ftDir, "state.json"),
+    JSON.stringify({
+      version: 1,
+      follows: [],
+      checks: [],
+      goals: [
+        {
+          version: 1,
+          id: "g-1",
+          chatId: "chat-1",
+          boot: "b-1",
+          unusableReviews: 0,
+          objective: "Ship",
+          source: "slash",
+          status: "paused",
+          rounds: 1,
+          maxRounds: 5,
+          stalls: 0,
+          setAt: 10,
+          updatedAt: 20,
+          revision: 1,
+        },
+      ],
+    }),
+  );
+  assert.equal(await hasPersistedGoals(userData), true);
+});
+
+test("buffered goal window views replay latest state and prune destroyed documents", () => {
+  const goneListeners = new Map<string, () => void>();
+  cacheBufferedGoalWindowView(
+    {
+      documentId: "doc-1",
+      send: () => {},
+      onGone: (cb) => {
+        goneListeners.set("doc-1", cb);
+        return () => goneListeners.delete("doc-1");
+      },
+    },
+    { chatId: "chat-a", focused: false },
+  );
+  cacheBufferedGoalWindowView(
+    {
+      documentId: "doc-1",
+      send: () => {},
+      onGone: () => () => {},
+    },
+    { chatId: "chat-b", focused: true },
+  );
+  cacheBufferedGoalWindowView(
+    {
+      documentId: "doc-2",
+      send: () => {},
+      onGone: (cb) => {
+        goneListeners.set("doc-2", cb);
+        return () => goneListeners.delete("doc-2");
+      },
+    },
+    { chatId: "chat-c", focused: false },
+  );
+  goneListeners.get("doc-2")?.();
+
+  const drained = drainBufferedGoalWindowViews();
+  assert.deepEqual(
+    drained.map((entry) => ({ id: entry.document.documentId, view: entry.view })),
+    [{ id: "doc-1", view: { chatId: "chat-b", focused: true } }],
+  );
+  assert.deepEqual(drainBufferedGoalWindowViews(), []);
 });

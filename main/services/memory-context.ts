@@ -461,6 +461,7 @@ export async function createMemoryExtension(options: {
   scope: MemoryScope;
   provenance?: MemoryProvenance;
   enabled?: () => Promise<boolean>;
+  beforeRecall?: () => Promise<void>;
 }): Promise<PiAgentRuntimeExtension> {
   const prompt = formatAlwaysOnMemory(options.scope, await options.store.alwaysOn(options.scope));
   const recall: AgentTool = declarePiRuntimeReplay(
@@ -480,6 +481,7 @@ export async function createMemoryExtension(options: {
         }
         const query = (parameters as { query?: unknown }).query;
         if (typeof query !== "string") throw new Error("The memory query is invalid.");
+        await options.beforeRecall?.();
         const results = await options.store.recall(options.scope, query);
         return {
           content: [

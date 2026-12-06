@@ -67,7 +67,7 @@ test("polish contracts preserve focus, targets, numeric stability, and text scal
 });
 
 test("theme preview geometry exists at rest independently of keyboard focus", () => {
-  const css = source("../styles.css");
+  const css = source("../main/settings/settings.css");
   const base = css.match(/^\.appearance-mode-preview \{([^}]+)\}/mu)?.[1];
   assert.ok(base, "standalone base preview selector must exist");
   assert.match(base, /display: flex/u);

@@ -14,9 +14,9 @@ import {
   SelectValue,
   toast,
 } from "../../components/ui";
-import { botComputersApi } from "../../lib/ipc";
+import { botComputersApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { useBots } from "../../lib/queries";
+import { useBots } from "../../lib/queries-bots";
 import { useBotComputersCache, useBotComputersStatus } from "../../lib/use-bot-computers";
 import type { BotDefinition } from "../../shared/bots";
 import {

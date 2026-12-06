@@ -15,7 +15,7 @@ import {
   Text,
   Textarea,
 } from "../../components/ui";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import type { createBotPeerApi } from "../../lib/bot-peers-api";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type {

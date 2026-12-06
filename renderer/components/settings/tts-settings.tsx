@@ -18,7 +18,7 @@ import {
   Text,
   toast,
 } from "../ui";
-import { ttsApi } from "../../lib/ipc";
+import { ttsApi } from "../../lib/ipc-tts";
 import { useReadAloud } from "../../lib/tts-client";
 import {
   TTS_MODEL_IDS,

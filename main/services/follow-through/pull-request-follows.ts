@@ -108,6 +108,7 @@ export class PullRequestFollows {
   private tickingActive = false;
   private kickRequested = false;
   private wakeTick: (() => void) | undefined;
+  private started = false;
   private closed = false;
   private readonly pausedChats = new Set<string>();
   private readonly pollsInFlight = new Map<string, AbortController>();
@@ -134,6 +135,7 @@ export class PullRequestFollows {
         continue;
       this.records.set(PullRequestFollows.id(record.chatId, followKey(record)), { ...record });
     }
+    this.syncPollingTimer();
   }
 
   list(chatId: string): PullRequestFollowView[] {
@@ -172,6 +174,7 @@ export class PullRequestFollows {
     this.records.set(id, record);
     this.pruneEnded(input.chatId);
     this.changed(input.chatId);
+    this.syncPollingTimer();
     this.kick();
     return followView(record);
   }
@@ -188,6 +191,7 @@ export class PullRequestFollows {
     this.records.set(id, stopFollow(record, reason, this.deps.now()));
     this.nudges.delete(id);
     this.armNudgeTimer();
+    this.syncPollingTimer();
     this.changed(chatId);
     return true;
   }
@@ -217,22 +221,46 @@ export class PullRequestFollows {
     }
     if (!removed) return;
     this.armNudgeTimer();
+    this.syncPollingTimer();
     this.changed(chatId);
   }
 
+  private hasFollowing(): boolean {
+    for (const record of this.records.values()) {
+      if (record.state === "following") return true;
+    }
+    return false;
+  }
+
+  private syncPollingTimer(): void {
+    if (this.started && !this.closed && this.hasFollowing()) {
+      if (!this.timer) {
+        this.timer = setInterval(() => this.kick(), TICK_MS);
+        this.timer.unref?.();
+      }
+      return;
+    }
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
   start(): void {
-    if (this.timer || this.closed) return;
-    this.timer = setInterval(() => this.kick(), TICK_MS);
-    this.timer.unref?.();
-    this.kick();
+    if (this.closed) return;
+    this.started = true;
+    this.syncPollingTimer();
+    if (this.hasFollowing()) {
+      this.kick();
+    }
   }
 
   shutdown(): void {
     this.closed = true;
+    this.started = false;
     for (const controller of this.pollsInFlight.values()) controller.abort();
     this.wakeTick?.();
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
+    this.syncPollingTimer();
     this.nudges.clear();
     this.armNudgeTimer();
   }
@@ -423,6 +451,7 @@ export class PullRequestFollows {
         this.pollsInFlight.delete(id);
       }
       this.armNudgeTimer();
+      this.syncPollingTimer();
     }
   }
 

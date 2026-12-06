@@ -1249,3 +1249,34 @@ test("starting read aloud counts once, and a refused start counts nothing", asyn
   await flush();
   assert.deepEqual(sent, [{ event: "voice_used", props: { mode: "read_aloud", engine: "cloud" } }]);
 });
+
+test("AidenRemoteTtsService arms its idle timer only while sessions exist", async (t) => {
+  const setIntervalMock = t.mock.method(globalThis, "setInterval");
+  const clearIntervalMock = t.mock.method(globalThis, "clearInterval");
+  let now = 1_000;
+  const h = harness({ enabled: true });
+  const remote = new AidenRemoteTtsService(h.service, () => now);
+  t.after(() => remote.close());
+
+  assert.equal(
+    setIntervalMock.mock.callCount(),
+    0,
+    "idle coordinator with no sessions arms no timer",
+  );
+
+  const authority = {
+    deviceId: "dev-timer",
+    chatId: "chat-1",
+    current: () => true,
+    authorize: async () => undefined,
+  };
+  await remote.start(authority, startRequest(h));
+  assert.equal(setIntervalMock.mock.callCount(), 1, "first session arms the idle timer");
+
+  remote.revokeDevice("dev-timer");
+  assert.equal(
+    clearIntervalMock.mock.callCount(),
+    1,
+    "removing the last session disarms the idle timer",
+  );
+});

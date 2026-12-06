@@ -34,7 +34,8 @@ import {
   Text,
   toast,
 } from "../components/ui";
-import { createChatTurnId, peerHostsApi, type ApprovalPrompt } from "../lib/ipc";
+import { createChatTurnId, type ApprovalPrompt } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import {
   committedRunInputNotice,
@@ -877,9 +878,9 @@ export function RemoteChatPane({
         autoScrollResetKey={snapshot ? `${snapshot.hostId}/${snapshot.chatId}` : null}
         autoScrollDeps={[
           messages.length,
-          row?.streamingText,
-          row?.streamingReasoning,
-          row?.timeline,
+          Boolean(row?.streamingText),
+          Boolean(row?.streamingReasoning),
+          row?.timeline?.steps.length ?? 0,
           row?.agentActivity?.phase,
           approvals.length,
           questions.length,

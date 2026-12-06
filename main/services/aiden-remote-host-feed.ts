@@ -566,11 +566,13 @@ export class AidenRemoteHostFeedService {
     next: readonly { id: string }[],
     botOnly: boolean,
   ): void {
-    const before = new Map(previous.map((item) => [item.id, this.serialized(item)]));
+    const before = new Map(previous.map((item) => [item.id, item]));
     const seen = new Set<string>();
     for (const item of next) {
       seen.add(item.id);
-      if (before.get(item.id) !== this.serialized(item)) {
+      const prev = before.get(item.id);
+      if (prev === item) continue;
+      if (!prev || this.serialized(prev) !== this.serialized(item)) {
         this.append(`${kind}.upsert`, item as unknown as Record<string, unknown>, botOnly);
       }
     }
@@ -714,7 +716,7 @@ export class AidenRemoteHostFeedService {
     let bytes = 0;
     for (const section of ["summaries", "workspaces", "bots"] as const) {
       for (const item of sections[section]) {
-        const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+        const size = Buffer.byteLength(this.serialized(item as object)) + 1;
         if (bytes > 0 && bytes + size > budget) {
           chunks.push(current);
           current = empty();

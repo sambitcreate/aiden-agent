@@ -5647,3 +5647,72 @@ test("Aiden's requests to OpenRouter carry no pi attribution headers", async (t)
     [],
   );
 });
+
+test("already-frozen host snapshots reuse WeakSet identity and afterToolCall defers context cloning until read", async () => {
+  const tool = {
+    name: "echo_tool",
+    label: "Echo",
+    description: "Echoes text",
+    parameters: Type.Object({ value: Type.String() }),
+    execute: async (_id: string, params: unknown) => ({
+      content: [{ type: "text", text: JSON.stringify(params) }],
+      details: {},
+    }),
+  } as unknown as AgentTool;
+  const registry = new PiAgentRuntimeExtensionRegistry();
+  registry.register({
+    id: "frozen-ext",
+    tools: [tool],
+    resources: { skills: [{ name: "s1", description: "d", filePath: "/tmp/s1", content: "c" }] },
+  });
+  const firstSnapshot = registry.snapshotWithRevision();
+  const contributions = resolvePiAgentRuntimeContributionSnapshot(
+    "Base",
+    [],
+    {},
+    firstSnapshot.extensions,
+    firstSnapshot.revision,
+  );
+  // Repeating contribution resolution reuses the already deep-frozen extension & tool objects.
+  assert.strictEqual(contributions.extensions[0], firstSnapshot.extensions[0]);
+  assert.strictEqual(
+    contributions.extensions[0]!.tools?.[0],
+    firstSnapshot.extensions[0]!.tools?.[0],
+  );
+
+  let sawFrozenLazyContext = false;
+  let mutationRejected = false;
+  const { harness } = testHarness(
+    [
+      fauxAssistantMessage([fauxToolCall(tool.name, { value: "hi" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("done"),
+    ],
+    {
+      initialState: { tools: [tool] },
+      extensions: [
+        {
+          id: "lazy-after-tool",
+          afterToolCall: async (ctx) => {
+            assert.equal(Object.isFrozen(ctx), true);
+            assert.equal(Object.isFrozen(ctx.toolCall), true);
+            // Accessing ctx.context lazily clones & deep-freezes messages/tools on demand.
+            sawFrozenLazyContext =
+              Object.isFrozen(ctx.context) && Object.isFrozen(ctx.context.messages);
+            try {
+              (ctx.context.messages as unknown[]).push("tamper");
+            } catch {
+              mutationRejected = true;
+            }
+            return undefined;
+          },
+        },
+      ],
+    },
+  );
+  await harness.prompt("run");
+  await harness.dispose();
+  assert.equal(sawFrozenLazyContext, true);
+  assert.equal(mutationRejected, true);
+});

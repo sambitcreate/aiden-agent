@@ -42,6 +42,7 @@ import type { OwedTurnContext } from "../chat-owed-turn-start.js";
 import type { Chat } from "../types.js";
 import { goalChatRefusal } from "./goal-core.js";
 import { GoalLoop, type GoalRoundStart } from "./goal-loop.js";
+import { drainBufferedGoalWindowViews } from "./goal-window-view-cache.js";
 import {
   createGoalRoundStarter,
   type GoalRoundMessage,
@@ -367,6 +368,9 @@ export function startGoalLoop(): void {
   if (started || shutDown) return;
   started = true;
   goalLoop.restore(savedFollowThroughGoals());
+  for (const buffered of drainBufferedGoalWindowViews()) {
+    reportGoalWindowView(buffered.document, buffered.view);
+  }
   installGoalTurnHooks({
     kickoff: (chatId) => goalLoop.kickoff(chatId),
     reminder: (chatId) => goalLoop.reminder(chatId),
@@ -402,7 +406,9 @@ export function shutdownGoalLoop(): void {
 
 loadedSubsystems.registerLoadedSubsystem?.("goalLoop", {
   goalLoop,
+  goalProposals,
   goalNeedsYou,
+  reportGoalWindowView,
   onGoalLookingChanged,
   shutdownGoalLoop,
 });

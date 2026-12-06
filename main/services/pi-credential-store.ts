@@ -1,5 +1,7 @@
 import * as path from "path";
 import { app, logger } from "../platform.js";
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import {
   EncryptedPiCredentialStore,
   piCredentialChangeFencesBotAuthority,
@@ -31,7 +33,10 @@ export const piCredentialStore = new EncryptedPiCredentialStore({
       invalidateBotRuntimeInventoryAuthority("provider_credential");
   },
   afterWritePublish: (change) => {
+    resetLegacyPiCredentialMigration();
     if (piCredentialChangeFencesBotAuthority(change))
       invalidateBotRuntimeInventoryAuthority("provider_credential");
   },
 });
+
+registerLoadedSubsystem("piCredentialStore", piCredentialStore);

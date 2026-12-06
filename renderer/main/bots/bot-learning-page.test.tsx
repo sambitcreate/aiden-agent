@@ -1,10 +1,21 @@
 import "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BotLearningOverview } from "../../shared/bot-learning-overview";
-import { BotLearningSections, type BotLearningApi } from "./bot-learning-page";
+import type { BotLearningApi } from "./bot-learning-page";
 import { LessonProposalCard } from "../../components/bots/lesson-cards";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotLearningSections } = await import("./bot-learning-page");
 
 afterEach(cleanup);
 

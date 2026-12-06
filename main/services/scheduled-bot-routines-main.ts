@@ -151,7 +151,12 @@ export const botRoutineService = createBotRoutineService({
   isPaused: async (botId) => (await import("./bot-pause-main.js")).isBotPaused(botId),
   defaultTimezone: systemTimezone,
   // Routine changes ride the existing Bot invalidation channel so Bot views refresh.
-  notifyChanged: (payload) => ipcMain.broadcast("bots:changed", payload),
+  notifyChanged: (payload) => {
+    ipcMain.broadcast("bots:changed", payload);
+    void import("./bot-health/health-main.js")
+      .then(({ rearmBotHealth }) => rearmBotHealth())
+      .catch(() => undefined);
+  },
   routineResumed: async (botId, routineId) =>
     (await import("./bot-routine-recovery-main.js")).botRoutineRecovery().resumed(botId, routineId),
   routineDeleted: async (botId, routineId) => {

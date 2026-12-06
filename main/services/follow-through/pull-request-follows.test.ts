@@ -1236,3 +1236,49 @@ test("interactive GitHub reads start immediately and ahead of queued follow prob
     "all 12 follow probes still completed",
   );
 });
+
+test("start arms the follow polling interval only while active follows exist", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = T0;
+  let ticks = 0;
+  const follows = new PullRequestFollows({
+    now: () => now,
+    chatWasAnswering: () => false,
+    persist: () => {},
+    post: () => {},
+    reader: {
+      read: async () => {
+        ticks += 1;
+        return { kind: "ok", observation: quiet() };
+      },
+      jobLogTail: async () => undefined,
+    },
+  });
+  t.after(() => follows.shutdown());
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+
+  follows.start();
+  now += 60_000;
+  t.mock.timers.tick(60_000);
+  await flushMicrotasks();
+  assert.equal(ticks, 0, "idle start without followed PRs arms no interval");
+
+  follows.follow(input(42, "chat-1"));
+  await flushMicrotasks();
+  assert.equal(ticks, 1, "follow kicks immediately");
+  now += 300_000;
+  t.mock.timers.tick(30_000);
+  await flushMicrotasks();
+  assert.ok(ticks >= 2, "active follow ticks on interval");
+
+  const ticksBeforeStop = ticks;
+  follows.stop("chat-1", input(42, "chat-1"), "person");
+  now += 300_000;
+  t.mock.timers.tick(90_000);
+  await flushMicrotasks();
+  assert.equal(ticks, ticksBeforeStop, "disarms interval when last active follow stops");
+});

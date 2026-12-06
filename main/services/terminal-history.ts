@@ -19,7 +19,7 @@ import type { TerminalHistoryStoreLike } from "./terminal.js";
 
 export const MAX_HISTORY_LINES = 5_000;
 export const MAX_HISTORY_CHARS = 200_000;
-const PERSIST_DEBOUNCE_MS = 40;
+const PERSIST_DEBOUNCE_MS = 1_500;
 
 export interface TerminalHistoryStoreOptions {
   /** Directory holding one `<safe-id>.log` per workspace. */
@@ -52,16 +52,30 @@ export interface TerminalHistoryStoreOptions {
  *
  * Ported from t3code's `sanitizeTerminalHistoryChunk` (Manager.ts:953).
  */
+function isControlSequenceStart(codePoint: number): boolean {
+  return (
+    codePoint === 0x1b ||
+    codePoint === 0x9b ||
+    codePoint === 0x9d ||
+    codePoint === 0x90 ||
+    codePoint === 0x9e ||
+    codePoint === 0x9f
+  );
+}
+
 export function sanitizeTerminalHistoryChunk(
   pendingControlSequence: string,
   data: string,
 ): { visibleText: string; pendingControlSequence: string } {
-  const input = `${pendingControlSequence}${data}`;
+  const input = pendingControlSequence ? `${pendingControlSequence}${data}` : data;
   let visibleText = "";
+  let runStart = 0;
   let index = 0;
 
-  const append = (value: string) => {
-    visibleText += value;
+  const flushRunUntil = (end: number) => {
+    if (end > runStart) {
+      visibleText += input.slice(runStart, end);
+    }
   };
 
   while (index < input.length) {
@@ -71,6 +85,7 @@ export function sanitizeTerminalHistoryChunk(
     if (codePoint === 0x1b) {
       const nextCodePoint = input.charCodeAt(index + 1);
       if (Number.isNaN(nextCodePoint)) {
+        flushRunUntil(index);
         return { visibleText, pendingControlSequence: input.slice(index) };
       }
 
@@ -79,17 +94,21 @@ export function sanitizeTerminalHistoryChunk(
         let cursor = index + 2;
         while (cursor < input.length) {
           if (isCsiFinalByte(input.charCodeAt(cursor))) {
-            const sequence = input.slice(index, cursor + 1);
             const body = input.slice(index + 2, cursor);
-            if (!shouldStripCsiSequence(body, input[cursor] ?? "")) {
-              append(sequence);
+            const stripped = shouldStripCsiSequence(body, input[cursor] ?? "");
+            if (stripped) {
+              flushRunUntil(index);
+              index = cursor + 1;
+              runStart = index;
+            } else {
+              index = cursor + 1;
             }
-            index = cursor + 1;
             break;
           }
           cursor += 1;
         }
         if (cursor >= input.length) {
+          flushRunUntil(index);
           return { visibleText, pendingControlSequence: input.slice(index) };
         }
         continue;
@@ -104,26 +123,29 @@ export function sanitizeTerminalHistoryChunk(
       ) {
         const terminatorIndex = findStringTerminatorIndex(input, index + 2);
         if (terminatorIndex === null) {
+          flushRunUntil(index);
           return { visibleText, pendingControlSequence: input.slice(index) };
         }
-        const sequence = input.slice(index, terminatorIndex);
         const content = stripStringTerminator(input.slice(index + 2, terminatorIndex));
         const strip =
           (nextCodePoint === 0x5d && shouldStripOscSequence(content)) ||
           (nextCodePoint === 0x50 && shouldStripDcsSequence(content));
-        if (!strip) {
-          append(sequence);
+        if (strip) {
+          flushRunUntil(index);
+          index = terminatorIndex;
+          runStart = index;
+        } else {
+          index = terminatorIndex;
         }
-        index = terminatorIndex;
         continue;
       }
 
       // ESC + intermediate (0x20..0x2f) + final (0x30..0x7e): e.g. ESC ! p.
       const escapeSequenceEndIndex = findEscapeSequenceEndIndex(input, index + 1);
       if (escapeSequenceEndIndex === null) {
+        flushRunUntil(index);
         return { visibleText, pendingControlSequence: input.slice(index) };
       }
-      append(input.slice(index, escapeSequenceEndIndex));
       index = escapeSequenceEndIndex;
       continue;
     }
@@ -133,17 +155,20 @@ export function sanitizeTerminalHistoryChunk(
       let cursor = index + 1;
       while (cursor < input.length) {
         if (isCsiFinalByte(input.charCodeAt(cursor))) {
-          const sequence = input.slice(index, cursor + 1);
           const body = input.slice(index + 1, cursor);
-          if (!shouldStripCsiSequence(body, input[cursor] ?? "")) {
-            append(sequence);
+          if (shouldStripCsiSequence(body, input[cursor] ?? "")) {
+            flushRunUntil(index);
+            index = cursor + 1;
+            runStart = index;
+          } else {
+            index = cursor + 1;
           }
-          index = cursor + 1;
           break;
         }
         cursor += 1;
       }
       if (cursor >= input.length) {
+        flushRunUntil(index);
         return { visibleText, pendingControlSequence: input.slice(index) };
       }
       continue;
@@ -153,24 +178,34 @@ export function sanitizeTerminalHistoryChunk(
     if (codePoint === 0x9d || codePoint === 0x90 || codePoint === 0x9e || codePoint === 0x9f) {
       const terminatorIndex = findStringTerminatorIndex(input, index + 1);
       if (terminatorIndex === null) {
+        flushRunUntil(index);
         return { visibleText, pendingControlSequence: input.slice(index) };
       }
-      const sequence = input.slice(index, terminatorIndex);
       const content = stripStringTerminator(input.slice(index + 1, terminatorIndex));
       const strip =
         (codePoint === 0x9d && shouldStripOscSequence(content)) ||
         (codePoint === 0x90 && shouldStripDcsSequence(content));
-      if (!strip) {
-        append(sequence);
+      if (strip) {
+        flushRunUntil(index);
+        index = terminatorIndex;
+        runStart = index;
+      } else {
+        index = terminatorIndex;
       }
-      index = terminatorIndex;
       continue;
     }
 
-    append(input[index] ?? "");
-    index += 1;
+    let runEnd = index + 1;
+    while (runEnd < input.length && !isControlSequenceStart(input.charCodeAt(runEnd))) {
+      runEnd += 1;
+    }
+    index = runEnd;
   }
 
+  if (runStart === 0) {
+    return { visibleText: input, pendingControlSequence: "" };
+  }
+  flushRunUntil(input.length);
   return { visibleText, pendingControlSequence: "" };
 }
 
@@ -252,13 +287,36 @@ export function capHistory(
 ): string {
   if (history.length === 0) return history;
   const hasTrailingNewline = history.endsWith("\n");
-  const lines = history.split("\n");
-  if (hasTrailingNewline) lines.pop();
-  const lineCapped =
-    lines.length <= maxLines ? history : lines.slice(lines.length - maxLines).join("\n");
-  const withTrailingNewline =
-    lines.length > maxLines && hasTrailingNewline ? `${lineCapped}\n` : lineCapped;
-  return withTrailingNewline.slice(-maxChars);
+  if (maxLines <= 0) {
+    return (hasTrailingNewline ? "\n" : "").slice(-maxChars);
+  }
+  const minStart = Math.max(0, history.length - maxChars);
+  let searchPos = hasTrailingNewline ? history.length - 2 : history.length - 1;
+  let linesCount = 0;
+  let start = 0;
+  while (searchPos >= minStart) {
+    const newlineIndex = history.lastIndexOf("\n", searchPos);
+    if (newlineIndex === -1 || newlineIndex < minStart) {
+      if (newlineIndex === minStart) {
+        linesCount += 1;
+        start = newlineIndex + 1;
+      }
+      break;
+    }
+    linesCount += 1;
+    if (linesCount >= maxLines) {
+      start = newlineIndex + 1;
+      break;
+    }
+    searchPos = newlineIndex - 1;
+  }
+  // If we stopped early because we reached minStart before finding maxLines newlines,
+  // start stays 0 and slice(-maxChars) yields the trailing maxChars characters cleanly.
+  if (start > 0) {
+    const capped = history.slice(start);
+    return capped.length > maxChars ? capped.slice(-maxChars) : capped;
+  }
+  return history.length > maxChars ? history.slice(-maxChars) : history;
 }
 
 function safeWorkspaceId(workspaceId: string): string {

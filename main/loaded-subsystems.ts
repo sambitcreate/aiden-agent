@@ -16,6 +16,11 @@ import type { subagentHealthMetrics } from "./services/subagents/subagent-health
 import type { flushPendingSubagentTranscripts } from "./services/subagents/subagent-supervisor-core.js";
 import type { subagentRunStore } from "./services/subagents/subagent-run-store.js";
 import type {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentWorktreeManagerMain,
+} from "./services/subagents/background-subagent-main.js";
+import type {
   aidenRemoteServiceKeepsApplicationAlive,
   stopAidenRemoteServiceAndSettle,
 } from "./services/aiden-remote-service-main.js";
@@ -46,6 +51,7 @@ import type {
 } from "./services/design-canvas/main.js";
 import type { forgetChatContextProfile } from "./services/context-pressure.js";
 import type { mcpManager } from "./services/mcp.js";
+import type { piCredentialStore } from "./services/pi-credential-store.js";
 import type { shutdownProviderAuthFlow } from "./services/provider-auth-flow.js";
 import type { storageUsageService } from "./services/storage-usage-main.js";
 import type { terminalService } from "./services/terminal.js";
@@ -69,8 +75,10 @@ import type {
   destroyQuickChat,
   isCurrentQuickChatEvent,
   revokeQuickChatConversation,
+  syncQuickChatSettings,
 } from "./windows/quick-chat-window.js";
 import type {
+  botBubbleOverlayAccess,
   destroyBotBubbleOverlays,
   releaseBotBubbleOverlays,
 } from "./windows/bot-bubbles-window.js";
@@ -80,7 +88,9 @@ import type { shutdownFollowThrough } from "./services/follow-through/follow-thr
 import type {
   goalLoop,
   goalNeedsYou,
+  goalProposals,
   onGoalLookingChanged,
+  reportGoalWindowView,
   shutdownGoalLoop,
 } from "./services/goal/goal-main.js";
 import type { stopKeepAwake } from "./services/keep-awake/keep-awake-main.js";
@@ -98,6 +108,11 @@ export interface LoadedSubsystemMap {
     flushPendingSubagentTranscripts: typeof flushPendingSubagentTranscripts;
   };
   subagentRunStore: typeof subagentRunStore;
+  backgroundSubagents: {
+    backgroundSubagentMain: typeof backgroundSubagentMain;
+    backgroundSubagentNoticesMain: typeof backgroundSubagentNoticesMain;
+    subagentWorktreeManagerMain: typeof subagentWorktreeManagerMain;
+  };
   aidenRemote: {
     aidenRemoteServiceKeepsApplicationAlive: typeof aidenRemoteServiceKeepsApplicationAlive;
     stopAidenRemoteServiceAndSettle: typeof stopAidenRemoteServiceAndSettle;
@@ -133,6 +148,7 @@ export interface LoadedSubsystemMap {
     forgetChatContextProfile: typeof forgetChatContextProfile;
   };
   mcpManager: typeof mcpManager;
+  piCredentialStore: typeof piCredentialStore;
   providerAuthFlow: {
     shutdownProviderAuthFlow: typeof shutdownProviderAuthFlow;
   };
@@ -158,8 +174,10 @@ export interface LoadedSubsystemMap {
     authorizeQuickChatConversation: typeof authorizeQuickChatConversation;
     isCurrentQuickChatEvent: typeof isCurrentQuickChatEvent;
     revokeQuickChatConversation: typeof revokeQuickChatConversation;
+    syncQuickChatSettings: typeof syncQuickChatSettings;
   };
   botBubblesWindow: {
+    botBubbleOverlayAccess: typeof botBubbleOverlayAccess;
     destroyBotBubbleOverlays: typeof destroyBotBubbleOverlays;
     releaseBotBubbleOverlays: typeof releaseBotBubbleOverlays;
   };
@@ -170,7 +188,9 @@ export interface LoadedSubsystemMap {
   followThrough: { shutdownFollowThrough: typeof shutdownFollowThrough };
   goalLoop: {
     goalLoop: typeof goalLoop;
+    goalProposals: typeof goalProposals;
     goalNeedsYou: typeof goalNeedsYou;
+    reportGoalWindowView: typeof reportGoalWindowView;
     onGoalLookingChanged: typeof onGoalLookingChanged;
     shutdownGoalLoop: typeof shutdownGoalLoop;
   };

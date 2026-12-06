@@ -1,4 +1,4 @@
-import { peerHostsApi } from "../ipc";
+import { peerHostsApi } from "../ipc-remote";
 import {
   chatIntentRetryAllowed,
   replayChatRequest,

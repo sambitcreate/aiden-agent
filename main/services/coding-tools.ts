@@ -335,6 +335,72 @@ function sameFile(left: Stats, right: Stats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+const READ_BATCH_CONCURRENCY = 16;
+const GREP_BATCH_RESERVATION_BYTES = 512_001;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex++;
+        results[index] = await mapper(items[index]!, index);
+      }
+    }),
+  );
+  return results;
+}
+
+/**
+ * Reads at most `maxBytes` bytes from an open file handle, sizing the initial
+ * buffer to `Math.min(statSize, maxBytes) + 1` and growing only if the file
+ * expands concurrently.
+ */
+async function readHandleBounded(
+  handle: fs.FileHandle,
+  expectedSize: number,
+  maxBytes: number,
+  signal: AbortSignal | undefined,
+  onRead?: (bytes: number) => void,
+): Promise<{ buffer: Buffer; truncated: boolean; bytesRead: number }> {
+  const targetLength = maxBytes + 1;
+  const initialLength = Math.min(targetLength, Math.max(0, Math.floor(expectedSize)) + 1);
+  let buffer = Buffer.allocUnsafe(initialLength);
+  let bytesRead = 0;
+  for (;;) {
+    if (bytesRead === buffer.length) {
+      if (bytesRead >= targetLength) break;
+      const grown = Buffer.allocUnsafe(
+        Math.min(targetLength, Math.max(bytesRead * 2, bytesRead + 64 * 1024)),
+      );
+      buffer.copy(grown, 0, 0, bytesRead);
+      buffer = grown;
+    }
+    throwIfAborted(signal, "File read cancelled.");
+    const chunkSize = Math.min(64 * 1024, buffer.length - bytesRead);
+    const result = await handle.read(buffer, bytesRead, chunkSize, bytesRead);
+    onRead?.(result.bytesRead);
+    if (result.bytesRead === 0) break;
+    bytesRead += result.bytesRead;
+  }
+  return {
+    buffer: buffer.subarray(0, Math.min(bytesRead, maxBytes)),
+    truncated: bytesRead > maxBytes,
+    bytesRead,
+  };
+}
+
+function isBinarySample(buffer: Buffer): boolean {
+  return buffer.subarray(0, 8_192).includes(0);
+}
+
 function compareEntryNames(left: Dirent, right: Dirent): number {
   return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
 }
@@ -493,17 +559,14 @@ async function readBoundedVerifiedFile(
     if (!sameFile(openedStat, verifiedStat)) {
       throw new Error(`Path "${suppliedPath}" changed while it was being opened.`);
     }
-    const buffer = Buffer.allocUnsafe(maxBytes + 1);
-    let bytesRead = 0;
-    while (bytesRead < buffer.length) {
-      throwIfAborted(signal, "File read cancelled.");
-      const result = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
-      if (result.bytesRead === 0) break;
-      bytesRead += result.bytesRead;
-    }
+    const { buffer: bounded, truncated } = await readHandleBounded(
+      handle,
+      openedStat.size,
+      maxBytes,
+      signal,
+    );
     throwIfAborted(signal, "File read cancelled.");
     await verifyWorkspaceRoot(workspace, signal);
-    const bounded = buffer.subarray(0, Math.min(bytesRead, maxBytes));
     if (containsPrivateKeyMaterial(bounded)) {
       throw new Error(
         "Reading credential files is disabled to keep workspace secrets out of model context.",
@@ -511,7 +574,7 @@ async function readBoundedVerifiedFile(
     }
     return {
       buffer: bounded,
-      truncated: bytesRead > maxBytes,
+      truncated,
     };
   } finally {
     await handle.close();
@@ -541,7 +604,7 @@ async function openVerifiedDirectory(
   if (!beforeStat.isDirectory()) {
     throw new Error("The requested path is not a directory.");
   }
-  const directory = await fs.opendir(directoryPath);
+  const directory = await fs.opendir(directoryPath, { bufferSize: 128 });
   try {
     await workspace.testObserver?.afterDirectoryOpen?.(directoryPath);
     await verifyWorkspaceRoot(workspace, signal);
@@ -776,27 +839,12 @@ async function readParentFile(
     if (!sameFile(stat, await fs.stat(verified))) throw new Error("File changed while opening.");
     throwIfAborted(signal, "File read cancelled.");
     await workspace.testObserver?.afterFileStat?.(full);
-    const buffer = Buffer.allocUnsafe(maxBytes + 1);
-    let bytesRead = 0;
-    while (bytesRead < buffer.length) {
-      throwIfAborted(signal, "File read cancelled.");
-      const result = await handle.read(
-        buffer,
-        bytesRead,
-        Math.min(64 * 1024, buffer.length - bytesRead),
-        bytesRead,
-      );
-      onRead?.(result.bytesRead);
-      workspace.testObserver?.onFileRead?.(result.bytesRead);
-      if (!result.bytesRead) break;
-      bytesRead += result.bytesRead;
-    }
+    const readResult = await readHandleBounded(handle, stat.size, maxBytes, signal, (bytes) => {
+      onRead?.(bytes);
+      workspace.testObserver?.onFileRead?.(bytes);
+    });
     await verifyWorkspaceRoot(workspace, signal);
-    return {
-      buffer: buffer.subarray(0, Math.min(bytesRead, maxBytes)),
-      truncated: bytesRead > maxBytes,
-      bytesRead,
-    };
+    return readResult;
   } finally {
     await closeForegroundResource(handle);
   }
@@ -845,7 +893,10 @@ async function parentDirectoryEntries(
   await workspace.assertReadPath?.(canonical);
   const before = await fs.stat(canonical);
   throwIfAborted(signal, "Directory traversal cancelled.");
-  const directory = await fs.opendir(canonical, { bufferSize: 1 });
+  const remainingBudget = Math.max(0, MAX_GLOB_ENTRIES - budget.entries);
+  const directory = await fs.opendir(canonical, {
+    bufferSize: Math.min(128, Math.max(16, remainingBudget + 1)),
+  });
   try {
     throwIfAborted(signal, "Directory traversal cancelled.");
     await workspace.testObserver?.afterDirectoryOpen?.(full);
@@ -868,24 +919,32 @@ async function parentDirectoryEntries(
       budget.entries++;
       workspace.testObserver?.onDirectoryEntry?.(path.join(full, entry.name));
       throwIfAborted(signal, "Directory traversal cancelled.");
-      if (workspace.assertReadPath) {
+      entries.push(entry);
+    }
+    // Omit an over-budget directory instead of allowing filesystem enumeration
+    // order to select the returned subset. Earlier complete directories survive.
+    if (budget.stopped) return [];
+    let admitted = entries;
+    if (workspace.assertReadPath && entries.length > 0) {
+      const assertReadPath = workspace.assertReadPath;
+      const checked = await mapWithConcurrency(entries, READ_BATCH_CONCURRENCY, async (entry) => {
         try {
+          throwIfAborted(signal, "Directory traversal cancelled.");
           const entryPath = assertRealPathInRoot(
             root,
             await fs.realpath(path.join(full, entry.name)),
             entry.name,
           );
-          await workspace.assertReadPath(entryPath);
+          await assertReadPath(entryPath);
+          return entry;
         } catch {
           throwIfAborted(signal, "Directory traversal cancelled.");
-          continue;
+          return undefined;
         }
-      }
-      entries.push(entry);
+      });
+      admitted = checked.filter((entry): entry is Dirent => entry !== undefined);
     }
-    // Omit an over-budget directory instead of allowing filesystem enumeration
-    // order to select the returned subset. Earlier complete directories survive.
-    return budget.stopped ? [] : entries.sort(compareEntryNames);
+    return admitted.sort(compareEntryNames);
   } finally {
     await closeForegroundResource(directory);
   }
@@ -1440,59 +1499,66 @@ function makeSubagentListDir(workspace: WorkspaceRootGuard): AgentTool {
         throw error;
       }
       throwIfAborted(signal, "Directory listing cancelled.");
-      const lines: string[] = [];
-      for (const entry of entries) {
-        throwIfAborted(signal, "Directory listing cancelled.");
-        const suppliedEntryPath = path.join(p ?? ".", entry.name);
-        const entryKind: ProtectedPathFinalKind = entry.isDirectory()
-          ? "directory"
-          : entry.isFile()
-            ? "file"
-            : "unknown";
-        if (isProtectedCredentialPath(suppliedEntryPath, entryKind)) {
-          skippedInputs = true;
-          continue;
-        }
-        if (entry.isSymbolicLink()) {
-          skippedInputs = true;
-          continue;
-        }
-        const entryPath = path.join(full, entry.name);
-        try {
-          await verifyWorkspaceRoot(workspace, signal);
-          const firstRealPath = await fs.realpath(entryPath);
-          assertRealPathInRoot(realRoot, firstRealPath, suppliedEntryPath);
-          const firstStat = await fs.stat(firstRealPath);
-          const firstKind: ProtectedPathFinalKind = firstStat.isDirectory()
-            ? "directory"
-            : firstStat.isFile()
-              ? "file"
-              : "unknown";
-          rejectProtectedCredential(realRoot, firstRealPath, suppliedEntryPath, firstKind);
-          const secondRealPath = await fs.realpath(entryPath);
-          assertRealPathInRoot(realRoot, secondRealPath, suppliedEntryPath);
-          const secondStat = await fs.stat(secondRealPath);
-          const secondKind: ProtectedPathFinalKind = secondStat.isDirectory()
-            ? "directory"
-            : secondStat.isFile()
-              ? "file"
-              : "unknown";
-          rejectProtectedCredential(realRoot, secondRealPath, suppliedEntryPath, secondKind);
-          await verifyWorkspaceRoot(workspace, signal);
-          if (firstRealPath !== secondRealPath || !sameFile(firstStat, secondStat)) {
-            skippedInputs = true;
-            continue;
-          }
-          if (!secondStat.isDirectory() && !secondStat.isFile()) {
-            skippedInputs = true;
-            continue;
-          }
-          lines.push(`${secondStat.isDirectory() ? "dir " : "file"}  ${entry.name}`);
-        } catch {
+      const itemResults = await mapWithConcurrency(
+        entries,
+        READ_BATCH_CONCURRENCY,
+        async (entry) => {
           throwIfAborted(signal, "Directory listing cancelled.");
-          await verifyWorkspaceRoot(workspace, signal);
-          skippedInputs = true;
-        }
+          const suppliedEntryPath = path.join(p ?? ".", entry.name);
+          const entryKind: ProtectedPathFinalKind = entry.isDirectory()
+            ? "directory"
+            : entry.isFile()
+              ? "file"
+              : "unknown";
+          if (isProtectedCredentialPath(suppliedEntryPath, entryKind)) {
+            return { skipped: true as const };
+          }
+          if (entry.isSymbolicLink()) {
+            return { skipped: true as const };
+          }
+          const entryPath = path.join(full, entry.name);
+          try {
+            await verifyWorkspaceRoot(workspace, signal);
+            const firstRealPath = await fs.realpath(entryPath);
+            assertRealPathInRoot(realRoot, firstRealPath, suppliedEntryPath);
+            const firstStat = await fs.stat(firstRealPath);
+            const firstKind: ProtectedPathFinalKind = firstStat.isDirectory()
+              ? "directory"
+              : firstStat.isFile()
+                ? "file"
+                : "unknown";
+            rejectProtectedCredential(realRoot, firstRealPath, suppliedEntryPath, firstKind);
+            const secondRealPath = await fs.realpath(entryPath);
+            assertRealPathInRoot(realRoot, secondRealPath, suppliedEntryPath);
+            const secondStat = await fs.stat(secondRealPath);
+            const secondKind: ProtectedPathFinalKind = secondStat.isDirectory()
+              ? "directory"
+              : secondStat.isFile()
+                ? "file"
+                : "unknown";
+            rejectProtectedCredential(realRoot, secondRealPath, suppliedEntryPath, secondKind);
+            await verifyWorkspaceRoot(workspace, signal);
+            if (firstRealPath !== secondRealPath || !sameFile(firstStat, secondStat)) {
+              return { skipped: true as const };
+            }
+            if (!secondStat.isDirectory() && !secondStat.isFile()) {
+              return { skipped: true as const };
+            }
+            return {
+              skipped: false as const,
+              line: `${secondStat.isDirectory() ? "dir " : "file"}  ${entry.name}`,
+            };
+          } catch {
+            throwIfAborted(signal, "Directory listing cancelled.");
+            await verifyWorkspaceRoot(workspace, signal);
+            return { skipped: true as const };
+          }
+        },
+      );
+      const lines: string[] = [];
+      for (const item of itemResults) {
+        if (item.skipped) skippedInputs = true;
+        else lines.push(item.line);
       }
       lines.sort();
       const warnings: string[] = [];
@@ -1612,64 +1678,74 @@ function makeSubagentGlob(workspace: WorkspaceRootGuard): AgentTool {
           continue;
         }
         entries.sort(compareEntryNames);
-        for (const entry of entries) {
+        for (let offset = 0; offset < entries.length; offset += READ_BATCH_CONCURRENCY) {
           throwIfAborted(signal, "File search cancelled.");
-          visited += 1;
-          if (entry.isSymbolicLink()) {
-            skippedInputs = true;
-            continue;
-          }
-          const relativePath = path.join(relativeDirectory, entry.name);
-          const globPath = relativePath.split(path.sep).join("/");
-          const entryKind: ProtectedPathFinalKind = entry.isDirectory()
-            ? "directory"
-            : entry.isFile()
-              ? "file"
-              : "unknown";
-          if (isProtectedCredentialPath(relativePath, entryKind)) {
-            skippedInputs = true;
-            continue;
-          }
-          const lexical = resolveInRoot(root, relativePath);
-          let realPath: string;
-          let verifiedStat: Stats;
-          try {
-            await workspace.testObserver?.beforeEntryAccess?.(lexical);
-            await verifyWorkspaceRoot(workspace, signal);
-            realPath = await fs.realpath(lexical);
-            assertRealPathInRoot(realRoot, realPath, relativePath);
-            verifiedStat = await fs.stat(realPath);
-            const verifiedKind: ProtectedPathFinalKind = verifiedStat.isDirectory()
-              ? "directory"
-              : verifiedStat.isFile()
-                ? "file"
-                : "unknown";
-            rejectProtectedCredential(realRoot, realPath, relativePath, verifiedKind);
-            await verifyWorkspaceRoot(workspace, signal);
-            if (!verifiedStat.isDirectory() && !verifiedStat.isFile()) {
+          const chunk = entries.slice(offset, offset + READ_BATCH_CONCURRENCY);
+          const verifiedChunk = await Promise.all(
+            chunk.map(async (entry) => {
+              if (entry.isSymbolicLink()) return { kind: "skip" as const };
+              const relativePath = path.join(relativeDirectory, entry.name);
+              const globPath = relativePath.split(path.sep).join("/");
+              const entryKind: ProtectedPathFinalKind = entry.isDirectory()
+                ? "directory"
+                : entry.isFile()
+                  ? "file"
+                  : "unknown";
+              if (isProtectedCredentialPath(relativePath, entryKind)) {
+                return { kind: "skip" as const };
+              }
+              const lexical = resolveInRoot(root, relativePath);
+              try {
+                await workspace.testObserver?.beforeEntryAccess?.(lexical);
+                await verifyWorkspaceRoot(workspace, signal);
+                const realPath = await fs.realpath(lexical);
+                assertRealPathInRoot(realRoot, realPath, relativePath);
+                const verifiedStat = await fs.stat(realPath);
+                const verifiedKind: ProtectedPathFinalKind = verifiedStat.isDirectory()
+                  ? "directory"
+                  : verifiedStat.isFile()
+                    ? "file"
+                    : "unknown";
+                rejectProtectedCredential(realRoot, realPath, relativePath, verifiedKind);
+                await verifyWorkspaceRoot(workspace, signal);
+                if (!verifiedStat.isDirectory() && !verifiedStat.isFile()) {
+                  return { kind: "skip" as const };
+                }
+                return {
+                  kind: "ok" as const,
+                  entryName: entry.name,
+                  relativePath,
+                  globPath,
+                  isDirectory: verifiedStat.isDirectory(),
+                };
+              } catch {
+                throwIfAborted(signal, "File search cancelled.");
+                await verifyWorkspaceRoot(workspace, signal);
+                return { kind: "skip" as const };
+              }
+            }),
+          );
+          for (const item of verifiedChunk) {
+            throwIfAborted(signal, "File search cancelled.");
+            visited += 1;
+            if (item.kind === "skip") {
               skippedInputs = true;
               continue;
             }
-          } catch {
-            throwIfAborted(signal, "File search cancelled.");
-            await verifyWorkspaceRoot(workspace, signal);
-            skippedInputs = true;
-            continue;
-          }
-          throwIfAborted(signal, "File search cancelled.");
-          if (matcher.test(globPath)) {
-            matches.push(globPath);
-            if (matches.length > MAX_GLOB_MATCHES) {
-              matches.pop();
-              matchTruncated = true;
-              break traversal;
+            if (matcher.test(item.globPath)) {
+              matches.push(item.globPath);
+              if (matches.length > MAX_GLOB_MATCHES) {
+                matches.pop();
+                matchTruncated = true;
+                break traversal;
+              }
             }
-          }
-          if (verifiedStat.isDirectory()) {
-            if (SKIP_DIRS.has(entry.name)) {
-              skippedInputs = true;
-            } else {
-              pendingDirectories.push(relativePath);
+            if (item.isDirectory) {
+              if (SKIP_DIRS.has(item.entryName)) {
+                skippedInputs = true;
+              } else {
+                pendingDirectories.push(item.relativePath);
+              }
             }
           }
         }
@@ -1715,31 +1791,43 @@ function makeParentGlob(workspace: WorkspaceRootGuard): AgentTool {
         await withCodingToolGlob(pattern, budget.deadline, signal, async (seeds, step) => {
           const pending = [...seeds].reverse();
           const acceptMatches = async (candidates: string[]) => {
-            for (const candidate of candidates) {
+            if (candidates.length === 0 || parentScanStopped(budget, signal)) return;
+            const freshCandidates = candidates.filter((candidate) => !matches.has(candidate));
+            if (freshCandidates.length === 0) return;
+            const verified = await mapWithConcurrency(
+              freshCandidates,
+              READ_BATCH_CONCURRENCY,
+              async (candidate) => {
+                if (parentScanStopped(budget, signal)) return false;
+                try {
+                  const canonical = assertRealPathInRoot(
+                    root,
+                    await fs.realpath(resolveInRoot(workspace.lexical, candidate)),
+                    candidate,
+                  );
+                  await workspace.assertReadPath?.(canonical);
+                  if (
+                    isEnvironmentSecretPath(candidate) ||
+                    isEnvironmentSecretPath(path.relative(root, canonical))
+                  ) {
+                    return false;
+                  }
+                  return true;
+                } catch {
+                  throwIfAborted(signal, "File search cancelled.");
+                  return false;
+                }
+              },
+            );
+            for (let i = 0; i < freshCandidates.length; i++) {
               if (parentScanStopped(budget, signal)) break;
-              if (matches.has(candidate)) continue;
-              try {
-                const canonical = assertRealPathInRoot(
-                  root,
-                  await fs.realpath(resolveInRoot(workspace.lexical, candidate)),
-                  candidate,
-                );
-                await workspace.assertReadPath?.(canonical);
-                if (
-                  isEnvironmentSecretPath(candidate) ||
-                  isEnvironmentSecretPath(path.relative(root, canonical))
-                )
-                  continue;
-              } catch {
-                throwIfAborted(signal, "File search cancelled.");
-                continue;
-              }
+              if (!verified[i]) continue;
               if (matches.size === MAX_GLOB_MATCHES) {
                 budget.warnings.add(`… [truncated at ${MAX_GLOB_MATCHES} matches]`);
                 budget.stopped = true;
                 break;
               }
-              matches.add(candidate);
+              matches.add(freshCandidates[i]!);
             }
           };
           while (pending.length && !parentScanStopped(budget, signal)) {
@@ -1887,9 +1975,110 @@ async function grepSubagentDir(
     return;
   }
   entries.sort(compareEntryNames);
-  for (const entry of entries) {
+  const flushSubagentBatch = async (
+    batch: Array<{ full: string; rel: string }>,
+  ): Promise<boolean> => {
+    if (batch.length === 0) return true;
+    const remainingBytes = MAX_GREP_BYTES - budget.bytesRead;
+    if (remainingBytes <= 0) {
+      budget.bytesExhausted = true;
+      return false;
+    }
+    const perFileLimit = Math.min(512_000, remainingBytes);
+    const reads = await Promise.all(
+      batch.map(async (item) => {
+        try {
+          await workspace.testObserver?.beforeEntryAccess?.(item.full);
+          const read = await readBoundedVerifiedFile(
+            workspace,
+            root,
+            item.full,
+            item.rel,
+            perFileLimit,
+            signal,
+          );
+          return { ok: true as const, rel: item.rel, read };
+        } catch {
+          throwIfAborted(signal, "File search cancelled.");
+          await verifyWorkspaceRoot(workspace, signal);
+          return { ok: false as const };
+        }
+      }),
+    );
+    for (const item of reads) {
+      if (grepDeadlineReached(budget, signal)) return false;
+      if (!item.ok) {
+        budget.skippedInputs = true;
+        continue;
+      }
+      budget.bytesRead += item.read.buffer.length;
+      if (item.read.truncated) {
+        if (perFileLimit < 512_000) {
+          budget.bytesExhausted = true;
+          return false;
+        }
+        budget.skippedInputs = true;
+        continue;
+      }
+      if (isBinarySample(item.read.buffer)) continue;
+      const lines = item.read.buffer.toString("utf-8").split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        if (i % 128 === 0 && grepDeadlineReached(budget, signal)) return false;
+        if (re.test(lines[i])) {
+          if (out.length >= MAX_GREP_MATCHES) {
+            budget.matchTruncated = true;
+            return false;
+          }
+          const resultLine = `${item.rel}:${i + 1}: ${lines[i].trim().slice(0, 200)}`;
+          out.push(resultLine);
+        }
+      }
+    }
+    return true;
+  };
+  let index = 0;
+  while (index < entries.length) {
     if (grepDeadlineReached(budget, signal)) return;
     if (budget.matchTruncated || budget.bytesExhausted) return;
+    const remainingBytes = MAX_GREP_BYTES - budget.bytesRead;
+    if (remainingBytes <= 0) {
+      budget.bytesExhausted = true;
+      return;
+    }
+    const batchConcurrency =
+      remainingBytes <= GREP_BATCH_RESERVATION_BYTES
+        ? 1
+        : Math.min(
+            READ_BATCH_CONCURRENCY,
+            Math.floor(remainingBytes / GREP_BATCH_RESERVATION_BYTES),
+          );
+    const batch: Array<{ full: string; rel: string }> = [];
+    while (index < entries.length && batch.length < batchConcurrency) {
+      const entry = entries[index]!;
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full);
+      const entryKind: ProtectedPathFinalKind = entry.isDirectory()
+        ? "directory"
+        : entry.isFile()
+          ? "file"
+          : "unknown";
+      if (
+        entry.isSymbolicLink() ||
+        entry.isDirectory() ||
+        !entry.isFile() ||
+        isProtectedCredentialPath(rel, entryKind)
+      ) {
+        break;
+      }
+      budget.visited += 1;
+      batch.push({ full, rel });
+      index += 1;
+    }
+    if (batch.length > 0) {
+      if (!(await flushSubagentBatch(batch))) return;
+      continue;
+    }
+    const entry = entries[index++]!;
     budget.visited += 1;
     if (entry.isSymbolicLink()) {
       budget.skippedInputs = true;
@@ -1914,45 +2103,7 @@ async function grepSubagentDir(
       await grepSubagentDir(full, workspace, root, re, out, budget, signal);
       continue;
     }
-    if (!entry.isFile()) {
-      budget.skippedInputs = true;
-      continue;
-    }
-    const remainingBytes = MAX_GREP_BYTES - budget.bytesRead;
-    if (remainingBytes <= 0) {
-      budget.bytesExhausted = true;
-      return;
-    }
-    const perFileLimit = Math.min(512_000, remainingBytes);
-    let content: string;
-    try {
-      await workspace.testObserver?.beforeEntryAccess?.(full);
-      const read = await readBoundedVerifiedFile(workspace, root, full, rel, perFileLimit, signal);
-      budget.bytesRead += read.buffer.length;
-      if (read.truncated) {
-        if (perFileLimit < 512_000) budget.bytesExhausted = true;
-        else budget.skippedInputs = true;
-        continue;
-      }
-      content = read.buffer.toString("utf-8");
-    } catch {
-      throwIfAborted(signal, "File search cancelled.");
-      await verifyWorkspaceRoot(workspace, signal);
-      budget.skippedInputs = true;
-      continue;
-    }
-    const lines = content.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      if (i % 128 === 0 && grepDeadlineReached(budget, signal)) return;
-      if (re.test(lines[i])) {
-        if (out.length >= MAX_GREP_MATCHES) {
-          budget.matchTruncated = true;
-          return;
-        }
-        const resultLine = `${rel}:${i + 1}: ${lines[i].trim().slice(0, 200)}`;
-        out.push(resultLine);
-      }
-    }
+    budget.skippedInputs = true;
   }
 }
 
@@ -2052,18 +2203,28 @@ function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
       const out: string[] = [];
       try {
         await withCodingToolMatcher("grep", pattern, budget.deadline, signal, async (match) => {
-          const pending = [start];
+          type PendingGrepItem = { full: string; kind: "dir" | "file" | "unknown" };
+          const pending: PendingGrepItem[] = [{ full: start, kind: "unknown" }];
           while (pending.length && !parentScanStopped(budget, signal)) {
-            const full = pending.pop()!;
-            const stat = await fs.lstat(full).catch(() => null);
-            if (!stat) {
-              budget.warnings.add("… [search incomplete: unreadable paths skipped]");
-              continue;
-            }
-            if (stat.isDirectory()) {
+            const top = pending[pending.length - 1]!;
+            if (top.kind !== "file") {
+              pending.pop();
+              let kind = top.kind;
+              if (kind === "unknown") {
+                const stat = await fs.lstat(top.full).catch(() => null);
+                if (!stat) {
+                  budget.warnings.add("… [search incomplete: unreadable paths skipped]");
+                  continue;
+                }
+                if (stat.isDirectory()) kind = "dir";
+                else if (stat.isFile()) {
+                  pending.push({ full: top.full, kind: "file" });
+                  continue;
+                } else continue;
+              }
               let entries: Dirent[];
               try {
-                entries = await parentDirectoryEntries(workspace, full, budget, signal);
+                entries = await parentDirectoryEntries(workspace, top.full, budget, signal);
               } catch (error) {
                 if (error instanceof ForegroundReadCleanupError) throw error;
                 throwIfAborted(signal, "File search cancelled.");
@@ -2075,14 +2236,14 @@ function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
               for (const entry of entries.reverse()) {
                 if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
                 if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
-                if (entry.isDirectory() || entry.isFile())
-                  pending.push(path.join(full, entry.name));
+                if (entry.isDirectory()) {
+                  pending.push({ full: path.join(top.full, entry.name), kind: "dir" });
+                } else if (entry.isFile()) {
+                  pending.push({ full: path.join(top.full, entry.name), kind: "file" });
+                } else {
+                  pending.push({ full: path.join(top.full, entry.name), kind: "unknown" });
+                }
               }
-              continue;
-            }
-            if (!stat.isFile()) continue;
-            if (stat.size > 512_000) {
-              budget.warnings.add("… [search incomplete: oversized files skipped]");
               continue;
             }
             const remaining = MAX_GREP_BYTES - budget.bytes;
@@ -2090,44 +2251,104 @@ function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
               budget.warnings.add(`… [scan stopped after ${MAX_GREP_BYTES} bytes]`);
               break;
             }
-            let read: Awaited<ReturnType<typeof readParentFile>>;
-            try {
-              read = await readParentFile(
-                workspace,
-                root,
-                full,
-                Math.min(512_000, remaining - 1),
-                signal,
-                (bytes) => {
-                  budget.bytes += bytes;
-                },
-              );
-            } catch (error) {
-              if (error instanceof ForegroundReadCleanupError) throw error;
-              throwIfAborted(signal, "File search cancelled.");
-              await verifyWorkspaceRoot(workspace, signal);
-              budget.warnings.add("… [search incomplete: unreadable or changed paths skipped]");
-              continue;
+            const batchConcurrency =
+              remaining <= GREP_BATCH_RESERVATION_BYTES
+                ? 1
+                : Math.min(
+                    READ_BATCH_CONCURRENCY,
+                    Math.floor(remaining / GREP_BATCH_RESERVATION_BYTES),
+                  );
+            const batch: string[] = [];
+            while (
+              batch.length < batchConcurrency &&
+              pending.length > 0 &&
+              pending[pending.length - 1]!.kind === "file"
+            ) {
+              batch.push(pending.pop()!.full);
             }
-            if (read.truncated) {
-              budget.warnings.add(
-                remaining <= 512_001
-                  ? `… [scan stopped after ${MAX_GREP_BYTES} bytes]`
-                  : "… [search incomplete: oversized files skipped]",
-              );
-              if (remaining <= 512_001) break;
-              continue;
+            const perFileLimit = Math.min(512_000, remaining - 1);
+            const fileResults = await Promise.all(
+              batch.map(async (full) => {
+                const stat = await fs.lstat(full).catch(() => null);
+                if (!stat) return { status: "missing" as const };
+                if (!stat.isFile()) return { status: "skip" as const };
+                if (stat.size > 512_000) return { status: "oversized" as const };
+                let read: Awaited<ReturnType<typeof readParentFile>>;
+                try {
+                  read = await readParentFile(
+                    workspace,
+                    root,
+                    full,
+                    perFileLimit,
+                    signal,
+                    (bytes) => {
+                      budget.bytes += bytes;
+                    },
+                  );
+                } catch (error) {
+                  if (error instanceof ForegroundReadCleanupError) throw error;
+                  throwIfAborted(signal, "File search cancelled.");
+                  await verifyWorkspaceRoot(workspace, signal);
+                  return { status: "unreadable" as const };
+                }
+                if (read.truncated) return { status: "truncated" as const };
+                if (isBinarySample(read.buffer)) return { status: "binary" as const };
+                return {
+                  status: "text" as const,
+                  relPath: path.relative(root, full),
+                  lines: read.buffer.toString("utf8").split("\n"),
+                };
+              }),
+            );
+            const batchLines: string[] = [];
+            const fileStarts: Array<{ start: number; end: number; relPath: string }> = [];
+            for (const item of fileResults) {
+              if (item.status === "missing") {
+                budget.warnings.add("… [search incomplete: unreadable paths skipped]");
+              } else if (item.status === "unreadable") {
+                budget.warnings.add("… [search incomplete: unreadable or changed paths skipped]");
+              } else if (item.status === "oversized") {
+                budget.warnings.add("… [search incomplete: oversized files skipped]");
+              } else if (item.status === "truncated") {
+                budget.warnings.add(
+                  remaining <= GREP_BATCH_RESERVATION_BYTES
+                    ? `… [scan stopped after ${MAX_GREP_BYTES} bytes]`
+                    : "… [search incomplete: oversized files skipped]",
+                );
+                if (remaining <= GREP_BATCH_RESERVATION_BYTES) {
+                  budget.stopped = true;
+                  break;
+                }
+              } else if (item.status === "text") {
+                const startOffset = batchLines.length;
+                for (let i = 0; i < item.lines.length; i++) {
+                  batchLines.push(item.lines[i]!);
+                }
+                fileStarts.push({
+                  start: startOffset,
+                  end: batchLines.length,
+                  relPath: item.relPath,
+                });
+              }
             }
-            const lines = read.buffer.toString("utf8").split("\n");
-            const indices = await match(lines, MAX_GREP_MATCHES + 1 - out.length);
-            for (const index of indices) {
+            if (budget.stopped || parentScanStopped(budget, signal)) break;
+            if (batchLines.length === 0) continue;
+            const indices = await match(batchLines, MAX_GREP_MATCHES + 1 - out.length);
+            let fileCursor = 0;
+            for (const flatIndex of indices) {
+              while (fileCursor < fileStarts.length && flatIndex >= fileStarts[fileCursor]!.end) {
+                fileCursor++;
+              }
+              const fileInfo = fileStarts[fileCursor];
+              if (!fileInfo) break;
               if (out.length === MAX_GREP_MATCHES) {
                 budget.warnings.add(`… [truncated at ${MAX_GREP_MATCHES} matches]`);
                 budget.stopped = true;
                 break;
               }
+              const lineIndex = flatIndex - fileInfo.start;
               out.push(
-                `${path.relative(root, full)}:${index + 1}: ${lines[index]!.trim().slice(0, 200)}`,
+                `${fileInfo.relPath}:${lineIndex + 1}: ${batchLines[flatIndex]!.trim().slice(0, 200)}`,
               );
             }
           }

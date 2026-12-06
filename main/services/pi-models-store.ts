@@ -65,9 +65,48 @@ export function normalizePiModelsDocument(value: unknown): PiModelsDocument {
   return { version: 1, entries };
 }
 
+function jsonOmittedInObject(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function normalizedJsonEquals(raw: unknown, canonical: unknown): boolean {
+  if (raw === canonical) return true;
+  if (raw === null || canonical === null) return false;
+  if (typeof raw !== "object" || typeof canonical !== "object") {
+    return typeof raw === "number" &&
+      typeof canonical === "number" &&
+      Number.isNaN(raw) &&
+      Number.isNaN(canonical)
+      ? false
+      : Object.is(raw, canonical);
+  }
+  if (Array.isArray(raw) !== Array.isArray(canonical)) return false;
+  if (Array.isArray(raw) && Array.isArray(canonical)) {
+    if (raw.length !== canonical.length) return false;
+    for (let i = 0; i < raw.length; i++) {
+      const item = jsonOmittedInObject(raw[i]) ? null : raw[i];
+      if (!normalizedJsonEquals(item, canonical[i])) return false;
+    }
+    return true;
+  }
+  const rawRecord = raw as Record<string, unknown>;
+  const canonicalRecord = canonical as Record<string, unknown>;
+  const rawKeys = Object.keys(rawRecord).filter((key) => !jsonOmittedInObject(rawRecord[key]));
+  const canonicalKeys = Object.keys(canonicalRecord).filter(
+    (key) => !jsonOmittedInObject(canonicalRecord[key]),
+  );
+  if (rawKeys.length !== canonicalKeys.length) return false;
+  for (let i = 0; i < rawKeys.length; i++) {
+    const key = rawKeys[i]!;
+    if (key !== canonicalKeys[i]) return false;
+    if (!normalizedJsonEquals(rawRecord[key], canonicalRecord[key])) return false;
+  }
+  return true;
+}
+
 function safePiModelsDocument(value: unknown): boolean {
   try {
-    return JSON.stringify(value) === JSON.stringify(normalizePiModelsDocument(value));
+    return normalizedJsonEquals(value, normalizePiModelsDocument(value));
   } catch {
     return false;
   }
@@ -80,6 +119,7 @@ const store = new DataStore<PiModelsDocument>(
   {
     maxBytes: MAX_STORE_BYTES,
     fileMode: 0o600,
+    compact: true,
     normalize: normalizePiModelsDocument,
     isSafe: safePiModelsDocument,
   },

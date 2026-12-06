@@ -261,6 +261,7 @@ import type {
   ApprovalDecision,
   Attachment,
   Chat,
+  ChatMessage,
   ChatStartParams,
   WorkspacePermission,
   StoredProvider,
@@ -345,6 +346,7 @@ import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
 import { createPiCompactionModels, type PiCompactionEvent } from "./pi-compaction-core.js";
 import {
+  AIDEN_CHAT_MESSAGE_MARKER,
   beginPiVisibleTurnLease,
   piCompactionSessionStore,
   recordPiEffectRecoveryBoundary,
@@ -353,6 +355,7 @@ import {
   ensurePiForkSummary,
   type PiVisibleTurnLease,
 } from "./pi-compaction-session-store.js";
+import { isHookBlockedPrompt } from "./hook-blocked-prompt.js";
 import { piRuntimeEffectStore } from "./pi-runtime-effect-store.js";
 import { createInMemoryPiSession } from "./pi-session-repository-port.js";
 import type { PiSessionPort } from "./pi-session-port.js";
@@ -369,6 +372,7 @@ import { advisorRuntime } from "./advisor-runtime-main.js";
 import {
   ADVISOR_NO_CHOOSER_TURN_NOTE,
   ADVISOR_TOOL_NAME,
+  advisorCandidatesFromProviders,
   type AdvisorExtensionInput,
 } from "./advisor-runtime.js";
 import { snapshotAdvisorRuntimeMessages } from "./advisor-context.js";
@@ -503,6 +507,7 @@ import {
   acknowledgeWorkflowResumeClaim,
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
+  ensureBackgroundSubagentReady,
   subagentEscalationRegistryMain,
   workflowProcessRegistryMain,
   subagentWorktreeManagerMain,
@@ -514,6 +519,7 @@ import { resolveEffectiveSubagentWatchdogConfig } from "./subagents/watchdog/sub
 import { createSubagentWatchdogController } from "./subagents/watchdog/subagent-watchdog-runner.js";
 import { getSubagentWatchdogService } from "./subagents/watchdog/subagent-watchdog-service-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
+import type { SubagentMcpScopeV2 } from "./subagents/authority-v2.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
   projectRequestableSubagentMcpMutationInventoryV2,
@@ -1698,6 +1704,9 @@ async function prepareGeneration(
   ownComputerUse: (controller: ComputerUseController) => void,
   getOwner: () => ChatGenerationOwner,
   options: GenerationExecutionOptions,
+  getConfiguredProviders: () => ReturnType<
+    typeof listConfiguredProviders
+  > = listConfiguredProviders,
 ) {
   const initialOwner = getOwner();
   const rendererOwner = initialOwner.id !== 0;
@@ -1717,9 +1726,14 @@ async function prepareGeneration(
   const generationExtensions: PiAgentRuntimeExtension[] = [];
   const responseImages = () => uniqueResponseImages(sharedImages, displayedImages);
   const modelImageReferences = createPiModelImageReferences({
-    snapshot: chat.messages.flatMap((message) =>
-      withoutGrabbedElementThumbnails(withoutVisualSnapshots(message.attachments ?? [])),
-    ),
+    loadSnapshot: async (referenceSignal) => {
+      signal.throwIfAborted();
+      referenceSignal?.throwIfAborted();
+      const hydrated = await chatStore.messagesWithImageData(chat.messages);
+      return hydrated.flatMap((message) =>
+        withoutGrabbedElementThumbnails(withoutVisualSnapshots(message.attachments ?? [])),
+      );
+    },
     generated: responseImages,
     readCurrent: async (referenceSignal) => {
       signal.throwIfAborted();
@@ -1770,17 +1784,7 @@ async function prepareGeneration(
       },
     );
   };
-  const runtime =
-    botContext?.prepared.runtime ??
-    (await resolveModelRuntime(params.providerId, params.model, signal, chat.id));
-
   const botBound = botContext !== undefined;
-  const botApprovedRoots = botContext
-    ? await resolveBotRuntimeApprovedRoots(botContext.admission.authority)
-    : [];
-  const botRuntimeCatalog = botContext
-    ? await resolveBotRuntimeCatalogSnapshot(botContext.admission.authority, signal)
-    : undefined;
   const attendedAssistant = params.mode === "assistant";
   const assistantPersonaMode =
     params.mode === "assistant" || params.mode === "assistant-unattended";
@@ -1836,14 +1840,34 @@ async function prepareGeneration(
       }),
     );
   }
+  const [runtime, settings, rawWorkspace, rawChatLineage, botApprovedRoots, botRuntimeCatalog] =
+    await Promise.all([
+      botContext?.prepared.runtime
+        ? Promise.resolve(botContext.prepared.runtime)
+        : resolveModelRuntime(params.providerId, params.model, signal, chat.id),
+      configStore.getSettings(),
+      botContext?.prepared.workspace
+        ? Promise.resolve(botContext.prepared.workspace)
+        : params.workspaceId && !assistantPersonaMode
+          ? configStore.getWorkspace(params.workspaceId)
+          : Promise.resolve(undefined),
+      !botBound && params.workspaceId && !assistantPersonaMode && params.chatId
+        ? chatStore.getMeta(params.chatId).then(
+            (meta) => ({ startedBy: meta?.startedBy }),
+            () => undefined,
+          )
+        : Promise.resolve(undefined),
+      botContext
+        ? resolveBotRuntimeApprovedRoots(botContext.admission.authority)
+        : Promise.resolve([]),
+      botContext
+        ? resolveBotRuntimeCatalogSnapshot(botContext.admission.authority, signal)
+        : Promise.resolve(undefined),
+    ]);
   // The dock persona is never folder-scoped. Project automation mode is
   // main-only and reaches this branch only after the persisted approval profile
   // has bound the scheduled run to a workspace.
-  const workspace =
-    botContext?.prepared.workspace ??
-    (params.workspaceId && !assistantPersonaMode
-      ? await configStore.getWorkspace(params.workspaceId)
-      : undefined);
+  const workspace = rawWorkspace ? structuredClone(rawWorkspace) : undefined;
   if (workspace && !botBound) {
     await restoreNoWorkspaceFolder(workspace);
     // Name a moved or deleted folder before any tool fails without saying why.
@@ -1855,13 +1879,7 @@ async function prepareGeneration(
   // (scheduled runs), Bot-bound turns and the Assistant keep their access.
   // A chat another chat started never gets more than its lead allowed (Phase 5, D2).
   // `undefined` when the chat's record can't be read: such a chat is not offered `child_chats`.
-  const chatLineage =
-    workspace && !botBound && params.chatId
-      ? await chatStore.getMeta(params.chatId).then(
-          (meta) => ({ startedBy: meta?.startedBy }),
-          () => undefined,
-        )
-      : undefined;
+  const chatLineage = workspace && !botBound && params.chatId ? rawChatLineage : undefined;
   const approvalCeiling =
     workspace && !botBound && params.chatId && params.mode === undefined
       ? await (
@@ -1876,7 +1894,7 @@ async function prepareGeneration(
       permission: options.permission,
       ceiling: approvalCeiling,
     },
-    () => configStore.getSettings(),
+    async () => settings,
   );
   const permission: GenerationPermission =
     options.permission ??
@@ -1886,10 +1904,6 @@ async function prepareGeneration(
     approvalPolicy ? approvalPolicy.mode : approvalAnalyticsMode(permission),
   );
   const folderPath = workspace?.folderPath;
-  const parentWorkspaceIdentity =
-    !botBound && !assistantMode && permission === "ask" && folderPath
-      ? await captureWorkspaceApprovalIdentity(folderPath)
-      : undefined;
   // Connectors this workspace switched off. Bots keep their own grants.
   const workspaceDisabledMcpServerIds = botBound ? undefined : workspace?.disabledMcpServerIds;
   // Bot and Assistant prompts retain their exact, separately granted sources.
@@ -1901,51 +1915,6 @@ async function prepareGeneration(
             permission !== "none" && workspace?.permission !== "none" ? folderPath : undefined,
         }
       : undefined;
-  const agentsInstructions = agentsInstructionRoots
-    ? await createChatAgentsInstructions({
-        ...agentsInstructionRoots,
-        userDataDir: app.getPath("userData"),
-        chatId: params.chatId,
-        onNotices: (notices) => {
-          sendGeneration(streamId, "chat:status", {
-            streamId,
-            phase: "agents_instructions_limited",
-            notices,
-          });
-        },
-        revalidate: async (requestSignal) => {
-          signal.throwIfAborted();
-          requestSignal?.throwIfAborted();
-          if (!workspace) return;
-          const current = await configStore.getWorkspace(workspace.id);
-          if (
-            !current ||
-            current.folderPath !== workspace.folderPath ||
-            current.permission !== workspace.permission
-          ) {
-            throw new Error("Workspace instruction access changed. Start a new response.");
-          }
-          await assertManagedWorktreeAdmission(current);
-          signal.throwIfAborted();
-          requestSignal?.throwIfAborted();
-        },
-      })
-    : undefined;
-  if (agentsInstructions) {
-    generationExtensions.push({
-      id: "aiden.agents-instruction-scope",
-      beforeProviderRequest: async (_context, requestSignal) => {
-        await agentsInstructions.assertCurrent(requestSignal);
-        return undefined;
-      },
-    });
-  }
-  const git = await generationGitContext(
-    permission !== "none" && (!botContext || botContext.admission.authority.files.botHome)
-      ? folderPath
-      : undefined,
-    signal,
-  );
   // The resolved runtime model is the connection-bound capability authority.
   // Display metadata must not re-enable an input that Pi or discovery rejected.
   const model = runtime.model;
@@ -1962,7 +1931,6 @@ async function prepareGeneration(
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
   const supportsImages = runtimeSupportsImages(model);
-  const settings = await configStore.getSettings();
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -1982,23 +1950,6 @@ async function prepareGeneration(
     params.providerId,
     model,
     params.thinkingLevel ?? savedThinkingLevel,
-  );
-  // A chat's own level (an Agent Slider stop) the model no longer supports was
-  // just clamped; record the level that runs so the chat says what was sent.
-  await reconcileTurnThinkingLevel(
-    {
-      chatStore,
-      broadcast: (update) => ipcMain.broadcast("chats:metadata-updated", update),
-    },
-    {
-      chat,
-      providerId: params.providerId,
-      model: params.model,
-      requested: params.thinkingLevel,
-      resolved: thinkingLevel,
-    },
-  ).catch((error: unknown) =>
-    logger.warn("chat", "Could not record the thinking level this chat's turn ran with.", error),
   );
   // With the beta on, the model always gets the tool on a build and OS that
   // can run it (a cheap static check; no driver probe here). Access is asked
@@ -2022,30 +1973,7 @@ async function prepareGeneration(
   // CU itself is available and ready for this generation, the user enabled the
   // specialist, and the verified model package is already on disk (status is
   // offline).
-  let formFill: FormFillService | undefined;
   const sourceAttachments = currentFormFillAttachments(chat.messages);
-  // A windowless turn skips the readiness probe: it could not run the specialist anyway.
-  if (
-    FORM_FILL_MUTATION_AVAILABLE &&
-    computerUse &&
-    settings.formFillSpecialistEnabled === true &&
-    !windowless &&
-    sourceAttachments.length
-  ) {
-    const status = await computerUseStatus.status({ signal });
-    const artifact =
-      status.ready && computerUseGenerationGate.isCurrent(computerUseGateSnapshot)
-        ? await formFillArtifacts.refresh()
-        : undefined;
-    if (artifact?.state === "ready") {
-      formFill = new FormFillService({
-        controller: computerUse,
-        scorer: formFillRuntime,
-        attachmentResolver: () => sourceAttachments,
-        owner: { chatId: chat.id, generationId: streamId, documentId: getOwner().documentId },
-      });
-    }
-  }
   const toolPermission: WorkspacePermission = permission === "read-only" ? "full" : permission;
   const allowSubagents = subagentsAllowedForGeneration({
     assistantMode,
@@ -2074,47 +2002,454 @@ async function prepareGeneration(
       generationPermission: permission,
     }) &&
     (!botContext || botContext.admission.authority.files.botHome);
-  const subagentWebAvailability =
-    allowSubagents &&
-    childWebRollout &&
-    (!botContext || botHasOrdinaryCapability(botContext, "web"))
-      ? await webSearchService.availability()
-      : undefined;
-  const subagentWebEnabled = subagentWebAvailability?.ready === true;
   // An unattended follow-up declares the subagent tool but refuses its call,
   // so it never connects the servers a child could use.
-  const discoveredSubagentMcpInventory =
-    allowSubagents &&
-    childMcpRollout &&
-    subagentRunStore.selection === "v2" &&
-    options.unattended !== true
-      ? await resolveProductionSubagentMcpInventory(signal, {
-          disabledMcpServerIds: workspaceDisabledMcpServerIds,
-        })
-      : [];
-  const botSubagentMcpConnectionIdentities =
-    botContext && discoveredSubagentMcpInventory.length > 0
-      ? await resolveBotRuntimeMcpConnectionIdentities(signal)
-      : [];
-  const subagentMcpInventory = botContext
-    ? filterExactBotSubagentMcpInventory(
-        botContext.admission.authority,
-        discoveredSubagentMcpInventory,
-        botSubagentMcpConnectionIdentities,
+  const subagentMcpInventory: readonly SubagentMcpScopeV2[] = [];
+  let subagentMcpInventoryResolved: readonly SubagentMcpScopeV2[] | undefined;
+  let subagentMcpInventoryInFlight: Promise<readonly SubagentMcpScopeV2[]> | undefined;
+  const resolveSubagentMcpInventory = (
+    requestSignal?: AbortSignal,
+  ): Promise<readonly SubagentMcpScopeV2[]> => {
+    requestSignal?.throwIfAborted();
+    if (subagentMcpInventoryResolved !== undefined) {
+      return Promise.resolve(subagentMcpInventoryResolved);
+    }
+    if (
+      !(
+        allowSubagents &&
+        childMcpRollout &&
+        subagentRunStore.selection === "v2" &&
+        options.unattended !== true
       )
-    : discoveredSubagentMcpInventory;
+    ) {
+      subagentMcpInventoryResolved = [];
+      return Promise.resolve([]);
+    }
+    if (!subagentMcpInventoryInFlight) {
+      subagentMcpInventoryInFlight = (async () => {
+        const discovered = await resolveProductionSubagentMcpInventory(signal, {
+          disabledMcpServerIds: workspaceDisabledMcpServerIds,
+        });
+        const botConnectionIdentities =
+          botContext && discovered.length > 0
+            ? await resolveBotRuntimeMcpConnectionIdentities(signal)
+            : [];
+        const resolved = botContext
+          ? filterExactBotSubagentMcpInventory(
+              botContext.admission.authority,
+              discovered,
+              botConnectionIdentities,
+            )
+          : discovered;
+        subagentMcpInventoryResolved = resolved;
+        return resolved;
+      })().finally(() => {
+        subagentMcpInventoryInFlight = undefined;
+      });
+    }
+    return subagentMcpInventoryInFlight;
+  };
   const subagentShellBinary = resolveSubagentShellRunnerBinary();
-  const subagentShellEnabled =
+  const subagentShellEligible =
     allowSubagents &&
     childShellRollout &&
     subagentRunStore.selection === "v2" &&
     workspace?.permission !== "none" &&
     (permission === "ask" || permission === "full") &&
-    (!botContext || botContext.admission.authority.shell.enabled) &&
-    (await access(subagentShellBinary).then(
-      () => true,
-      () => false,
-    ));
+    (!botContext || botContext.admission.authority.shell.enabled);
+  const subagentModelOverridesAllowed = !botBound && !assistantMode;
+  const designTurn = {
+    flagEnabled: designModeEnabled(),
+    localRenderer: declaresWindow && initialOwner.kind !== "remote",
+    ...(botContext ? { botId: botContext.admission.authority.botId } : {}),
+    assistant: assistantMode,
+    telegram: options.interactionSurface === "telegram",
+    hasWorkspaceFolder: Boolean(folderPath) && permission !== "none",
+  };
+  const designCanvasOffered =
+    !options.excludeToolNames?.has("canvas_place_frame") &&
+    designCanvasToolsAllowed({ ...designTurn, designMode: chat.designMode });
+  // Offered whether design mode is on (to leave) or off (to ask to enter).
+  const designModeToolOffered =
+    !options.excludeToolNames?.has(DESIGN_MODE_TOOL_NAME) &&
+    designModeToolAllowed({
+      ...designTurn,
+      regularChat: chatSurface(chat) === "regular",
+      inlineVisuals: params.inlineVisuals,
+    });
+  // Even when the design_mode card is not offered (for example while Inline
+  // visuals is not automatic), the person can switch design mode on mid-reply.
+  const canvasHoldable =
+    !designCanvasOffered &&
+    !options.excludeToolNames?.has("canvas_place_frame") &&
+    designCanvasToolsAllowed({ ...designTurn, designMode: true });
+  const offerWorkspaceArtifacts =
+    !botContext &&
+    !assistantMode &&
+    Boolean(workspace) &&
+    options.usageSource === "chat" &&
+    options.interactionSurface !== "telegram" &&
+    permission !== "read-only" &&
+    !options.excludeToolNames?.has(WORKSPACE_ARTIFACT_TOOL_NAME);
+  // The agent's hooks tool and its skill: where workspace chat hooks run. Its
+  // card is answered only on this computer, so an unattended or a phone- or
+  // paired-Mac-driven turn refuses its calls before anything runs.
+  const chatToolSurface: ChatToolSurface = {
+    usageSource: options.usageSource,
+    interactionSurface: options.interactionSurface,
+    bot: Boolean(botContext),
+    assistant: assistantMode,
+    harnessProvider: isAcpHarnessProvider(runtime.provider.id),
+    excludedToolNames: options.excludeToolNames,
+  };
+  // The owed turn for the person's queued message is theirs; one answering a notice is not.
+  const answersPerson =
+    windowless && screenedPromptAnswersPerson(chat.messages, options.screenedPrompt);
+  const turnAudience = {
+    ...chatTurnAudienceFor({ ...options, windowless, answersPerson }, params),
+    ...(windowless ? { windowOnlyToolNames } : {}),
+  };
+  /** Calls this turn refuses because of their arguments (a woken turn setting a check-back). */
+  const turnArgsRefusal = chatTurnArgsToolRefusal(turnAudience);
+  // The person sent in a lead chat: its started chats' endings may wake it
+  // again after a Stop (Phase 5, D4). A scheduled run posting here is not them.
+  const personWroteTurn = personWroteChatTurn(options.usageSource, turnAudience);
+  if (params.chatId && personWroteTurn) {
+    backgroundSubagentNoticesMain.resumeChat(params.chatId);
+  }
+  // Offered by the chat's surface alone; a turn nobody watches, or one a paired
+  // device sent, keeps the declaration and refuses the call.
+  const offerHooksTool = hostPlatformCapabilities().hooks && chatToolOffers(chatToolSurface).hooks;
+  // Legacy Bot generations stay without browser tools: a Bot's browser (its
+  // own profile, masked snapshots, no scripts) is offered only on durable Bot
+  // turns, through `bot-runtime/bot-browser-tools.ts`.
+  const browserEligible =
+    workspace &&
+    canUseBrowserTools({
+      permission,
+      rendererOwner: declaresWindow,
+      assistantMode,
+      bot: Boolean(botContext),
+    });
+  // Simulator tools: the flag, agent access, and an interactive desktop owner must all hold now.
+  const deviceStaticGate = canUseDeviceTools({
+    enabled: devicesEnabled(),
+    agentAccess: true,
+    permission,
+    rendererOwner: declaresWindow,
+    assistantMode,
+    bot: Boolean(botContext),
+  });
+  // Background jobs and pull request follows: workspace chats with folder
+  // access, on the Mac and Linux desktop. Their news reaches the chat later.
+  const followThroughAvailable =
+    !botContext &&
+    !assistantMode &&
+    Boolean(params.chatId) &&
+    Boolean(workspace) &&
+    Boolean(folderPath) &&
+    permission !== "none" &&
+    permission !== "read-only" &&
+    options.usageSource === "chat" &&
+    options.interactionSurface !== "telegram" &&
+    hostPlatformCapabilities().backgroundJobs;
+  const webFetchEligible =
+    !botContext &&
+    !assistantMode &&
+    options.usageSource === "chat" &&
+    options.interactionSurface !== "telegram" &&
+    !options.excludeToolNames?.has(WEB_FETCH_TOOL_NAME);
+  // Image generation also runs in folderless conversations (image tools only);
+  // workspace chats need a file permission and also get classify and display_image.
+  const modelOperationsScope = {
+    usageSource: options.usageSource,
+    interactionSurface: options.interactionSurface,
+    assistantMode,
+    workspaceRoot: folderPath,
+    permission,
+    // Bots never get model operations.
+    excluded: Boolean(botContext),
+  };
+  const modelOperationsEnabled = shouldEnableImageGeneration(modelOperationsScope);
+  const artifactStoreAvailability = modelOperationsEnabled
+    ? displayImageArtifactStore.availability()
+    : ({ available: true } as const);
+  const generativeUiEligible =
+    !botContext &&
+    shouldEnableGenerativeUiExtension({
+      usageSource: options.usageSource,
+      interactionSurface: options.interactionSurface,
+      assistantMode,
+      workspaceRoot: folderPath,
+      permission,
+      excluded: options.excludeToolNames?.has(GENERATIVE_UI_TOOL_NAME) ?? false,
+      inlineVisuals: params.inlineVisuals,
+    });
+  const targetChatId = params.chatId;
+  const [
+    parentWorkspaceIdentity,
+    agentsInstructions,
+    git,
+    ,
+    formFill,
+    subagentWebAvailability,
+    subagentShellEnabled,
+    ,
+    subagentProviderList,
+    skillState,
+    startedChatLink,
+    browserState,
+    deviceService,
+    shellLeftovers,
+    webFetchTool,
+    imageModelOps,
+    generativeUiStorePreparation,
+    visionHydratedMessages,
+  ] = await Promise.all([
+    !botBound && !assistantMode && permission === "ask" && folderPath
+      ? captureWorkspaceApprovalIdentity(folderPath)
+      : Promise.resolve(undefined),
+    agentsInstructionRoots
+      ? createChatAgentsInstructions({
+          ...agentsInstructionRoots,
+          userDataDir: app.getPath("userData"),
+          chatId: params.chatId,
+          onNotices: (notices) => {
+            sendGeneration(streamId, "chat:status", {
+              streamId,
+              phase: "agents_instructions_limited",
+              notices,
+            });
+          },
+          revalidate: async (requestSignal) => {
+            signal.throwIfAborted();
+            requestSignal?.throwIfAborted();
+            if (!workspace) return;
+            const current = await configStore.getWorkspace(workspace.id);
+            if (
+              !current ||
+              current.folderPath !== workspace.folderPath ||
+              current.permission !== workspace.permission
+            ) {
+              throw new Error("Workspace instruction access changed. Start a new response.");
+            }
+            await assertManagedWorktreeAdmission(current);
+            signal.throwIfAborted();
+            requestSignal?.throwIfAborted();
+          },
+        })
+      : Promise.resolve(undefined),
+    generationGitContext(
+      permission !== "none" && (!botContext || botContext.admission.authority.files.botHome)
+        ? folderPath
+        : undefined,
+      signal,
+    ),
+    // A chat's own level (an Agent Slider stop) the model no longer supports was
+    // just clamped; record the level that runs so the chat says what was sent.
+    reconcileTurnThinkingLevel(
+      {
+        chatStore,
+        broadcast: (update) => ipcMain.broadcast("chats:metadata-updated", update),
+      },
+      {
+        chat,
+        providerId: params.providerId,
+        model: params.model,
+        requested: params.thinkingLevel,
+        resolved: thinkingLevel,
+      },
+    ).catch((error: unknown) =>
+      logger.warn("chat", "Could not record the thinking level this chat's turn ran with.", error),
+    ),
+    (async (): Promise<FormFillService | undefined> => {
+      // A windowless turn skips the readiness probe: it could not run the specialist anyway.
+      if (
+        FORM_FILL_MUTATION_AVAILABLE &&
+        computerUse &&
+        settings.formFillSpecialistEnabled === true &&
+        !windowless &&
+        sourceAttachments.length
+      ) {
+        const status = await computerUseStatus.status({ signal });
+        const artifact =
+          status.ready && computerUseGenerationGate.isCurrent(computerUseGateSnapshot)
+            ? await formFillArtifacts.refresh()
+            : undefined;
+        if (artifact?.state === "ready") {
+          return new FormFillService({
+            controller: computerUse,
+            scorer: formFillRuntime,
+            attachmentResolver: () => sourceAttachments,
+            owner: { chatId: chat.id, generationId: streamId, documentId: getOwner().documentId },
+          });
+        }
+      }
+      return undefined;
+    })(),
+    (async () =>
+      allowSubagents &&
+      childWebRollout &&
+      (!botContext || botHasOrdinaryCapability(botContext, "web"))
+        ? await webSearchService.availability()
+        : undefined)(),
+    (async () =>
+      subagentShellEligible &&
+      (await access(subagentShellBinary).then(
+        () => true,
+        () => false,
+      )))(),
+    allowSubagents && workspace && folderPath ? ensureBackgroundSubagentReady() : Promise.resolve(),
+    allowSubagents && folderPath && workspace?.id && subagentModelOverridesAllowed
+      ? getConfiguredProviders().catch(() => [])
+      : Promise.resolve([]),
+    (async () => {
+      // A paired device cannot show workspace artifacts. The tool stays declared,
+      // so the chat's tool list is the same from either device, and its calls are
+      // refused in that turn (`chatTurnToolRefusal`).
+      let snapshot =
+        !assistantMode && workspace ? await skillRegistry.snapshotResolved(workspace) : undefined;
+      if (snapshot && !offerWorkspaceArtifacts) {
+        snapshot = withoutSkills(snapshot, DESKTOP_ARTIFACT_SKILLS);
+      }
+      if (snapshot && !offerHooksTool) {
+        snapshot = withoutSkills(snapshot, DESKTOP_HOOK_SKILLS);
+      }
+      if (snapshot && !designCanvasOffered && !designModeToolOffered && !canvasHoldable) {
+        snapshot = withoutSkills(snapshot, DESIGN_CANVAS_SKILLS);
+      }
+      let botToolNames: ReadonlySet<string> = new Set();
+      if (botContext && snapshot) {
+        if (!botRuntimeCatalog) throw new Error("Bot runtime catalog was not prepared.");
+        const filtered = await prepareBotSkillAuthority(
+          botContext,
+          snapshot,
+          botRuntimeCatalog.resources.skills,
+        );
+        snapshot = filtered.snapshot;
+        botToolNames = filtered.toolNames;
+      }
+      return { skillSnapshot: snapshot, botSkillToolNames: botToolNames };
+    })(),
+    (async () => {
+      if (targetChatId && chatLineage && !chatLineage.startedBy && personWroteTurn) {
+        (await import("./chat-orchestration/child-chats-main.js")).leadChatResumed(targetChatId);
+      }
+      // The person wrote in a chat another chat started: from now on it is theirs,
+      // and the lead's `send` and Stop leave it alone (Phase 5, D3).
+      if (
+        targetChatId &&
+        chatLineage?.startedBy &&
+        options.leadChatTurn !== true &&
+        personWroteTurn
+      ) {
+        await (
+          await import("./chat-orchestration/child-chats-main.js")
+        )
+          .personTookOverStartedChat(targetChatId)
+          .catch((error: unknown) => {
+            logger.warn(
+              "chat-orchestration",
+              "Could not record that the person took over a started chat.",
+              error,
+            );
+          });
+      }
+      // A started chat's link: its result schema (D6) and whether a tainted lead wrote in it.
+      if (!targetChatId || !chatLineage?.startedBy) return undefined;
+      const { chatLinks } = await import("./chat-orchestration/links-main.js");
+      await chatLinks.restore();
+      return chatLinks.get(targetChatId);
+    })(),
+    browserEligible && workspace
+      ? import("./browser/service.js").then(({ browserService }) =>
+          browserService.getState(workspace.id, params.chatId),
+        )
+      : Promise.resolve(undefined),
+    deviceStaticGate && params.chatId
+      ? import("../handlers/devices.js").then(({ deviceServiceForAgents }) =>
+          deviceServiceForAgents(),
+        )
+      : Promise.resolve(null),
+    followThroughAvailable && params.chatId && workspace && folderPath
+      ? import("./follow-through/follow-through-main.js").then(({ runCommandLeftovers }) =>
+          runCommandLeftovers({
+            chatId: params.chatId,
+            workspaceId: workspace.id,
+            cwd: folderPath,
+          }),
+        )
+      : Promise.resolve(undefined),
+    webFetchEligible ? webFetchService.toolForGeneration() : Promise.resolve(undefined),
+    (async () => {
+      // Image generation has its own registry and keys (Settings → Image Generation);
+      // it never uses chat provider credentials. The snapshot is cached and offline.
+      const imageSnapshot: ImageGenerationSnapshot = modelOperationsEnabled
+        ? await imageGeneration.snapshot().catch((error: unknown) => {
+            logger.warn(
+              "image-generation",
+              "Could not load image generation settings for this chat.",
+              error,
+            );
+            return { available: false };
+          })
+        : { available: false };
+      const modelOperationsPlan = planModelOperationsForChat(modelOperationsScope, {
+        imageGenerationAvailable: imageSnapshot.available,
+        stagingAvailable: artifactStoreAvailability.available,
+      });
+      if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "fail") {
+        return {
+          imageSnapshot,
+          modelOperationsPlan,
+          pendingUsage: undefined,
+          savedOperationProviders: undefined,
+        };
+      }
+      if (!modelOperationsPlan.imageTools) {
+        return {
+          imageSnapshot,
+          modelOperationsPlan,
+          pendingUsage: undefined,
+          savedOperationProviders: undefined,
+        };
+      }
+      const [pendingUsage, savedOperationProviders] = await Promise.all([
+        displayImageArtifactStore.usageByChat(params.chatId),
+        configStore.listStoredProviders(),
+      ]);
+      return {
+        imageSnapshot,
+        modelOperationsPlan,
+        pendingUsage,
+        savedOperationProviders,
+      };
+    })(),
+    generativeUiEligible
+      ? prepareGenerativeUiTurnStore(
+          generativeUiArtifactStore,
+          { id: params.chatId, messages: chat.messages },
+          {
+            onRequest: params.inlineVisuals === "on_request",
+            visualize: params.visualize === true,
+          },
+        )
+      : Promise.resolve(undefined),
+    botContext && !supportsImages && botContext.admission.authority.visionProvider
+      ? chatStore.messagesWithImageData(chat.messages)
+      : Promise.resolve(undefined),
+  ]);
+  const { skillSnapshot, botSkillToolNames } = skillState;
+  if (agentsInstructions) {
+    generationExtensions.push({
+      id: "aiden.agents-instruction-scope",
+      beforeProviderRequest: async (_context, requestSignal) => {
+        await agentsInstructions.assertCurrent(requestSignal);
+        return undefined;
+      },
+    });
+  }
+  const subagentWebEnabled = subagentWebAvailability?.ready === true;
   const subagentDelegationEnabled =
     allowSubagents &&
     childDelegationRollout &&
@@ -2270,6 +2605,7 @@ async function prepareGeneration(
           writeEnabled: subagentWriteEnabled,
           webEnabled: subagentWebEnabled,
           mcpInventory: subagentMcpInventory,
+          resolveMcpInventory: resolveSubagentMcpInventory,
           mcpMutationsEnabled: childMcpMutationsRollout,
           mcpMutationHost: productionSubagentMcpMutationHost,
           shellEnabled: subagentShellEnabled,
@@ -2356,7 +2692,6 @@ async function prepareGeneration(
   }
   // Bot and Assistant runtimes are bound by their grant, so their children
   // always run on the parent model. Model choice never reaches capabilities.
-  const subagentModelOverridesAllowed = !botBound && !assistantMode;
   const subagentModelSettings = subagentModelOverridesAllowed
     ? parseSubagentModelSettings(settings.subagentModels)
     : undefined;
@@ -2381,7 +2716,7 @@ async function prepareGeneration(
           },
           candidates: subagentModelOverridesAllowed
             ? subagentModelCandidatesFromSettings(
-                await listConfiguredProviders().catch(() => []),
+                subagentProviderList,
                 subagentModelSettings,
                 sliderModels,
               )
@@ -2504,7 +2839,7 @@ async function prepareGeneration(
     subagentRunStore.selection === "v2"
       ? async () => {
           const [saved, runs] = await Promise.all([
-            chatStore.get(params.chatId),
+            chatStore.getWithImageReferences(params.chatId),
             subagentRunStore.listByChat(params.chatId),
           ]);
           if (
@@ -2563,6 +2898,7 @@ async function prepareGeneration(
           shellEnabled: subagentShellEnabled,
           shellBinary: subagentShellEnabled ? subagentShellBinary : undefined,
           mcpInventory: subagentMcpInventory,
+          resolveMcpInventory: resolveSubagentMcpInventory,
           mcpMutationsEnabled: childMcpMutationsRollout,
           mcpMutationHost: productionSubagentMcpMutationHost,
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -2918,112 +3254,6 @@ async function prepareGeneration(
     if (!liveOwner.isDestroyed())
       liveOwner.send("designCanvas:focus", { chatId: params.chatId, ...request });
   };
-  const designTurn = {
-    flagEnabled: designModeEnabled(),
-    localRenderer: declaresWindow && initialOwner.kind !== "remote",
-    ...(botContext ? { botId: botContext.admission.authority.botId } : {}),
-    assistant: assistantMode,
-    telegram: options.interactionSurface === "telegram",
-    hasWorkspaceFolder: Boolean(folderPath) && permission !== "none",
-  };
-  const designCanvasOffered =
-    !options.excludeToolNames?.has("canvas_place_frame") &&
-    designCanvasToolsAllowed({ ...designTurn, designMode: chat.designMode });
-  // Offered whether design mode is on (to leave) or off (to ask to enter).
-  const designModeToolOffered =
-    !options.excludeToolNames?.has(DESIGN_MODE_TOOL_NAME) &&
-    designModeToolAllowed({
-      ...designTurn,
-      regularChat: chatSurface(chat) === "regular",
-      inlineVisuals: params.inlineVisuals,
-    });
-  // Even when the design_mode card is not offered (for example while Inline
-  // visuals is not automatic), the person can switch design mode on mid-reply.
-  const canvasHoldable =
-    !designCanvasOffered &&
-    !options.excludeToolNames?.has("canvas_place_frame") &&
-    designCanvasToolsAllowed({ ...designTurn, designMode: true });
-  const offerWorkspaceArtifacts =
-    !botContext &&
-    !assistantMode &&
-    Boolean(workspace) &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
-    permission !== "read-only" &&
-    !options.excludeToolNames?.has(WORKSPACE_ARTIFACT_TOOL_NAME);
-  // A paired device cannot show workspace artifacts. The tool stays declared,
-  // so the chat's tool list is the same from either device, and its calls are
-  // refused in that turn (`chatTurnToolRefusal`).
-  let skillSnapshot =
-    !assistantMode && workspace ? await skillRegistry.snapshotResolved(workspace) : undefined;
-  if (skillSnapshot && !offerWorkspaceArtifacts) {
-    skillSnapshot = withoutSkills(skillSnapshot, DESKTOP_ARTIFACT_SKILLS);
-  }
-  // The agent's hooks tool and its skill: where workspace chat hooks run. Its
-  // card is answered only on this computer, so an unattended or a phone- or
-  // paired-Mac-driven turn refuses its calls before anything runs.
-  const chatToolSurface: ChatToolSurface = {
-    usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
-    bot: Boolean(botContext),
-    assistant: assistantMode,
-    harnessProvider: isAcpHarnessProvider(runtime.provider.id),
-    excludedToolNames: options.excludeToolNames,
-  };
-  // The owed turn for the person's queued message is theirs; one answering a notice is not.
-  const answersPerson =
-    windowless && screenedPromptAnswersPerson(chat.messages, options.screenedPrompt);
-  const turnAudience = {
-    ...chatTurnAudienceFor({ ...options, windowless, answersPerson }, params),
-    ...(windowless ? { windowOnlyToolNames } : {}),
-  };
-  /** Calls this turn refuses because of their arguments (a woken turn setting a check-back). */
-  const turnArgsRefusal = chatTurnArgsToolRefusal(turnAudience);
-  // The person sent in a lead chat: its started chats' endings may wake it
-  // again after a Stop (Phase 5, D4). A scheduled run posting here is not them.
-  const personWroteTurn = personWroteChatTurn(options.usageSource, turnAudience);
-  if (params.chatId && personWroteTurn) {
-    backgroundSubagentNoticesMain.resumeChat(params.chatId);
-  }
-  if (params.chatId && chatLineage && !chatLineage.startedBy && personWroteTurn) {
-    (await import("./chat-orchestration/child-chats-main.js")).leadChatResumed(params.chatId);
-  }
-  // The person wrote in a chat another chat started: from now on it is theirs,
-  // and the lead's `send` and Stop leave it alone (Phase 5, D3).
-  if (params.chatId && chatLineage?.startedBy && options.leadChatTurn !== true && personWroteTurn) {
-    const tookOverChatId = params.chatId;
-    await (
-      await import("./chat-orchestration/child-chats-main.js")
-    )
-      .personTookOverStartedChat(tookOverChatId)
-      .catch((error: unknown) => {
-        logger.warn(
-          "chat-orchestration",
-          "Could not record that the person took over a started chat.",
-          error,
-        );
-      });
-  }
-  // Offered by the chat's surface alone; a turn nobody watches, or one a paired
-  // device sent, keeps the declaration and refuses the call.
-  const offerHooksTool = hostPlatformCapabilities().hooks && chatToolOffers(chatToolSurface).hooks;
-  if (skillSnapshot && !offerHooksTool) {
-    skillSnapshot = withoutSkills(skillSnapshot, DESKTOP_HOOK_SKILLS);
-  }
-  if (skillSnapshot && !designCanvasOffered && !designModeToolOffered && !canvasHoldable) {
-    skillSnapshot = withoutSkills(skillSnapshot, DESIGN_CANVAS_SKILLS);
-  }
-  let botSkillToolNames: ReadonlySet<string> = new Set();
-  if (botContext && skillSnapshot) {
-    if (!botRuntimeCatalog) throw new Error("Bot runtime catalog was not prepared.");
-    const filtered = await prepareBotSkillAuthority(
-      botContext,
-      skillSnapshot,
-      botRuntimeCatalog.resources.skills,
-    );
-    skillSnapshot = filtered.snapshot;
-    botSkillToolNames = filtered.toolNames;
-  }
   const botConnectionIds = botContext
     ? botContext.admission.authority.connections.map(({ sourceId }) => sourceId)
     : undefined;
@@ -3063,22 +3293,6 @@ async function prepareGeneration(
     { approval: BrowserToolApproval; args: Record<string, unknown> }
   >();
   const browserSelection: { initialized: boolean; tabId?: string } = { initialized: false };
-  // Legacy Bot generations stay without browser tools: a Bot's browser (its
-  // own profile, masked snapshots, no scripts) is offered only on durable Bot
-  // turns, through `bot-runtime/bot-browser-tools.ts`.
-  const browserEligible =
-    workspace &&
-    canUseBrowserTools({
-      permission,
-      rendererOwner: declaresWindow,
-      assistantMode,
-      bot: Boolean(botContext),
-    });
-  const browserState = browserEligible
-    ? await (
-        await import("./browser/service.js")
-      ).browserService.getState(workspace.id, params.chatId)
-    : undefined;
   const browserEnabled =
     browserState &&
     resolveBrowserAgentAccess(browserState.defaults.agentAccess, browserState.agentAccessOverride);
@@ -3169,19 +3383,6 @@ async function prepareGeneration(
     windowOnlyToolNames.add(browserDiscovery.tool.name);
     for (const { name } of disclosedBrowserTools) windowOnlyToolNames.add(name);
   }
-  // Simulator tools: the flag, agent access, and an interactive desktop owner must all hold now.
-  const deviceStaticGate = canUseDeviceTools({
-    enabled: devicesEnabled(),
-    agentAccess: true,
-    permission,
-    rendererOwner: declaresWindow,
-    assistantMode,
-    bot: Boolean(botContext),
-  });
-  const deviceService =
-    deviceStaticGate && params.chatId
-      ? await (await import("../handlers/devices.js")).deviceServiceForAgents()
-      : null;
   const deviceGate = Boolean(deviceService?.state().consent.agentAccess);
   const deviceTools =
     deviceService && deviceGate
@@ -3240,28 +3441,6 @@ async function prepareGeneration(
         },
       }
     : undefined;
-  // Background jobs and pull request follows: workspace chats with folder
-  // access, on the Mac and Linux desktop. Their news reaches the chat later.
-  const followThroughAvailable =
-    !botContext &&
-    !assistantMode &&
-    Boolean(params.chatId) &&
-    Boolean(workspace) &&
-    Boolean(folderPath) &&
-    permission !== "none" &&
-    permission !== "read-only" &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
-    hostPlatformCapabilities().backgroundJobs;
-  // What a run_command call leaves running becomes one of the chat's background jobs.
-  const shellLeftovers =
-    followThroughAvailable && params.chatId && workspace && folderPath
-      ? (await import("./follow-through/follow-through-main.js")).runCommandLeftovers({
-          chatId: params.chatId,
-          workspaceId: workspace.id,
-          cwd: folderPath,
-        })
-      : undefined;
   let tools = (
     await buildAgentTools({
       mcpDeferral,
@@ -3341,6 +3520,18 @@ async function prepareGeneration(
                         .slice(0, 64)
                         .map(({ runId, label, role }) => ({ runId, label, role }))
                   : undefined,
+                listMcpInventory: async (listSignal) =>
+                  projectRequestableSubagentMcpInventoryV2(
+                    await resolveSubagentMcpInventory(listSignal),
+                  ),
+                ...(childMcpMutationsRollout
+                  ? {
+                      listMcpMutationInventory: async (listSignal) =>
+                        projectRequestableSubagentMcpMutationInventoryV2(
+                          await resolveSubagentMcpInventory(listSignal),
+                        ),
+                    }
+                  : {}),
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
                 worktreeDeclared: !botContext && subagentWorktreeEnabled(),
@@ -3361,7 +3552,7 @@ async function prepareGeneration(
         botContext && !supportsImages && botContext.admission.authority.visionProvider
           ? createVisionAnalysisTool(
               {
-                attachments: chat.messages.flatMap((message) =>
+                attachments: (visionHydratedMessages ?? chat.messages).flatMap((message) =>
                   withoutGrabbedElementThumbnails(
                     withoutVisualSnapshots(message.attachments ?? []),
                   ),
@@ -3383,16 +3574,7 @@ async function prepareGeneration(
   // Reading web pages follows the Web Search switch in attended chats on the
   // desktop and paired phones. Bots, schedules, helper agents, the Assistant
   // and Telegram do not get it yet.
-  if (
-    !botContext &&
-    !assistantMode &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
-    !options.excludeToolNames?.has(WEB_FETCH_TOOL_NAME)
-  ) {
-    const webFetchTool = await webFetchService.toolForGeneration();
-    if (webFetchTool) tools.push(webFetchTool);
-  }
+  if (webFetchTool) tools.push(webFetchTool);
   if (followThroughAvailable && params.chatId && workspace && folderPath) {
     const { createFollowThroughTools } =
       await import("./follow-through/follow-through-tools-main.js");
@@ -3487,15 +3669,6 @@ async function prepareGeneration(
       }),
     );
   }
-  // A started chat's link: its result schema (D6) and whether a tainted lead wrote in it.
-  const startedChatLink =
-    params.chatId && chatLineage?.startedBy
-      ? await (async () => {
-          const { chatLinks } = await import("./chat-orchestration/links-main.js");
-          await chatLinks.restore();
-          return chatLinks.get(params.chatId!);
-        })()
-      : undefined;
   // A started chat whose lead asked for a structured result (Phase 5, D6).
   if (params.chatId && startedChatLink && !options.excludeToolNames?.has(SUBMIT_RESULT_TOOL_NAME)) {
     const resultSchema = startedChatLink.resultSchema;
@@ -3597,37 +3770,12 @@ async function prepareGeneration(
       return allowed ? [protectAdmittedBotTool(tool, botContext.admission)] : [];
     });
   }
-  // Image generation also runs in folderless conversations (image tools only);
-  // workspace chats need a file permission and also get classify and display_image.
-  const modelOperationsScope = {
-    usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
-    assistantMode,
-    workspaceRoot: folderPath,
-    permission,
-    // Bots never get model operations.
-    excluded: Boolean(botContext),
-  };
-  const modelOperationsEnabled = shouldEnableImageGeneration(modelOperationsScope);
-  // Image generation has its own registry and keys (Settings → Image Generation);
-  // it never uses chat provider credentials. The snapshot is cached and offline.
-  const imageSnapshot: ImageGenerationSnapshot = modelOperationsEnabled
-    ? await imageGeneration.snapshot().catch((error: unknown) => {
-        logger.warn(
-          "image-generation",
-          "Could not load image generation settings for this chat.",
-          error,
-        );
-        return { available: false };
-      })
-    : { available: false };
-  const artifactStoreAvailability = modelOperationsEnabled
-    ? displayImageArtifactStore.availability()
-    : ({ available: true } as const);
-  const modelOperationsPlan = planModelOperationsForChat(modelOperationsScope, {
-    imageGenerationAvailable: imageSnapshot.available,
-    stagingAvailable: artifactStoreAvailability.available,
-  });
+  const {
+    imageSnapshot,
+    modelOperationsPlan,
+    pendingUsage: resolvedPendingUsage,
+    savedOperationProviders: resolvedSavedOperationProviders,
+  } = imageModelOps;
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "fail") {
     throw new Error(
       `${artifactStoreAvailability.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`,
@@ -3648,7 +3796,8 @@ async function prepareGeneration(
   if (modelOperationsPlan.imageTools) {
     const displayImageWorkspaceRoot = modelOperationsPlan.displayImage ? folderPath : undefined;
     const existingUsage = displayedAssistantImageUsage(chat.messages);
-    const pendingUsage = await displayImageArtifactStore.usageByChat(params.chatId);
+    const pendingUsage =
+      resolvedPendingUsage ?? (await displayImageArtifactStore.usageByChat(params.chatId));
     if (pendingUsage.count > 0) {
       throw new Error(
         "A previous image response could not be recovered. Delete this chat to discard it before continuing.",
@@ -3697,7 +3846,8 @@ async function prepareGeneration(
       generationExtensions.push(displayImageRuntime.extension);
     }
     // Labels, local/remote accounting and classifier opt-in need provider shape only, not keychain presence.
-    const savedOperationProviders = await configStore.listStoredProviders();
+    const savedOperationProviders =
+      resolvedSavedOperationProviders ?? (await configStore.listStoredProviders());
     const localClassifierModels = createLocalClassifierModels({
       models: providerRegistry.models,
       providers: savedOperationProviders,
@@ -3814,18 +3964,7 @@ async function prepareGeneration(
   let visualizeGuideOffered = false;
   // /visualize and a paired-device audience go after this turn's prompt, not in system.
   let generativeUiTurnNote = "";
-  if (
-    !botContext &&
-    shouldEnableGenerativeUiExtension({
-      usageSource: options.usageSource,
-      interactionSurface: options.interactionSurface,
-      assistantMode,
-      workspaceRoot: folderPath,
-      permission,
-      excluded: options.excludeToolNames?.has(GENERATIVE_UI_TOOL_NAME) ?? false,
-      inlineVisuals: params.inlineVisuals,
-    })
-  ) {
+  if (generativeUiEligible && generativeUiStorePreparation) {
     // A turn that may draw fails on broken staging; an On request turn
     // without /visualize refuses the drawing tools, so its plain reply runs.
     const visualize = params.visualize === true;
@@ -3834,11 +3973,7 @@ async function prepareGeneration(
       pending: pendingHtmlAfterReconcile,
       unavailableReason: htmlStoreProblem,
       reconcileError: htmlReconcileError,
-    } = await prepareGenerativeUiTurnStore(
-      generativeUiArtifactStore,
-      { id: params.chatId, messages: chat.messages },
-      { onRequest: params.inlineVisuals === "on_request", visualize },
-    );
+    } = generativeUiStorePreparation;
     if (htmlStoreProblem) {
       // The reconcile error is the one a drawing turn fails with and logs.
       logger.warn(
@@ -4662,6 +4797,7 @@ async function prepareGeneration(
     computerUse,
     formFill,
     skillSnapshot,
+    workspaceSnapshot: workspace,
     workspaceId: workspace?.id,
     workspaceRevision: workspace ? subagentWorkspaceRevisionV2(workspace) : undefined,
     /** The folder is the hidden one behind a No workspace chat. */
@@ -4845,6 +4981,13 @@ export const llmClient = {
       this.detachRenderer(streamId, owner.documentId);
     });
     if (initialization.controller.signal.aborted) initialization.removeOwnerInvalidation();
+    let configuredProvidersPromise: ReturnType<typeof listConfiguredProviders> | null = null;
+    const getConfiguredProviders = (): ReturnType<typeof listConfiguredProviders> => {
+      if (!configuredProvidersPromise) {
+        configuredProvidersPromise = listConfiguredProviders();
+      }
+      return configuredProvidersPromise;
+    };
     let setup: Awaited<ReturnType<typeof prepareGeneration>>;
     let authoritativeChat: Chat | undefined;
     let authoritativeBot: BotDefinition | undefined;
@@ -4891,7 +5034,7 @@ export const llmClient = {
       settleGeneration(streamId, params, initialization, initializing);
     };
     try {
-      const chat = await chatStore.get(params.chatId);
+      const chat = await chatStore.getWithImageReferences(params.chatId);
       if (!chat) {
         throw new Error("This chat is no longer available.");
       }
@@ -4910,13 +5053,19 @@ export const llmClient = {
         botStore.get(botId),
       );
       // Over its spending limit, a chat (or a Bot's month) starts no reply.
-      const spendingRefusal = await spending.refusal(
-        authoritativeBot ? { kind: "bot", id: authoritativeBot.id } : { kind: "chat", id: chat.id },
-        authoritativeBot?.name,
-      );
+      const [spendingRefusal, canonical] = await Promise.all([
+        spending.refusal(
+          authoritativeBot
+            ? { kind: "bot", id: authoritativeBot.id }
+            : { kind: "chat", id: chat.id },
+          authoritativeBot?.name,
+        ),
+        authoritativeBot
+          ? (async () => selectCanonicalBotChat(await chatStore.listByBot(authoritativeBot.id)))()
+          : Promise.resolve(undefined),
+      ]);
       if (spendingRefusal) throw new Error(spendingRefusal);
       if (authoritativeBot) {
-        const canonical = selectCanonicalBotChat(await chatStore.listByBot(authoritativeBot.id));
         if (canonical?.id !== chat.id) {
           throw new Error("This historical Bot chat is read-only. Open the Bot's current chat.");
         }
@@ -5043,6 +5192,7 @@ export const llmClient = {
         },
         currentOwner,
         options,
+        getConfiguredProviders,
       );
     } catch (error) {
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
@@ -5105,6 +5255,7 @@ export const llmClient = {
       computerUse,
       formFill,
       skillSnapshot: setupSkillSnapshot,
+      workspaceSnapshot,
       workspaceId,
       workspaceRevision,
       noWorkspace,
@@ -5344,7 +5495,7 @@ export const llmClient = {
       ? createComputerUseAccessGate({
           readGrant: async () =>
             (await configStore.getSettings()).computerUseAlwaysAllow === true ||
-            (await chatStore.get(params.chatId))?.computerUseAllowed === true,
+            (await chatStore.getWithImageReferences(params.chatId))?.computerUseAllowed === true,
           status: (statusOptions) => computerUseStatus.status(statusOptions),
           requestAccess: async (toolCallId, approvalSignal) => {
             timeline.toolAwaitingApproval(toolCallId);
@@ -5654,15 +5805,19 @@ export const llmClient = {
       | undefined;
     let memoryApprovalContext: { scope: MemoryScope; provenance: MemoryProvenance } | undefined;
     try {
-      const piUpgradePolicy = await piUpgradeRolloutStore.load();
+      const [piUpgradePolicy, piOpen, resolvedMemoryWorkspace] = await Promise.all([
+        piUpgradeRolloutStore.load(),
+        piCompactionSessionStore.openChatIfEligible(params.chatId, generationChat),
+        !generationChat.botId && generationChat.ephemeral !== true && generationChat.workspaceId
+          ? workspaceSnapshot && workspaceSnapshot.id === generationChat.workspaceId
+            ? Promise.resolve(workspaceSnapshot)
+            : configStore.getWorkspace(generationChat.workspaceId)
+          : Promise.resolve(undefined),
+      ]);
       piUpgradeCompactionEnabled = piUpgradeChatBehaviorEligible(piUpgradePolicy, generationChat, {
         development: !isPackagedRuntime(),
         behaviorEnabled: piUpgradeBehaviorEnabledAtStartup,
       });
-      const piOpen = await piCompactionSessionStore.openChatIfEligible(
-        params.chatId,
-        generationChat,
-      );
       if (piOpen.session) {
         piSession = piOpen.session;
       } else {
@@ -5676,66 +5831,6 @@ export const llmClient = {
         id: "aiden.chat-history-recall",
         tools: [createVccRecallTool(async () => piSession!)],
       };
-      let memoryExtension: PiAgentRuntimeExtension | undefined;
-      // Bots keep their own memory files (`bot-memory/`), and ephemeral
-      // floating chats stay off the workspace memory store until promoted.
-      if (!generationChat.botId && generationChat.ephemeral !== true) {
-        try {
-          const memoryEligible = piUpgradeMemoryEligible(piUpgradePolicy, generationChat, {
-            development: !isPackagedRuntime(),
-            behaviorEnabled: piUpgradeBehaviorEnabledAtStartup,
-          });
-          if (!memoryEligible)
-            throw new Error("Durable memory is outside the active rollout stage.");
-          if (!(await memoryEnabledForChat(configStore, generationChat))) {
-            throw new Error("Durable memory is disabled by the current memory policy.");
-          }
-          const memoryWorkspace = !generationChat.workspaceId
-            ? undefined
-            : await configStore.getWorkspace(generationChat.workspaceId);
-          const scope = memoryScopeForChat(
-            generationChat,
-            memoryWorkspace?.folderPath,
-            memoryWorkspace?.noWorkspace === true,
-          );
-          const indexing = await memoryStore.replaceChatMetadata(
-            scope,
-            generationChat.id,
-            memoryMetadataForChat(generationChat),
-          );
-          if (indexing.rejected || indexing.evicted)
-            writeDiagnosticEvent({
-              level: "info",
-              area: "persistence",
-              event: "memory-indexed",
-              outcome: "completed",
-              fields: {
-                accepted: indexing.accepted,
-                rejected: indexing.rejected,
-                evicted: indexing.evicted,
-                truncated: indexing.atCapacity,
-              },
-            });
-          const provenance = memoryProvenanceForGeneration(
-            generationChat,
-            options.turnId,
-            owner.id !== 0,
-          );
-          memoryExtension = await createMemoryExtension({
-            store: memoryStore,
-            enabled: () => memoryEnabledForChat(configStore, generationChat),
-            scope,
-            ...(provenance ? { provenance } : {}),
-          });
-          if (provenance) memoryApprovalContext = { scope, provenance };
-        } catch {
-          // Memory is an optional local context source. Corruption or an
-          // unsupported SQLite build must remove both read and write tools.
-          logger.warn("memory", `Disabled durable memory for chat ${params.chatId}.`);
-        }
-      }
-      // A windowless chat turn declares the to-do list and the advisor like
-      // a turn in the chat's window, and refuses their calls.
       const declaresWindow = declaresWindowTools({
         window: owner.id !== 0,
         remote: owner.kind === "remote",
@@ -5744,25 +5839,119 @@ export const llmClient = {
         assistantMode: authoritativeMode !== undefined,
         botBound: preparedBotContext !== undefined,
       });
+      const todoEnabled = shouldEnableTodoExtension({
+        usageSource: options.usageSource,
+        interactionSurface: options.interactionSurface,
+        assistantMode: authoritativeMode !== undefined,
+        botBound: preparedBotContext !== undefined,
+        rendererOwner: declaresWindow,
+        remoteOwner: owner.kind === "remote",
+        botTaskTrackingAllowed:
+          preparedBotContext !== undefined && botHasOrdinaryCapability(preparedBotContext, "tasks"),
+        excluded: options.excludeToolNames?.has(TODO_TOOL_NAME) ?? false,
+      });
+      const [memoryExtension, todo, assistantMcpInventory, turnSettings, stateBranch] =
+        await Promise.all([
+          (async (): Promise<PiAgentRuntimeExtension | undefined> => {
+            if (!generationChat.botId && generationChat.ephemeral !== true) {
+              try {
+                const memoryEligible = piUpgradeMemoryEligible(piUpgradePolicy, generationChat, {
+                  development: !isPackagedRuntime(),
+                  behaviorEnabled: piUpgradeBehaviorEnabledAtStartup,
+                });
+                if (!memoryEligible)
+                  throw new Error("Durable memory is outside the active rollout stage.");
+                if (!(await memoryEnabledForChat(configStore, generationChat))) {
+                  throw new Error("Durable memory is disabled by the current memory policy.");
+                }
+                const scope = memoryScopeForChat(
+                  generationChat,
+                  resolvedMemoryWorkspace?.folderPath,
+                  resolvedMemoryWorkspace?.noWorkspace === true,
+                );
+                let pendingChatMetadataSync: Promise<void> | null = null;
+                const syncChatMetadata = (): Promise<void> => {
+                  if (!pendingChatMetadataSync) {
+                    pendingChatMetadataSync = (async () => {
+                      try {
+                        const indexing = await memoryStore.replaceChatMetadata(
+                          scope,
+                          generationChat.id,
+                          memoryMetadataForChat(generationChat),
+                        );
+                        if (indexing.rejected || indexing.evicted) {
+                          writeDiagnosticEvent({
+                            level: "info",
+                            area: "persistence",
+                            event: "memory-indexed",
+                            outcome: "completed",
+                            fields: {
+                              accepted: indexing.accepted,
+                              rejected: indexing.rejected,
+                              evicted: indexing.evicted,
+                              truncated: indexing.atCapacity,
+                            },
+                          });
+                        }
+                      } catch (error) {
+                        logger.warn("memory", "Background chat metadata indexing failed.", {
+                          chatId: generationChat.id,
+                          error: error instanceof Error ? error.message : String(error),
+                        });
+                      }
+                    })();
+                  }
+                  return pendingChatMetadataSync;
+                };
+                const metadataSyncTimer = setImmediate(() => {
+                  if (quitInProgress) return;
+                  void syncChatMetadata();
+                });
+                metadataSyncTimer.unref?.();
+                const provenance = memoryProvenanceForGeneration(
+                  generationChat,
+                  options.turnId,
+                  owner.id !== 0,
+                );
+                const created = await createMemoryExtension({
+                  store: memoryStore,
+                  enabled: () => memoryEnabledForChat(configStore, generationChat),
+                  scope,
+                  beforeRecall: syncChatMetadata,
+                  ...(provenance ? { provenance } : {}),
+                });
+                if (provenance) memoryApprovalContext = { scope, provenance };
+                return created;
+              } catch {
+                logger.warn("memory", `Disabled durable memory for chat ${params.chatId}.`);
+              }
+            }
+            return undefined;
+          })(),
+          todoEnabled
+            ? loadDurableTodoSnapshot(params.chatId, piJournalless ? undefined : piSession)
+            : Promise.resolve(undefined),
+          authoritativeMode === "assistant"
+            ? configStore
+                .listMcpServers()
+                .then((servers) => assistantMcpServerInventory(servers))
+                .catch(() => ({
+                  servers: [],
+                  totalEnabledServers: 0,
+                  omittedInvalidIdentities: 0,
+                  truncated: false,
+                }))
+            : Promise.resolve({
+                servers: [],
+                totalEnabledServers: 0,
+                omittedInvalidIdentities: 0,
+                truncated: false,
+              }),
+          configStore.getSettings(),
+          piSession.getBranch(),
+        ]);
       let todoRuntimeExtension: PiAgentRuntimeExtension | undefined;
-      if (
-        shouldEnableTodoExtension({
-          usageSource: options.usageSource,
-          interactionSurface: options.interactionSurface,
-          assistantMode: authoritativeMode !== undefined,
-          botBound: preparedBotContext !== undefined,
-          rendererOwner: declaresWindow,
-          remoteOwner: owner.kind === "remote",
-          botTaskTrackingAllowed:
-            preparedBotContext !== undefined &&
-            botHasOrdinaryCapability(preparedBotContext, "tasks"),
-          excluded: options.excludeToolNames?.has(TODO_TOOL_NAME) ?? false,
-        })
-      ) {
-        const todo = await loadDurableTodoSnapshot(
-          params.chatId,
-          piJournalless ? undefined : piSession,
-        );
+      if (todo) {
         if (todo.state) {
           const todoState = todo.state;
           const publishTodo = (state: typeof todoState) => {
@@ -5818,23 +6007,6 @@ export const llmClient = {
             // Journalless runs must not offer VCC recall over an empty
             // in-memory journal; history recall would be dishonest.
             ...(piJournalless ? [] : [recallExtension]),
-            // The person's hooks: PostToolUse feedback on tool results and the
-            // SessionStart/UserPromptSubmit context for this turn only.
-            ...(chatHooks
-              ? [
-                  chatHooks.extension({
-                    promptTimestamp: () =>
-                      currentPromptMessage && "timestamp" in currentPromptMessage
-                        ? currentPromptMessage.timestamp
-                        : undefined,
-                    // A turn with a new prompt journals its context right
-                    // after the prompt (`turnFollowingMessages`); only a turn
-                    // without one adds it to its own requests.
-                    turnContext: () => (currentPromptMessage ? undefined : hookTurnContext),
-                    inputContext: hookInputContexts.lookup,
-                  }),
-                ]
-              : []),
           ];
       const toolsBeforeAdvisor = resolvePiAgentRuntimeStaticContributions(
         "",
@@ -5901,6 +6073,7 @@ export const llmClient = {
         // A review by this chat's own model continues its last request, so it
         // reads the prefix that request cached.
         sideCallPrefix: () => chatSideCallPrefixes.latest(params.chatId),
+        listCandidates: async () => advisorCandidatesFromProviders(await getConfiguredProviders()),
         ...advisorChooser,
       });
       const advisorTurnNote =
@@ -5949,32 +6122,14 @@ export const llmClient = {
         tools,
         runtimeExtensions,
       ).tools;
-      const assistantMcpInventory =
-        authoritativeMode === "assistant"
-          ? await configStore
-              .listMcpServers()
-              .then((servers) => assistantMcpServerInventory(servers))
-              .catch(() => ({
-                servers: [],
-                totalEnabledServers: 0,
-                omittedInvalidIdentities: 0,
-                truncated: false,
-              }))
-          : {
-              servers: [],
-              totalEnabledServers: 0,
-              omittedInvalidIdentities: 0,
-              truncated: false,
-            };
       const telegramInteractive = options.interactionSurface === "telegram";
-      const skillsEnabledForTurn = (await configStore.getSettings()).skillsEnabled !== false;
+      const skillsEnabledForTurn = turnSettings.skillsEnabled !== false;
       // The branch, permission mode, memory and canvas system states are the
       // chat head's, journaled with it; a change since goes to the model as a
       // `<state_update>` after this turn's prompt, so system stays the cached
       // prefix. A skills-free turn reads a projection, not the journal, so it
       // states the current values and records no head. The approval gate
       // keeps enforcing the current mode, which the update names.
-      const stateBranch = await piSession.getBranch();
       // A fact the always-on cap pushed out is still approved, so it is not
       // a removal: the store is read for it only when the journal states a
       // fact the block lacks. A store that cannot be read confirms none of
@@ -6096,7 +6251,7 @@ export const llmClient = {
         inventory: () => candidate?.getCallableTools() ?? modelContributions.tools,
         declared: new Set(runtimeTools.map(({ name }) => name)),
         latePending: () => lateMcpDiscovery.pending(),
-        journaled: journaledMcpServersSection(await mcpSectionJournal.getBranch()),
+        journaled: journaledMcpServersSection(stateBranch),
         connectorsWithheld:
           !preparedBotContext && options.unattended === true && options.allowMcpTools === false,
       });
@@ -6277,20 +6432,66 @@ export const llmClient = {
         signal: initialization.controller.signal,
         onStoreError: (message, error) => logger.error("hooks", message, error),
       });
+      // Selective image hydration: read image bytes only for messages that will actually be
+      // projected/synced or belong to the current prompt turn.
+      const hasUnloadedImage = (message: ChatMessage): boolean =>
+        message.attachments?.some(
+          (attachment) =>
+            attachment.kind === "image" &&
+            attachment.data === undefined &&
+            typeof attachment.sha256 === "string" &&
+            attachment.sha256.length > 0,
+        ) ?? false;
+      const syncedMessageIds = skillsEnabledForTurn
+        ? new Set(
+            stateBranch.flatMap((entry) => {
+              if (entry.type !== "custom" || entry.customType !== AIDEN_CHAT_MESSAGE_MARKER) {
+                return [];
+              }
+              const chatMessageId = (entry.data as { chatMessageId?: unknown } | undefined)
+                ?.chatMessageId;
+              return typeof chatMessageId === "string" && chatMessageId.length > 0
+                ? [chatMessageId]
+                : [];
+            }),
+          )
+        : undefined;
+      const toHydrate: ChatMessage[] = [];
+      for (const message of priorVisibleMessages) {
+        if (isHookBlockedPrompt(message)) continue;
+        if (skillsEnabledForTurn && syncedMessageIds?.has(message.id)) continue;
+        if (hasUnloadedImage(message)) toHydrate.push(message);
+      }
+      if (currentUser && hasUnloadedImage(currentUser)) {
+        toHydrate.push(currentUser);
+      }
+      let effectivePriorMessages = priorVisibleMessages;
+      let effectiveCurrentUser = currentUser;
+      if (toHydrate.length > 0) {
+        const hydratedList = await chatStore.messagesWithImageData(toHydrate);
+        const hydratedById = new Map(hydratedList.map((message) => [message.id, message] as const));
+        effectivePriorMessages = priorVisibleMessages.map(
+          (message) => hydratedById.get(message.id) ?? message,
+        );
+        if (effectiveCurrentUser) {
+          effectiveCurrentUser = hydratedById.get(effectiveCurrentUser.id) ?? effectiveCurrentUser;
+        }
+      }
+
       // A forked chat's summary of where its source went after the fork
       // point sits right after the last copied message.
       const forkSummary = generationChat.forkedFrom?.summary;
       if (!skillsEnabledForTurn) {
         piSession = await projectVisibleHistoryWithoutSkills(
           piSession,
-          priorVisibleMessages,
+          effectivePriorMessages,
           model,
           forkSummary,
         );
       } else {
         await ensurePiForkSummary(
           piSession,
-          priorVisibleMessages,
+          effectivePriorMessages,
           forkSummary,
           model,
           supportsImages,
@@ -6298,7 +6499,7 @@ export const llmClient = {
       }
       const promptJournal = piSession;
       const contentOverrides = new Map<string, string>();
-      if (currentUser) {
+      if (currentUser && effectiveCurrentUser) {
         if (
           initialization.skillInvocation?.userMessageId === currentUser.id &&
           initialization.skillPrompt
@@ -6318,10 +6519,10 @@ export const llmClient = {
             const expectedPrompt = formatPreparedSkillInvocation(
               allowedSkill,
               chatUserTextWithAttachments(
-                currentUser.content,
-                currentUser.attachments,
+                effectiveCurrentUser.content,
+                effectiveCurrentUser.attachments,
                 SLASH_LIMITS.formattedInvocationBytes,
-                currentUser.grabbedElements,
+                effectiveCurrentUser.grabbedElements,
               ),
               workspaceId!,
               currentUser.id,
@@ -6334,7 +6535,12 @@ export const llmClient = {
         }
       }
       journalContentOverrides = contentOverrides;
-      await syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, model, supportsImages);
+      await syncChatMessagesToPiSession(
+        promptJournal,
+        effectivePriorMessages,
+        model,
+        supportsImages,
+      );
       // Visible history must precede the recovery boundary. Installing this at
       // app startup could put a recreated/rolled-back journal warning before
       // older ChatStore messages and let compaction discard the safety tail.
@@ -6363,18 +6569,18 @@ export const llmClient = {
           }
         }
       }
-      currentPromptMessage = currentUser
+      currentPromptMessage = effectiveCurrentUser
         ? chatMessageToPiMessage(
-            currentUser,
+            effectiveCurrentUser,
             model,
             supportsImages,
-            contentOverrides.get(currentUser.id),
+            contentOverrides.get(effectiveCurrentUser.id),
           )
         : undefined;
       // A keep-going goal the person just set: its kickoff note follows their
       // objective, once. A notice (a round's continuation) never carries it.
       const goalKickoffNote =
-        currentPromptMessage && currentUser?.notice === undefined
+        currentPromptMessage && effectiveCurrentUser?.notice === undefined
           ? (goalTurnHooks().kickoff(params.chatId) ?? "")
           : "";
       turnFollowingMessages = currentPromptMessage
@@ -6694,8 +6900,26 @@ export const llmClient = {
         retention: promptCacheRetention,
       });
       const promptCacheTtl = promptCacheTtlMs(model, promptCacheRetention);
+      const hooksExtension = chatHooks?.runtimeExtension({
+        promptTimestamp: () =>
+          currentPromptMessage && "timestamp" in currentPromptMessage
+            ? currentPromptMessage.timestamp
+            : undefined,
+        // A turn with a new prompt journals its context right after the prompt
+        // (`turnFollowingMessages`); only a turn without one adds it to its own
+        // requests.
+        turnContext: () => (currentPromptMessage ? undefined : hookTurnContext),
+        inputContext: hookInputContexts.lookup,
+        hasInputContext: hookInputContexts.hasAny,
+      });
       candidate = new PiAgentRuntimeHarness({
-        contributions: { ...runtimeContributions, tools: runtimeTools },
+        contributions: {
+          ...runtimeContributions,
+          tools: runtimeTools,
+          ...(hooksExtension
+            ? { extensions: [...runtimeContributions.extensions, hooksExtension] }
+            : {}),
+        },
         deferredTools,
         contextPromptSections,
         // Servers that finished discovery after the turn started stay behind
@@ -6803,17 +7027,17 @@ export const llmClient = {
             }
             return visible.id;
           },
-          ...(currentUser
+          ...(effectiveCurrentUser
             ? {
                 appendInput: async (_session, _message, following) => {
                   await syncChatMessagesToPiSession(
                     promptJournal,
-                    [currentUser],
+                    [effectiveCurrentUser],
                     model,
                     supportsImages,
                     contentOverrides,
-                    new Map([[currentUser.id, following]]),
-                    new Map([[currentUser.id, headJournaling.withPrompt]]),
+                    new Map([[effectiveCurrentUser.id, following]]),
+                    new Map([[effectiveCurrentUser.id, headJournaling.withPrompt]]),
                   );
                 },
               }

@@ -4241,3 +4241,107 @@ test("proactive LLM compaction still summarizes a genuine active-turn prefix bes
     "latest complete tool evidence remains in retained tail",
   );
 });
+
+test("dirCache enables cold restart openChat recovery and tolerates corrupt dirCache metadata", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-dircache-");
+  const first = new PiCompactionSessionStore({ root: async () => root });
+  for (let i = 0; i < 6; i++) {
+    const s = await first.openChat(`cached-chat-${i}`);
+    await s.appendMessage({ role: "user", content: `turn-${i}`, timestamp: 100 + i });
+  }
+  const indexPath = path.join(root, "aiden-journal-index.json");
+  const savedIndex = JSON.parse(await readFile(indexPath, "utf8")) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache?: { signature: string; files: Record<string, unknown> };
+  };
+  assert.equal(savedIndex.version, 1);
+  assert.equal(Object.keys(savedIndex.chats).length, 6);
+  assert.ok(savedIndex.dirCache);
+  assert.equal(Object.keys(savedIndex.dirCache.files).length, 6);
+
+  // Appending to one chat changes only that file; a restarted store reopens both cleanly.
+  const second = new PiCompactionSessionStore({ root: async () => root });
+  const reopened0 = await second.openChat("cached-chat-0");
+  assert.equal((await reopened0.buildContext()).messages.length, 1);
+
+  // A malformed optional dirCache field must fall back cleanly without quarantining valid chats.
+  const damaged = { ...savedIndex, dirCache: { signature: 123, files: "invalid" } };
+  await writeFile(indexPath, JSON.stringify(damaged));
+  const third = new PiCompactionSessionStore({ root: async () => root });
+  const reopened3 = await third.openChat("cached-chat-3");
+  assert.equal((await reopened3.buildContext()).messages.length, 1);
+  const corruptCopies = (await readdir(root)).filter((name) =>
+    name.startsWith(".aiden-journal-index.json."),
+  );
+  assert.equal(corruptCopies.length, 0);
+});
+
+test("dirCache invalidates per-file metadata when ctime changes with identical ino/size/mtime or legacy stamp", async (t) => {
+  const { stat, utimes } = await import("node:fs/promises");
+  const root = await temporaryDirectory(t, "aiden-pi-dircache-ctime-");
+  const first = new PiCompactionSessionStore({ root: async () => root });
+  const s1 = await first.openChat("chat-aaaa");
+  await s1.appendMessage({ role: "user", content: "hello", timestamp: 100 });
+
+  const indexPath = path.join(root, "aiden-journal-index.json");
+  const saved = JSON.parse(await readFile(indexPath, "utf8")) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache: {
+      signature: string;
+      files: Record<string, { stamp: string; ownerId?: string }>;
+    };
+  };
+  const [rel] = Object.keys(saved.dirCache.files);
+  assert.ok(rel);
+  const abs = path.join(root, rel);
+
+  // Stamp must carry all 6 change-sensitive fields (dev:ino:mode:size:mtimeMs:ctimeMs).
+  assert.equal(saved.dirCache.files[rel]!.stamp.split(":").length, 6);
+
+  // Rewrite in-place with equal byte length (changing owner chat-aaaa -> chat-bbbb)
+  // and restore exact mtimeMs so only ctimeMs advances.
+  const beforeStat = await stat(abs);
+  const original = await readFile(abs, "utf8");
+  const rewritten = original.replace(/chat-aaaa/gu, "chat-bbbb");
+  assert.equal(Buffer.byteLength(rewritten), Buffer.byteLength(original));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(abs, rewritten, "utf8");
+  await utimes(abs, beforeStat.atime, beforeStat.mtime);
+
+  // A new store reading the persisted index must NOT reuse the stale chat-aaaa metadata.
+  const second = new PiCompactionSessionStore({ root: async () => root });
+  await second.deleteChat("chat-bbbb");
+  await assert.rejects(
+    () => stat(abs),
+    { code: "ENOENT" },
+    "reinspection must discover rewritten owner chat-bbbb despite preserved mtime",
+  );
+
+  // Also verify a legacy 3-field stamp forces reinspection rather than matching.
+  const third = new PiCompactionSessionStore({ root: async () => root });
+  const s2 = await third.openChat("chat-legacy-stamp");
+  await s2.appendMessage({ role: "user", content: "hi", timestamp: 200 });
+  const idx2 = JSON.parse(await readFile(indexPath, "utf8")) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache: {
+      signature: string;
+      files: Record<string, { stamp: string; ownerId?: string; currentHeaderOwnerId?: string }>;
+    };
+  };
+  const [rel2] = Object.keys(idx2.dirCache.files);
+  assert.ok(rel2);
+  const st2 = await stat(path.join(root, rel2));
+  idx2.dirCache.signature = "stale-signature";
+  idx2.dirCache.files[rel2] = {
+    stamp: `${st2.ino}:${st2.size}:${st2.mtimeMs}`,
+    ownerId: "wrong-owner",
+    currentHeaderOwnerId: "wrong-owner",
+  };
+  await writeFile(indexPath, JSON.stringify(idx2));
+  const fourth = new PiCompactionSessionStore({ root: async () => root });
+  const reopened = await fourth.openChat("chat-legacy-stamp");
+  assert.equal((await reopened.buildContext()).messages.length, 1);
+});

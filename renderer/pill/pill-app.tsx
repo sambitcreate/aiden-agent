@@ -7,7 +7,7 @@
 import * as React from "react";
 import { Check, X } from "lucide-react";
 import { AidenActivityMark } from "../components/aiden-activity-mark";
-import { Button, Text } from "../components/ui";
+import { Button, Text } from "../components/ui-core";
 import { PillCopiedNotice, type PillCopiedNoticeProps } from "./pill-copied-notice";
 import {
   APPEARANCE_CHANGE_EVENT,

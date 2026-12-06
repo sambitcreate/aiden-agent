@@ -1,11 +1,22 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test, { afterEach } from "node:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultTtsSettings, TTS_LIMITS, type TtsSettingsV1 } from "../../shared/tts.js";
-import { clearGeneratedAudio, TtsSettingsView, type TtsSettingsViewProps } from "./tts-settings.js";
+import type { TtsSettingsViewProps } from "./tts-settings.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { clearGeneratedAudio, TtsSettingsView } = await import("./tts-settings.js");
 
 const noop = () => undefined;
 

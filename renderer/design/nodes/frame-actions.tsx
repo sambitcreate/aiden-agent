@@ -36,7 +36,12 @@ import {
 } from "../../shared/design-canvas/frame-export";
 import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
-import { useDesignNodeContext } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeAdoptState,
+  useDesignNodeDirectionInfo,
+  useDesignNodeSelector,
+} from "./design-node-context";
 
 const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
   png: "PNG image",
@@ -51,18 +56,37 @@ export function FrameActions({
   frame: DesignFrame;
   /** A narrow frame's header (3c). */ compact?: boolean;
 }) {
-  const canvas = useDesignNodeContext();
+  const {
+    update,
+    setViewport,
+    openFullWindow,
+    download,
+    addAppView,
+    duplicateAppPage,
+    trashAppPage,
+    remove,
+    checkConsistency,
+    exploreDirections,
+    adoptDirection,
+    adoptActions,
+    toggleReadyForDev,
+    reconfirmReadyForDev,
+    handoffToPr,
+  } = useDesignNodeActions();
   const { designLive } = useAppCapabilities();
   const feedback = useFrameFeedback(frame.id);
   const formats = designExportFormats(frame);
   const app = frame.kind === "app";
+  const appLastSavedAt = useDesignNodeSelector((state) =>
+    app ? (state.appLastSavedAt?.(frame.appRoot) ?? null) : null,
+  );
+  const openComments = useDesignNodeSelector((state) =>
+    app ? (state.unresolvedCommentCount?.(frame.id) ?? 0) : 0,
+  );
   const readyStatus = app
     ? readyForDevStatus(frame, {
-        lastSavedAtMs: latestSaveEpochMs(
-          feedback.lastChangedEpochMs,
-          canvas.appLastSavedAt?.(frame.appRoot),
-        ),
-        openComments: canvas.unresolvedCommentCount?.(frame.id) ?? 0,
+        lastSavedAtMs: latestSaveEpochMs(feedback.lastChangedEpochMs, appLastSavedAt),
+        openComments,
       })
     : undefined;
   const pdf = formats.includes("pdf") && !app;
@@ -74,16 +98,17 @@ export function FrameActions({
   // A narrow live frame's header keeps the device button and More; Dark and Download move into More.
   const fold = live && compact;
   const toggleDark = () =>
-    canvas.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+    update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
   // 5c (S246, S345): a direction's Adopt, from the latest document; the header button folds into More when narrow.
-  const direction = live ? (canvas.directionInfo?.(frame.id) ?? null) : null;
-  const adoptDirection = live ? canvas.adoptDirection : undefined;
+  const direction = useDesignNodeDirectionInfo(frame.id, live);
+  const activeAdoptDirection = live ? adoptDirection : undefined;
+  const adoptState = useDesignNodeAdoptState(Boolean(activeAdoptDirection && adoptActions));
   const headerTrigger = React.useRef<HTMLButtonElement | null>(null);
   const reasonId = React.useId();
   // The name starts with the visible word, so speaking "Adopt" presses it (WCAG 2.5.3).
   const adoptName = direction ? `Adopt v${direction.n} into ${direction.originalRoute}` : "";
   const adoptButton =
-    direction && adoptDirection && !compact ? (
+    direction && activeAdoptDirection && !compact ? (
       direction.locked ? (
         <>
           {/* Round 1 (m4): aria-disabled keeps the button focusable and hoverable, so its name and the reason stay reachable.
@@ -112,7 +137,7 @@ export function FrameActions({
           size="small"
           variant="muted"
           aria-label={adoptName}
-          onClick={() => adoptDirection(frame.id, "header")}
+          onClick={() => activeAdoptDirection(frame.id, "header")}
         >
           Adopt
         </Button>
@@ -125,7 +150,7 @@ export function FrameActions({
         <AppDeviceMenu
           frame={frame}
           compact={compact}
-          onViewport={(viewport) => canvas.setViewport(frame.id, viewport)}
+          onViewport={(viewport) => setViewport(frame.id, viewport)}
         />
       ) : null}
       {fold ? null : app ? (
@@ -147,7 +172,7 @@ export function FrameActions({
           variant="transparent"
           aria-label={`Open ${name} in a full window`}
           title="Open full window"
-          onClick={() => canvas.openFullWindow(frame.id)}
+          onClick={() => openFullWindow(frame.id)}
         >
           <Maximize2 aria-hidden />
         </Button>
@@ -167,7 +192,7 @@ export function FrameActions({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-44">
             {formats.map((format) => (
-              <DropdownMenuItem key={format} onSelect={() => canvas.download(frame.id, format)}>
+              <DropdownMenuItem key={format} onSelect={() => download(frame.id, format)}>
                 {FORMAT_LABELS[format]}
               </DropdownMenuItem>
             ))}
@@ -178,11 +203,7 @@ export function FrameActions({
                 <DropdownMenuRadioGroup
                   value={frame.paper ?? "letter"}
                   onValueChange={(value) =>
-                    canvas.update(
-                      frame.id,
-                      { paper: value === "a4" ? "a4" : undefined },
-                      { record: true },
-                    )
+                    update(frame.id, { paper: value === "a4" ? "a4" : undefined }, { record: true })
                   }
                 >
                   <DropdownMenuRadioItem value={"letter" satisfies DesignPaper}>
@@ -196,7 +217,7 @@ export function FrameActions({
                 <DropdownMenuRadioGroup
                   value={frame.printMode ?? "flow"}
                   onValueChange={(value) =>
-                    canvas.update(
+                    update(
                       frame.id,
                       { printMode: value === "fixed" ? "fixed" : undefined },
                       { record: true },
@@ -218,28 +239,22 @@ export function FrameActions({
       {live ? (
         <AppMoreMenu
           frame={frame}
-          onAddView={(size) => canvas.addAppView(frame.id, size)}
-          onDuplicate={() => canvas.duplicateAppPage(frame.id)}
-          onTrash={() => canvas.trashAppPage(frame.id)}
-          onRemove={() => canvas.remove(frame.id)}
-          {...(canvas.checkConsistency
-            ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) }
+          onAddView={(size) => addAppView(frame.id, size)}
+          onDuplicate={() => duplicateAppPage(frame.id)}
+          onTrash={() => trashAppPage(frame.id)}
+          onRemove={() => remove(frame.id)}
+          {...(checkConsistency ? { onCheckConsistency: () => checkConsistency(frame.id) } : {})}
+          {...(exploreDirections ? { onExplore: () => exploreDirections(frame.id) } : {})}
+          {...(toggleReadyForDev ? { onToggleReady: () => toggleReadyForDev(frame.id) } : {})}
+          {...(reconfirmReadyForDev
+            ? { onReconfirmReady: () => reconfirmReadyForDev(frame.id) }
             : {})}
-          {...(canvas.exploreDirections
-            ? { onExplore: () => canvas.exploreDirections!(frame.id) }
-            : {})}
-          {...(canvas.toggleReadyForDev
-            ? { onToggleReady: () => canvas.toggleReadyForDev!(frame.id) }
-            : {})}
-          {...(canvas.reconfirmReadyForDev
-            ? { onReconfirmReady: () => canvas.reconfirmReadyForDev!(frame.id) }
-            : {})}
-          {...(canvas.handoffToPr ? { onHandoffPr: () => canvas.handoffToPr!(frame.id) } : {})}
+          {...(handoffToPr ? { onHandoffPr: () => handoffToPr(frame.id) } : {})}
           {...(readyStatus ? { readyStatus } : {})}
-          {...(adoptDirection && canvas.adoptActions
+          {...(activeAdoptDirection && adoptActions
             ? {
-                onAdopt: (opener: "menu" | "header") => adoptDirection(frame.id, opener),
-                adopt: { state: canvas.adoptState ?? null, ...canvas.adoptActions },
+                onAdopt: (opener: "menu" | "header") => activeAdoptDirection(frame.id, opener),
+                adopt: { state: adoptState ?? null, ...adoptActions },
               }
             : {})}
           direction={direction}
@@ -255,10 +270,7 @@ export function FrameActions({
                     <DropdownMenuSubTrigger>Download</DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="min-w-44">
                       {formats.map((format) => (
-                        <DropdownMenuItem
-                          key={format}
-                          onSelect={() => canvas.download(frame.id, format)}
-                        >
+                        <DropdownMenuItem key={format} onSelect={() => download(frame.id, format)}>
                           {FORMAT_LABELS[format]}
                         </DropdownMenuItem>
                       ))}

@@ -2,7 +2,7 @@ import * as React from "react";
 import { DesignModeBanner } from "../components/design-mode-banner";
 import {
   EnvironmentWorkbench,
-  useEnvironmentPanelCore,
+  useEnvironmentActions,
   type WorkbenchDesignState,
 } from "../components/environment-panel";
 import { useSplitViewSidebar } from "../components/ui";
@@ -151,7 +151,7 @@ function useDesignLayoutController(
       : pane === "canvas"
         ? Math.max(0, containerWidth - STACKED_DOCK_LANE)
         : null;
-  const { reportDesignDockInset } = useEnvironmentPanelCore();
+  const { reportDesignDockInset } = useEnvironmentActions();
   React.useLayoutEffect(() => reportDesignDockInset(dockInset), [dockInset, reportDesignDockInset]);
   React.useLayoutEffect(() => () => reportDesignDockInset(null), [reportDesignDockInset]);
 

@@ -28,13 +28,17 @@ import { BACKGROUND_RESPONSE_READINESS_MESSAGE } from "../lib/composer-placehold
 async function loadComposer() {
   const directory = await mkdtemp(path.resolve("node_modules/.composer-attachments-test-"));
   const outfile = path.join(directory, "composer.cjs");
-  const stubs: Record<string, string> = {
-    "./ui": `import React from 'react';
+  const uiStub = `import React from 'react';
       const primitive = tag => ({children, ...props}) => React.createElement(tag,
         Object.fromEntries(Object.entries(props).filter(([key]) => /^(aria-|data-|on)/.test(key) || ['ref','value','disabled','readOnly','className','role','placeholder'].includes(key))), children);
       export const Button=primitive('button'), Textarea=primitive('textarea'), Input=primitive('input'), Text=primitive('span');
       export const Dialog=()=>null, AlertDialog=()=>null, DropdownMenu=()=>null, DropdownMenuContent=()=>null, DropdownMenuItem=()=>null, DropdownMenuTrigger=()=>null;
-      export const toast=Object.fromEntries(['info','error','success'].map(level => [level, message => (globalThis.__composerToasts ??= []).push(message)]));`,
+      export const toast=Object.fromEntries(['info','error','success'].map(level => [level, message => (globalThis.__composerToasts ??= []).push(message)]));`;
+  const stubs: Record<string, string> = {
+    "./ui": uiStub,
+    "./ui-core": uiStub,
+    "./ui-overlays": uiStub,
+    "./ui-toast": uiStub,
     "../lib/use-voice-recorder":
       'export const useVoiceRecorder=()=>({liveTranscript:{committed:"",tentative:""}});',
     "../lib/queries":
@@ -42,7 +46,7 @@ async function loadComposer() {
     "./workspace-settings-dialog": "export const openWorkspaceSettings=()=>{};",
     "../lib/workspace-settings-dialog-state": "export const openWorkspaceSettings=()=>{};",
     "../lib/command-system":
-      "export const useCommandSystem=()=>({canExecute:()=>false,execute:()=>false,binding:()=>null}); export const useCommandHandler=()=>{};",
+      "export const useCommandActions=()=>({canExecute:()=>false,execute:()=>false,binding:()=>null,register:()=>()=>{},openMode:()=>{},setPaletteOpen:()=>{}}); export const useCommandSystem=useCommandActions; export const useCommandHandler=()=>{};",
     "../lib/ipc":
       "export const attachmentsApi=globalThis.__composerAttachmentFixture.api; export const browserApi={onEvent: callback => { globalThis.__composerAttachmentFixture.browserEvent=callback; return ()=>{}; }}; export const chatsApi={setGoalCheck: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['until', ...args]); }, followPullRequest: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['follow', ...args]); }};",
     "./git-branch-picker": "export const GitBranchPicker=()=>null;",

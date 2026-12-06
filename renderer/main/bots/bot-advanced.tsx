@@ -42,17 +42,16 @@ import {
 } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
 import { rankMatches } from "../../lib/text-match";
-import { botsApi, type BotAccessState } from "../../lib/ipc";
+import { botsApi, type BotAccessState } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
+import { queryKeys, useSettings } from "../../lib/queries";
 import {
-  queryKeys,
   useBotAccess,
   useBotCapabilityCatalog,
   useBotModelThinkingLevels,
   useBotTelegramBinding,
   useBotTelegramTargets,
-  useSettings,
-} from "../../lib/queries";
+} from "../../lib/queries-bots";
 import { settingsLocation } from "../../lib/settings-section";
 import { rebaseBotEditorAccessDraft } from "../../shared/bot-editor-save";
 import {

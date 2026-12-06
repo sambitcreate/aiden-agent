@@ -1,12 +1,12 @@
 import * as React from "react";
 import { List, PanelRightClose, Plus, X } from "lucide-react";
+import { Button } from "./ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "./ui";
+} from "./ui-overlays";
 import { BrowserMenuButton } from "./browser-menu-button";
 import { cn } from "../lib/ui-utils";
 import { useResizeHandle } from "../lib/use-resize-handle";
@@ -14,40 +14,12 @@ import { useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
 import {
   resolveEnvironmentPanelResizeBounds,
-  storedWorkbenchWidth,
   type PanelWidthBounds,
 } from "../lib/environment-panel-layout";
+import { useWorkbenchWidth, type WorkbenchWidthState } from "../lib/workbench-width";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 
-export interface WorkbenchWidthState {
-  /** The person's preferred width; the rendered width is resolved against the container. */
-  preferredWidth: number;
-  /** Live updates while dragging. Not persisted. */
-  setPreferredWidth: (width: number) => void;
-  /** Sets and persists an already-clamped width. */
-  commitPreferredWidth: (width: number) => void;
-  resizing: boolean;
-  setResizing: (resizing: boolean) => void;
-}
-
-/** Preferred width and drag state for a workbench, persisted under `storageKey`. */
-export function useWorkbenchWidth(
-  storageKey: string,
-  bounds?: PanelWidthBounds,
-): WorkbenchWidthState {
-  const [preferredWidth, setPreferredWidth] = React.useState(() =>
-    storedWorkbenchWidth(localStorage.getItem(storageKey), bounds),
-  );
-  const [resizing, setResizing] = React.useState(false);
-  const commitPreferredWidth = React.useCallback(
-    (width: number) => {
-      setPreferredWidth(width);
-      localStorage.setItem(storageKey, String(Math.round(width)));
-    },
-    [storageKey],
-  );
-  return { preferredWidth, setPreferredWidth, commitPreferredWidth, resizing, setResizing };
-}
+export { useWorkbenchWidth, type WorkbenchWidthState };
 
 /**
  * One entry in the workbench tab strip. Several tabs may show the same view

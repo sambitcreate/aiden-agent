@@ -742,6 +742,18 @@ test-without-building` printed nothing for about 35 minutes, until the
 - Runtime-subagents on #1084 hit the known `ENOTEMPTY` teardown flake in
   `main/services/subagents/forked-context-pruned.test.ts` (`run-retry-fail-1`);
   the subsequent run passed.
+- Runtime-subagents on #1087 (`d35ab82`, run 47692597826 / job 146218842856)
+  hit the same `ENOTEMPTY` teardown flake in `forked-context-pruned.test.ts`
+  (`run-retry-fail-1`); the next run passed.
+- iOS shell UI on #1087 (`f4c1070`, run 47696430440, which touches no `ios/`
+  code; unit tests passed on both attempts and the full job passed on `449cb01`):
+  attempt 1 (job 146231755343) failed `AidenShellUITests.testUnpairedChatsOffersPairingAndExplainsInvalidManualInput`
+  with keyboard focus staying on `Computer address` instead of `Setup code or pairing payload`;
+  attempt 2 (job 146258759248) passed that test and hit the known
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn`
+  (`No New chat button after opening Workspaces twice`) plus
+  `AidenSandboxedHTMLUITests.testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes`
+  (`a real tap must offer the link`).
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported

@@ -69,14 +69,26 @@ export class AidenRemoteTtsService {
         this.sessions.delete(key);
       }
     }
+    this.syncIdleTimer();
   }
-  private readonly idleTimer: ReturnType<typeof setInterval>;
+  private idleTimer: ReturnType<typeof setInterval> | undefined;
   constructor(
     private readonly service: ReturnType<typeof createTtsService>,
     private readonly now: () => number = Date.now,
-  ) {
-    this.idleTimer = setInterval(() => this.reclaimIdle(), 30_000);
-    this.idleTimer.unref();
+  ) {}
+
+  private syncIdleTimer(): void {
+    if (!this.closed && this.sessions.size > 0) {
+      if (!this.idleTimer) {
+        this.idleTimer = setInterval(() => this.reclaimIdle(), 30_000);
+        this.idleTimer.unref?.();
+      }
+      return;
+    }
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+    }
   }
 
   private lookup(authority: RemoteTtsAuthority): Session | undefined {
@@ -158,6 +170,7 @@ export class AidenRemoteTtsService {
       },
     };
     this.sessions.set(key, session);
+    this.syncIdleTimer();
     return session;
   }
 
@@ -349,13 +362,14 @@ export class AidenRemoteTtsService {
         this.sessions.delete(key);
       }
     }
+    this.syncIdleTimer();
   }
 
   close(): void {
-    clearInterval(this.idleTimer);
     this.closed = true;
     for (const session of this.sessions.values()) session.invalidate();
     this.sessions.clear();
+    this.syncIdleTimer();
     this.sourceIntents.clear();
     this.requestIntents.clear();
     this.cancelledIntents.clear();

@@ -54,7 +54,7 @@ import {
   type RemoteProjectChoice,
 } from "../lib/hosts/new-chat-targets";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { peerHostsApi } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import type { Attachment } from "../lib/types";
 import { localComputerNoun } from "../shared/computer-noun";

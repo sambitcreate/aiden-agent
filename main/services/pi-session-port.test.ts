@@ -115,3 +115,37 @@ for (const source of ["checkpoint", "custom projection"] as const) {
     assert.equal(tail.length, 120_000);
   });
 }
+
+test("appendCustomEntry normalizes JSON values cleanly and rejects non-JSON inputs", async () => {
+  const port = createPiSessionPort(
+    await new InMemorySessionRepo().create({ id: "json-value-normalization" }),
+  );
+  await port.appendCustomEntry("custom.normalized", {
+    keep: 1,
+    drop: undefined,
+    fn: () => "ignored",
+    nested: { a: "ok", skip: undefined, nonFinite: Number.NaN },
+    arr: [1, undefined, () => "x", Symbol("s"), "end"],
+    withToJson: {
+      toJSON() {
+        return { serialized: true, omitted: undefined };
+      },
+    },
+  });
+
+  const entries = await port.getEntries();
+  const custom = entries.find((entry) => entry.type === "custom") as { data?: unknown } | undefined;
+  assert.deepEqual(custom?.data, {
+    keep: 1,
+    nested: { a: "ok", nonFinite: null },
+    arr: [1, null, null, null, "end"],
+    withToJson: { serialized: true },
+  });
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  await assert.rejects(() => port.appendCustomEntry("custom.circular", circular));
+  await assert.rejects(() => port.appendCustomEntry("custom.bigint", { big: 1n }));
+  await assert.rejects(() => port.appendCustomEntry("custom.symbol", Symbol("s")));
+  await assert.rejects(() => port.appendCustomEntry("custom.fn", () => {}));
+});

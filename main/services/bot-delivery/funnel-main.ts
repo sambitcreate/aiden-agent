@@ -32,10 +32,16 @@ function bannerLine(text: string): string {
 }
 
 let liveFunnel: BotDeliveryFunnel | undefined;
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let flushInterval: ReturnType<typeof setInterval> | undefined;
+let flushStarted = false;
+/** Flushes still sending, so a stop can wait for them before the stores close. */
+const flushing = new Set<Promise<void>>();
 
 /** The process-wide funnel every Bot message goes through. */
 export function botDeliveryFunnel(): BotDeliveryFunnel {
-  return (liveFunnel ??= createBotDeliveryFunnel({
+  if (liveFunnel) return liveFunnel;
+  const created = createBotDeliveryFunnel({
     log: botDeliveryLog,
     ownsPeerFinal: async (botId, requestId) =>
       (await import("../bot-peers/host-main.js")).botPeerHost.ownsFinal(botId, requestId),
@@ -110,14 +116,21 @@ export function botDeliveryFunnel(): BotDeliveryFunnel {
       });
     },
     now: Date.now,
-  }));
+  });
+  liveFunnel = {
+    flush: (at) => created.flush(at),
+    async deliver(input) {
+      const outcome = await created.deliver(input);
+      if (flushStarted && outcome === "deferred") {
+        void flushHeld();
+      }
+      return outcome;
+    },
+  };
+  return liveFunnel;
 }
 
 const FLUSH_INTERVAL_MS = 5 * 60_000;
-let flushTimer: ReturnType<typeof setTimeout> | undefined;
-let flushInterval: ReturnType<typeof setInterval> | undefined;
-/** Flushes still sending, so a stop can wait for them before the stores close. */
-const flushing = new Set<Promise<void>>();
 
 function flushHeld(): Promise<void> {
   const work = flushHeldOnce().finally(() => flushing.delete(work));
@@ -125,32 +138,44 @@ function flushHeld(): Promise<void> {
   return work;
 }
 
-/** Send what quiet hours held back once it is due; re-arms for the next held row. */
+/** Send what quiet hours held back once it is due; re-arms only while held rows remain. */
 async function flushHeldOnce(): Promise<void> {
+  let flushFailed = false;
   const next = await botDeliveryFunnel()
     .flush(Date.now())
     .catch((error: unknown) => {
+      flushFailed = true;
       logger.warn("bots", "Held Bot messages could not be sent.", error);
       return undefined;
     });
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = undefined;
-  if (next !== undefined && flushInterval) {
-    flushTimer = setTimeout(() => void flushHeld(), Math.max(1_000, next - Date.now()));
-    flushTimer.unref?.();
+  if (!flushStarted) return;
+  if (next !== undefined || flushFailed) {
+    if (!flushInterval) {
+      flushInterval = setInterval(() => void flushHeld(), FLUSH_INTERVAL_MS);
+      flushInterval.unref?.();
+    }
+    if (next !== undefined) {
+      flushTimer = setTimeout(() => void flushHeld(), Math.max(1_000, next - Date.now()));
+      flushTimer.unref?.();
+    }
+  } else if (flushInterval) {
+    clearInterval(flushInterval);
+    flushInterval = undefined;
   }
 }
 
 /** Started once Bots are open; reads only the local delivery logs. */
 export function startBotDeliveryFlush(): void {
-  if (flushInterval) return;
-  flushInterval = setInterval(() => void flushHeld(), FLUSH_INTERVAL_MS);
-  flushInterval.unref?.();
+  if (flushStarted) return;
+  flushStarted = true;
   void flushHeld();
 }
 
 /** Stops the flush; resolves once a flush already sending has finished. */
 export async function stopBotDeliveryFlush(): Promise<void> {
+  flushStarted = false;
   if (flushInterval) clearInterval(flushInterval);
   if (flushTimer) clearTimeout(flushTimer);
   flushInterval = undefined;

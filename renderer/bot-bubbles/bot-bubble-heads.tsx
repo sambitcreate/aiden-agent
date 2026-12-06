@@ -11,22 +11,26 @@
 import * as React from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { AvatarFace } from "../components/bot-avatar";
+import { Text } from "../components/ui-core";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
-  Text,
-  toast,
-} from "../components/ui";
+} from "../components/ui-overlays";
+import { toast } from "../components/ui-toast";
 import { applyBotBubbleChange, botBubblesApi } from "../lib/bot-bubbles-api";
 import { useBotCanonicalPhoto } from "../lib/bot-canonical-photo-cache";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { userFacingErrorMessage } from "../lib/ipc-error";
 import { DEFAULT_BOT_AVATAR } from "../shared/bots";
 import type { BotBubble, BotBubbleState } from "../shared/bot-bubbles";
-import { BOT_BUBBLE_HIT_SELECTOR, BotBubbleMiniChat } from "./bot-bubble-mini-chat";
+import { BOT_BUBBLE_HIT_SELECTOR } from "./hit-selector";
+
+const BotBubbleMiniChat = React.lazy(() =>
+  import("./bot-bubble-mini-chat").then((m) => ({ default: m.BotBubbleMiniChat })),
+);
 import { botHeadLabel, botUnreadBadge, useBotHeadStatus } from "./bot-head-status";
 import {
   closeTargetCentre,
@@ -520,20 +524,24 @@ export function BotBubbleHeads({
               onHover={(hovering) => (hovering ? showPeekSoon(bubble.botId) : hidePeek())}
             />
             {openBotId === bubble.botId && chatPlacement ? (
-              <BotBubbleMiniChat
-                botId={bubble.botId}
-                placement={chatPlacement}
-                hidden={chatHidden}
-                offerAuto={host === "window"}
-              />
+              <React.Suspense fallback={null}>
+                <BotBubbleMiniChat
+                  botId={bubble.botId}
+                  placement={chatPlacement}
+                  hidden={chatHidden}
+                  offerAuto={host === "window"}
+                />
+              </React.Suspense>
             ) : leavingChat?.botId === bubble.botId ? (
-              <BotBubbleMiniChat
-                botId={bubble.botId}
-                placement={leavingChat.placement}
-                closing
-                onClosed={() => chatLeft(bubble.botId)}
-                offerAuto={host === "window"}
-              />
+              <React.Suspense fallback={null}>
+                <BotBubbleMiniChat
+                  botId={bubble.botId}
+                  placement={leavingChat.placement}
+                  closing
+                  onClosed={() => chatLeft(bubble.botId)}
+                  offerAuto={host === "window"}
+                />
+              </React.Suspense>
             ) : null}
           </React.Fragment>
         );

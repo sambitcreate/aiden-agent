@@ -56,7 +56,7 @@ test("crash capture keeps its sensitivity warning on the row and its retention i
 test("renderer fault forwarding is main-policy-owned, categorical, and rate-limited", () => {
   const diagnostics = source("renderer/lib/dev-log.ts");
   const rootEntry = source("renderer/main/app.tsx");
-  const boundary = source("renderer/components/ui.tsx");
+  const boundary = source("renderer/components/ui-core.tsx");
   assert.doesNotMatch(diagnostics, /import\.meta\.env\.DEV|String\(reason\)/u);
   assert.match(diagnostics, /diagnosticsApi\.policy\(\)/u);
   assert.match(diagnostics, /state\.sent < policy\.maxPerKey/u);

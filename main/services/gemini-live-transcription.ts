@@ -67,7 +67,7 @@ class GeminiLiveTranscriptionManager {
   private readonly activeByOwner = new Map<string, string>();
 
   async start(owner: RendererDocumentOwner): Promise<{ sessionId: string }> {
-    await listProvidersWithLegacyPiCredentialMigration();
+    await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
     const settings = await configStore.getSettings();
     const selected = resolveCloudVoiceModel("gemini", settings.voiceModel);
     const resolution = await resolveVoiceProviderNow();

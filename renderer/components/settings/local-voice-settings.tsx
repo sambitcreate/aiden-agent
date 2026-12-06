@@ -23,7 +23,8 @@ import { Download, Settings2 } from "lucide-react";
 import { localVoiceApi, onNotification, settingsApi } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
 import type { LocalVoiceModel } from "../../lib/types";
-import { queryKeys, useEngineStatus, useLocalModels, useSettings } from "../../lib/queries";
+import { queryKeys, useSettings } from "../../lib/queries";
+import { useEngineStatus, useLocalModels } from "../../lib/queries-settings";
 import { ModelManagerView } from "./model-manager-view";
 import { effectiveLocalModelId } from "../../shared/voice-provider";
 import {

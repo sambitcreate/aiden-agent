@@ -6,7 +6,7 @@
 import * as React from "react";
 import { Field, FieldSet, toast } from "../../components/ui";
 import { SpendingAmountSelect } from "../../components/spending/spending-amount-select";
-import { spendingApi, type BotSpendingLimitChoice } from "../../lib/ipc";
+import { spendingApi, type BotSpendingLimitChoice } from "../../lib/ipc-settings";
 import { useProviders, useSettings } from "../../lib/queries";
 import { useSpendingStatus } from "../../lib/use-spending-status";
 import {

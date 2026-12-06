@@ -69,6 +69,18 @@ export function AgentSlider({
   const reasonId = React.useId();
   const trackRef = React.useRef<HTMLDivElement | null>(null);
   const localThumbRef = React.useRef<HTMLDivElement | null>(null);
+  const [trackWidth, setTrackWidth] = React.useState(0);
+  React.useLayoutEffect(() => {
+    const element = trackRef.current;
+    if (!element) return;
+    const measure = () => setTrackWidth(element.clientWidth);
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const travel = Math.max(0, trackWidth - THUMB - INSET * 2);
   /** The stop under the pointer while a drag is in progress. */
   const [drag, setDrag] = React.useState<{ index: number } | null>(null);
   const pressRef = React.useRef<{ pointerId: number; startX: number; moved: boolean } | null>(null);
@@ -233,15 +245,26 @@ export function AgentSlider({
         {/* The accent fill runs up to the thumb; Custom has none. */}
         <span
           aria-hidden="true"
-          className={cn(
-            "pointer-events-none absolute inset-y-0 left-0 rounded-pill bg-fill-accent transition-[width,opacity]",
-            STEP_MOTION,
-            custom && "opacity-0",
-          )}
-          style={{
-            width: `calc(${THUMB + INSET * 2}px + (100% - ${THUMB + INSET * 2}px) * ${fraction})`,
-          }}
-        />
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-pill"
+        >
+          <span
+            className={cn(
+              "block h-full rounded-pill bg-fill-accent transition-[transform,opacity]",
+              STEP_MOTION,
+              custom && "opacity-0",
+            )}
+            style={
+              trackWidth > 0
+                ? {
+                    width: "100%",
+                    transform: `translate3d(${Math.min(0, -(trackWidth - (THUMB + INSET * 2 + travel * fraction)))}px, 0, 0)`,
+                  }
+                : {
+                    width: `calc(${THUMB + INSET * 2}px + (100% - ${THUMB + INSET * 2}px) * ${fraction})`,
+                  }
+            }
+          />
+        </span>
         {views.map((view, index) => {
           const lit = !custom && view.available && index <= thumbIndex;
           return (
@@ -305,17 +328,27 @@ export function AgentSlider({
           aria-disabled={disabled || undefined}
           aria-describedby={disabled && disabledReason ? reasonId : undefined}
           className={cn(
-            "pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-pill outline-none transition-[left,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+            "pointer-events-none absolute top-1/2 rounded-pill outline-none transition-[transform,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
             STEP_MOTION,
             custom
               ? "bg-transparent shadow-[inset_0_0_0_2px_var(--color-quaternary)]"
               : "bg-fill-accent-foreground shadow-control",
           )}
-          style={{
-            width: THUMB,
-            height: THUMB,
-            left: `calc(${INSET}px + (100% - ${THUMB + INSET * 2}px) * ${fraction})`,
-          }}
+          style={
+            trackWidth > 0
+              ? {
+                  width: THUMB,
+                  height: THUMB,
+                  left: INSET,
+                  transform: `translate3d(${travel * fraction}px, -50%, 0)`,
+                }
+              : {
+                  width: THUMB,
+                  height: THUMB,
+                  left: `calc(${INSET}px + (100% - ${THUMB + INSET * 2}px) * ${fraction})`,
+                  transform: "translate3d(0, -50%, 0)",
+                }
+          }
           onKeyDown={onKeyDown}
         />
         {disabled && disabledReason ? (

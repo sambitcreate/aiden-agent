@@ -1521,3 +1521,34 @@ test("a check-back row names its time once set, and never the note", () => {
   assert.equal(activityLineText(list!), "List check-backs");
   assert.doesNotMatch(JSON.stringify(projector.snapshot()), /private note/u);
 });
+
+test("toolDetail throttles rapid burst emissions while preserving latest detail and immediate finish flush", async () => {
+  let now = 1_000;
+  const snapshots: GenerationTimeline[] = [];
+  const projector = new GenerationTimelineProjector(
+    "generation-detail-throttle",
+    (timeline) => snapshots.push(timeline),
+    () => now,
+  );
+
+  projector.toolStarted("cmd-1", "run_command", { command: "ls" });
+  projector.toolRunning("cmd-1");
+  const baselineCount = snapshots.length;
+
+  for (let index = 0; index < 20; index++) {
+    now += 1;
+    projector.toolDetail("cmd-1", `step-${index}`);
+  }
+
+  assert.ok(snapshots.length - baselineCount <= 2, "burst should be throttled");
+  assert.equal(toolSteps(projector.snapshot())[0]?.detail, "step-19");
+
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  assert.equal(toolSteps(snapshots[snapshots.length - 1]!)[0]?.detail, "step-19");
+
+  const preFinishCount = snapshots.length;
+  projector.toolDetail("cmd-1", "step-final");
+  const completed = projector.finish("completed");
+  assert.equal(snapshots.length, preFinishCount + 1);
+  assert.equal(toolSteps(completed)[0]?.detail, "step-final");
+});

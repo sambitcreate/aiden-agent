@@ -1027,3 +1027,118 @@ test("authority digest caches frozen authorities without colliding distinct gran
   assert.equal(subagentAuthorityDigestV2(uncachedClone), digest1);
   assert.notEqual(digest1, digestDistinct);
 });
+
+test("compact serialization and incremental index patching stay consistent with fresh reload across mutations", async () => {
+  const state = stateWith(database([], []));
+  let reads = 0;
+  let clockNow = 100;
+  const base = storage(state);
+  const store = createSubagentRunStoreV2(async () => "/private/v2-incremental", {
+    storageFactory: () => ({
+      ...base,
+      async read() {
+        reads += 1;
+        return base.read();
+      },
+      async stat() {
+        return state.contents === undefined
+          ? { status: "missing" as const, generation: "missing" as const }
+          : { status: "data" as const, generation: state.generation };
+      },
+    }),
+    now: () => clockNow,
+  });
+  await store.initialize();
+  assert.equal(reads, 1);
+
+  const s1 = snapshot({ runId: "run-1", chatId: "chat-1", updatedAt: 20 });
+  const m1 = manifest();
+  const s2 = snapshot({ runId: "run-2", childId: "child-2", chatId: "chat-1", updatedAt: 40 });
+  const m2: NativeSubagentPrivateRunManifestV2 = {
+    ...manifest(),
+    runId: "run-2",
+    childId: "child-2",
+    chatId: "chat-1",
+    authority: createSubagentAuthorityV2({
+      ...manifest().authority,
+      grantId: "grant-2",
+      runId: "run-2",
+      chatId: "chat-1",
+    }),
+  };
+  await store.upsert(s1, m1);
+
+  // Verify persisted JSON is compact (no pretty multi-space indent).
+  assert.ok(state.contents?.endsWith("\n"));
+  assert.equal(state.contents?.includes('\n  "'), false);
+
+  await store.upsert(s2, m2);
+
+  await store.prepareEffect({
+    ...effectInput("tool-patch-1"),
+    expiresAt: 10_000,
+  });
+  const owner = effectOwner("tool-patch-1");
+  await store.authorizeEffect(owner);
+  await store.markEffectDispatchStarted(owner);
+  const terminalDigest = subagentEffectEvidenceDigestV2("remote_completed");
+  await store.finishEffect({
+    ...owner,
+    state: "completed",
+    terminalDigest,
+  });
+
+  await store.upsertWorkflowRun({
+    version: 2,
+    workflowId: "wf-1",
+    chatId: "chat-1",
+    workspaceId: s1.workspaceId,
+    state: "interrupted",
+    createdAt: 50,
+    updatedAt: 60,
+    finishedAt: 60,
+    resumeChainDepth: 0,
+    autoResumeEligible: true,
+    descriptor: {
+      version: 2,
+      kind: "pipeline",
+      definitionDigest: DIGEST_A,
+      label: "Release pipeline",
+      isolation: "lane-worktree",
+      sanitizedPayloadJson: '{"lanes":[]}',
+      reusableAuthority: false,
+    },
+    steps: [],
+  });
+  const claimed = await store.claimWorkflowResume({
+    workflowId: "wf-1",
+    chatId: "chat-1",
+    claimId: "claim-1",
+    ownerId: "owner-1",
+  });
+  assert.equal(claimed.claimed, true);
+  assert.equal(await store.releaseWorkflowResumeClaim("wf-1", "claim-1"), true);
+
+  // Reading every index must serve from cache (reads remains 1).
+  assert.deepEqual(
+    (await store.listByChat("chat-1")).map((entry) => entry.runId),
+    ["run-2", "run-1"],
+  );
+  const withEffects = await store.getWithEffectActivity("run-1", "chat-1");
+  assert.equal(withEffects?.effects[0]?.state, "completed");
+  assert.equal((await store.getWorkflowRun("wf-1"))?.activeClaim, undefined);
+  assert.equal(reads, 1);
+
+  // Compare all reads against a cold second store loading the exact persisted bytes.
+  const cold = createSubagentRunStoreV2(async () => "/private/v2-incremental", {
+    storageFactory: () => storage(state),
+    now: () => clockNow,
+  });
+  await cold.initialize();
+  assert.deepEqual(await cold.listByChat("chat-1"), await store.listByChat("chat-1"));
+  assert.deepEqual(
+    await cold.getWithEffectActivity("run-1", "chat-1"),
+    await store.getWithEffectActivity("run-1", "chat-1"),
+  );
+  assert.deepEqual(await cold.getWorkflowRun("wf-1"), await store.getWorkflowRun("wf-1"));
+});

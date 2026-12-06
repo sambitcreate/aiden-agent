@@ -1,9 +1,19 @@
 import { installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { BotRoutines } from "./bot-routines";
 import { mountWithBotRouter } from "./test-providers";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotRoutines } = await import("./bot-routines");
 
 afterEach(cleanup);
 

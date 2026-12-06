@@ -1,35 +1,11 @@
 import * as React from "react";
-import {
-  CircleGauge,
-  Files,
-  GitCompareArrows,
-  Globe,
-  LayoutDashboard,
-  List,
-  Minus,
-  Plus,
-  Smartphone,
-  TerminalSquare,
-  Users,
-} from "lucide-react";
-import { Button, Input, Text } from "./ui";
+import { List, Minus, Plus } from "lucide-react";
+import { Button, Input, Text } from "./ui-core";
 import type { EnvironmentPanelTab } from "../lib/environment-panel-state";
 import { useShortcutLabel } from "../lib/command-system";
+import { WORKSPACE_TOOLS, workspaceToolLabel } from "../lib/workspace-tools";
 
-export const WORKSPACE_TOOLS = [
-  { id: "review", label: "Changes", icon: GitCompareArrows, folder: true },
-  { id: "files", label: "Files", icon: Files, folder: true },
-  { id: "terminal", label: "Terminal", icon: TerminalSquare, folder: true },
-  { id: "context", label: "Context", icon: CircleGauge, folder: false },
-  { id: "browser", label: "Browser", icon: Globe, folder: false },
-  { id: "subagents", label: "Subagents", icon: Users, folder: false },
-  { id: "devices", label: "Device", icon: Smartphone, folder: false },
-  { id: "artifacts", label: "Artifacts", icon: LayoutDashboard, folder: false },
-] as const;
-
-export function workspaceToolLabel(tab: EnvironmentPanelTab): string {
-  return WORKSPACE_TOOLS.find((tool) => tool.id === tab)?.label ?? "New tab";
-}
+export { WORKSPACE_TOOLS, workspaceToolLabel };
 
 export function WorkspaceToolLauncher({
   hasWorkspace,

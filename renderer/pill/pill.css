@@ -1,0 +1,512 @@
+/* Minimal stylesheet for the floating dictation pill window (pill.html). */
+@import "tailwindcss" source(none);
+/* Reduce Motion follows Aiden's own setting, never the OS query alone: the appearance
+   runtime writes :root[data-reduce-motion] and folds the system in only for System. */
+@custom-variant motion-reduce (&:where(:root[data-reduce-motion="true"] *));
+@custom-variant motion-safe (&:where(:root:not([data-reduce-motion="true"]) *));
+@source "./**/*.{ts,tsx}";
+@source not "./**/*.test.{ts,tsx}";
+@source "../components/aiden-activity-mark.tsx";
+@source "../components/ui-core.tsx";
+
+@theme inline {
+  --color-primary: var(--text-primary);
+  --color-toolbar-icon: var(--toolbar-icon);
+  --color-secondary: var(--text-secondary);
+  --color-tertiary: var(--text-tertiary);
+  --color-quaternary: var(--text-quaternary);
+  --color-background: var(--surface-background);
+  --color-sidebar: var(--surface-sidebar);
+  --color-popover: var(--surface-popover);
+  --color-context-bar: var(--surface-context-bar);
+  --color-control: var(--surface-control);
+  --color-control-hover: var(--surface-control-hover);
+  --color-control-active: var(--surface-control-active);
+  --color-input: var(--surface-input);
+  --color-well: var(--surface-well);
+  --color-list-hover: var(--surface-list-hover);
+  --color-list-selection: var(--surface-list-selection);
+  --color-scrim: var(--surface-scrim);
+  --color-field: var(--border-field);
+  --color-separator: var(--border-separator);
+  --color-status-accent: var(--status-accent);
+  --color-status-accent-surface: var(--status-accent-surface);
+  --color-status-red: var(--status-red);
+  --color-status-red-surface: var(--status-red-surface);
+  --color-status-green: var(--status-green);
+  --color-status-green-surface: var(--status-green-surface);
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-surface: var(--status-warning-surface);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-match: var(--text-match);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-fill-accent: var(--fill-accent);
+  --color-fill-accent-foreground: var(--fill-accent-foreground);
+  --color-fill-accent-hover: var(--fill-accent-hover);
+  --color-fill-accent-active: var(--fill-accent-active);
+  --color-fill-danger: var(--fill-danger);
+  --color-fill-danger-foreground: var(--fill-danger-foreground);
+  --color-fill-danger-hover: var(--fill-danger-hover);
+  --color-fill-danger-active: var(--fill-danger-active);
+  --color-focus-ring: var(--focus-ring);
+  --color-red: var(--support-red);
+  --color-green: var(--support-green);
+  --color-support-red: var(--support-red);
+  --color-support-red-foreground: var(--support-red-foreground);
+  --color-support-green: var(--support-green);
+  --color-support-green-foreground: var(--support-green-foreground);
+  --color-support-warning: var(--support-warning);
+  --color-support-warning-foreground: var(--support-warning-foreground);
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-control: 12px;
+  --radius-button: 16px;
+  --radius-menu: 8px;
+  --radius-card: 12px;
+  --radius-dialog: 16px;
+  --radius-popover: 12px;
+  --radius-sheet: 24px;
+  --radius-composer: 40px;
+  --radius-pill: 9999px;
+  --shadow-control: var(--elevation-control);
+  --shadow-control-hover: var(--elevation-control-hover);
+  --shadow-control-pressed: var(--elevation-control-pressed);
+  --shadow-popover: var(--elevation-popover);
+  --shadow-toast: var(--elevation-toast);
+  --shadow-dialog: var(--elevation-dialog);
+  --shadow-modal: var(--elevation-modal);
+  --shadow-onboarding: var(--elevation-onboarding);
+  --shadow-composer: var(--elevation-composer);
+  --font-sans: var(--font-ui-family);
+  --font-mono: var(--font-code-family);
+  /*
+   * Text steps follow the Untitled theme's ratios (GUI.md, gui/themes/untitled.md)
+   * anchored to the UI font-size preference so that setting still scales the
+   * whole ladder: at 14px, mini = xxs 10/14, small = xs 12/16, regular = s 14/20,
+   * large-strong = m 16/24, heading1 = l 24/32. heading2 keeps Aiden's 18/24 step
+   * so it stays distinct from large-strong.
+   */
+  --text-heading1: calc(var(--ui-font-size) + 10px);
+  --text-heading1--line-height: calc(var(--ui-font-size) + 18px);
+  --text-heading2: calc(var(--ui-font-size) + 4px);
+  --text-heading2--line-height: calc(var(--ui-font-size) + 10px);
+  --text-large-strong: calc(var(--ui-font-size) + 2px);
+  --text-large-strong--line-height: calc(var(--ui-font-size) + 10px);
+  --text-regular: var(--ui-font-size);
+  --text-regular--line-height: calc(var(--ui-font-size) + 6px);
+  --text-strong: var(--ui-font-size);
+  --text-strong--line-height: calc(var(--ui-font-size) + 6px);
+  --text-small: calc(var(--ui-font-size) - 2px);
+  --text-small--line-height: calc(var(--ui-font-size) + 2px);
+  --text-small-strong: calc(var(--ui-font-size) - 2px);
+  --text-small-strong--line-height: calc(var(--ui-font-size) + 2px);
+  --text-mini: calc(var(--ui-font-size) - 4px);
+  --text-mini--line-height: var(--ui-font-size);
+  --ease-standard: var(--motion-easing);
+  --ease-emphasized: var(--motion-large-easing);
+  --ease-decelerate: var(--motion-decelerate-easing);
+  --default-transition-duration: var(--motion-duration);
+  --default-transition-timing-function: var(--motion-easing);
+}
+:root {
+  /* The matched part of a label in a search result (pickers, the palette). */
+  --text-match: var(--accent-text);
+  color-scheme: light;
+  font-family: var(--font-ui-family);
+  --font-ui-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --font-code-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --ui-font-size: 14px;
+  --code-font-size: 12px;
+  /* Untitled motion: small for controls/menus/popovers, large for panels. */
+  --motion-duration: 200ms;
+  --motion-fast-duration: 120ms;
+  --motion-exit-duration: 120ms;
+  --motion-easing: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-large-duration: 360ms;
+  --motion-large-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Material's decelerate curve: hover lifts, tooltips and quick popover entrances/exits. */
+  --motion-decelerate-easing: cubic-bezier(0, 0, 0.2, 1);
+  --motion-popup-scale: 0.96;
+  --motion-press-distance: 1px;
+  /* Semantic z-index scale for layered surfaces. */
+  --z-sticky: 20;
+  --z-dropdown: 30;
+  --z-overlay: 40;
+  --z-modal: 50;
+  --z-popover: 60;
+  --z-toast: 70;
+  --text-primary: #3d3f41;
+  --toolbar-icon: #77797a;
+  --text-secondary: #535862;
+  --text-tertiary: #585d69;
+  --text-quaternary: #5c626f;
+  --surface-background: rgb(246 247 249 / 0.94);
+  --surface-sidebar: rgb(238 240 243 / 0.78);
+  --surface-popover: #ffffff;
+  --surface-context-bar: rgb(238 240 243 / 0.8);
+  --surface-control: rgb(61 63 65 / 0.084);
+  --surface-control-hover: rgb(61 63 65 / 0.129);
+  --surface-control-active: rgb(61 63 65 / 0.184);
+  --surface-input: rgb(61 63 65 / 0.051);
+  --surface-well: rgb(61 63 65 / 0.029);
+  --surface-list-hover: rgb(61 63 65 / 0.053);
+  --surface-list-selection: rgb(0 106 214 / 0.12);
+  --surface-scrim: rgba(0, 0, 0, 0.12);
+  --border-field: rgb(61 63 65 / 0.144);
+  --border-separator: rgb(61 63 65 / 0.087);
+  --accent: #006ad6;
+  --accent-text: #0060c3;
+  --accent-foreground: #ffffff;
+  --accent-hover: #0063c7;
+  --accent-active: #005bb8;
+  --fill-accent: #006ad6;
+  --fill-accent-foreground: #ffffff;
+  --fill-accent-hover: #0063c7;
+  --fill-accent-active: #005bb8;
+  --fill-danger: #b63129;
+  --fill-danger-foreground: #ffffff;
+  --fill-danger-hover: #a92e26;
+  --fill-danger-active: #9d2a23;
+  --focus-ring: var(--text-primary);
+  --status-accent: #155ba2;
+  --status-accent-surface: rgb(0 106 214 / 0.08);
+  --status-red: #8c3631;
+  --status-red-surface: rgb(182 49 41 / 0.08);
+  --status-green: #266036;
+  --status-green-surface: rgb(26 113 48 / 0.08);
+  --status-warning: #704f1a;
+  --status-warning-surface: rgb(139 87 5 / 0.08);
+  --support-red: #b63129;
+  --support-red-foreground: #ffffff;
+  --support-green: #1a7130;
+  --support-green-foreground: #ffffff;
+  --support-warning: #8b5705;
+  --support-warning-foreground: #ffffff;
+  --bot-avatar-lilac: #c6a9ff;
+  --bot-avatar-sky: #83d8ff;
+  --bot-avatar-mint: #88e8b1;
+  --bot-avatar-sun: #ffda7b;
+  --bot-avatar-periwinkle: #b2bcff;
+  --bot-avatar-coral: #ff9f9b;
+  --bot-avatar-peach: #ffc294;
+  --bot-avatar-aqua: #78e8df;
+  --bot-avatar-rose: #ffa3c7;
+  --bot-avatar-lime: #c6ec7e;
+  --bot-avatar-plum: #dda8f2;
+  --bot-avatar-graphite: #c5c5ce;
+  --bot-avatar-face: #292735;
+  /* Categorical chart series for inline visuals: the bot-avatar hues, deepened
+     for >=3:1 non-text contrast on light surfaces. Never status colors. */
+  --chart-1: #1e88c7;
+  --chart-2: #1f9d63;
+  --chart-3: #b98200;
+  --chart-4: #e0544e;
+  --chart-5: #8a5cf0;
+  --chart-6: #138f88;
+  --chart-7: #d64d86;
+  --chart-8: #6f9a17;
+  --window-gradient-start: rgb(246 247 249 / 0.98);
+  --window-gradient-end: rgb(242 243 246 / 0.94);
+  --glass-fill: rgb(238 240 243 / 0.68);
+  --syntax-comment: #585d69;
+  --syntax-keyword: #b62e42;
+  --syntax-string: #146b67;
+  --syntax-number: #235eb1;
+  --syntax-title: #674aae;
+  --syntax-variable: #9e4a14;
+  --terminal-background: #ffffff;
+  --terminal-foreground: #3d3f41;
+  --terminal-cursor: #006ad6;
+  --terminal-selection: rgb(0 106 214 / 0.2);
+  --terminal-black: #616263;
+  --terminal-red: #b63129;
+  --terminal-green: #1a7130;
+  --terminal-yellow: #8b5705;
+  --terminal-blue: #0860c1;
+  --terminal-magenta: #7d5290;
+  --terminal-cyan: #2e6a77;
+  --terminal-white: #616366;
+  --theme-canvas: #f6f7f9;
+  --theme-sidebar: #eef0f3;
+  --elevation-control: 0 1px 2px -1px rgb(0 0 0 / 0.1), 0 4px 10px -8px rgb(0 0 0 / 0.16);
+  --elevation-control-hover: 0 2px 5px -2px rgb(0 0 0 / 0.16), 0 7px 14px -10px rgb(0 0 0 / 0.2);
+  --elevation-control-pressed: inset 0 1px 2px rgb(0 0 0 / 0.14);
+  --elevation-popover:
+    0 0 0 0.5px rgb(0 0 0 / 0.12), 0 3px 7.5px rgb(0 0 0 / 0.12), 0 0 20px rgb(0 0 0 / 0.035);
+  --elevation-toast: 0 4px 12px rgb(0 0 0 / 0.1);
+  --elevation-dialog: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 16px 32px -8px rgb(0 0 0 / 0.3);
+  --elevation-modal: 0 0 0 0.5px rgb(0 0 0 / 0.16), 0 20px 44px -10px rgb(0 0 0 / 0.38);
+  --elevation-onboarding: 0 20px 44px -10px rgb(0 0 0 / 0.38);
+  --elevation-composer: 0 2px 8px rgb(0 0 0 / 0.12);
+}
+
+:root.dark {
+  color-scheme: dark;
+  --text-primary: #d1d4da;
+  --toolbar-icon: #d5d7dd;
+  --text-secondary: #b0b7c0;
+  --text-tertiary: #a9b2bb;
+  --text-quaternary: #a3acb6;
+  --surface-background: rgb(24 27 33 / 0.94);
+  --surface-sidebar: rgb(32 36 44 / 0.78);
+  --surface-popover: #292e37;
+  --surface-context-bar: rgb(32 36 44 / 0.8);
+  --surface-control: rgb(209 212 218 / 0.094);
+  --surface-control-hover: rgb(209 212 218 / 0.139);
+  --surface-control-active: rgb(209 212 218 / 0.194);
+  --surface-input: rgb(209 212 218 / 0.056);
+  --surface-well: rgb(209 212 218 / 0.032);
+  --surface-list-hover: rgb(209 212 218 / 0.059);
+  --surface-list-selection: rgb(62 151 246 / 0.18);
+  --surface-scrim: rgba(0, 0, 0, 0.28);
+  --border-field: rgb(209 212 218 / 0.162);
+  --border-separator: rgb(209 212 218 / 0.097);
+  --accent: #3e97f6;
+  --accent-text: #6aaff8;
+  --accent-foreground: #000000;
+  --accent-hover: #59a6f7;
+  --accent-active: #68aef8;
+  --fill-accent: #3177c2;
+  --fill-accent-foreground: #ffffff;
+  --fill-accent-hover: #2c6baf;
+  --fill-accent-active: #28629f;
+  --fill-danger: #cc4b46;
+  --fill-danger-foreground: #ffffff;
+  --fill-danger-hover: #b8443f;
+  --fill-danger-active: #a73e39;
+  --status-accent: #71acec;
+  --status-accent-surface: rgb(62 151 246 / 0.08);
+  --status-red: #efa3a1;
+  --status-red-surface: rgb(255 136 131 / 0.08);
+  --status-green: #6ad29c;
+  --status-green-surface: rgb(50 209 122 / 0.08);
+  --status-warning: #efbd61;
+  --status-warning-surface: rgb(255 176 32 / 0.08);
+  --support-red: #ff8883;
+  --support-red-foreground: #000000;
+  --support-green: #32d17a;
+  --support-green-foreground: #000000;
+  --support-warning: #ffb020;
+  --support-warning-foreground: #000000;
+  /* Dark surfaces take the bot-avatar hues from :root as-is. */
+  --chart-1: var(--bot-avatar-sky);
+  --chart-2: var(--bot-avatar-mint);
+  --chart-3: var(--bot-avatar-sun);
+  --chart-4: var(--bot-avatar-coral);
+  --chart-5: var(--bot-avatar-lilac);
+  --chart-6: var(--bot-avatar-aqua);
+  --chart-7: var(--bot-avatar-rose);
+  --chart-8: var(--bot-avatar-lime);
+  --window-gradient-start: rgb(24 27 33 / 0.98);
+  --window-gradient-end: rgb(28 32 39 / 0.94);
+  --glass-fill: rgb(32 36 44 / 0.68);
+  --syntax-comment: #a9b2bb;
+  --syntax-keyword: #ff7f8d;
+  --syntax-string: #83d7cc;
+  --syntax-number: #7eb5fd;
+  --syntax-title: #c2a6fe;
+  --syntax-variable: #ffb06b;
+  --terminal-background: #292e37;
+  --terminal-foreground: #d1d4da;
+  --terminal-cursor: #3e97f6;
+  --terminal-selection: rgb(62 151 246 / 0.3);
+  --terminal-black: #9d9fa1;
+  --terminal-red: #ff8883;
+  --terminal-green: #32d17a;
+  --terminal-yellow: #ffb020;
+  --terminal-blue: #60a9f8;
+  --terminal-magenta: #dcbaff;
+  --terminal-cyan: #91e9ee;
+  --terminal-white: #d1d4da;
+  --theme-canvas: #181b21;
+  --theme-sidebar: #20242c;
+  --elevation-control: 0 1px 3px -1px rgb(0 0 0 / 0.58), 0 5px 12px -9px rgb(0 0 0 / 0.78);
+  --elevation-control-hover: 0 2px 6px -2px rgb(0 0 0 / 0.7), 0 8px 16px -11px rgb(0 0 0 / 0.88);
+  --elevation-control-pressed: inset 0 1px 2px rgb(0 0 0 / 0.68);
+  --elevation-popover:
+    0 0 0 0.5px rgb(255 255 255 / 0.14), 0 3px 8px rgb(0 0 0 / 0.58), 0 0 20px rgb(0 0 0 / 0.16);
+  --elevation-toast: 0 4px 12px rgb(0 0 0 / 0.54);
+  --elevation-dialog: 0 0 0 0.5px rgb(255 255 255 / 0.14), 0 16px 32px -8px rgb(0 0 0 / 0.72);
+  --elevation-modal: 0 0 0 0.5px rgb(255 255 255 / 0.16), 0 22px 48px -10px rgb(0 0 0 / 0.78);
+  --elevation-onboarding: 0 22px 48px -10px rgb(0 0 0 / 0.78);
+  --elevation-composer: 0 2px 8px rgb(0 0 0 / 0.45);
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background-color: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui-family);
+  font-size: var(--ui-font-size);
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+  font-feature-settings:
+    "liga" 1,
+    "calt" 1,
+    "kern" 1;
+  user-select: none;
+}
+
+:root[data-font-smoothing="false"] body {
+  -webkit-font-smoothing: subpixel-antialiased;
+}
+
+:root[data-pointer-cursors="true"]
+  :where(
+    button,
+    [role="button"],
+    [role="radio"],
+    [role="switch"],
+    select,
+    input[type="color"],
+    input[type="range"]
+  ) {
+  cursor: pointer !important;
+}
+
+:root[data-reduce-motion="true"] {
+  --motion-duration: 0ms;
+  --motion-fast-duration: 0ms;
+  --motion-exit-duration: 0ms;
+  --motion-large-duration: 0ms;
+}
+:root[data-reduce-motion="true"] *:not(.aiden-mark, .aiden-mark *),
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  transition-duration: 0.001ms !important;
+}
+
+button {
+  font: inherit;
+}
+
+:root
+  :is(button, [role="button"], [data-slot="button"], .squircle-control):where(
+    :not([role="switch"]):not([role="radio"]):not([role="checkbox"]):not([data-shape="circle"]):not(
+        [data-shape="flush"]
+      ):not(.no-squircle)
+  ) {
+  border-radius: var(--radius-button);
+  corner-shape: squircle;
+}
+
+:root :is([data-shape="circle"], .no-squircle) {
+  corner-shape: round;
+}
+
+:root [data-shape="circle"] {
+  border-radius: var(--radius-pill);
+}
+
+:root
+  :where(
+    button,
+    [role="button"],
+    [tabindex]:not([tabindex="-1"]):not(input):not(textarea)
+  ):focus-visible {
+  outline: 2px solid var(--focus-ring) !important;
+  outline-offset: var(--keyboard-focus-offset, 2px) !important;
+}
+
+:root[data-input-modality="pointer"] :focus-visible {
+  outline: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-ring-offset-shadow: 0 0 #0000 !important;
+}
+
+/* The pill BrowserWindow is fully transparent; only the pill surface paints. */
+.aiden-pill-window,
+.aiden-pill-window body,
+.aiden-pill-window #root {
+  background: none;
+  background-color: transparent;
+}
+
+@keyframes aiden-pill-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(var(--motion-popup-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.aiden-pill {
+  animation: aiden-pill-enter var(--motion-duration) var(--motion-easing);
+}
+
+:root[data-reduce-motion="true"] .aiden-pill {
+  animation: none;
+}
+
+/* Helix calm activity mark used in the pill while voice recognition starts or stops. */
+.aiden-mark {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+.aiden-mark * {
+  transform-box: view-box;
+}
+.aiden-mark[data-paused] *,
+.aiden-mark[data-offscreen] *,
+:root[data-document-hidden] .aiden-mark *,
+:root[data-reduce-motion="true"] .aiden-mark * {
+  animation-play-state: paused !important;
+}
+.aiden-mark[data-aiden-mark^="helix-"] circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-name: aiden-mark-helix-y, aiden-mark-helix-z;
+  animation-duration: var(--dur);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+@keyframes aiden-mark-helix-y {
+  0%,
+  100% {
+    translate: 0 calc(var(--amp) * -1);
+  }
+  50% {
+    translate: 0 var(--amp);
+  }
+}
+@keyframes aiden-mark-helix-z {
+  0%,
+  100% {
+    scale: var(--zf);
+    opacity: 1;
+  }
+  50% {
+    scale: var(--zb);
+    opacity: var(--ob);
+  }
+}
+.aiden-mark[data-aiden-mark="helix-calm"] {
+  --amp: 3.4px;
+  --dur: 3.6s;
+  --zf: 1.12;
+  --zb: 0.78;
+  --ob: 0.5;
+}
+
+:root[data-document-hidden] :is(.animate-pulse, .motion-safe\:animate-pulse),
+:is(.animate-pulse, .motion-safe\:animate-pulse)[data-offscreen],
+[data-offscreen] :is(.animate-pulse, .motion-safe\:animate-pulse) {
+  animation-play-state: paused !important;
+}

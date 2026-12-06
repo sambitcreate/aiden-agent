@@ -4,7 +4,7 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import type { BotMemoryView } from "../../shared/bot-memory";
 
 export const botMemoryKey = (botId: string) => ["bot-memory", botId] as const;

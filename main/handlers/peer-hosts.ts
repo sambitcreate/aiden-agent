@@ -57,7 +57,6 @@ export function registerPeerHostHandlers(): void {
     requireActive(event);
     return getPeerHostRegistry().restoreRoutes(hostIdentifier(hostId));
   });
-  ipcMain.handle("remote:peersList", () => getPeerHostRegistry().list());
   ipcMain.handle("remote:peersPair", async (event, payload: unknown) => {
     const owner = rendererDocumentOwner(
       event,

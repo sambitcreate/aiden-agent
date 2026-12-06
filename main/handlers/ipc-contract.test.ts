@@ -140,6 +140,17 @@ const PRELOAD_PATH = path.join(RENDERER_ROOT, "preload.ts");
 const PRELOAD_ATTACHMENTS_PATH = path.join(RENDERER_ROOT, "preload-attachments.ts");
 const RENDERER_IPC_PATH = path.join(RENDERER_ROOT, "lib", "ipc.ts");
 const RENDERER_IPC_VOICE_PATH = path.join(RENDERER_ROOT, "lib", "ipc-voice.ts");
+const RENDERER_SPLIT_IPC_PATHS = [
+  "ipc-bots.ts",
+  "ipc-devices.ts",
+  "ipc-diagnostics.ts",
+  "ipc-images.ts",
+  "ipc-remote.ts",
+  "ipc-schedule.ts",
+  "ipc-settings.ts",
+  "ipc-subagents.ts",
+  "ipc-tts.ts",
+].map((name) => path.join(RENDERER_ROOT, "lib", name));
 const RENDERER_BOT_PEERS_API_PATH = path.join(RENDERER_ROOT, "lib", "bot-peers-api.ts");
 const ATTACHMENT_HANDLER_PATH = path.join(MAIN_ROOT, "handlers", "attachments.ts");
 
@@ -408,6 +419,7 @@ async function rendererProductionSourceFiles(directory: string): Promise<ts.Sour
 interface DesktopIpcSources {
   ipc: ts.SourceFile;
   ipcVoice: ts.SourceFile;
+  splitIpc: readonly ts.SourceFile[];
   botPeersApi: ts.SourceFile;
   preload: ts.SourceFile;
   preloadAttachments: ts.SourceFile;
@@ -543,7 +555,7 @@ function collectDesktopIpcMethods(sources: DesktopIpcSources): DesktopIpcMethodC
     }
   };
 
-  for (const clientSource of [sources.ipc, sources.ipcVoice]) {
+  for (const clientSource of [sources.ipc, sources.ipcVoice, ...sources.splitIpc]) {
     const localFns = collectLocalFunctionNames(clientSource);
     for (const statement of clientSource.statements) {
       if (ts.isFunctionDeclaration(statement) && statement.name && hasExportModifier(statement)) {
@@ -686,6 +698,7 @@ function collectReachableDesktopIpcMethods(
     PRELOAD_ATTACHMENTS_PATH,
     RENDERER_IPC_PATH,
     RENDERER_IPC_VOICE_PATH,
+    ...RENDERER_SPLIT_IPC_PATHS,
     RENDERER_BOT_PEERS_API_PATH,
   ]);
 
@@ -1450,6 +1463,7 @@ const DESKTOP_IPC_DEFINITION_PATHS = new Set([
   PRELOAD_ATTACHMENTS_PATH,
   RENDERER_IPC_PATH,
   RENDERER_IPC_VOICE_PATH,
+  ...RENDERER_SPLIT_IPC_PATHS,
   RENDERER_BOT_PEERS_API_PATH,
 ]);
 
@@ -1467,6 +1481,7 @@ const rendererSourceByPath = new Map(
 const desktopIpcSources: DesktopIpcSources = {
   ipc: rendererSourceByPath.get(RENDERER_IPC_PATH)!,
   ipcVoice: rendererSourceByPath.get(RENDERER_IPC_VOICE_PATH)!,
+  splitIpc: RENDERER_SPLIT_IPC_PATHS.map((filePath) => rendererSourceByPath.get(filePath)!),
   botPeersApi: rendererSourceByPath.get(RENDERER_BOT_PEERS_API_PATH)!,
   preload: rendererSourceByPath.get(PRELOAD_PATH)!,
   preloadAttachments: rendererSourceByPath.get(PRELOAD_ATTACHMENTS_PATH)!,
@@ -1477,7 +1492,13 @@ const rendererCallerSources = allRendererProductionSources.filter(
 
 const inventory = collectInventory(mainProductionSources, sharedSources);
 const rendererInvokes = collectRendererInvokes(
-  [desktopIpcSources.ipc, desktopIpcSources.botPeersApi, ...botBubbleSources],
+  [
+    desktopIpcSources.ipc,
+    desktopIpcSources.ipcVoice,
+    ...desktopIpcSources.splitIpc,
+    desktopIpcSources.botPeersApi,
+    ...botBubbleSources,
+  ],
   sharedSources,
 );
 const desktopReachability = evaluateDesktopIpcReachability(

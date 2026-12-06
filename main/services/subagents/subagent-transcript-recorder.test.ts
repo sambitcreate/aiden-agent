@@ -11,6 +11,7 @@ import {
 import { SubagentTranscriptRecordings } from "./subagent-supervisor-core.js";
 import {
   SUBAGENT_TRANSCRIPT_FINAL_SAVE_ATTEMPTS,
+  SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
   SUBAGENT_TRANSCRIPT_RETRIES_BEFORE_PAUSE,
   SubagentTranscriptRecorder,
   streamingVisibleText,
@@ -213,14 +214,14 @@ test("bursts of streamed text are batched to about four writes a second", async 
   await settle();
   assert.equal(memory.saved.length, 1, "nothing more until the interval passes");
   assert.equal(clock.pending(), 1);
-  clock.advance(250);
+  clock.advance(500);
   await settle();
   assert.equal(memory.saved.length, 2);
   assert.match(messages(memory.saved[1]!.transcript)[0]!.text, /word0 .* word49$/u);
 
   // A change with nothing new to show writes nothing.
   recorder.messageEnded(messages(memory.saved[1]!.transcript)[0]!.text);
-  clock.advance(250);
+  clock.advance(500);
   await settle();
   assert.equal(memory.saved.length, 2);
 });
@@ -309,7 +310,7 @@ test("a failed save streams nothing, keeps the change and tries again", async ()
   await settle();
   recorder.messageStarted();
   recorder.textDelta("Hello there. ");
-  clock.advance(250);
+  clock.advance(500);
   await settle();
   // The retry backs off, so a second failure needs a longer wait.
   clock.advance(1_000);
@@ -515,7 +516,7 @@ test("a slow save keeps one save in flight and the throttle intact", async () =>
   assert.equal(clock.pending(), 0, "no timer is armed while a save runs");
   releases.shift()!();
   await settle();
-  clock.advance(250);
+  clock.advance(500);
   await settle();
   assert.equal(saves, 2, "the next save waits for the first, then picks up everything");
   releases.shift()!();
@@ -553,7 +554,7 @@ test("a complete or cut-off private key never reaches a save or the stream", asy
     // Stream it a few characters at a time, saving in between.
     for (let index = 0; index < text.length; index += 7) {
       recorder.textDelta(text.slice(index, index + 7));
-      clock.advance(250);
+      clock.advance(500);
       await settle();
     }
     await recorder.finish("completed");
@@ -667,7 +668,7 @@ test("a tool call shows as pending while its arguments stream, then runs in plac
       partial: { content: [toolCall] },
     },
   });
-  clock.advance(250);
+  clock.advance(500);
   await settle();
   const pending = messages(memory.saved[memory.saved.length - 1]!.transcript)[0]!.steps;
   assert.deepEqual(
@@ -763,7 +764,7 @@ test("content the size cap removed stays removed in later saves", async () => {
       recorder.toolStarted(id, "read_file", { path: `src/folder-${message}/file-${index}.ts` });
       recorder.toolFinished(id, "completed");
     }
-    clock.advance(250);
+    clock.advance(500);
     await settle();
   }
   const firstTrim = memory.saved.findIndex((entry) => entry.transcript.trimmed);
@@ -869,4 +870,50 @@ test("a child that throws or never returns still gets its final save", async () 
   assert.equal(last.final, true);
   const [step] = messages(last.transcript)[0]!.steps;
   assert.equal(step?.kind === "tool" ? step.status : undefined, "cancelled");
+});
+
+test("incremental streaming sanitization across multi-paragraph 256+ lines and trusted JSON matches full sanitization", async () => {
+  const { sanitizeSubagentWorkText } = await import("./subagent-work-text-filter.js");
+  const { trustedSubagentTranscriptJson } = await import("./subagent-transcript-recorder.js");
+  const clock = fakeClock();
+  const memory = memorySink();
+  const persistedTrustedJsons: (string | undefined)[] = [];
+  const recorder = new SubagentTranscriptRecorder({
+    runId: "run-incr",
+    task: "Stream large multi-paragraph response.",
+    now: clock.now,
+    intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+    sink: {
+      persist: async (transcript, final) => {
+        persistedTrustedJsons.push(trustedSubagentTranscriptJson(transcript));
+        await memory.sink.persist(transcript, final);
+      },
+    },
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  await settle();
+  recorder.messageStarted();
+
+  let expectedRaw = "";
+  for (let para = 0; para < 180; para += 1) {
+    const chunk = `Paragraph ${para}: reading src/module-${para}.ts and processing ${"ok ".repeat(18)}\nline-b-${para}\n\n`;
+    expectedRaw += chunk;
+    recorder.textDelta(chunk);
+    if (para % 15 === 0) {
+      clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+      await settle();
+    }
+  }
+  recorder.messageEnded(expectedRaw);
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  await recorder.finish("completed");
+
+  const finalSaved = memory.saved[memory.saved.length - 1]!.transcript;
+  const finalMsg = messages(finalSaved)[0]!;
+  assert.equal(finalMsg.text, sanitizeSubagentWorkText(expectedRaw));
+  const lastTrustedJson = persistedTrustedJsons[persistedTrustedJsons.length - 1];
+  assert.equal(lastTrustedJson, JSON.stringify(finalSaved));
+  assert.equal(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS, 500);
 });

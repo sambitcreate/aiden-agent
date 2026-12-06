@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceHostInfo, DeviceServiceState } from "../shared/devices.js";
@@ -7,7 +8,17 @@ import {
   DeviceHostUpdates,
   toolVersionSummary,
 } from "./device-host-diagnostics.js";
-import { DevicesPanelView, type DevicesPanelViewProps } from "./devices-panel.js";
+import type { DevicesPanelViewProps } from "./devices-panel.js";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { DevicesPanelView } = await import("./devices-panel.js");
 
 const noop = () => undefined;
 

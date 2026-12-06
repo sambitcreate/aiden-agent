@@ -3,17 +3,19 @@ import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { afterEach } from "node:test";
+import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { CommandSystemProvider } from "../lib/command-system";
 import { LOCAL_COMPOSER_SURFACES } from "../lib/hosts/composer-surfaces";
-import type { AppSettings, Provider, Workspace } from "../lib/types";
+import type { AppSettings, Chat, Provider, Workspace } from "../lib/types";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { Composer, type ComposerApprovalsPatch } from "./composer";
 import { ProviderIcon } from "./provider-icon";
 import type { ProviderArtwork } from "../shared/provider-artwork";
 import {
+  flushComposerDrafts,
   loadComposerDraft,
   markComposerSubmission,
   restoreUndeliveredGuidance,
@@ -363,7 +365,7 @@ test("reopening a draft uses its shared pending state instead of fresh composer 
 
 test("voice recovery preserves the draft and offers a direct settings action", () => {
   const composer = source("./composer.tsx");
-  const recorder = source("../lib/use-voice-recorder.ts");
+  const recorder = `${source("../lib/use-voice-recorder.ts")}\n${source("../lib/voice-recorder-engine.ts")}`;
   assert.match(composer, /voice.lastError/u);
   assert.match(composer, /Open voice settings/u);
   assert.match(composer, /Your draft is still here/u);
@@ -620,4 +622,215 @@ test("approvals menu ignores stationary post-mount pointer events and opens only
   fireEvent.pointerEnter(trigger.parentElement!);
   fireEvent.pointerMove(trigger, { clientX: 526, clientY: 750, movementX: 2, movementY: 0 });
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
+});
+
+test("closed composer dialogs stay unmounted and typing skips duplicate selection renders and flushes on blur", async () => {
+  flushComposerDrafts();
+  localStorage.clear();
+  installBotTestIpc({
+    "settings:get": () => ({ approvalModeOrigin: "fresh" }),
+    "providers:list": () => [USABLE_MODEL],
+  });
+
+  let reduceReads = 0;
+  const rawMessages = [
+    {
+      id: "m1",
+      role: "user" as const,
+      content: "hello",
+      createdAt: 1,
+    },
+    {
+      id: "m2",
+      role: "assistant" as const,
+      content: "hi there",
+      createdAt: 2,
+    },
+  ];
+  const trackedMessages = new Proxy(rawMessages, {
+    get(target, prop, receiver) {
+      if (prop === "reduce") reduceReads += 1;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const sessionChat = {
+    id: "composer-perf-chat",
+    title: "Perf Chat",
+    messages: trackedMessages,
+    createdAt: 100,
+    updatedAt: 200,
+    workspaceId: "site",
+  } as unknown as Chat;
+
+  let commits = 0;
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <CommandSystemProvider>
+        <React.Profiler
+          id="composer-perf"
+          onRender={() => {
+            commits += 1;
+          }}
+        >
+          <Composer
+            ready
+            hasMessages
+            chatId="composer-perf-chat"
+            sessionChat={sessionChat}
+            authenticatedProviders={[{ id: "openai", label: "OpenAI", detail: "API key" }]}
+            onSend={async () => undefined}
+            onStop={() => undefined}
+            isGenerating={false}
+            surfaces={LOCAL_COMPOSER_SURFACES}
+            workspace={
+              {
+                id: "site",
+                name: "Site",
+                folderPath: "/tmp/site",
+                permission: "ask",
+                createdAt: 1,
+                updatedAt: 1,
+              } as Workspace
+            }
+          />
+        </React.Profiler>
+      </CommandSystemProvider>
+    </QueryClientProvider>,
+  );
+
+  const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  assert.equal(reduceReads, 0, "closed session dialog does not reduce message attachments");
+
+  await act(async () => {
+    fireEvent.change(textbox, {
+      target: { value: "hello", selectionStart: 5, selectionEnd: 5 },
+    });
+    fireEvent.select(textbox, {
+      target: { selectionStart: 5, selectionEnd: 5 },
+    });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+
+  commits = 0;
+  await act(async () => {
+    fireEvent.change(textbox, {
+      target: { value: "hello!", selectionStart: 6, selectionEnd: 6 },
+    });
+    fireEvent.select(textbox, {
+      target: { selectionStart: 6, selectionEnd: 6 },
+    });
+  });
+  assert.equal(commits, 1, "onChange + identical onSelect renders only once");
+  assert.equal(
+    localStorage.getItem("aiden:composer-draft:composer-perf-chat"),
+    null,
+    "trailing draft write waits past immediate keystroke",
+  );
+
+  await act(async () => {
+    fireEvent.select(textbox, {
+      target: { selectionStart: 2, selectionEnd: 2 },
+    });
+  });
+  assert.equal(commits, 1, "caret moves inside plain prose do not re-render Composer");
+
+  await act(async () => {
+    fireEvent.blur(textbox);
+  });
+  assert.deepEqual(JSON.parse(localStorage.getItem("aiden:composer-draft:composer-perf-chat")!), {
+    version: 1,
+    text: "hello!",
+  });
+  assert.equal(reduceReads, 0);
+
+  flushComposerDrafts();
+  localStorage.clear();
+});
+
+test("Composer switches chatId in place without remounting textarea or leaking drafts/UI state", async () => {
+  flushComposerDrafts();
+  localStorage.clear();
+  installBotTestIpc({
+    "settings:get": () => ({ approvalModeOrigin: "fresh" }),
+    "providers:list": () => [USABLE_MODEL],
+  });
+
+  saveComposerDraftText("switch-chat-a", "Draft for A");
+  saveComposerDraftText("switch-chat-b", "Draft for B");
+
+  const queryClient = createBotTestQueryClient();
+  const baseProps = {
+    ready: true,
+    hasMessages: true,
+    isGenerating: false,
+    onSend: async () => undefined,
+    onStop: () => undefined,
+    sessionChat: {
+      id: "switch-chat-a",
+      title: "Chat A",
+      workspaceId: "ws-1",
+      model: USABLE_MODEL.models[0],
+      createdAt: 1,
+      updatedAt: 1,
+      messages: [],
+    },
+    authenticatedProviders: [{ id: "openai", label: "OpenAI", detail: "API key" }],
+  };
+
+  let rendered!: ReturnType<typeof render>;
+  await act(async () => {
+    rendered = render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <Composer {...baseProps} chatId="switch-chat-a" />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  const beforeTextarea = rendered.getByRole("textbox") as HTMLTextAreaElement;
+  assert.equal(beforeTextarea.value, "Draft for A");
+
+  await act(async () => {
+    fireEvent.change(beforeTextarea, { target: { value: "Edited A" } });
+  });
+  assert.equal(beforeTextarea.value, "Edited A");
+
+  await act(async () => {
+    rendered.rerender(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <Composer
+            {...baseProps}
+            chatId="switch-chat-b"
+            sessionChat={{ ...baseProps.sessionChat, id: "switch-chat-b", title: "Chat B" }}
+          />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  const afterTextarea = rendered.getByRole("textbox") as HTMLTextAreaElement;
+  assert.equal(afterTextarea, beforeTextarea, "Composer must preserve its textarea DOM node");
+  assert.equal(afterTextarea.value, "Draft for B");
+
+  await act(async () => {
+    rendered.rerender(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <Composer {...baseProps} chatId="switch-chat-a" />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  assert.equal((rendered.getByRole("textbox") as HTMLTextAreaElement).value, "Edited A");
+
+  flushComposerDrafts();
+  localStorage.clear();
 });

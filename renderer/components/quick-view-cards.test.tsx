@@ -5,11 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
-import {
-  EnvironmentPanelContext,
-  QuickViewCards,
-  type EnvironmentPanelContextValue,
-} from "./environment-panel";
+import { EnvironmentPanelContext, type EnvironmentPanelContextValue } from "./environment-panel";
+import { QuickViewCards } from "./environment-panel-surface";
 import type { ChatContextDetails } from "./chat-context-panel";
 import type { Workspace } from "../lib/types";
 import { parseQuickViewLayout, QUICK_VIEW_LAYOUT_STORAGE_KEY } from "../lib/quick-view-layout";

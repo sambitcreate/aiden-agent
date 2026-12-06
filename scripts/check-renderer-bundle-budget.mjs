@@ -19,7 +19,7 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // About 3 % above the measured main-window initial JS closure after deferring
 // secondary surfaces. Raise it deliberately, with a reason in the PR, rather
 // than to make CI pass.
-export const MAIN_WINDOW_INITIAL_JS_BUDGET = Object.freeze({ raw: 2_735_000, gzip: 880_000 });
+export const MAIN_WINDOW_INITIAL_JS_BUDGET = Object.freeze({ raw: 2_400_000, gzip: 787_000 });
 
 const TAG = /<(script|link)\b[^>]*>/giu;
 const REMOTE_URL = /^[a-z][a-z0-9+.-]*:/iu;

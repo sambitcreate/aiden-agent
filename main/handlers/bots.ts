@@ -159,14 +159,6 @@ export function registerBotHandlers(): void {
     starter: () => botStarter(),
     warn: (message, error) => logger.warn("bots", message, error),
   });
-  // Bots are deleted, never archived; a legacy include-archived flag is ignored.
-  handle("bots:list", async () => {
-    try {
-      return await botApplicationService.list();
-    } catch (error) {
-      throw botLoadRendererError(error);
-    }
-  });
   handle("bots:get", async (_event, id: unknown) => {
     try {
       return await botApplicationService.get(parseBotId(id));

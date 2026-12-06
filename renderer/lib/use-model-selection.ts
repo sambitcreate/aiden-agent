@@ -7,7 +7,8 @@
 import * as React from "react";
 import { isUsable } from "./model-picker-data";
 import type { AppSettings, Provider } from "./types";
-import { onNotification, settingsApi, telegramApi } from "./ipc";
+import { onNotification, settingsApi } from "./ipc";
+import { telegramApi } from "./ipc-settings";
 import { firstVisibleModelForProvider, isModelHidden } from "../shared/model-visibility";
 import {
   isGenerationThinkingLevel,

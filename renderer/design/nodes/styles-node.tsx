@@ -50,7 +50,13 @@ import { fontAvailable, type FontMeasurer } from "../font-availability";
 import { onFrameEvent } from "../frame-probe";
 import { DESIGN_LIVE_MIN_ZOOM } from "../live-set-core";
 import { useDesignSystemRead, type DesignSystemRead } from "../styles-frame-data";
-import { useDesignNodeContext } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeComponentCardFrameIds,
+  useDesignNodeEntered,
+  useDesignNodeFirstLiveAppFrame,
+  useDesignNodeStylesWatchFailed,
+} from "./design-node-context";
 import { DesignNodeResizer, FrameSkeleton } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 
@@ -1263,27 +1269,26 @@ export function StylesFrame({
 
 const STYLES_MIN_BOX = designMinBox("styles");
 
-export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const StylesNode = React.memo(function StylesNode({
+  id,
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
+  const { chatId, workspaceId, activateComponentCards, enter, leave, remove } =
+    useDesignNodeActions();
   const { designLive } = useAppCapabilities();
   const { frame } = data;
   const appRoot = frame.appRoot ?? ".";
   const [refreshTrigger, setRefreshTrigger] = React.useState(0);
   const onRefreshRead = React.useCallback(() => setRefreshTrigger((n) => n + 1), []);
-  const read = useDesignSystemRead(
-    canvas.chatId,
-    canvas.workspaceId,
-    appRoot,
-    designLive,
-    refreshTrigger,
-  );
+  const read = useDesignSystemRead(chatId, workspaceId, appRoot, designLive, refreshTrigger);
   const zoomedOut = useStore((state) => (state.transform[2] || 1) < DESIGN_LIVE_MIN_ZOOM);
   const missing = read.status === "ready" && read.reply.status === "missing";
   // A frame stays live (drawn) while its app is stopped, so the variables come only from an app main says is running.
-  const apps = useDesignAppsSnapshot(canvas.chatId, designLive);
+  const apps = useDesignAppsSnapshot(chatId, designLive);
   const running =
     apps?.apps.some((app) => app.appRoot === appRoot && app.phase === "running") === true;
-  const { componentCardFrameIds, activateComponentCards } = canvas;
+  const componentCardFrameIds = useDesignNodeComponentCardFrameIds();
   const componentCards = React.useMemo(
     () =>
       componentCardFrameIds && activateComponentCards
@@ -1296,6 +1301,9 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
         : undefined,
     [appRoot, componentCardFrameIds, activateComponentCards],
   );
+  const entered = useDesignNodeEntered(id);
+  const watchFailed = useDesignNodeStylesWatchFailed(appRoot);
+  const liveFrame = useDesignNodeFirstLiveAppFrame(missing && running ? appRoot : null);
   return (
     <>
       <DesignNodeResizer
@@ -1305,21 +1313,21 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
       />
       <StylesFrame
         frame={frame}
-        chatId={canvas.chatId}
-        workspaceId={canvas.workspaceId}
+        chatId={chatId}
+        workspaceId={workspaceId}
         selected={selected}
-        entered={canvas.entered === id}
+        entered={entered}
         zoomedOut={zoomedOut}
         read={read}
-        watchFailed={canvas.stylesWatchFailed(appRoot)}
-        liveFrame={missing && running ? canvas.firstLiveAppFrame(appRoot) : null}
-        onEnter={() => canvas.enter(id)}
-        onLeave={() => canvas.leave(id)}
-        onRemove={() => canvas.remove(id)}
+        watchFailed={watchFailed}
+        liveFrame={liveFrame}
+        onEnter={() => enter(id)}
+        onLeave={() => leave(id)}
+        onRemove={() => remove(id)}
         titleSlot={<FrameTitle frame={frame} />}
         componentCards={componentCards}
         onRefreshRead={onRefreshRead}
       />
     </>
   );
-}
+});

@@ -5,6 +5,7 @@
 // doing and its Take over button.
 
 import * as React from "react";
+import "../gemini-live/gemini-live.css";
 import { liveActivity } from "../../lib/live-activity";
 import { LiveAppControlController, isLiveConfirmAnswerTarget } from "../../lib/live-app-control";
 import { liveSessionBus } from "../../lib/live-session-bus";
@@ -23,9 +24,6 @@ export function LiveAppControlLayer(): React.ReactElement | null {
       LIVE_APP_CONTROL_RENDERER_TOOL,
       controller.handle,
     );
-    const stopSession = liveSessionBus.onSession((sessionId) => {
-      if (!sessionId) controller.reset();
-    });
     const onInput = (event: Event) =>
       controller.userInput({
         type: event.type,
@@ -33,10 +31,25 @@ export function LiveAppControlLayer(): React.ReactElement | null {
         key: event instanceof KeyboardEvent ? event.key : undefined,
         answersConfirmation: isLiveConfirmAnswerTarget(event.target),
       });
-    for (const name of INPUT_EVENTS)
-      window.addEventListener(name, onInput, { capture: true, passive: true });
+    let listening = false;
+    const syncInputListeners = (active: boolean) => {
+      if (active === listening) return;
+      listening = active;
+      for (const name of INPUT_EVENTS) {
+        if (active) {
+          window.addEventListener(name, onInput, { capture: true, passive: true });
+        } else {
+          window.removeEventListener(name, onInput, { capture: true });
+        }
+      }
+    };
+    syncInputListeners(Boolean(liveSessionBus.currentSessionId()));
+    const stopSession = liveSessionBus.onSession((sessionId) => {
+      if (!sessionId) controller.reset();
+      syncInputListeners(Boolean(sessionId));
+    });
     return () => {
-      for (const name of INPUT_EVENTS) window.removeEventListener(name, onInput, { capture: true });
+      syncInputListeners(false);
       stopSession();
       unregister();
       controller.dispose();

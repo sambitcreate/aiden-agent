@@ -137,6 +137,74 @@ test("a burst of agent tool results refreshes working-tree reads at most once pe
   assert.equal(review(), 3, "results inside the window are coalesced into one trailing refresh");
 });
 
+test("read-only built-in tools skip working-tree refreshes while unknown/MCP and legacy names stay conservative", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const h = harness(t);
+  const review = h.mount(queryKeys.gitReview("ws-1"));
+  await flush();
+
+  for (const toolName of [
+    "read_file",
+    "list_dir",
+    "list_files",
+    "glob",
+    "grep",
+    "web_search",
+    "web_fetch",
+    "memory_search",
+    "tool_search",
+    "read_tool_output",
+    "vcc_recall",
+  ]) {
+    h.emit("chat:tool", { streamId: "s", phase: "result", toolName });
+    h.emit("chat:tool", { streamId: "s", phase: "error", toolName });
+  }
+  t.mock.timers.tick(TOOL_RESULT_REFRESH_MS);
+  await flush();
+  assert.equal(review(), 1, "read-only built-in tools do not refresh Git queries");
+
+  h.emit("chat:tool", { streamId: "s", phase: "result", toolName: "github__create_issue" });
+  t.mock.timers.tick(0);
+  await flush();
+  assert.equal(review(), 2, "unknown/MCP tools still trigger working-tree refresh");
+
+  t.mock.timers.tick(TOOL_RESULT_REFRESH_MS);
+  h.emit("chat:tool", { streamId: "s", phase: "result" });
+  t.mock.timers.tick(0);
+  await flush();
+  assert.equal(review(), 3, "missing tool names stay conservative");
+});
+
+test("workspace:files-touched coalesces with pendingToolRefresh so writes do not double-invalidate 750 ms apart", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const h = harness(t);
+  const review = h.mount(queryKeys.gitReview("ws-1"));
+  const otherReview = h.mount(queryKeys.gitReview("ws-2"));
+  await flush();
+
+  h.emit("chat:tool", { streamId: "s", phase: "result", toolName: "write_file" });
+  t.mock.timers.tick(0);
+  await flush();
+  assert.equal(review(), 2);
+  assert.equal(otherReview(), 2);
+
+  // 750 ms later, workspace:files-touched arrives for that same write.
+  t.mock.timers.tick(750);
+  h.emit("workspace:files-touched", { workspaceId: "ws-1" });
+  await flush();
+  assert.equal(review(), 2, "must not invalidate a second time 750 ms after chat:tool");
+
+  // Another write runs inside the same window and shares the pending trailing timer.
+  h.emit("chat:tool", { streamId: "s", phase: "result", toolName: "edit_file" });
+  t.mock.timers.tick(TOOL_RESULT_REFRESH_MS - 751);
+  await flush();
+  assert.equal(review(), 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(review(), 3, "coalesces into the single trailing window refresh");
+  assert.equal(otherReview(), 3);
+});
+
 test("safety-net polling stops while the window is inactive and resumes when it is activated", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
   let focused = true;

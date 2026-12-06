@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
 import { parseAskUserQuestions } from "../../renderer/shared/ask-user-question.js";
 import { parseToolApprovalScope } from "../../renderer/shared/tool-approval-scope.js";
-import { isToolStep, parseGenerationTimeline } from "../../renderer/shared/generation-timeline.js";
+import { isToolStep, type GenerationTimeline } from "../../renderer/shared/generation-timeline.js";
 import {
   boundedText,
   createRunProjectionState,
@@ -107,6 +107,15 @@ export interface HostRunRegistryOptions {
   deltaCoalesceMs?: number;
 }
 
+const EXPIRED_PRUNE_THROTTLE_MS = 30_000;
+
+function splitsSurrogatePair(prefix: string, next: string): boolean {
+  if (prefix.length === 0 || next.length === 0) return false;
+  const high = prefix.charCodeAt(prefix.length - 1);
+  const low = next.charCodeAt(0);
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+}
+
 type ContentState = Extract<RunContentProjection, { kind: "event" }>["state"];
 
 interface RunRecord {
@@ -118,6 +127,7 @@ interface RunRecord {
   updatedAt: number;
   lastSequence: number;
   events: HostRunEvent[];
+  eventHead: number;
   eventBytes: number;
   pendingApprovalIds: string[];
   pendingQuestionIds: string[];
@@ -274,6 +284,7 @@ export class HostRunRegistry {
   private readonly eventSizes = new WeakMap<HostRunEvent, number>();
   private readonly listeners = new Set<(summary: HostRunSummary, removed: boolean) => void>();
   private totalEventBytes = 0;
+  private lastPruneAt = Number.NEGATIVE_INFINITY;
   private readonly maxEventsPerRun: number;
   private readonly maxEventBytesPerRun: number;
   private readonly maxTotalEventBytes: number;
@@ -315,6 +326,7 @@ export class HostRunRegistry {
       updatedAt: now,
       lastSequence: 0,
       events: [],
+      eventHead: 0,
       eventBytes: 0,
       pendingApprovalIds: [],
       pendingQuestionIds: [],
@@ -334,7 +346,7 @@ export class HostRunRegistry {
   }
 
   publish(runId: string, channel: NotificationChannel, rawPayload: unknown): void {
-    this.pruneExpired();
+    this.pruneExpired(false);
     const run = this.runs.get(runId);
     if (!run || isTerminalState(run.state)) return;
     let pending: PendingEvent | undefined;
@@ -361,7 +373,7 @@ export class HostRunRegistry {
         if (projected.kind !== "event") return;
         pending = {
           type: projected.type,
-          payload: structuredClone(projected.payload),
+          payload: { ...projected.payload },
           terminal: projected.terminal,
           outcome: projected.terminal ? (outcomeFor(projected.state) ?? "failed") : undefined,
         };
@@ -527,7 +539,7 @@ export class HostRunRegistry {
       throw new RangeError("The run cursor is outside its journal.");
     }
     const summary = this.summarize(run);
-    const firstRetained = run.events[0]?.sequence ?? run.lastSequence + 1;
+    const firstRetained = run.events[run.eventHead]?.sequence ?? run.lastSequence + 1;
     const missed = afterSequence < firstRetained - 1;
     // A long running turn can be joined in one frame. Keep short replays and
     // terminal outcomes on their ordinary path. Reading the head seals its
@@ -553,8 +565,10 @@ export class HostRunRegistry {
       };
     }
     // Sequences are contiguous, so the first unread event sits at a fixed offset.
-    const start = afterSequence - (firstRetained - 1);
-    const end = Number.isFinite(limit) ? start + Math.max(1, Math.floor(limit)) : run.events.length;
+    const start = run.eventHead + (afterSequence - (firstRetained - 1));
+    const end = Number.isFinite(limit)
+      ? Math.min(run.events.length, start + Math.max(1, Math.floor(limit)))
+      : run.events.length;
     const events = run.events.slice(start, end).map((event) => structuredClone(event));
     // A returned event is final: the reader's cursor now covers it, so
     // later deltas must take a new sequence rather than extend it.
@@ -628,13 +642,15 @@ export class HostRunRegistry {
             ? "needs_input"
             : "working";
     }
-    if (pending.type === "timeline") this.noteRecordings(run, pending.payload.timeline);
+    if (pending.type === "timeline") {
+      this.noteRecordings(run, pending.payload.timeline as GenerationTimeline | undefined);
+    }
     this.append(run, pending);
     if (attentionChanged || run.state !== previousState) this.notifyChange(run, false);
   }
 
-  private noteRecordings(run: RunRecord, value: unknown): void {
-    for (const step of parseGenerationTimeline(value)?.steps ?? []) {
+  private noteRecordings(run: RunRecord, timeline: GenerationTimeline | undefined): void {
+    for (const step of timeline?.steps ?? []) {
       if (isToolStep(step) && step.recording)
         (run.recordingIds ??= new Set()).add(step.recording.id);
     }
@@ -651,7 +667,7 @@ export class HostRunRegistry {
 
   private append(run: RunRecord, pending: PendingEvent): void {
     const now = this.options.now();
-    run.transcript.apply(pending.type, pending.payload);
+    run.transcript.apply(pending.type, pending.payload, true);
     if (!pending.terminal && this.extendOpenDelta(run, pending, now)) return;
     const event: HostRunEvent = {
       runId: run.runId,
@@ -679,27 +695,43 @@ export class HostRunRegistry {
    */
   private extendOpenDelta(run: RunRecord, pending: PendingEvent, now: number): boolean {
     const open = run.openDelta;
-    const tail = run.events[run.events.length - 1];
+    const tail = run.events.length > run.eventHead ? run.events[run.events.length - 1] : undefined;
     if (!open || !tail || tail.sequence !== open.sequence || tail.type !== pending.type)
       return false;
     if (now - open.openedAt >= this.deltaCoalesceMs) return false;
+    const prevText = tail.payload.text;
+    const nextText = pending.payload.text;
+    const prevBytes = this.eventSize(tail);
+    let bytes: number | undefined;
+    if (
+      typeof prevText === "string" &&
+      typeof nextText === "string" &&
+      !splitsSurrogatePair(prevText, nextText)
+    ) {
+      bytes = prevBytes + (Buffer.byteLength(JSON.stringify(nextText), "utf8") - 2);
+      if (bytes > MAX_COALESCED_DELTA_EVENT_BYTES) return false;
+    }
     const merged = mergeDeltaPayload(pending.type, tail.payload, pending.payload);
     if (!merged) return false;
     // Replace rather than mutate: cached sizes are keyed on the event object.
     const event: HostRunEvent = { ...tail, payload: merged };
-    const bytes = this.eventSize(event);
-    if (bytes > MAX_COALESCED_DELTA_EVENT_BYTES) return false;
+    if (bytes === undefined) {
+      bytes = this.eventSize(event);
+      if (bytes > MAX_COALESCED_DELTA_EVENT_BYTES) return false;
+    } else {
+      this.eventSizes.set(event, bytes);
+    }
     run.events[run.events.length - 1] = event;
     run.updatedAt = now;
-    this.addBytes(run, bytes - this.eventSize(tail));
+    this.addBytes(run, bytes - prevBytes);
     this.trimRun(run);
     return true;
   }
 
   private trimRun(run: RunRecord): void {
     while (
-      run.events.length > this.maxEventsPerRun ||
-      (run.eventBytes > this.maxEventBytesPerRun && run.events.length > 1)
+      run.events.length - run.eventHead > this.maxEventsPerRun ||
+      (run.eventBytes > this.maxEventBytesPerRun && run.events.length - run.eventHead > 1)
     ) {
       this.dropOldest(run);
     }
@@ -717,7 +749,9 @@ export class HostRunRegistry {
       if (this.totalEventBytes <= this.maxTotalEventBytes) return;
     }
     while (this.totalEventBytes > this.maxTotalEventBytes) {
-      const trimmable = [...this.runs.values()].filter((run) => run.events.length > 1);
+      const trimmable = [...this.runs.values()].filter(
+        (run) => run.events.length - run.eventHead > 1,
+      );
       const live = trimmable.filter((run) => !isTerminalState(run.state));
       const candidate = (live.length > 0 ? live : trimmable).sort(
         (left, right) => right.eventBytes - left.eventBytes,
@@ -727,8 +761,11 @@ export class HostRunRegistry {
     }
   }
 
-  private pruneExpired(): void {
-    const cutoff = this.options.now() - this.terminalRetentionMs;
+  private pruneExpired(force = true): void {
+    const now = this.options.now();
+    if (!force && now - this.lastPruneAt < EXPIRED_PRUNE_THROTTLE_MS) return;
+    this.lastPruneAt = now;
+    const cutoff = now - this.terminalRetentionMs;
     for (const run of [...this.runs.values()]) {
       if (isTerminalState(run.state) && run.updatedAt < cutoff) this.remove(run);
     }
@@ -757,7 +794,17 @@ export class HostRunRegistry {
   }
 
   private dropOldest(run: RunRecord): void {
-    const removed = run.events.shift();
+    if (run.eventHead >= run.events.length) return;
+    const removed = run.events[run.eventHead];
+    run.events[run.eventHead] = undefined!;
+    run.eventHead += 1;
+    if (run.eventHead >= run.events.length) {
+      run.events.length = 0;
+      run.eventHead = 0;
+    } else if (run.eventHead >= 256 && run.eventHead * 2 >= run.events.length) {
+      run.events.splice(0, run.eventHead);
+      run.eventHead = 0;
+    }
     if (removed) this.addBytes(run, -this.eventSize(removed));
   }
 
@@ -776,6 +823,7 @@ export class HostRunRegistry {
   }
 
   private wake(run: RunRecord): void {
+    if (run.subscribers.size === 0) return;
     for (const wake of [...run.subscribers]) {
       try {
         wake();
@@ -786,9 +834,11 @@ export class HostRunRegistry {
   }
 
   private notifyChange(run: RunRecord, removed: boolean): void {
+    if (this.listeners.size === 0) return;
+    const summary = this.summarize(run);
     for (const listener of [...this.listeners]) {
       try {
-        listener(this.summarize(run), removed);
+        listener(summary, removed);
       } catch {
         // Same isolation as wake().
       }

@@ -69,6 +69,7 @@ interface TerminalSession extends TerminalSessionInfo {
   ownerDocumentId: string;
   owner: RendererDocumentOwner;
   removeOwnerInvalidation: () => void;
+  removeActivityListener?: () => void;
   /** Replay tail; may exceed MAX_BUFFER_CHARS until compaction. */
   buffer: string;
   sequence: number;
@@ -586,7 +587,7 @@ export class TerminalService {
       typed: false,
     };
     this.sessions.set(id, session);
-    this.watchForegroundCommands();
+    this.syncForegroundPolling(false);
     // Observe exit before any owner callback can synchronously terminate the
     // session. A retained pending exit must always have a way to settle.
     pty.onExit(({ exitCode, signal }) => {
@@ -598,6 +599,9 @@ export class TerminalService {
       this.flushOutput(id, current);
       this.sessions.delete(id);
       current.removeOwnerInvalidation();
+      current.removeActivityListener?.();
+      current.removeActivityListener = undefined;
+      this.syncForegroundPolling(false);
       // Flush the final chunk before the session goes away.
       void this.historyStore?.flush(workspaceId);
       try {
@@ -640,9 +644,14 @@ export class TerminalService {
       if (current === session) this.terminate(id, session);
     });
     session.removeOwnerInvalidation = removeOwnerInvalidation;
+    session.removeActivityListener = owner.onActivityChanged?.(() => {
+      this.syncForegroundPolling(true);
+    });
     if (invalidatedDuringSubscription || ownerInvalidated()) {
       if (this.sessions.get(id) === session) this.terminate(id, session);
       removeOwnerInvalidation();
+      session.removeActivityListener?.();
+      session.removeActivityListener = undefined;
       throw new Error(
         invalidatedAtSpawnBoundary
           ? "The workspace changed before the terminal could start."
@@ -650,7 +659,11 @@ export class TerminalService {
       );
     }
     // A shell can exit while the owner subscription is being installed.
-    if (this.sessions.get(id) !== session) removeOwnerInvalidation();
+    if (this.sessions.get(id) !== session) {
+      removeOwnerInvalidation();
+      session.removeActivityListener?.();
+      session.removeActivityListener = undefined;
+    }
 
     reportAnalyticsEvent("terminal_opened", {});
     return { id, workspaceId, cwd, resolvedShell, preferredShellSkipped };
@@ -674,6 +687,11 @@ export class TerminalService {
     const session = this.getOwned(id, owner);
     if (!session.typed && !isTerminalReport(data)) session.typed = true;
     session.pty.write(data);
+    if (this.isSessionOwnerActive(session)) {
+      this.syncForegroundPolling(true);
+    } else {
+      this.pollSessionForeground(id, session);
+    }
   }
 
   resize(id: string, cols: unknown, rows: unknown, owner: RendererDocumentOwner): void {
@@ -843,13 +861,48 @@ export class TerminalService {
     }
   }
 
-  private watchForegroundCommands(): void {
-    if (this.foregroundTimer) return;
-    this.foregroundTimer = setInterval(
-      () => this.pollForegroundCommands(),
-      this.options.foregroundPollMs ?? FOREGROUND_POLL_MS,
-    );
-    this.foregroundTimer.unref?.();
+  private isSessionOwnerActive(session: TerminalSession): boolean {
+    return session.owner.isActive?.() ?? true;
+  }
+
+  private hasActiveSession(): boolean {
+    for (const session of this.sessions.values()) {
+      if (this.isSessionOwnerActive(session)) return true;
+    }
+    return false;
+  }
+
+  private syncForegroundPolling(pollOnActivate: boolean): void {
+    if (this.sessions.size === 0 || !this.hasActiveSession()) {
+      if (this.foregroundTimer) {
+        clearInterval(this.foregroundTimer);
+        this.foregroundTimer = undefined;
+      }
+      return;
+    }
+    if (!this.foregroundTimer) {
+      this.foregroundTimer = setInterval(
+        () => this.pollForegroundCommands(),
+        this.options.foregroundPollMs ?? FOREGROUND_POLL_MS,
+      );
+      this.foregroundTimer.unref?.();
+      if (pollOnActivate) {
+        this.pollForegroundCommands();
+      }
+    }
+  }
+
+  private pollSessionForeground(id: string, session: TerminalSession): void {
+    const command = this.readForegroundCommand(session);
+    const settled = command === null || command === session.foregroundCandidate;
+    session.foregroundCandidate = command;
+    if (!settled || command === session.foregroundCommand) return;
+    session.foregroundCommand = command;
+    try {
+      session.owner.send("terminal:activity", { sessionId: id, command });
+    } catch {
+      // The exact renderer document already disappeared.
+    }
   }
 
   /**
@@ -859,21 +912,16 @@ export class TerminalService {
    * to the shell reports at once.
    */
   private pollForegroundCommands(): void {
-    if (this.sessions.size === 0) {
-      clearInterval(this.foregroundTimer);
-      this.foregroundTimer = undefined;
+    if (this.sessions.size === 0 || !this.hasActiveSession()) {
+      if (this.foregroundTimer) {
+        clearInterval(this.foregroundTimer);
+        this.foregroundTimer = undefined;
+      }
       return;
     }
     for (const [id, session] of this.sessions) {
-      const command = this.readForegroundCommand(session);
-      const settled = command === null || command === session.foregroundCandidate;
-      session.foregroundCandidate = command;
-      if (!settled || command === session.foregroundCommand) continue;
-      session.foregroundCommand = command;
-      try {
-        session.owner.send("terminal:activity", { sessionId: id, command });
-      } catch {
-        // The exact renderer document already disappeared.
+      if (this.isSessionOwnerActive(session)) {
+        this.pollSessionForeground(id, session);
       }
     }
   }
@@ -901,6 +949,9 @@ export class TerminalService {
     session.pendingOutput = "";
     this.sessions.delete(id);
     session.removeOwnerInvalidation();
+    session.removeActivityListener?.();
+    session.removeActivityListener = undefined;
+    this.syncForegroundPolling(false);
     let pending = this.pendingWorkspaceExits.get(session.workspaceId);
     if (!pending) {
       pending = new Set();

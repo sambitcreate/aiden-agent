@@ -574,6 +574,26 @@ export interface NextContextUsageProjection {
   shouldCompact: boolean;
 }
 
+function extraLastUserTextTokensDelta(
+  projected: readonly AgentMessage[],
+  extraChars: number,
+): number {
+  if (!(extraChars > 0) || projected.length === 0) return 0;
+  const last = projected[projected.length - 1];
+  if (!last || last.role !== "user") return 0;
+  let baseTextChars = 0;
+  if (typeof last.content === "string") {
+    baseTextChars = last.content.length;
+  } else {
+    for (const part of last.content) {
+      if (part.type === "text" && part.text) baseTextChars += part.text.length;
+    }
+  }
+  // Image parts contribute an exact multiple of 4 chars (4,800), so ceil((chars + extra) / 4)
+  // delta depends purely on text chars.
+  return Math.ceil((baseTextChars + extraChars) / 4) - Math.ceil(baseTextChars / 4);
+}
+
 /**
  * Conservatively project the complete next provider request. Unlike Pi's
  * previous-assistant check, this includes the newly appended user/tool tail,
@@ -582,10 +602,12 @@ export interface NextContextUsageProjection {
 export function projectNextContextUsage(
   messages: readonly AgentMessage[],
   options: GenerationContextOptions,
+  extraLastUserTextChars = 0,
 ): NextContextUsageProjection {
   const projected = projectRequestMessages(messages, options.supportsImages !== false);
+  const draftExtraTokens = extraLastUserTextTokensDelta(projected, extraLastUserTextChars);
   const staticTokens = estimateStaticContextTokens(options);
-  const estimatedMessages = transcriptMessageTokens(projected, options);
+  const estimatedMessages = transcriptMessageTokens(projected, options) + draftExtraTokens;
   const providerEstimate = estimateContextTokens(projected);
   const candidateAnchorIndex = providerEstimate.lastUsageIndex;
   const candidateAnchor =
@@ -601,13 +623,14 @@ export function projectNextContextUsage(
   const trailing =
     anchorIndex === null
       ? estimatedMessages
-      : staticAnchoredTailTokens(projected, anchorIndex, options);
+      : staticAnchoredTailTokens(projected, anchorIndex, options) + draftExtraTokens;
   // Pi's anchored estimate (usage plus trailing messages) adds no static
   // prompt, so every retained post-anchor update is priced in full.
   const providerAnchoredTokens =
     anchorIndex === null
       ? 0
       : providerEstimate.tokens +
+        draftExtraTokens +
         retainedTailSystemTokens(projected.slice(anchorIndex + 1), options);
   const providerUsageTokens = anchorIndex === null ? 0 : providerEstimate.usageTokens;
   const contextTokens = Math.ceil(
@@ -644,9 +667,10 @@ export function projectChatContextPressure(
   messages: readonly AgentMessage[],
   options: GenerationContextOptions,
   computedAt = Date.now(),
+  extraLastUserTextChars = 0,
 ): ChatContextPressureV1 {
   return chatContextPressureFromProjection(
-    projectNextContextUsage(messages, options),
+    projectNextContextUsage(messages, options, extraLastUserTextChars),
     options,
     computedAt,
   );

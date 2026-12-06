@@ -163,3 +163,36 @@ test("a concurrent private-store read accepts only its own active publication li
   assert.equal((await fs.stat(file)).nlink, 1);
   assert.equal((await store.load()).value, 2);
 });
+
+test("DataStore.load coalesces concurrent beforeAccess checks on cache hits", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-coalesce-access-");
+  const file = path.join(root, "config.json");
+  await fs.writeFile(file, '{"value":7}');
+  let accessCalls = 0;
+  let releaseAccess!: () => void;
+  let gate: Promise<void> | null = null;
+  const store = new DataStore<{ value: number }>("config.json", { value: 0 }, () => root, {
+    beforeAccess: async () => {
+      accessCalls += 1;
+      if (gate) await gate;
+    },
+  });
+  assert.equal((await store.load()).value, 7);
+  assert.equal(accessCalls, 1);
+
+  gate = new Promise((resolve) => {
+    releaseAccess = resolve;
+  });
+  const concurrent = Promise.all(Array.from({ length: 8 }, () => store.load()));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(accessCalls, 2);
+  releaseAccess();
+  const values = await concurrent;
+  assert.deepEqual(
+    values.map((entry) => entry.value),
+    Array.from({ length: 8 }, () => 7),
+  );
+  gate = null;
+  assert.equal((await store.load()).value, 7);
+  assert.equal(accessCalls, 3);
+});

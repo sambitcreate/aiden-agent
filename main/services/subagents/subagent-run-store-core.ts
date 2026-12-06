@@ -897,7 +897,7 @@ export function createSubagentRunStore(
 
     async close(): Promise<void> {
       await operationTail;
-      await (await storage()).close();
+      if (storagePromise) await (await storagePromise).close();
     },
   };
 }

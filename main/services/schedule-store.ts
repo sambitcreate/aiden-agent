@@ -2,8 +2,12 @@ import { DataStore } from "./data-store.js";
 import { createScheduleStore } from "./schedule-store-core.js";
 export * from "./schedule-store-core.js";
 
-const taskPersistence = new DataStore<unknown[]>("schedules.json", []);
-const runPersistence = new DataStore<unknown[]>("schedule-runs.json", []);
+const taskPersistence = new DataStore<unknown[]>("schedules.json", [], undefined, {
+  compact: true,
+});
+const runPersistence = new DataStore<unknown[]>("schedule-runs.json", [], undefined, {
+  compact: true,
+});
 
 // Imported lazily to keep the pure schedule-store factory free from config I/O in tests.
 const resolvePersistedProviderId = async (providerId: string | undefined) => {

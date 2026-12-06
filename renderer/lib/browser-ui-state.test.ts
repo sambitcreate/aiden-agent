@@ -8,6 +8,7 @@ import {
   browserAnnotationRegion,
   browserOcclusionMutated,
   browserOcclusionScrolled,
+  browserOcclusionTransitionEnded,
   browserBoundsFromRect,
   browserElementAtPoint,
   browserNativeViewObstructed,
@@ -417,5 +418,49 @@ test("canceling a screenshot Save dialog is not reported as a saved file", () =>
   assert.equal(
     savedBrowserScreenshotPath({ state, value: { path: "/tmp/browser-screenshot.png" } }),
     "/tmp/browser-screenshot.png",
+  );
+});
+
+test("browserOcclusionTransitionEnded filters transitions to the host chain and occluders", () => {
+  const dom = new Window();
+  const doc = dom.document;
+  const hostParent = doc.createElement("div");
+  const host = doc.createElement("div");
+  const hostChild = doc.createElement("div");
+  host.appendChild(hostChild);
+  hostParent.appendChild(host);
+
+  const unrelated = doc.createElement("div");
+  const unrelatedText = doc.createTextNode("text");
+  unrelated.appendChild(unrelatedText);
+
+  const occluder = doc.createElement("div");
+  occluder.setAttribute("data-slot", "dialog");
+  const occluderChild = doc.createElement("div");
+  occluder.appendChild(occluderChild);
+
+  const occluders = [occluder as unknown as Node];
+  const hostNode = host as unknown as Node;
+
+  assert.equal(browserOcclusionTransitionEnded(null, hostNode, occluders), false);
+  assert.equal(
+    browserOcclusionTransitionEnded(unrelatedText as unknown as EventTarget, hostNode, occluders),
+    false,
+  );
+  assert.equal(
+    browserOcclusionTransitionEnded(unrelated as unknown as EventTarget, hostNode, occluders),
+    false,
+  );
+  assert.equal(
+    browserOcclusionTransitionEnded(hostParent as unknown as EventTarget, hostNode, occluders),
+    true,
+  );
+  assert.equal(
+    browserOcclusionTransitionEnded(hostChild as unknown as EventTarget, hostNode, occluders),
+    true,
+  );
+  assert.equal(
+    browserOcclusionTransitionEnded(occluderChild as unknown as EventTarget, hostNode, occluders),
+    true,
   );
 });

@@ -21,14 +21,9 @@ import { InfoHint } from "../ui-info-hint";
 import { SettingsPageHeading } from "./settings-page";
 import { LIST_SEARCH_THRESHOLD, ListSearchField } from "../list-search-field";
 import { FolderGit2, Plus, Trash2 } from "lucide-react";
-import { skillsApi } from "../../lib/ipc";
-import {
-  queryKeys,
-  useDiscoveredSkills,
-  useSkills,
-  useWorkspaces,
-  useSettings,
-} from "../../lib/queries";
+import { skillsApi } from "../../lib/ipc-settings";
+import { queryKeys, useDiscoveredSkills, useWorkspaces, useSettings } from "../../lib/queries";
+import { useSkills } from "../../lib/queries-settings";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import type { Skill } from "../../lib/types";
 import { resolveSkillCatalogWorkspaceId } from "../../lib/skill-catalog-workspace";

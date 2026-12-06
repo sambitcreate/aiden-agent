@@ -1,5 +1,6 @@
 import { installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { BotCreateInput } from "../../shared/bots";
@@ -12,10 +13,19 @@ import {
   BOT_STARTER_INSTRUCTIONS,
   BOT_TEMPLATE_STALE_MESSAGE,
 } from "../../shared/bot-presets";
-import { BotsView } from "../bots-view";
 import { BotTemplatesDialog } from "./bot-templates-dialog";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture, catalogFixture } from "./test-fixtures";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("../bots-view");
 
 afterEach(cleanup);
 

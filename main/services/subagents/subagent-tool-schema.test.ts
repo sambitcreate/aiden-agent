@@ -412,3 +412,49 @@ test("model and effort are hidden when only the parent model is allowed", () => 
   assert.equal(validate(scoutTask({ effort: "low" })), false);
   assert.doesNotMatch(delegated.description, /optional model/u);
 });
+
+test("lazy listMcpInventory and listMcpMutationInventory only run on action list", async () => {
+  let mcpCalls = 0;
+  let mutationCalls = 0;
+  let executeCalls = 0;
+  const tool = createSubagentTool(
+    {
+      execute: async () => {
+        executeCalls++;
+        return "done";
+      },
+    } as unknown as SubagentSupervisor,
+    [],
+    false,
+    [],
+    false,
+    false,
+    undefined,
+    {
+      mcpMutationsDeclared: true,
+      listMcpInventory: async () => {
+        mcpCalls++;
+        return [{ serverId: "docs", serverName: "Docs", tools: ["read"] }];
+      },
+      listMcpMutationInventory: async () => {
+        mutationCalls++;
+        return [{ serverId: "docs", serverName: "Docs", tools: ["publish"] }];
+      },
+    },
+  );
+
+  assert.equal(mcpCalls, 0);
+  assert.equal(mutationCalls, 0);
+
+  await tool.execute("call-launch", scoutTask());
+  assert.equal(executeCalls, 1);
+  assert.equal(mcpCalls, 0);
+  assert.equal(mutationCalls, 0);
+
+  const listed = await tool.execute("call-list", { action: "list" });
+  const inventory = JSON.parse(listed.content[0]?.type === "text" ? listed.content[0].text : "");
+  assert.equal(mcpCalls, 1);
+  assert.equal(mutationCalls, 1);
+  assert.deepEqual(inventory.mcp, [{ serverId: "docs", tools: ["read"] }]);
+  assert.deepEqual(inventory.mcpMutations, [{ serverId: "docs", tools: ["publish"] }]);
+});

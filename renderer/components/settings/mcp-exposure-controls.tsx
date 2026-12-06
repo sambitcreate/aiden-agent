@@ -6,9 +6,9 @@
 import * as React from "react";
 import { Button, Switch, Text } from "../ui";
 import { Segmented, type ChoiceOption } from "../ui-primitives";
-import { mcpApi } from "../../lib/ipc";
+import { mcpApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
-import { useMcpToolList } from "../../lib/queries";
+import { useMcpToolList } from "../../lib/queries-settings";
 import type { McpServer, McpToolSummary } from "../../lib/types";
 import { mcpServerExposure, type McpExposure } from "../../shared/mcp-exposure";
 import {

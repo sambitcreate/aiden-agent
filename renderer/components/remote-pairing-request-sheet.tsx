@@ -2,7 +2,7 @@ import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Laptop } from "lucide-react";
 import { Dialog, Text, toast } from "./ui";
-import { aidenRemoteApi } from "../lib/ipc";
+import { aidenRemoteApi } from "../lib/ipc-remote";
 import { queryKeys } from "../lib/queries";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import type { AidenRemotePairingRequestPrompt } from "../shared/aiden-remote";

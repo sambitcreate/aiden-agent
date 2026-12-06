@@ -1648,3 +1648,75 @@ test("a session's input is written in the order it arrived, even when an earlier
   await assert.rejects(refused, /workspace is changing/u);
   assert.deepEqual(written, ["two:x", "one:E", "one:C", "one:K"]);
 });
+
+test("foregroundTimer pauses when no owner window is active and resumes/polls promptly on restore or write", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let active = false;
+  let procName = "zsh";
+  let procReads = 0;
+  let activityListener: (() => void) | undefined;
+  let activityListenersRemoved = 0;
+  const stableOwner = ownerState();
+  const child = fakePty();
+  Object.defineProperty(child.pty, "process", {
+    configurable: true,
+    get: () => {
+      procReads += 1;
+      return procName;
+    },
+  });
+  const owner: RendererDocumentOwner = {
+    ...stableOwner.owner,
+    isActive: () => active,
+    onActivityChanged: (listener) => {
+      activityListener = listener;
+      return () => {
+        activityListenersRemoved += 1;
+        activityListener = undefined;
+      };
+    },
+  };
+  const service = new TerminalService({
+    prepareSpawnHelper: async () => undefined,
+    spawnPty: (() => child.pty) as typeof spawn,
+    shellCandidates: () => ["/bin/zsh"],
+    foregroundPollMs: 1_000,
+  });
+
+  const info = await service.create("workspace-1", "/tmp", owner);
+  // Inactive owner at creation must not spin interval polls.
+  t.mock.timers.tick(5_000);
+  assert.equal(procReads, 0);
+
+  // Writing while blurred performs one immediate foreground check without starting interval polling.
+  procName = "/usr/bin/python3";
+  service.write(info.id, "python3\r", owner);
+  assert.equal(procReads, 1);
+  t.mock.timers.tick(5_000);
+  assert.equal(procReads, 1);
+
+  // Focus/visibility restore starts polling and performs an immediate check, settling on the second read.
+  active = true;
+  activityListener?.();
+  assert.equal(procReads, 2);
+  const activities = () =>
+    stableOwner.sent
+      .filter((entry) => entry.channel === "terminal:activity")
+      .map((entry) => entry.payload as { sessionId: string; command: string | null });
+  assert.deepEqual(activities(), [{ sessionId: info.id, command: "python3" }]);
+
+  // Interval ticks continue polling while active.
+  t.mock.timers.tick(1_000);
+  assert.equal(procReads, 3);
+
+  // Blurring pauses interval polling again.
+  active = false;
+  activityListener?.();
+  t.mock.timers.tick(5_000);
+  assert.equal(procReads, 3);
+
+  // Closing the session removes the activity listener cleanly.
+  service.close(info.id, owner);
+  child.emitExit(0);
+  assert.equal(activityListenersRemoved, 1);
+});

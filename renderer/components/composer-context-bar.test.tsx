@@ -206,19 +206,23 @@ test("after the first message a plain folder hides the bar", async () => {
   assert.equal(
     bar().querySelector(".backdrop-blur-md"),
     null,
-    "a collapsed bar omits backdrop-blur-md",
+    "context bar never pays a backdrop-blur-md pass",
   );
 });
 
-test("visible composer context bar keeps backdrop-blur-md in full and summary modes", async () => {
+test("visible composer context bar uses the opaque sidebar-canvas surface without backdrop blur", async () => {
+  const surfaceClass =
+    ".bg-\\[color-mix\\(in_srgb\\,var\\(--theme-sidebar\\)_80\\%\\,var\\(--theme-canvas\\)\\)\\]";
   const fullView = await mount({ chat: DRAFT, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "full");
-  assert.ok(bar().querySelector(".backdrop-blur-md") !== null);
+  assert.equal(bar().querySelector(".backdrop-blur-md"), null);
+  assert.ok(bar().querySelector(surfaceClass) !== null);
   fullView.unmount();
 
   await mount({ chat: STARTED, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "summary");
-  assert.ok(bar().querySelector(".backdrop-blur-md") !== null);
+  assert.equal(bar().querySelector(".backdrop-blur-md"), null);
+  assert.ok(bar().querySelector(surfaceClass) !== null);
 });
 
 test("focus on a chip that leaves with the first message returns to the composer input", async () => {

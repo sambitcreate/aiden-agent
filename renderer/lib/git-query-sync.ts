@@ -28,6 +28,47 @@ const PULL_REQUEST_ROOT = root(queryKeys.gitPullRequestStatus(undefined));
 /** Agent tools can run in quick succession; refresh working-tree state at most this often. */
 export const TOOL_RESULT_REFRESH_MS = 5_000;
 
+/**
+ * Built-in tools guaranteed never to mutate files in the workspace folder.
+ * Legacy short names (`edit`, `write`, `bash`), mutating tools, and unknown /
+ * MCP tools stay out of this set so working-tree queries stay conservative.
+ */
+const READ_ONLY_BUILT_IN_TOOLS = new Set([
+  "read_file",
+  "list_dir",
+  "list_files",
+  "glob",
+  "grep",
+  "web_search",
+  "web_fetch",
+  "memory_search",
+  "tool_search",
+  "read_tool_output",
+  "vcc_recall",
+  "compact_context",
+  "ask_user_question",
+  "todo",
+  "list_operation_models",
+  "list_image_references",
+  "classify",
+  "share_image",
+  "display_image",
+  "follow_pull_request",
+  "check_back",
+  "submit_result",
+  "list_projects",
+  "list_mcp_servers",
+  "device_list",
+  "device_open",
+  "device_screenshot",
+  "device_close",
+  "look_at_aiden",
+  "catalog_snapshot",
+  "canvas_read",
+  "canvas_inspect",
+  "design_inspect",
+]);
+
 function workspaceOf(payload: unknown): string | undefined {
   const id =
     payload && typeof payload === "object"
@@ -56,9 +97,32 @@ export function subscribeGitQuerySync(
   const onWindowActivated = options.onWindowActivated ?? subscribeWindowActivated;
   let lastToolRefresh = Number.NEGATIVE_INFINITY;
   let pendingToolRefresh: ReturnType<typeof setTimeout> | undefined;
+  let pendingRefreshAll = false;
+  const pendingRefreshWorkspaces = new Set<string>();
 
   const refreshWorkingTree = (workspaceId?: string) => {
     void queryClient.invalidateQueries({ predicate: matches(WORKING_TREE_ROOTS, workspaceId) });
+  };
+  const flushToolRefresh = () => {
+    pendingToolRefresh = undefined;
+    lastToolRefresh = now();
+    if (pendingRefreshAll) {
+      pendingRefreshAll = false;
+      pendingRefreshWorkspaces.clear();
+      // Tool events carry no workspace; only mounted (active) queries refetch.
+      refreshWorkingTree();
+      return;
+    }
+    const workspaces = [...pendingRefreshWorkspaces];
+    pendingRefreshWorkspaces.clear();
+    for (const id of workspaces) refreshWorkingTree(id);
+  };
+  const scheduleToolRefresh = (workspaceId?: string) => {
+    if (workspaceId === undefined) pendingRefreshAll = true;
+    else pendingRefreshWorkspaces.add(workspaceId);
+    if (pendingToolRefresh) return;
+    const wait = Math.max(0, lastToolRefresh + TOOL_RESULT_REFRESH_MS - now());
+    pendingToolRefresh = setTimeout(flushToolRefresh, wait);
   };
   // Pull-request status is a GitHub API call: refresh it on change events
   // only when its cached answer is already stale, and never while GitHub has
@@ -87,20 +151,21 @@ export function subscribeGitQuerySync(
     }),
     subscribe("workspace:files-touched", (payload) => {
       const workspaceId = workspaceOf(payload);
-      if (workspaceId) refreshWorkingTree(workspaceId);
+      if (!workspaceId) return;
+      const wait = Math.max(0, lastToolRefresh + TOOL_RESULT_REFRESH_MS - now());
+      if (!pendingToolRefresh && wait === 0) {
+        lastToolRefresh = now();
+        refreshWorkingTree(workspaceId);
+        return;
+      }
+      scheduleToolRefresh(workspaceId);
     }),
     subscribe("chat:tool", (payload) => {
-      const phase =
-        payload && typeof payload === "object" ? (payload as { phase?: unknown }).phase : undefined;
+      if (!payload || typeof payload !== "object") return;
+      const { phase, toolName } = payload as { phase?: unknown; toolName?: unknown };
       if (phase !== "result" && phase !== "error") return;
-      if (pendingToolRefresh) return;
-      const wait = Math.max(0, lastToolRefresh + TOOL_RESULT_REFRESH_MS - now());
-      pendingToolRefresh = setTimeout(() => {
-        pendingToolRefresh = undefined;
-        lastToolRefresh = now();
-        // Tool events carry no workspace; only mounted (active) queries refetch.
-        refreshWorkingTree();
-      }, wait);
+      if (typeof toolName === "string" && READ_ONLY_BUILT_IN_TOOLS.has(toolName)) return;
+      scheduleToolRefresh();
     }),
     onWindowActivated(() => {
       const gitQuery = (query: Query) =>
@@ -122,6 +187,9 @@ export function subscribeGitQuerySync(
   ];
   return () => {
     if (pendingToolRefresh) clearTimeout(pendingToolRefresh);
+    pendingToolRefresh = undefined;
+    pendingRefreshAll = false;
+    pendingRefreshWorkspaces.clear();
     for (const unsubscribe of unsubscribers) unsubscribe();
   };
 }

@@ -463,3 +463,48 @@ test("stored preferences round-trip, keep a downgrade-safe organization, and pru
     200,
   );
 });
+
+test("organizeSidebar skips project grouping when includeProjectGroups is false in inbox or recent view", () => {
+  const projects = [
+    { key: "local:a", name: "Alpha", createdAt: 10, lastActivityAt: 100 },
+    { key: "local:b", name: "Beta", createdAt: 20, lastActivityAt: 200 },
+  ];
+  const chats = [
+    { key: "c1", projectKey: "local:a", title: "First", lastActivityAt: 1_000, createdAt: 1_000 },
+    { key: "c2", projectKey: "local:b", title: "Second", lastActivityAt: 2_000, createdAt: 2_000 },
+  ];
+
+  const inboxSkipped = organizeSidebar({
+    projects,
+    chats,
+    search: "",
+    view: "inbox",
+    chatSort: "last_activity",
+    projectSort: "last_activity",
+    projectOrder: [],
+    now: 2_000,
+    includeProjectGroups: false,
+  });
+  assert.deepEqual(inboxSkipped.projectGroups, []);
+  assert.deepEqual(inboxSkipped.projectOrder, []);
+  assert.deepEqual(inboxSkipped.chatSections, []);
+
+  const recentSkipped = organizeSidebar({
+    projects,
+    chats,
+    search: "",
+    view: "recent",
+    chatSort: "last_activity",
+    projectSort: "last_activity",
+    projectOrder: [],
+    now: 2_000,
+    includeProjectGroups: false,
+  });
+  assert.deepEqual(recentSkipped.projectGroups, []);
+  assert.deepEqual(recentSkipped.projectOrder, []);
+  assert.equal(recentSkipped.chatSections.length, 1);
+  assert.deepEqual(
+    recentSkipped.chatSections[0]?.chats.map((c) => c.key),
+    ["c2", "c1"],
+  );
+});

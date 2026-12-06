@@ -5,8 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
-import type { TelegramStatus } from "../../lib/ipc";
-import { telegramStatusPollInterval } from "../../lib/queries";
+import type { TelegramStatus } from "../../lib/ipc-settings";
+import { telegramStatusPollInterval } from "../../lib/queries-settings";
 import { Toaster, toast } from "../ui";
 import { TelegramSettings } from "./telegram-settings";
 

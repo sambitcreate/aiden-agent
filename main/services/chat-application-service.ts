@@ -29,6 +29,7 @@ import {
 } from "./design-canvas/refused-workspaces.js";
 import type { DesignChatCleanup } from "./design-canvas/cleanup.js";
 import type { ToolOutputStore } from "./tool-output-store.js";
+import { readChatForRenderer } from "./chat-read.js";
 import {
   ChatStoreError,
   DESIGN_MODE_UNAVAILABLE_MESSAGE,
@@ -293,46 +294,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
     },
 
     async get(chatId: string) {
-      let reconciliationRequired = false;
-      if (deps.llmClient.isChatOwnedByInactiveRenderer(chatId)) {
-        reconciliationRequired = !(await deps.llmClient.waitForChatIdle(chatId));
-      }
-      const imageArtifactAvailability = deps.displayImageArtifactStore.availability();
-      const htmlArtifactAvailability = deps.generativeUiArtifactStore.availability();
-      const imageArtifactRecoveryUnavailable =
-        !imageArtifactAvailability.available || !htmlArtifactAvailability.available;
-      const [chat, stagedImageArtifact, stagedHtmlArtifact] = await Promise.all([
-        // The window loads stored images itself, so their bytes are not read here.
-        getChatWithReferences(chatId),
-        !imageArtifactAvailability.available
-          ? Promise.resolve(false)
-          : deps.displayImageArtifactStore.hasPending(chatId),
-        !htmlArtifactAvailability.available
-          ? Promise.resolve(false)
-          : deps.generativeUiArtifactStore.hasPending(chatId),
-      ]);
-      reconciliationRequired ||= deps.llmClient.isChatOwnedByInactiveRenderer(chatId);
-      const imageArtifactRecoveryPending =
-        (stagedImageArtifact || stagedHtmlArtifact) && !deps.llmClient.isChatBusy(chatId)
-          ? ((stagedImageArtifact
-              ? await deps.displayImageArtifactStore.hasPending(chatId)
-              : false) ||
-              (stagedHtmlArtifact
-                ? await deps.generativeUiArtifactStore.hasPending(chatId)
-                : false)) &&
-            !deps.llmClient.isChatBusy(chatId)
-          : false;
-      return {
-        chat: chatForRenderer(chat),
-        imageArtifactRecoveryPending,
-        imageArtifactRecoveryUnavailable,
-        reconciliation: reconciliationRequired
-          ? {
-              chatId,
-              workspaceId: persistedChatWorkspaceId(chat?.workspaceId),
-            }
-          : null,
-      };
+      return readChatForRenderer(deps, chatId);
     },
 
     waitUntilIdle(chatId: string) {

@@ -645,6 +645,9 @@ function mergeTextRanges(ranges: TextRange[]): TextRange[] {
 }
 
 export function tokenizeWebLinks(content: string): WebLinkSegment[] {
+  if (!content.includes("://")) {
+    return [{ kind: "text", text: content, start: 0, end: content.length }];
+  }
   const segments: WebLinkSegment[] = [];
   const fencedRanges = fencedCodeRanges(content);
   const codeRanges = mergeTextRanges([

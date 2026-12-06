@@ -1,5 +1,5 @@
-import { syncQuickChatSettings } from "../windows/quick-chat-window.js";
-import { createPendingLastWorkspaceTracker } from "../windows/quick-chat-window-core.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
+import { pendingLastWorkspace } from "../services/pending-last-workspace.js";
 import { customModelThinkingLevels } from "../../renderer/shared/custom-model-options.js";
 import { parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 // Provider configuration + API key IPC handlers. Thin — logic lives in services.
@@ -37,7 +37,6 @@ import {
 } from "../services/provider-list-core.js";
 import {
   appearanceEvents,
-  appearancePreview,
   applySettingsEffects,
 } from "../services/settings-application-effects.js";
 import {
@@ -65,10 +64,7 @@ import { asProviderId, createProviderPayloadParser } from "./provider-payload.js
 import { parseSettingsPatch } from "./settings-patch.js";
 import type { StoredProvider } from "../services/types.js";
 import { MAX_CONFIG_ID_LENGTH } from "../services/types.js";
-import {
-  normalizeAppearanceConfig,
-  parseAppearanceConfig,
-} from "../../renderer/shared/appearance.js";
+import { parseAppearanceConfig } from "../../renderer/shared/appearance.js";
 import {
   normalizeProviderArtworkInput,
   persistableProviderArtwork,
@@ -285,18 +281,6 @@ export function registerProviderHandlers(): void {
     modelInfo: providerModelInfo,
   });
 
-  const pendingLastWorkspace = createPendingLastWorkspaceTracker();
-  ipcMain.handle("settings:get", async () =>
-    pendingLastWorkspace.overlay(await configStore.getSettings()),
-  );
-  ipcMain.handle("settings:getAppearance", async () => {
-    const settings = await configStore.getSettings();
-    return appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
-  });
-  ipcMain.handle("settings:getAppearanceState", async () => {
-    const settings = await configStore.getSettings();
-    return appearancePreview.snapshot(normalizeAppearanceConfig(settings.appearance));
-  });
   ipcMain.handle("settings:previewAppearance", async (_event, value: unknown) => {
     return appearanceEvents.preview(parseAppearanceConfig(value));
   });
@@ -391,7 +375,7 @@ export function registerProviderHandlers(): void {
       if (!isGeminiTranscriptionModel(modelValue)) {
         throw new Error("Choose a supported Gemini transcription model.");
       }
-      await listProvidersWithLegacyPiCredentialMigration();
+      await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
       if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
         throw new Error("Add a Google API key in Providers before enabling Gemini voice.");
       }
@@ -402,7 +386,7 @@ export function registerProviderHandlers(): void {
     if (!isGeminiUsageScope(scopeValue)) {
       throw new Error("Invalid Gemini usage scope.");
     }
-    await listProvidersWithLegacyPiCredentialMigration();
+    await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
     if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
       throw new Error("Add a Google API key in Providers before updating Gemini access.");
     }
@@ -449,7 +433,9 @@ export function registerProviderHandlers(): void {
       }
     }
     await applySettingsEffects(saved, next);
-    if (next.quickChatKeepOpenOnBlur !== undefined) syncQuickChatSettings(saved);
+    if (next.quickChatKeepOpenOnBlur !== undefined) {
+      peekLoadedSubsystem("quickChatWindow")?.syncQuickChatSettings(saved);
+    }
     if (
       (next.botBubblesEnabled !== undefined || next.botBubblesFloatOverApps !== undefined) &&
       hostPlatformCapabilities().bots

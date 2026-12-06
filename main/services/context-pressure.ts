@@ -140,19 +140,26 @@ interface DraftContextPressureSelection {
  * attachment by character count, so only the payload lengths need to match —
  * never the bytes themselves.
  */
-function draftAttachmentsForProjection(
-  attachments: DraftContextPressureSelection["attachments"],
-): Parameters<typeof draftUserPiMessage>[1] {
-  return attachments?.map((attachment) => ({
-    id: attachment.id,
-    name: attachment.name,
-    mimeType: attachment.mimeType,
-    kind: attachment.kind,
-    size: attachment.textLength ?? 0,
-    ...(attachment.kind === "image"
-      ? { data: "x" }
-      : { text: "x".repeat(attachment.textLength ?? 0) }),
-  }));
+function draftAttachmentsForProjection(attachments: DraftContextPressureSelection["attachments"]): {
+  attachments: Parameters<typeof draftUserPiMessage>[1];
+  extraTextChars: number;
+} {
+  let extraTextChars = 0;
+  const normalized = attachments?.map((attachment) => {
+    const textLength = attachment.textLength ?? 0;
+    if (attachment.kind !== "image" && textLength > 1) {
+      extraTextChars += textLength - 1;
+    }
+    return {
+      id: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      kind: attachment.kind,
+      size: textLength,
+      ...(attachment.kind === "image" ? { data: "x" } : { text: textLength > 0 ? "x" : "" }),
+    };
+  });
+  return { attachments: normalized, extraTextChars };
 }
 
 /**
@@ -183,12 +190,16 @@ async function ambientContextOptions(
   chatId: string,
   contextWindow: number,
   supportsImages: boolean,
+  existing?: {
+    chat: NonNullable<Awaited<ReturnType<typeof chatStore.getWithImageReferences>>>;
+    scope: Awaited<ReturnType<typeof currentInstructionScope>>;
+  },
 ): Promise<GenerationContextOptions | undefined> {
   // Only the chat's settings are needed here, so leave stored image files unread.
-  const chat = await chatStore.getWithImageReferences(chatId);
+  const chat = existing?.chat ?? (await chatStore.getWithImageReferences(chatId));
   if (!chat) return undefined;
   const { workspaceId, workspace, folderPath, permission, instructionRoots } =
-    await currentInstructionScope(chat.workspaceId);
+    existing?.scope ?? (await currentInstructionScope(chat.workspaceId));
   const instructionFingerprint = await agentsInstructionFingerprint(instructionRoots);
   const key = `${contextWindow}:${supportsImages}:${workspaceId ?? ""}:${folderPath ?? ""}:${permission}:${instructionFingerprint}:${JSON.stringify(workspace?.disabledSkills ?? [])}`;
   // Codemode turns declare codemode/tool_search instead of MCP tools (except
@@ -335,7 +346,11 @@ export async function chatContextPressure(
       instructionRoots: currentScope.instructionRoots,
       permission: currentScope.permission,
       toolsDisabled: overrides?.toolCall === false,
-    })) ?? (await ambientContextOptions(chatId, model.contextWindow, supportsImages));
+    })) ??
+    (await ambientContextOptions(chatId, model.contextWindow, supportsImages, {
+      chat,
+      scope: currentScope,
+    }));
   if (!base) return null;
   // Keep the generation-accurate static context (tools + system prompt) while
   // overriding the fields a live model/provider change rewrites, including a
@@ -357,17 +372,19 @@ export async function chatContextPressure(
   const hasDraft =
     (draft?.draftText !== undefined && draft.draftText.trim() !== "") ||
     (draft?.attachments?.length ?? 0) > 0;
+  const projectedDraft = hasDraft ? draftAttachmentsForProjection(draft?.attachments) : undefined;
   const projected = hasDraft
     ? [
         ...messages,
-        draftUserPiMessage(
-          draft?.draftText ?? "",
-          draftAttachmentsForProjection(draft?.attachments),
-          supportsImages,
-        ),
+        draftUserPiMessage(draft?.draftText ?? "", projectedDraft?.attachments, supportsImages),
       ]
     : messages;
-  const pressure = projectChatContextPressure(projected, options);
+  const pressure = projectChatContextPressure(
+    projected,
+    options,
+    undefined,
+    projectedDraft?.extraTextChars ?? 0,
+  );
   const promptCache = promptCacheWindow(
     model,
     messages,

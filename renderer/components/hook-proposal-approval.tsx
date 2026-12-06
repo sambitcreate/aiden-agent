@@ -6,7 +6,7 @@ import type {
 import { hookEventUsesMatcher } from "../shared/hooks-settings";
 import { ApprovalCodeWell } from "./approval-code-well";
 import { HookScriptCoverage } from "./hook-script-coverage";
-import { Text } from "./ui";
+import { Text } from "./ui-core";
 
 export { hookProposalHeadline } from "../shared/approval-card-model";
 

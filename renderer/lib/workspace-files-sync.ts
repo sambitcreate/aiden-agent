@@ -19,5 +19,6 @@ export function subscribeWorkspaceFilesSync(
         : undefined;
     if (typeof workspaceId !== "string" || !workspaceId) return;
     void queryClient.invalidateQueries({ queryKey: queryKeys.skillCatalog(workspaceId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(workspaceId) });
   });
 }

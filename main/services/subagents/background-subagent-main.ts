@@ -13,7 +13,10 @@ import { gitInvalidateWorktreeDisplayCache } from "../git.js";
 import { assertManagedWorktreeAdmission } from "../managed-worktree-admission.js";
 import { resolveModelRuntime } from "../model-runtime.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
-import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
+import {
+  createBackgroundSubagentReadinessGate,
+  createBackgroundSubagentRuntimeV2,
+} from "./background-subagent-runtime-core.js";
 import { BackgroundSubagentNotices } from "./background-subagent-notices.js";
 import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
@@ -45,6 +48,7 @@ import { parseSubagentModelSettings } from "./subagent-model-selection.js";
 import { resolveEffectiveSubagentWatchdogConfig } from "./watchdog/subagent-watchdog-core.js";
 import { cloneSubagentContextMessages, createFreshSubagentContext } from "./forked-context.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
 import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
 import { resolveSubagentShellRunnerBinary } from "./subagent-shell-runner-io.js";
@@ -565,3 +569,31 @@ export function installBackgroundSubagentMainControls(): void {
     }),
   );
 }
+
+const backgroundReadinessGate = createBackgroundSubagentReadinessGate({
+  installControls: installBackgroundSubagentMainControls,
+  initializeStore: () => subagentRunStore.initialize(),
+  reconcileStartup: () => backgroundSubagentMain.reconcileStartup(),
+});
+
+/**
+ * Record that desktop startup has already run `backgroundSubagentMain.reconcileStartup()`,
+ * so subsequent lazy `ensureBackgroundSubagentReady()` calls never interrupt live helpers.
+ */
+export function noteBackgroundSubagentStartupReconciled(): void {
+  backgroundReadinessGate.noteStartupReconciled();
+}
+
+/**
+ * Idempotently install `subagentControlMainV2` handlers, initialize `subagentRunStore`,
+ * and run one-time startup reconciliation when cold boot skipped pre-admission loading.
+ */
+export async function ensureBackgroundSubagentReady(): Promise<void> {
+  await backgroundReadinessGate.ensureReady();
+}
+
+registerLoadedSubsystem("backgroundSubagents", {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentWorktreeManagerMain,
+});

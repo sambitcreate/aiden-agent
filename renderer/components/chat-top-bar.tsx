@@ -28,11 +28,16 @@ import type { GitInfo, Workspace } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { githubRepositoryUrl } from "../lib/workspace-chip";
 import type { EnvironmentPanelTab } from "../lib/environment-panel-state";
-import { useEnvironmentPanel } from "./environment-panel";
+import {
+  useEnvironmentActions,
+  useEnvironmentArtifactsOffered,
+  useEnvironmentGuards,
+  useEnvironmentSurface,
+} from "./environment-panel";
 import { ToolbarPresence, ToolbarPresenceScopeContext } from "./toolbar-presence";
 import { useLinkOpener } from "../lib/link-opener";
+import { Button, Input } from "./ui-core";
 import {
-  Button,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -40,10 +45,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Input,
-  toast,
-} from "./ui";
-import { WORKSPACE_TOOLS } from "./workspace-tool-launcher";
+} from "./ui-overlays";
+import { toast } from "./ui-toast";
+import { WORKSPACE_TOOLS } from "../lib/workspace-tools";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useDesignModeControls } from "../lib/design-mode";
 import { useDesignPane, type DesignPane } from "../design/design-shell";
@@ -528,7 +532,10 @@ export function WorkspaceToolButtons({
   trailing?: React.ReactNode;
   end?: React.ReactNode;
 }) {
-  const panel = useEnvironmentPanel();
+  const actions = useEnvironmentActions();
+  const surface = useEnvironmentSurface();
+  const guards = useEnvironmentGuards();
+  const artifactsOffered = useEnvironmentArtifactsOffered();
   const anchorRef = React.useRef<HTMLDivElement>(null);
   const density = useToolbarDensity(anchorRef);
   const compact = density !== "regular";
@@ -540,38 +547,38 @@ export function WorkspaceToolButtons({
     if (!hasWorkspace) return false;
     if (id === "review") return hasFolder && hasFolderAccess && isRepo;
     if (id === "files") return hasFolder && hasFolderAccess;
-    if (id === "devices") return panel.devicesEnabled;
-    if (id === "subagents") return panel.subagentsEnabled;
+    if (id === "devices") return surface.devicesEnabled;
+    if (id === "subagents") return surface.subagentsEnabled;
     return true;
   };
-  const showing = (id: EnvironmentPanelTab) => panel.toolsPresented && panel.tab === id;
+  const showing = (id: EnvironmentPanelTab) => surface.toolsPresented && surface.tab === id;
   // The buttons dim only after GIT_BUSY_DIM_DELAY_MS, but a running Git operation
   // refuses them from its first moment, as the ⌘K commands below do.
   const activate = (id: EnvironmentPanelTab) => {
-    if (panel.gitOperationBusy) return;
-    if (showing(id)) panel.closeTools();
-    else panel.showTools(id);
+    if (guards.gitOperationBusy) return;
+    if (showing(id)) actions.closeTools();
+    else actions.showTools(id);
   };
   const openFromMenu = (id: EnvironmentPanelTab) => {
-    if (!panel.gitOperationBusy) panel.showTools(id);
+    if (!guards.gitOperationBusy) actions.showTools(id);
   };
   const buttons = TOOL_BUTTON_ORDER.filter(available);
   // ⌘K "Open Files" and friends open the same tabs the buttons do, while those tools exist here.
-  const commandReady = (id: EnvironmentPanelTab) => available(id) && !panel.gitOperationBusy;
-  useCommandHandler("tools.review", () => panel.showTools("review"), commandReady("review"));
-  useCommandHandler("tools.files", () => panel.showTools("files"), commandReady("files"));
-  useCommandHandler("tools.browser", () => panel.showTools("browser"), commandReady("browser"));
-  useCommandHandler("tools.devices", () => panel.showTools("devices"), commandReady("devices"));
-  useCommandHandler("tools.context", () => panel.showTools("context"), commandReady("context"));
+  const commandReady = (id: EnvironmentPanelTab) => available(id) && !guards.gitOperationBusy;
+  useCommandHandler("tools.review", () => actions.showTools("review"), commandReady("review"));
+  useCommandHandler("tools.files", () => actions.showTools("files"), commandReady("files"));
+  useCommandHandler("tools.browser", () => actions.showTools("browser"), commandReady("browser"));
+  useCommandHandler("tools.devices", () => actions.showTools("devices"), commandReady("devices"));
+  useCommandHandler("tools.context", () => actions.showTools("context"), commandReady("context"));
   useCommandHandler(
     "tools.subagents",
-    () => panel.showTools("subagents"),
+    () => actions.showTools("subagents"),
     commandReady("subagents"),
   );
   useCommandHandler(
     "tools.artifacts",
-    () => panel.showTools("artifacts"),
-    commandReady("artifacts") && panel.artifactsOffered,
+    () => actions.showTools("artifacts"),
+    commandReady("artifacts") && artifactsOffered,
   );
   const menuTools: EnvironmentPanelTab[] = hasWorkspace
     ? [
@@ -631,9 +638,9 @@ export function WorkspaceToolButtons({
                     data-workspace-tool={id}
                     aria-label={pressed ? `Hide ${tool.label}` : `Show ${tool.label}`}
                     aria-pressed={pressed}
-                    aria-controls="environment-panel"
+                    aria-controls={surface.toolsOpen ? "environment-panel" : undefined}
                     title={tool.label}
-                    disabled={panel.gitOperationDimmed}
+                    disabled={guards.gitOperationDimmed}
                     onClick={() => activate(id)}
                   >
                     <ToolIcon />
@@ -652,7 +659,7 @@ export function WorkspaceToolButtons({
                 aria-label="More workspace tools"
                 title="More workspace tools"
                 data-workspace-tools-menu
-                disabled={panel.gitOperationDimmed}
+                disabled={guards.gitOperationDimmed}
               >
                 <Ellipsis />
               </Button>

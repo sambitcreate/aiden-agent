@@ -1,7 +1,7 @@
 // IPC handlers for the user-operated terminal drawer.
 
 import * as fs from "fs/promises";
-import { ipcMain } from "../platform.js";
+import { BrowserWindow, ipcMain } from "../platform.js";
 import { configStore } from "../services/config-store.js";
 import { terminalService } from "../services/terminal.js";
 import {
@@ -37,11 +37,39 @@ async function workspaceFolder(workspaceId: unknown): Promise<{ id: string; fold
   return { id: workspace.id, folderPath: workspace.folderPath };
 }
 
+function isWindowActive(window: Electron.BrowserWindow): boolean {
+  return !window.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused();
+}
+
 function terminalOwner(event: Electron.IpcMainInvokeEvent): RendererDocumentOwner {
-  return rendererDocumentOwner(
+  const owner = rendererDocumentOwner(
     event,
     () => new Error("Terminal access requires the active application document."),
   );
+  const window = BrowserWindow?.fromWebContents?.(event.sender);
+  if (!window || window.isDestroyed()) return owner;
+  return {
+    ...owner,
+    isActive: () => isWindowActive(window),
+    onActivityChanged: (listener) => {
+      const handle = () => listener();
+      window.on("focus", handle);
+      window.on("blur", handle);
+      window.on("show", handle);
+      window.on("hide", handle);
+      window.on("minimize", handle);
+      window.on("restore", handle);
+      return () => {
+        if (window.isDestroyed()) return;
+        window.removeListener("focus", handle);
+        window.removeListener("blur", handle);
+        window.removeListener("show", handle);
+        window.removeListener("hide", handle);
+        window.removeListener("minimize", handle);
+        window.removeListener("restore", handle);
+      };
+    },
+  };
 }
 
 async function ensureSessionAccess(

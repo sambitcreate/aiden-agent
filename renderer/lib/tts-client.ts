@@ -2,8 +2,8 @@
 // owns only its explicitly requested job and fences reads/decodes by generation.
 
 import * as React from "react";
-import { ttsApi } from "./ipc";
-import { TtsPlayer } from "./tts-player";
+import { ttsApi } from "./ipc-tts";
+import type { TtsPlayer } from "./tts-player";
 import { TTS_LIMITS } from "../shared/tts";
 import type {
   TtsJobSnapshot,
@@ -64,14 +64,21 @@ export class ReadAloudController {
     snapshot: TtsJobSnapshot | null;
   } | null = null;
   private readonly api: ClientApi;
-  private readonly createPlayer: (onEnded: (index: number) => void) => Player;
+  private readonly createPlayer: (onEnded: (index: number) => void) => Player | Promise<Player>;
 
   constructor(
-    options: { api?: ClientApi; createPlayer?: (onEnded: (index: number) => void) => Player } = {},
+    options: {
+      api?: ClientApi;
+      createPlayer?: (onEnded: (index: number) => void) => Player | Promise<Player>;
+    } = {},
   ) {
     this.api = options.api ?? ttsApi;
     this.createPlayer =
-      options.createPlayer ?? ((onSegmentEnded) => new TtsPlayer({ onSegmentEnded }));
+      options.createPlayer ??
+      (async (onSegmentEnded) => {
+        const { TtsPlayer } = await import("./tts-player");
+        return new TtsPlayer({ onSegmentEnded });
+      });
   }
 
   /** Effect setup may run again after StrictMode cleanup or a chat switch. */
@@ -279,14 +286,18 @@ export class ReadAloudController {
       chatId: source?.chatId ?? null,
       snapshot: null,
     };
-    const player = this.createPlayer(() => {
-      if (!this.current(epoch)) return;
-      this.syncPlayback();
-      void this.pump();
-    });
-    this.player = player;
     this.patch({ job: null, busy: true, playing: false, paused: false, error: null });
     try {
+      const player = await this.createPlayer(() => {
+        if (!this.current(epoch)) return;
+        this.syncPlayback();
+        void this.pump();
+      });
+      if (!this.current(epoch)) {
+        player.stop();
+        return null;
+      }
+      this.player = player;
       // Prime from the click gesture, before status or provider awaits.
       await player.prime();
       if (!this.current(epoch)) return null;
@@ -319,6 +330,27 @@ export class ReadAloudController {
 
   start(source: TtsSourceRef): Promise<TtsSafeError | null> {
     return this.begin(source);
+  }
+  async activateOrStart(
+    chatId: string | undefined,
+    messageId: string,
+    onNotConfigured: () => void,
+  ): Promise<void> {
+    if (!this.state.status) await this.refreshStatus(chatId);
+    if (this.disposed) return;
+    if (!this.state.status?.synthesisReady) {
+      onNotConfigured();
+      return;
+    }
+    let source = this.state.latestSource?.source;
+    if (!source || source.messageId !== messageId) {
+      await this.refreshStatus(chatId);
+      if (this.disposed) return;
+      source = this.state.latestSource?.source;
+    }
+    if (source && source.messageId === messageId) {
+      await this.start(source);
+    }
   }
   preview(): Promise<TtsSafeError | null> {
     return this.begin();
@@ -382,22 +414,26 @@ export class ReadAloudController {
 }
 
 /** Cleanup revokes playback on navigation and is safe under StrictMode replay. */
-export function useReadAloud(chatId: string | undefined): {
+export function useReadAloud(
+  chatId: string | undefined,
+  options: { skipInitialStatus?: boolean } = {},
+): {
   state: ReadAloudState;
   controller: ReadAloudController;
 } {
+  const skipInitialStatus = Boolean(options.skipInitialStatus);
   const [controller] = React.useState(() => new ReadAloudController());
   const [state, setState] = React.useState(() => controller.head());
   React.useEffect(() => {
     controller.activate(chatId);
     const unsubscribe = controller.subscribe(setState);
     const unsubscribeEvent = ttsApi.onEvent((event) => controller.handleEvent(event));
-    void controller.refreshStatus(chatId);
+    if (!skipInitialStatus) void controller.refreshStatus(chatId);
     return () => {
       unsubscribe();
       unsubscribeEvent();
       controller.dispose();
     };
-  }, [controller, chatId]);
+  }, [controller, chatId, skipInitialStatus]);
   return { state, controller };
 }

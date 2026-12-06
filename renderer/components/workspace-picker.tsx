@@ -36,20 +36,17 @@ import {
 } from "../lib/workspace-menu";
 import type { DraftWorkspaceMenuView } from "../lib/draft-workspace-menu";
 import type { WorkspaceCloneProgress } from "../shared/workspace-intake";
+import { Button, Input } from "./ui-core";
 import {
-  Button,
   Command,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
   CommandSeparator,
-  Input,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  toast,
-} from "./ui";
+} from "./ui-command";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
+import { toast } from "./ui-toast";
 import { LiveGuard } from "./live-guard";
 
 import { useAppCapabilities } from "../lib/app-capabilities";

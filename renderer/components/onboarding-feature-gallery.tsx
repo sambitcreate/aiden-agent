@@ -34,6 +34,7 @@ import {
   Wand2,
   type LucideIcon,
 } from "lucide-react";
+import "./onboarding-art/onboarding-art.css";
 import { EmptyState, Text } from "./ui";
 import { onboardingModelDescription } from "../lib/onboarding-provider";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";

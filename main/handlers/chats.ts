@@ -43,7 +43,6 @@ import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
 import { parseChatCreate } from "./chat-create-params.js";
 import { isChatCreateReconciliationRequiredError } from "../services/chat-store-core.js";
 import { designLiveEnabled, designModeEnabled } from "../services/studio/feature-flags.js";
-import { designAppServers } from "../services/design-canvas/main.js";
 import {
   parseChatContextPressureRequest,
   parseChatCopyRequest,
@@ -52,7 +51,7 @@ import {
 import { safeExportFileName, writeAidenChatExportForRenderer } from "../services/chat-export.js";
 import { chatForRenderer } from "../services/visible-chat-projection.js";
 import { chatActivityRegistry } from "../services/chat-activity.js";
-import { chatReadMarkers, markChatRead } from "../services/chat-read-markers-main.js";
+import { markChatRead } from "../services/chat-read-markers-main.js";
 import { chatTriage } from "../services/chat-triage-main.js";
 import { setChatTriageFromRenderer } from "./chat-triage-params.js";
 import { botApplicationService } from "../services/bot-application-service-main.js";
@@ -113,7 +112,11 @@ export function registerChatHistoryHandlers(): void {
     broadcastDesignModeChanged: (change) => ipcMain.broadcast("chats:design-mode-changed", change),
     designApp: {
       enabled: () => designLiveEnabled(),
-      entered: (input) => designAppServers.designModeEntered(input),
+      entered: (input) => {
+        void designCanvasLoader
+          .run(async ({ designAppServers }) => void designAppServers.designModeEntered(input))
+          .catch(() => undefined);
+      },
     },
     assertChatAccess: assertQuickChatConversationAccess,
     onChatRemoved: (event, chatId) => {
@@ -230,9 +233,6 @@ export function registerChatHistoryHandlers(): void {
     });
   });
   let chatExportActive = false;
-  ipcMain.handle("chats:activitySnapshot", () => chatActivityRegistry.snapshot());
-  ipcMain.handle("chats:readMarkers", () => chatReadMarkers.snapshot());
-  ipcMain.handle("chats:triage", () => chatTriage.snapshot());
   ipcMain.handle(
     "chats:setTriage",
     async (_event, id: unknown, patch: unknown, ifRevision?: unknown) =>
@@ -253,17 +253,6 @@ export function registerChatHistoryHandlers(): void {
       throw new Error('Expected a message id for "throughMessageId".');
     }
     return markChatRead(chatId, throughMessageId as string | undefined);
-  });
-  ipcMain.handle("chats:list", async (_event, workspaceId?: unknown) =>
-    chatApplicationService.listRegular(
-      typeof workspaceId === "string" && workspaceId ? workspaceId : undefined,
-    ),
-  );
-
-  ipcMain.handle("chats:get", async (event, id: unknown) => {
-    const chatId = asString(id, "id");
-    assertQuickChatConversationAccess(event, chatId);
-    return chatApplicationService.get(chatId);
   });
 
   // True when the chat's last reply was cut short by a quit or crash.

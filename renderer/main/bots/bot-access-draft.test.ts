@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { BotAccessState } from "../../lib/ipc";
+import type { BotAccessState } from "../../lib/ipc-bots";
 import {
   BOT_WEB_SEARCH_CAPABILITY_LABEL,
   type BotCapabilityCatalog,

@@ -18,7 +18,7 @@ import { cn } from "../lib/ui-utils";
 import { formatContextTokenCount } from "../shared/context-pressure";
 import type { SubagentRunSnapshot } from "../shared/subagent-runs";
 import { SubagentMark, subagentStateLabel } from "./subagent-chips";
-import { Badge, Button } from "./ui";
+import { Badge, Button } from "./ui-core";
 
 export interface SubagentStatusGroupsProps {
   runs: readonly SubagentRunView[];

@@ -17,7 +17,7 @@ import { forgetChatPromptCacheState } from "./chat-prompt-cache-state.js";
 import { remoteAttachmentStore } from "./aiden-remote-attachments-main.js";
 import { toolOutputStore } from "./tool-output-store.js";
 import { scheduleStore } from "./schedule-store.js";
-import { chatPullRequestStore } from "./chat-pull-request-service-main.js";
+import { chatPullRequestStore } from "./chat-pull-request-store-main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
 import { designCanvasLoader } from "./design-canvas/lazy-main.js";
 import { designRefusedWorkspaces } from "./design-canvas/refused-workspaces.js";

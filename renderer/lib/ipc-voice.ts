@@ -2,7 +2,7 @@
 // dictation pill. Type-only imports keep this module parser-free so the pill
 // chunk does not pull in the rest of `ipc.ts`.
 
-import type { AppSettings, VoiceProvider } from "./types";
+import type { AppSettings, EngineStatus, LocalVoiceModel, VoiceProvider } from "./types";
 import type { VoiceProviderResolution } from "../shared/voice-provider";
 import type { AnthropicThinkingLevel } from "../shared/anthropic-thinking";
 import type { GoogleThinkingLevel } from "../shared/google-thinking";
@@ -185,3 +185,22 @@ export const dictationHistoryApi = {
   clear: () => invoke<void>("dictation:historyClear"),
   onChanged: (handler: () => void) => onNotification("dictation:history-changed", handler),
 };
+
+/** On-device (sherpa-onnx / Parakeet) engine + model management. */
+export const localVoiceApi = {
+  status: () => invoke<EngineStatus>("localVoice:status"),
+  /** Preload the on-device model so the first transcription starts faster. */
+  warm: (modelId: string) => invoke<void>("localVoice:warm", modelId),
+  listModels: () => invoke<LocalVoiceModel[]>("localModels:list"),
+  downloadModel: (id: string) => invoke<void>("localModels:download", id),
+  cancelDownload: (id: string) => invoke<boolean>("localModels:cancel", id),
+  deleteModel: (id: string) => invoke<void>("localModels:delete", id),
+};
+
+export interface ModelDownloadProgress {
+  id: string;
+  downloaded: number;
+  total: number;
+  percentage: number;
+  phase: "download" | "verify" | "extract";
+}

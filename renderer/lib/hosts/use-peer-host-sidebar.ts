@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { peerHostsApi, workspacesApi } from "../ipc";
+import { peerHostsApi } from "../ipc-remote";
+import { workspacesApi } from "../ipc";
 import { sidebarHosts, type SidebarHost } from "../sidebar-remote-groups";
 import type {
   PeerHostFeedMessage,

@@ -8,12 +8,13 @@ import {
   type Session,
 } from "./pi-legacy-harness.js";
 import { NodeExecutionEnv } from "./pi-legacy-harness.js";
-import { open, readdir, stat, unlink } from "node:fs/promises";
+import { lstat, open, readdir, unlink } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseOldPiV4Header, upgradeOldPiV4File } from "./pi-session-v4-upgrade.js";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
+import { isRecord } from "../shared/guards.js";
 import {
   createPiSessionPort,
   type PiPersistentSessionMetadata,
@@ -32,7 +33,54 @@ export interface PiSessionRepositoryPort {
 }
 
 const AIDEN_METADATA = value<Record<string, JsonValue>>("aiden", "session-metadata");
+const AIDEN_SESSION_METADATA_KIND = "aiden-chat-compaction-v1";
 const METADATA_SCAN_BYTES = 65_536;
+const REPO_LIST_CONCURRENCY = 12;
+
+export interface InspectedPiSessionFile {
+  stamp: string;
+  modifiedAt: number;
+  legacyV3: boolean;
+  /** Set when line 1 matches the legacy v3 Aiden-owned session header. */
+  legacyOwnerId?: string;
+  /** Set when line 1 matches a v4 Aiden-owned (legacy-v4 or storageVersion=1) header. */
+  currentHeaderOwnerId?: string;
+  /** Owner hint extracted for pending migration tracking (`metadata.chatId ?? id`). */
+  migrationBackupOwnerId?: string;
+  session?: PiPersistentSessionMetadata;
+}
+
+function isJsonlV4StorageHeader(value: unknown): value is {
+  v: 4;
+  kind: "header";
+  id: string;
+  cwd: string;
+  storageVersion: number;
+  createdAt: number;
+  parentSessionId?: string;
+  legacyParentSessionPath?: string;
+} {
+  return (
+    isRecord(value) &&
+    value.kind === "header" &&
+    value.v === 4 &&
+    typeof value.id === "string" &&
+    typeof value.cwd === "string" &&
+    typeof value.storageVersion === "number" &&
+    Number.isSafeInteger(value.storageVersion) &&
+    value.storageVersion >= 1 &&
+    typeof value.createdAt === "number" &&
+    Number.isSafeInteger(value.createdAt) &&
+    value.createdAt >= 0 &&
+    (value.nextSeq === undefined ||
+      (typeof value.nextSeq === "number" &&
+        Number.isSafeInteger(value.nextSeq) &&
+        value.nextSeq >= 1)) &&
+    (value.parentSessionId === undefined || typeof value.parentSessionId === "string") &&
+    (value.legacyParentSessionPath === undefined ||
+      typeof value.legacyParentSessionPath === "string")
+  );
+}
 
 function metadataFromLines(lines: readonly string[]): {
   legacyV3: boolean;
@@ -46,7 +94,8 @@ function metadataFromLines(lines: readonly string[]): {
   }
   if (header.type === "session" && header.version === 3) return { legacyV3: true };
   let custom: Record<string, JsonValue> | undefined;
-  for (const line of lines.slice(1)) {
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
     if (!line) continue;
     let write: unknown;
     try {
@@ -74,38 +123,212 @@ function metadataFromLines(lines: readonly string[]): {
   return { legacyV3: false, ...(custom === undefined ? {} : { custom }) };
 }
 
-async function readAidenMetadata(
+export function piSessionFileStamp(info: {
+  dev: number | bigint;
+  ino: number | bigint;
+  mode: number | bigint;
+  size: number | bigint;
+  mtimeMs: number;
+  ctimeMs: number;
+}): string {
+  return `${info.dev}:${info.ino}:${info.mode}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+}
+
+export async function inspectPiSessionFile(
   filePath: string,
-): Promise<{ legacyV3: boolean; custom?: Record<string, JsonValue> }> {
+  options: {
+    activeMetadata?: PiPersistentSessionMetadata;
+    includeSession?: boolean;
+  } = {},
+): Promise<InspectedPiSessionFile> {
   const handle = await open(
     filePath,
     fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
   );
   let size: number;
+  let mtimeMs: number;
+  let stamp: string;
   let prefix: Buffer;
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new Error("Pi session metadata is not a regular file.");
+    if (!info.isFile()) throw new Error("Pi journal discovery found a non-regular file.");
     size = info.size;
+    mtimeMs = info.mtimeMs;
+    stamp = piSessionFileStamp(info);
     const buffer = Buffer.alloc(METADATA_SCAN_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     prefix = buffer.subarray(0, bytesRead);
   } finally {
     await handle.close();
   }
-  const lastNewline = prefix.lastIndexOf(10);
-  const complete = lastNewline < 0 ? Buffer.alloc(0) : prefix.subarray(0, lastNewline + 1);
-  const scanned = metadataFromLines(decodeUtf8(complete).split("\n"));
-  if (scanned.legacyV3 || scanned.custom !== undefined || size <= prefix.length) return scanned;
-  // Older converted files can place ownership metadata at the tail. The new
-  // converter writes it immediately after the header, so this is a fallback.
-  return metadataFromLines(decodeUtf8(await readRegularFile(filePath)).split("\n"));
+
+  let firstNewline = prefix.indexOf(10);
+  let firstLine: string;
+  let fullText: string | undefined;
+  if (firstNewline >= 0) {
+    firstLine = decodeUtf8(prefix.subarray(0, firstNewline));
+  } else if (size <= prefix.length) {
+    firstLine = decodeUtf8(prefix);
+  } else {
+    fullText = decodeUtf8(await readRegularFile(filePath));
+    firstNewline = fullText.indexOf("\n");
+    firstLine = firstNewline >= 0 ? fullText.slice(0, firstNewline) : fullText;
+  }
+
+  let parsedHeader: unknown;
+  try {
+    parsedHeader = firstLine ? JSON.parse(firstLine) : undefined;
+  } catch {
+    parsedHeader = undefined;
+  }
+
+  let legacyOwnerId: string | undefined;
+  let currentHeaderOwnerId: string | undefined;
+  let migrationBackupOwnerId: string | undefined;
+
+  if (isRecord(parsedHeader)) {
+    const metaRecord = isRecord(parsedHeader.metadata) ? parsedHeader.metadata : undefined;
+    if (
+      parsedHeader.type === "session" &&
+      parsedHeader.version === 3 &&
+      typeof parsedHeader.id === "string" &&
+      metaRecord?.kind === AIDEN_SESSION_METADATA_KIND &&
+      metaRecord.chatId === parsedHeader.id
+    ) {
+      legacyOwnerId = parsedHeader.id;
+    }
+    if (
+      parsedHeader.kind === "header" &&
+      (parsedHeader.version === 4 || (parsedHeader.v === 4 && parsedHeader.storageVersion === 1)) &&
+      typeof parsedHeader.id === "string" &&
+      (parsedHeader.v === 4 ||
+        (metaRecord?.kind === AIDEN_SESSION_METADATA_KIND && metaRecord.chatId === parsedHeader.id))
+    ) {
+      currentHeaderOwnerId = parsedHeader.id;
+    }
+    const hint =
+      typeof metaRecord?.chatId === "string"
+        ? metaRecord.chatId
+        : typeof parsedHeader.id === "string"
+          ? parsedHeader.id
+          : undefined;
+    if (hint) migrationBackupOwnerId = hint;
+  }
+
+  if (isRecord(parsedHeader) && parsedHeader.type === "session" && parsedHeader.version === 3) {
+    return {
+      stamp,
+      modifiedAt: mtimeMs,
+      legacyV3: true,
+      ...(legacyOwnerId ? { legacyOwnerId } : {}),
+      ...(migrationBackupOwnerId ? { migrationBackupOwnerId } : {}),
+    };
+  }
+
+  const includeSession = options.includeSession !== false;
+  if (isJsonlV4StorageHeader(parsedHeader)) {
+    let session: PiPersistentSessionMetadata | undefined;
+    if (includeSession) {
+      let custom = options.activeMetadata?.metadata;
+      if (!options.activeMetadata) {
+        if (fullText !== undefined) {
+          custom = metadataFromLines(fullText.split("\n")).custom;
+        } else {
+          const lastNewline = prefix.lastIndexOf(10);
+          const complete = lastNewline < 0 ? Buffer.alloc(0) : prefix.subarray(0, lastNewline + 1);
+          const scanned = metadataFromLines(decodeUtf8(complete).split("\n"));
+          custom = scanned.custom;
+          if (!scanned.legacyV3 && custom === undefined && size > prefix.length) {
+            custom = metadataFromLines(
+              decodeUtf8(await readRegularFile(filePath)).split("\n"),
+            ).custom;
+          }
+        }
+      }
+      session = {
+        id: parsedHeader.id,
+        createdAt: parsedHeader.createdAt,
+        cwd: parsedHeader.cwd,
+        path: filePath,
+        modifiedAt: mtimeMs,
+        sourceFormat: 4,
+        storageVersion: parsedHeader.storageVersion,
+        ...(parsedHeader.parentSessionId === undefined
+          ? {}
+          : { parentSessionId: parsedHeader.parentSessionId }),
+        ...(parsedHeader.legacyParentSessionPath === undefined
+          ? {}
+          : { legacyParentSessionPath: parsedHeader.legacyParentSessionPath }),
+        ...(custom === undefined ? {} : { metadata: custom }),
+      };
+    }
+    return {
+      stamp,
+      modifiedAt: mtimeMs,
+      legacyV3: false,
+      ...(currentHeaderOwnerId ? { currentHeaderOwnerId } : {}),
+      ...(migrationBackupOwnerId ? { migrationBackupOwnerId } : {}),
+      ...(session ? { session } : {}),
+    };
+  }
+
+  const old = includeSession ? parseOldPiV4Header(firstLine) : undefined;
+  return {
+    stamp,
+    modifiedAt: mtimeMs,
+    legacyV3: false,
+    ...(currentHeaderOwnerId ? { currentHeaderOwnerId } : {}),
+    ...(migrationBackupOwnerId ? { migrationBackupOwnerId } : {}),
+    ...(old
+      ? {
+          session: {
+            id: old.id,
+            createdAt: old.createdAt,
+            cwd: old.cwd,
+            path: filePath,
+            modifiedAt: mtimeMs,
+            sourceFormat: 4,
+            storageVersion: 0,
+            ...(old.parentSessionId === undefined ? {} : { parentSessionId: old.parentSessionId }),
+            ...(old.legacyParentSessionPath === undefined
+              ? {}
+              : { legacyParentSessionPath: old.legacyParentSessionPath }),
+            ...(old.metadata === undefined ? {} : { metadata: old.metadata }),
+          },
+        }
+      : {}),
+  };
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(limit, items.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        results[index] = await mapper(items[index]!);
+      }
+    }),
+  );
+  return results;
 }
 
 class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
   readonly #repository: JsonlSessionRepo;
   readonly #activeMetadata = new Map<string, PiPersistentSessionMetadata>();
   readonly #activeSessions = new Map<string, Session<JsonlSessionMetadata>>();
+  readonly #listCache = new Map<
+    string,
+    { stamp: string; session: PiPersistentSessionMetadata | undefined }
+  >();
   readonly #root: string;
   readonly #pendingCreates = new Set<string>();
 
@@ -118,85 +341,63 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
   }
 
   async list(): Promise<PiPersistentSessionMetadata[]> {
-    const listed = await this.#repository.list(undefined, TODO_CONTEXT);
-    const current: Array<PiPersistentSessionMetadata | undefined> = await Promise.all(
-      listed.map(async (metadata): Promise<PiPersistentSessionMetadata | undefined> => {
-        const active = this.#activeMetadata.get(metadata.path);
-        let custom = active?.metadata;
-        if (!active) {
-          const stored = await readAidenMetadata(metadata.path);
-          if (stored.legacyV3) return undefined;
-          custom = stored.custom;
-        }
-        return {
-          id: metadata.id,
-          createdAt: metadata.createdAt,
-          cwd: metadata.cwd,
-          path: metadata.path,
-          modifiedAt: metadata.modifiedAt,
-          sourceFormat: 4 as const,
-          storageVersion: metadata.storageVersion,
-          ...(metadata.parentSessionId === undefined
-            ? {}
-            : { parentSessionId: metadata.parentSessionId }),
-          ...(metadata.legacyParentSessionPath === undefined
-            ? {}
-            : { legacyParentSessionPath: metadata.legacyParentSessionPath }),
-          ...(custom === undefined ? {} : { metadata: custom }),
-        };
-      }),
-    );
-    const old: PiPersistentSessionMetadata[] = [];
+    const filePaths: string[] = [];
     for (const directory of await readdir(this.#root, { withFileTypes: true })) {
       if (!directory.isDirectory()) continue;
       const directoryPath = path.join(this.#root, directory.name);
       for (const file of await readdir(directoryPath, { withFileTypes: true })) {
         if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
-        const filePath = path.join(directoryPath, file.name);
-        const handle = await open(
-          filePath,
-          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-        );
-        let headerLine: string;
-        try {
-          if (!(await handle.stat()).isFile())
-            throw new Error("Pi journal discovery found a non-regular file.");
-          const buffer = Buffer.alloc(65_536);
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-          headerLine = buffer.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0] ?? "";
-        } finally {
-          await handle.close();
-        }
-        const header = parseOldPiV4Header(headerLine);
-        if (!header) continue;
-        const fileInfo = await stat(filePath);
-        old.push({
-          id: header.id,
-          createdAt: header.createdAt,
-          cwd: header.cwd,
-          path: filePath,
-          modifiedAt: fileInfo.mtimeMs,
-          sourceFormat: 4,
-          storageVersion: 0,
-          ...(header.parentSessionId === undefined
-            ? {}
-            : { parentSessionId: header.parentSessionId }),
-          ...(header.legacyParentSessionPath === undefined
-            ? {}
-            : { legacyParentSessionPath: header.legacyParentSessionPath }),
-          ...(header.metadata === undefined ? {} : { metadata: header.metadata }),
-        });
+        filePaths.push(path.join(directoryPath, file.name));
       }
     }
-    return [
-      ...current.filter((entry): entry is PiPersistentSessionMetadata => entry !== undefined),
-      ...old,
-    ].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    const seen = new Set(filePaths);
+    for (const cachedPath of this.#listCache.keys()) {
+      if (!seen.has(cachedPath)) this.#listCache.delete(cachedPath);
+    }
+
+    const entries = await mapWithConcurrency(filePaths, REPO_LIST_CONCURRENCY, async (filePath) => {
+      const active = this.#activeMetadata.get(filePath);
+      const cached = this.#listCache.get(filePath);
+      if (cached) {
+        let info: Awaited<ReturnType<typeof lstat>> | undefined;
+        try {
+          info = await lstat(filePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            this.#listCache.delete(filePath);
+            return undefined;
+          }
+          throw error;
+        }
+        if (info.isSymbolicLink() || !info.isFile()) {
+          throw new Error("Pi journal discovery found a non-regular file.");
+        }
+        const stamp = piSessionFileStamp(info);
+        if (cached.stamp === stamp) {
+          if (active && cached.session) {
+            return { ...cached.session, modifiedAt: info.mtimeMs };
+          }
+          return cached.session;
+        }
+      }
+
+      const inspected = await inspectPiSessionFile(filePath, {
+        activeMetadata: active,
+        includeSession: true,
+      });
+      this.#listCache.set(filePath, { stamp: inspected.stamp, session: inspected.session });
+      return inspected.session;
+    });
+
+    return entries
+      .filter((entry): entry is PiPersistentSessionMetadata => entry !== undefined)
+      .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
   }
 
   async open(
     metadata: PiPersistentSessionMetadata,
   ): Promise<PiSessionPort<PiPersistentSessionMetadata>> {
+    this.#listCache.delete(metadata.path);
     if (metadata.storageVersion === 0) await upgradeOldPiV4File(metadata.path);
     const nativeMetadata = { ...metadata, storageVersion: 1 } as JsonlSessionMetadata;
     const session = await this.#repository.open(nativeMetadata, TODO_CONTEXT);
@@ -254,6 +455,7 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
     };
     this.#activeMetadata.set(metadata.path, metadata);
     this.#activeSessions.set(metadata.path, session);
+    this.#listCache.delete(metadata.path);
     return createPiSessionPort(session, metadata);
   }
 
@@ -322,6 +524,7 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
     if (hasOwnedBackup) await unlink(backupPath);
     this.#activeMetadata.delete(metadata.path);
     this.#activeSessions.delete(metadata.path);
+    this.#listCache.delete(metadata.path);
   }
 }
 

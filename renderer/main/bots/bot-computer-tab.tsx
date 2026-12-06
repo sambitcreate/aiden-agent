@@ -13,6 +13,7 @@
 //   leave the screen.
 
 import * as React from "react";
+import "../../components/browser-devices.css";
 import { MousePointerClick, PictureInPicture2, Play, RefreshCw, Undo2 } from "lucide-react";
 import { AidenActivityMark } from "../../components/aiden-activity-mark";
 import { BotAvatar } from "../../components/bot-avatar";
@@ -23,9 +24,9 @@ import {
   DEVICE_SCREEN_CONTAINER_STYLE,
   fittedScreenStyle,
 } from "../../lib/device-display-rotation";
-import { botComputersApi } from "../../lib/ipc";
+import { botComputersApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { useBots } from "../../lib/queries";
+import { useBots } from "../../lib/queries-bots";
 import { useBotComputersCache, useBotComputersStatus } from "../../lib/use-bot-computers";
 import { useBotLive } from "../../lib/use-bot-live";
 import { useDeviceScreenWheel } from "../../lib/use-device-screen-wheel";

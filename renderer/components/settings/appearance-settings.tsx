@@ -20,7 +20,7 @@ import { isInlineVisualsMode, type InlineVisualsMode } from "../../shared/appear
 import type { LinuxTitleBarPreference, WindowChrome } from "../../shared/window-chrome";
 import { settingsApi } from "../../lib/ipc";
 import { errorMessage } from "../../lib/ipc-error";
-import { useBots } from "../../lib/queries";
+import { useBots } from "../../lib/queries-bots";
 import { showsBotToolActivity } from "../../shared/bots";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { useWindowChrome } from "../../lib/window-chrome";

@@ -7,6 +7,7 @@ import { createPortableConfigStores } from "./portable-config-core.js";
 import { aidenConfigDir } from "./aiden-config-dir.js";
 import { invalidateChangedMcpConfigurationLeases } from "./mcp-config-lease.js";
 import { invalidateBotRuntimeInventoryAuthority } from "./bot-runtime-inventory-lease.js";
+import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import {
   invalidateChangedBotPortableAuthority,
   invalidateChangedBotProviderModelAuthority,
@@ -15,6 +16,7 @@ import {
 
 export const configStores = createPortableConfigStores(() => aidenConfigDir(), undefined, {
   beforePortableExternalCacheCommit: (previous, next) => {
+    resetLegacyPiCredentialMigration();
     invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
     if (!previous) return;
     invalidateChangedMcpConfigurationLeases(previous.mcpServers, next.mcpServers);
@@ -24,8 +26,10 @@ export const configStores = createPortableConfigStores(() => aidenConfigDir(), u
     if (!previous) return;
     invalidateChangedMcpConfigurationLeases(previous.mcpServers, next.mcpServers);
   },
-  afterPortableWritePublish: (previous, next) =>
-    invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
+  afterPortableWritePublish: (previous, next) => {
+    resetLegacyPiCredentialMigration();
+    invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
+  },
   beforeSettingsExternalCacheCommit: (previous, next) =>
     invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
   beforeSettingsWritePublish: (previous, next) =>

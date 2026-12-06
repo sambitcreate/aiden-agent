@@ -55,37 +55,100 @@ export {
   type PlaceFrameInput,
 } from "../shared/design-canvas/placement";
 
+interface CachedDesignNodeEntry {
+  readonly hidden: boolean;
+  readonly fromFrame: DesignFrame | undefined;
+  readonly toFrame: DesignFrame | undefined;
+  readonly position: { x: number; y: number };
+  readonly width: number;
+  readonly height: number;
+  readonly data: DesignNode["data"];
+  unselectedNode: DesignNode | undefined;
+  selectedNode: DesignNode | undefined;
+}
+
+// A line takes the pointer only where it is drawn, so what is under its box stays reachable.
+const LINE_NODE_STYLE = { pointerEvents: "none" as const };
+const designNodeCache = new WeakMap<DesignFrame, CachedDesignNodeEntry>();
+
+function buildDesignNode(
+  frame: DesignFrame,
+  entry: CachedDesignNodeEntry,
+  selected: boolean,
+): DesignNode {
+  return {
+    id: frame.id,
+    type: frame.kind,
+    position: entry.position,
+    width: entry.width,
+    height: entry.height,
+    selected,
+    ...(entry.hidden ? { hidden: true } : {}),
+    // A locked item can be selected (to unlock it) but not moved, resized or removed.
+    ...(frame.locked ? { draggable: false, deletable: false, className: "design-locked" } : {}),
+    data: entry.data,
+    ...(isDesignLine(frame.kind) ? { style: LINE_NODE_STYLE } : {}),
+  };
+}
+
 /** One page as React Flow nodes; frames on other pages are not drawn. */
 export function nodesFromCanvas(
   doc: DesignCanvas,
   pageId: string,
   selection: ReadonlySet<string>,
 ): DesignNode[] {
-  const onPage = doc.frames.filter((frame) => frame.pageId === pageId);
-  const containers = onPage.filter((frame) => isDesignContainer(frame.kind));
-  const others = onPage.filter((frame) => !isDesignContainer(frame.kind));
-  const byId = new Map(doc.frames.map((frame) => [frame.id, frame]));
-  return [...containers, ...others].map((frame): DesignNode => {
-    const geometry = frame.kind === "connector" ? connectorGeometry(byId, frame) : undefined;
-    const box = geometry?.box ?? frame;
+  const byId = new Map<string, DesignFrame>();
+  const containers: DesignFrame[] = [];
+  const others: DesignFrame[] = [];
+  for (const frame of doc.frames) {
+    byId.set(frame.id, frame);
+    if (frame.pageId !== pageId) continue;
+    if (isDesignContainer(frame.kind)) {
+      containers.push(frame);
+    } else {
+      others.push(frame);
+    }
+  }
+  const ordered = containers.concat(others);
+  return ordered.map((frame): DesignNode => {
+    const isConnector = frame.kind === "connector";
+    const fromId = isConnector ? frame.ends?.[0]?.frameId : undefined;
+    const toId = isConnector ? frame.ends?.[1]?.frameId : undefined;
+    const fromFrame = fromId !== undefined ? byId.get(fromId) : undefined;
+    const toFrame = toId !== undefined ? byId.get(toId) : undefined;
     // An item in a hidden group or artboard is hidden with it.
     const hidden =
       frame.hidden === true ||
       (frame.groupId !== undefined && byId.get(frame.groupId)?.hidden === true);
-    return {
-      id: frame.id,
-      type: frame.kind,
-      position: { x: box.x, y: box.y },
-      width: box.w,
-      height: box.h,
-      selected: selection.has(frame.id),
-      ...(hidden ? { hidden: true } : {}),
-      // A locked item can be selected (to unlock it) but not moved, resized or removed.
-      ...(frame.locked ? { draggable: false, deletable: false, className: "design-locked" } : {}),
-      data: geometry ? { frame, ends: geometry.ends } : { frame },
-      // A line takes the pointer only where it is drawn, so what is under its box stays reachable.
-      ...(isDesignLine(frame.kind) ? { style: { pointerEvents: "none" as const } } : {}),
-    };
+    let entry = designNodeCache.get(frame);
+    if (
+      !entry ||
+      entry.hidden !== hidden ||
+      entry.fromFrame !== fromFrame ||
+      entry.toFrame !== toFrame
+    ) {
+      const geometry = isConnector ? connectorGeometry(byId, frame) : undefined;
+      const box = geometry?.box ?? frame;
+      entry = {
+        hidden,
+        fromFrame,
+        toFrame,
+        position: { x: box.x, y: box.y },
+        width: box.w,
+        height: box.h,
+        data: geometry ? { frame, ends: geometry.ends } : { frame },
+        unselectedNode: undefined,
+        selectedNode: undefined,
+      };
+      designNodeCache.set(frame, entry);
+    }
+    const selected = selection.has(frame.id);
+    if (selected) {
+      entry.selectedNode ??= buildDesignNode(frame, entry, true);
+      return entry.selectedNode;
+    }
+    entry.unselectedNode ??= buildDesignNode(frame, entry, false);
+    return entry.unselectedNode;
   });
 }
 

@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, Loader2, RefreshCw } from "lucide-react";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { storageApi } from "../../lib/ipc";
+import { storageApi } from "../../lib/ipc-settings";
 import { settingsLocation } from "../../lib/settings-section";
 import { availableSettingsDestinations, type SettingsSection } from "../../shared/settings-section";
 import {

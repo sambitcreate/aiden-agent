@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Button } from "./ui";
+import { Button } from "./ui-core";
 import { windowControlsApi } from "../lib/ipc";
 import {
   setWindowControlsState,

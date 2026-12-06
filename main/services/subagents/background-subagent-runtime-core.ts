@@ -1505,3 +1505,39 @@ export function createBackgroundSubagentRuntimeV2(
 }
 
 export type BackgroundSubagentRuntimeV2 = ReturnType<typeof createBackgroundSubagentRuntimeV2>;
+
+/**
+ * Single-flight lazy initialization and one-time startup reconciliation gate.
+ * Marks startup reconciliation complete only after `reconcileStartup()` succeeds,
+ * so a transient failure retries on the next caller rather than silently skipping
+ * persisted run/worktree recovery for the rest of the process.
+ */
+export function createBackgroundSubagentReadinessGate(deps: {
+  installControls: () => void;
+  initializeStore: () => Promise<void>;
+  reconcileStartup: () => Promise<unknown>;
+}) {
+  let startupReconciled = false;
+  let readyPromise: Promise<void> | undefined;
+  return {
+    noteStartupReconciled(): void {
+      startupReconciled = true;
+    },
+    async ensureReady(): Promise<void> {
+      deps.installControls();
+      if (!readyPromise) {
+        readyPromise = (async () => {
+          await deps.initializeStore();
+          if (!startupReconciled) {
+            await deps.reconcileStartup();
+            startupReconciled = true;
+          }
+        })().catch((error) => {
+          readyPromise = undefined;
+          throw error;
+        });
+      }
+      await readyPromise;
+    },
+  };
+}

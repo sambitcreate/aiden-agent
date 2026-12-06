@@ -182,12 +182,325 @@ export type DesignNodeContextValue = {
   flushCanvas(): Promise<boolean>;
 };
 
+export type DesignNodeActions = Pick<
+  DesignNodeContextValue,
+  | "chatId"
+  | "workspaceId"
+  | "enter"
+  | "leave"
+  | "openInBrowser"
+  | "markMissing"
+  | "remove"
+  | "update"
+  | "openFullWindow"
+  | "download"
+  | "comment"
+  | "moveEnd"
+  | "edit"
+  | "autoFocusDone"
+  | "onPageEdit"
+  | "pageEditCommand"
+  | "pageEditFinish"
+  | "pageEditComment"
+  | "rename"
+  | "resizeStart"
+  | "setViewport"
+  | "addAppView"
+  | "duplicateAppPage"
+  | "duplicateComponentCard"
+  | "activateComponentCards"
+  | "checkConsistency"
+  | "trashAppPage"
+  | "exploreDirections"
+  | "adoptDirection"
+  | "adoptActions"
+  | "toggleReadyForDev"
+  | "reconfirmReadyForDev"
+  | "handoffToPr"
+  | "flushCanvas"
+>;
+
+export type DesignNodeReactiveState = Pick<
+  DesignNodeContextValue,
+  | "grant"
+  | "live"
+  | "visible"
+  | "entered"
+  | "autoFocusId"
+  | "editing"
+  | "pageEditing"
+  | "renaming"
+  | "activeResize"
+  | "trashing"
+  | "stylesWatchFailed"
+  | "firstLiveAppFrame"
+  | "versionOf"
+  | "frameVersionOf"
+  | "componentCardFrameIds"
+  | "boardSnapshot"
+  | "boardSaveGen"
+  | "appScheme"
+  | "componentSnapshotSkipped"
+  | "directionInfo"
+  | "adoptState"
+  | "unresolvedCommentCount"
+  | "fileLastChangedAt"
+  | "appLastSavedAt"
+>;
+
+class DesignNodeStore {
+  private state: DesignNodeReactiveState;
+  private readonly listeners = new Set<() => void>();
+
+  constructor(initialState: DesignNodeReactiveState) {
+    this.state = initialState;
+  }
+
+  getSnapshot = (): DesignNodeReactiveState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  setState(next: DesignNodeReactiveState): void {
+    if (this.state === next) return;
+    this.state = next;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
 export const DesignNodeContext = React.createContext<DesignNodeContextValue | null>(null);
+const DesignNodeActionsContext = React.createContext<DesignNodeActions | null>(null);
+const DesignNodeStoreContext = React.createContext<DesignNodeStore | null>(null);
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
+export function DesignNodeProvider({
+  actions,
+  state,
+  children,
+}: {
+  actions: DesignNodeActions;
+  state: DesignNodeReactiveState;
+  children: React.ReactNode;
+}): React.ReactElement {
+  const storeRef = React.useRef<DesignNodeStore | null>(null);
+  if (storeRef.current === null) {
+    storeRef.current = new DesignNodeStore(state);
+  }
+  const store = storeRef.current;
+
+  useIsomorphicLayoutEffect(() => {
+    store.setState(state);
+  }, [store, state]);
+
+  return React.createElement(
+    DesignNodeActionsContext.Provider,
+    { value: actions },
+    React.createElement(DesignNodeStoreContext.Provider, { value: store }, children),
+  );
+}
+
+const noopSubscribe = () => () => {};
+
+export function useDesignNodeActions(): DesignNodeActions {
+  const actions = React.useContext(DesignNodeActionsContext);
+  const legacy = React.useContext(DesignNodeContext);
+  const resolved = actions ?? legacy;
+  if (!resolved) throw new Error("Design nodes render inside the design canvas.");
+  return resolved;
+}
+
+export function useDesignNodeSelector<T>(
+  selector: (state: DesignNodeReactiveState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const store = React.useContext(DesignNodeStoreContext);
+  const legacy = React.useContext(DesignNodeContext);
+  if (!store && !legacy) {
+    throw new Error("Design nodes render inside the design canvas.");
+  }
+  const cachedRef = React.useRef<{ hasValue: boolean; value: T }>({
+    hasValue: false,
+    value: undefined as T,
+  });
+  const getSnapshot = () => {
+    const state: DesignNodeReactiveState = store ? store.getSnapshot() : legacy!;
+    const next = selector(state);
+    if (cachedRef.current.hasValue && isEqual(cachedRef.current.value, next)) {
+      return cachedRef.current.value;
+    }
+    cachedRef.current = { hasValue: true, value: next };
+    return next;
+  };
+  return React.useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    getSnapshot,
+    getSnapshot,
+  );
+}
+
+function firstLiveAppEqual(
+  a: { frameId: string; title: string } | null,
+  b: { frameId: string; title: string } | null,
+): boolean {
+  return a === b || (a !== null && b !== null && a.frameId === b.frameId && a.title === b.title);
+}
+
+function directionInfoEqual(a: AppDirectionInfo | null, b: AppDirectionInfo | null): boolean {
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.n === b.n &&
+      a.originalRoute === b.originalRoute &&
+      a.locked === b.locked)
+  );
+}
+
+export function useDesignNodeGrant(): string | null {
+  return useDesignNodeSelector((state) => state.grant);
+}
+
+export function useDesignNodeVisible(): boolean {
+  return useDesignNodeSelector((state) => state.visible);
+}
+
+export function useDesignNodeLive(frameId: string): boolean {
+  return useDesignNodeSelector((state) => state.live.has(frameId));
+}
+
+export function useDesignNodeEntered(frameId: string): boolean {
+  return useDesignNodeSelector((state) => state.entered === frameId);
+}
+
+export function useDesignNodeAutoFocus(frameId: string): boolean {
+  return useDesignNodeSelector((state) => state.autoFocusId === frameId);
+}
+
+export function useDesignNodeEditing(frameId: string): boolean {
+  return useDesignNodeSelector((state) => state.editing === frameId);
+}
+
+export function useDesignNodeRenaming(frameId: string): boolean {
+  return useDesignNodeSelector((state) => state.renaming === frameId);
+}
+
+export function useDesignNodeTrashing(frameId: string): boolean {
+  return useDesignNodeSelector((state) => state.trashing.has(frameId));
+}
+
+export function useDesignNodeActiveResize(frameId: string): AppResizeMode | null {
+  return useDesignNodeSelector((state) =>
+    state.activeResize?.frameId === frameId ? state.activeResize.side : null,
+  );
+}
+
+export function useDesignNodePageEditing(frameId: string): DesignPageElement | null {
+  return useDesignNodeSelector((state) =>
+    state.pageEditing?.frameId === frameId ? state.pageEditing.element : null,
+  );
+}
+
+export function useDesignNodePathVersion(path: string | undefined): number {
+  return useDesignNodeSelector((state) => state.versionOf(path));
+}
+
+export function useDesignNodeFrameVersion(frame: {
+  id: string;
+  path?: string | undefined;
+}): number {
+  return useDesignNodeSelector((state) => state.frameVersionOf(frame));
+}
+
+export function useDesignNodeStylesWatchFailed(appRoot: string): boolean {
+  return useDesignNodeSelector((state) => state.stylesWatchFailed(appRoot));
+}
+
+export function useDesignNodeFirstLiveAppFrame(
+  appRoot: string | null,
+): { frameId: string; title: string } | null {
+  return useDesignNodeSelector(
+    (state) => (appRoot === null ? null : state.firstLiveAppFrame(appRoot)),
+    firstLiveAppEqual,
+  );
+}
+
+export function useDesignNodeComponentCardFrameIds():
+  | DesignNodeReactiveState["componentCardFrameIds"]
+  | undefined {
+  return useDesignNodeSelector((state) => state.componentCardFrameIds);
+}
+
+export function useDesignNodeBoardSnapshot(): DesignBoardSnapshot | null | undefined {
+  return useDesignNodeSelector((state) => state.boardSnapshot);
+}
+
+export function useDesignNodeBoardSaveGen(appRoot: string): number {
+  return useDesignNodeSelector((state) => state.boardSaveGen?.(appRoot) ?? 0);
+}
+
+export function useDesignNodeAppScheme(): "light" | "dark" {
+  return useDesignNodeSelector((state) => state.appScheme ?? "light");
+}
+
+export function useDesignNodeComponentSnapshotSkipped(
+  frameId: string,
+  snapshotKey: string | null,
+): boolean {
+  return useDesignNodeSelector((state) =>
+    snapshotKey !== null
+      ? (state.componentSnapshotSkipped?.(frameId, snapshotKey) ?? false)
+      : false,
+  );
+}
+
+export function useDesignNodeDirectionInfo(
+  frameId: string,
+  enabled = true,
+): AppDirectionInfo | null {
+  return useDesignNodeSelector(
+    (state) => (enabled ? (state.directionInfo?.(frameId) ?? null) : null),
+    directionInfoEqual,
+  );
+}
+
+export function useDesignNodeAdoptState(enabled = true): AppMoreAdopt["state"] | undefined {
+  return useDesignNodeSelector((state) => (enabled ? state.adoptState : undefined));
+}
+
+export function useDesignNodeUnresolvedCommentCount(frameId: string): number {
+  return useDesignNodeSelector((state) => state.unresolvedCommentCount?.(frameId) ?? 0);
+}
+
+export function useDesignNodeFileLastChangedAt(path: string | undefined): number | null {
+  return useDesignNodeSelector((state) => state.fileLastChangedAt?.(path) ?? null);
+}
+
+export function useDesignNodeAppLastSavedAt(appRoot: string | undefined): number | null {
+  return useDesignNodeSelector((state) => state.appLastSavedAt?.(appRoot) ?? null);
+}
 
 export function useDesignNodeContext(): DesignNodeContextValue {
-  const value = React.useContext(DesignNodeContext);
-  if (!value) throw new Error("Design nodes render inside the design canvas.");
-  return value;
+  const actions = React.useContext(DesignNodeActionsContext);
+  const store = React.useContext(DesignNodeStoreContext);
+  const legacy = React.useContext(DesignNodeContext);
+  const state = React.useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    () => (store ? store.getSnapshot() : legacy),
+    () => (store ? store.getSnapshot() : legacy),
+  );
+  if (actions && state) {
+    return { ...actions, ...state };
+  }
+  if (!legacy) throw new Error("Design nodes render inside the design canvas.");
+  return legacy;
 }
 
 /** `aiden-design` addresses carry the file's version so a changed file reloads in place. */

@@ -1591,12 +1591,8 @@ test("artifact chrome promotes one interactive iframe into the modal top layer",
   );
   assert.match(messageList, /assistantPresentationRows\(/u);
   assert.doesNotMatch(messageList, /MINIMUM_VISUALIZING_MS/u);
-  const chatPane = await fs.readFile(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "../../renderer/main/chat-pane.tsx"),
-    "utf8",
-  );
   assert.match(
-    chatPane,
+    messageList,
     /hasActiveToolStep\(displayedGenerationTimeline, RENDER_ARTIFACT_TOOL_NAME\)/u,
   );
 

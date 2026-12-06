@@ -1,4 +1,5 @@
 import { chatBrowserState } from "../shared/browser";
+import "./browser-devices.css";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import {
@@ -48,6 +49,7 @@ import {
   browserNativeViewObstructed,
   browserOcclusionMutated,
   browserOcclusionScrolled,
+  browserOcclusionTransitionEnded,
 } from "../lib/browser-ui-state";
 import {
   Button,
@@ -407,12 +409,33 @@ export function BrowserPanel({
     },
   });
 
+  const lastHiddenTabRef = React.useRef<string>("");
+  const canObserve = Boolean(
+    tab && surfaceActive && !needsSelection && ready && !annotation && !settingsOpen,
+  );
   // Main-owned page views stay alive while hidden. They must be removed from the
   // native stacking order whenever a renderer menu, dialog or annotation covers them.
   React.useLayoutEffect(() => {
-    if (!tab || !hostRef.current) return;
     const host = hostRef.current;
-    const tabId = tab.id;
+    const tabId = tab?.id;
+    const shouldObserve = Boolean(tabId && host && canObserve);
+    if (!shouldObserve || !tabId || !host) {
+      if (tabId) {
+        const hiddenKey = `${workspaceId}:${tabId}`;
+        if (lastHiddenTabRef.current !== hiddenKey) {
+          lastHiddenTabRef.current = hiddenKey;
+          void enqueueBrowserPresentation(() =>
+            browserApi.command(workspaceId, { action: "present", tabId, visible: false }),
+          ).catch(() => {
+            if (lastHiddenTabRef.current === hiddenKey) lastHiddenTabRef.current = "";
+          });
+        }
+      } else {
+        lastHiddenTabRef.current = "";
+      }
+      return;
+    }
+    lastHiddenTabRef.current = "";
     let frame = 0;
     let disposed = false;
     let previous = "";
@@ -428,14 +451,7 @@ export function BrowserPanel({
             occluders.map((element) => element.getBoundingClientRect()),
           )
         : false;
-      const visible =
-        !needsSelection &&
-        surfaceActive &&
-        ready &&
-        !annotation &&
-        !settingsOpen &&
-        !overlay &&
-        Boolean(bounds);
+      const visible = canObserve && !overlay && Boolean(bounds);
       const currentChatId = presentationChatIdRef.current;
       const intent =
         visible && currentChatId !== undefined && presentationIntentRef.current > 0
@@ -470,6 +486,9 @@ export function BrowserPanel({
     const scrolled = (event: Event) => {
       if (browserOcclusionScrolled(event.target, host, occluders)) schedule();
     };
+    const transitionEnded = (event: Event) => {
+      if (browserOcclusionTransitionEnded(event.target, host, occluders)) schedule();
+    };
     overlays.observe(document.body, {
       childList: true,
       subtree: true,
@@ -478,7 +497,7 @@ export function BrowserPanel({
     });
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", scrolled, true);
-    document.addEventListener("transitionend", schedule, true);
+    document.addEventListener("transitionend", transitionEnded, true);
     present();
     return () => {
       disposed = true;
@@ -488,21 +507,16 @@ export function BrowserPanel({
       if (presentationRef.current === schedule) presentationRef.current = null;
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", scrolled, true);
-      document.removeEventListener("transitionend", schedule, true);
+      document.removeEventListener("transitionend", transitionEnded, true);
+      const hiddenKey = `${workspaceId}:${tabId}`;
+      lastHiddenTabRef.current = hiddenKey;
       void enqueueBrowserPresentation(() =>
         browserApi.command(workspaceId, { action: "present", tabId, visible: false }),
-      ).catch(() => undefined);
+      ).catch(() => {
+        if (lastHiddenTabRef.current === hiddenKey) lastHiddenTabRef.current = "";
+      });
     };
-  }, [
-    workspaceId,
-    tab?.id,
-    tab?.floating,
-    needsSelection,
-    surfaceActive,
-    ready,
-    annotation,
-    settingsOpen,
-  ]);
+  }, [workspaceId, tab?.id, tab?.floating, canObserve]);
 
   const submitAddress = React.useCallback(
     (url: string) => {

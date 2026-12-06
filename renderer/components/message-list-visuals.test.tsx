@@ -4,7 +4,9 @@ import { afterEach, test } from "node:test";
 import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
-import { MessageList } from "./message-list";
+import { MessageList, preloadHtmlArtifactFrames } from "./message-list";
+
+await preloadHtmlArtifactFrames();
 import { Toaster } from "./ui";
 import { KeepVisualChatContext } from "../lib/visual-menu-actions";
 import {

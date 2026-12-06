@@ -2,14 +2,24 @@ import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 import { MCP_PRESETS } from "../../../main/services/mcp-presets";
 import { BotConnectionSetupHost } from "./bot-connection-setup-host";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useRouterState } from "@tanstack/react-router";
-import { BotsView } from "../bots-view";
 import { QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "../../lib/queries";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture } from "./test-fixtures";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("../bots-view");
 import {
   BOT_SIDEBAR_PREFERENCES_KEY,
   serializeBotSidebarPreferences,

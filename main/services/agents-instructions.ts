@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentContext } from "@earendil-works/pi-agent-core";
@@ -124,6 +125,52 @@ async function readAnchored(
   }
 }
 
+const MAX_AGENTS_INSTRUCTION_CACHE_ENTRIES = 64;
+
+interface CachedAgentsInstructionEntry {
+  readonly stamp: string;
+  readonly instructions: string;
+  readonly truncated: boolean;
+  readonly truncatedSizeBytes?: number;
+  readonly truncatedFingerprint?: string;
+}
+
+/**
+ * Bounded stat-stamped cache for production anchored `AGENTS.md` reads so repeat
+ * steps/turns avoid spawning `subagent-file-mutator` while files are unchanged.
+ */
+const productionInstructionCache = new Map<string, CachedAgentsInstructionEntry>();
+
+function formatAgentsStatStamp(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function setBoundedCacheEntry(
+  cache: Map<string, CachedAgentsInstructionEntry>,
+  key: string,
+  entry: CachedAgentsInstructionEntry,
+  maxEntries: number,
+): void {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+async function readCheckedRegularAgentsStat(filePath: string): Promise<BigIntStats> {
+  const stat = await fs.lstat(filePath, { bigint: true });
+  // A link could stand in for any file the user can read, so these stay refused.
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n) {
+    throw new Error(
+      "AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.",
+    );
+  }
+  return stat;
+}
+
 /** Pins roots once, refreshes only their root AGENTS.md at logical request boundaries. */
 export async function createAgentsInstructionRefresher(options: AgentsInstructionOptions) {
   await options.revalidate();
@@ -133,10 +180,11 @@ export async function createAgentsInstructionRefresher(options: AgentsInstructio
       options.workspaceRoot ? captureRoot(options.workspaceRoot, "workspace") : undefined,
     ])
   ).filter((root): root is Root => root !== undefined);
-  await options.revalidate();
   const nonce = agentsInstructionNonce(options.chatSecret);
   let previousBlock = "";
   let previousNotices = "";
+  const localCache = new Map<string, CachedAgentsInstructionEntry>();
+  const activeCache = options.read ? localCache : productionInstructionCache;
   const assertCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
     await options.revalidate(signal);
@@ -150,24 +198,25 @@ export async function createAgentsInstructionRefresher(options: AgentsInstructio
       await options.revalidate(signal);
       const records: { scope: Root["scope"]; instructions: string; truncated?: true }[] = [];
       const notices: AgentsInstructionNotice[] = [];
+      const pendingCacheWrites: Array<{
+        root: Root;
+        filePath: string;
+        cacheKey: string;
+        entry: CachedAgentsInstructionEntry;
+      }> = [];
       for (const root of roots) {
         await assertRoot(root);
         signal?.throwIfAborted();
-        let stat;
+        const filePath = path.join(root.canonicalPath, "AGENTS.md");
+        let stat: BigIntStats;
         try {
-          stat = await fs.lstat(path.join(root.canonicalPath, "AGENTS.md"));
+          stat = await readCheckedRegularAgentsStat(filePath);
         } catch (error) {
           if (absent(error)) {
             await assertRoot(root);
             continue;
           }
           throw error;
-        }
-        // A link could stand in for any file the user can read, so these stay refused.
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
-          throw new Error(
-            "AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.",
-          );
         }
         const sizeBytes = Number(stat.size);
         if (sizeBytes > AGENTS_INSTRUCTION_READ_BYTES) {
@@ -178,32 +227,69 @@ export async function createAgentsInstructionRefresher(options: AgentsInstructio
             limitBytes: AGENTS_INSTRUCTION_BYTES,
             fingerprint: noticeFingerprint(`${sizeBytes}:${stat.mtimeMs}`),
           });
-          await assertRoot(root);
           continue;
         }
-        const full = sizeBytes === 0 ? "" : await (options.read ?? readAnchored)(root, signal);
-        const instructions = truncateAgentsInstructions(full, AGENTS_INSTRUCTION_BYTES);
-        const truncated = instructions !== full;
-        if (truncated) {
+        if (sizeBytes === 0) {
+          continue;
+        }
+        const stamp = formatAgentsStatStamp(stat);
+        const cacheKey = `${filePath}\0${root.device}\0${root.inode}`;
+        let entry = activeCache.get(cacheKey);
+        if (!entry || entry.stamp !== stamp) {
+          const full = await (options.read ?? readAnchored)(root, signal);
+          const instructions = truncateAgentsInstructions(full, AGENTS_INSTRUCTION_BYTES);
+          const truncated = instructions !== full;
+          entry = {
+            stamp,
+            instructions,
+            truncated,
+            ...(truncated
+              ? {
+                  truncatedSizeBytes: Buffer.byteLength(full),
+                  truncatedFingerprint: noticeFingerprint(full),
+                }
+              : {}),
+          };
+          pendingCacheWrites.push({ root, filePath, cacheKey, entry });
+        }
+        if (entry.truncated) {
           notices.push({
             scope: root.scope,
             kind: "truncated",
-            sizeBytes: Buffer.byteLength(full),
+            sizeBytes: entry.truncatedSizeBytes!,
             limitBytes: AGENTS_INSTRUCTION_BYTES,
-            fingerprint: noticeFingerprint(full),
+            fingerprint: entry.truncatedFingerprint!,
           });
         }
-        await assertRoot(root);
-        signal?.throwIfAborted();
-        if (instructions.trim())
+        if (entry.instructions.trim()) {
           records.push({
             scope: root.scope,
-            instructions,
-            ...(truncated ? { truncated: true as const } : {}),
+            instructions: entry.instructions,
+            ...(entry.truncated ? { truncated: true as const } : {}),
           });
+        }
       }
-      await Promise.all(roots.map(assertRoot));
-      await options.revalidate(signal);
+      if (pendingCacheWrites.length > 0) {
+        await Promise.all(pendingCacheWrites.map((pending) => assertRoot(pending.root)));
+        await options.revalidate(signal);
+        signal?.throwIfAborted();
+        // Cache only after verifying neither root, permission, nor stat changed mid-read.
+        for (const pending of pendingCacheWrites) {
+          try {
+            const statAfter = await readCheckedRegularAgentsStat(pending.filePath);
+            if (formatAgentsStatStamp(statAfter) === pending.entry.stamp) {
+              setBoundedCacheEntry(
+                activeCache,
+                pending.cacheKey,
+                pending.entry,
+                MAX_AGENTS_INSTRUCTION_CACHE_ENTRIES,
+              );
+            }
+          } catch {
+            // Do not populate cache if the file vanished or changed during post-read validation.
+          }
+        }
+      }
       signal?.throwIfAborted();
       const noticeKey = JSON.stringify(notices);
       if (noticeKey !== previousNotices) {

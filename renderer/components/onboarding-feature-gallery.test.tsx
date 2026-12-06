@@ -1,14 +1,24 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
-import {
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const {
   filterOnboardingFeatures,
   ONBOARDING_FEATURE_GROUPS,
   onboardingFeatureDescription,
   OnboardingFeatureGallery,
   onboardingFeatures,
-} from "./onboarding-feature-gallery.js";
+} = await import("./onboarding-feature-gallery.js");
 import { visibleOnboardingFeatures } from "../lib/onboarding-provider.js";
 import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
 import { BotsArt, KeepGoingArt, ScheduledAutomationsArt } from "./onboarding-art/control-art.js";
