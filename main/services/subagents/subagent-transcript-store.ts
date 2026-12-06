@@ -11,7 +11,10 @@ import {
 } from "../../../renderer/shared/subagent-transcript.js";
 import { writeFileAtomic } from "../durable-fs.js";
 import type { SubagentTranscriptFactory } from "./subagent-supervisor-core.js";
-import { SubagentTranscriptRecorder } from "./subagent-transcript-recorder.js";
+import {
+  SubagentTranscriptRecorder,
+  trustedSubagentTranscriptJson,
+} from "./subagent-transcript-recorder.js";
 
 /** The folder inside a store root that holds one subfolder per chat. */
 export const SUBAGENT_TRANSCRIPTS_DIRECTORY = "transcripts";
@@ -124,13 +127,18 @@ export function createSubagentTranscriptStore(
   return {
     write(chatId, transcript, writeOptions = {}) {
       requireChatId(chatId);
-      if (
+      const trustedJson = trustedSubagentTranscriptJson(transcript);
+      if (trustedJson !== undefined) {
+        if (!isSafeSubagentIdentifier(transcript.runId)) {
+          return Promise.reject(new Error("Invalid helper conversation."));
+        }
+      } else if (
         !isSafeSubagentIdentifier(transcript.runId) ||
         parseSubagentTranscript(transcript) === undefined
       ) {
         return Promise.reject(new Error("Invalid helper conversation."));
       }
-      const serializedJson = JSON.stringify(transcript);
+      const serializedJson = trustedJson ?? JSON.stringify(transcript);
       if (Buffer.byteLength(serializedJson, "utf8") > MAX_SUBAGENT_TRANSCRIPT_BYTES) {
         return Promise.reject(new Error("Helper conversation is over its size limit."));
       }

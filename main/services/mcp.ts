@@ -320,6 +320,8 @@ export async function inspectConfiguredMcpToolsForBotCatalog(
     server.id,
     mcpRuntimeConnectionSnapshot(server),
     async () => {
+      const reused = await mcpManager.inspectToolsForBotCatalog(server, operationSignal, isCurrent);
+      if (reused !== undefined) return reused;
       const client = createMcpClient(AIDEN_MCP_CLIENT_NAME);
       try {
         // Bound the whole attempt (credential resolution and transport start
@@ -396,6 +398,10 @@ class McpManager {
   private readonly failures = new McpRecentFailures();
   private readonly prewarmer = new McpPrewarmer(() => this.closed);
   private readonly activity = new McpConnectionActivity();
+  private readonly clientSnapshots = new WeakMap<
+    McpClient,
+    ReturnType<typeof mcpRuntimeConnectionSnapshot>
+  >();
   private readonly disconnecting = new Set<Promise<void>>();
   private idleSweep: ReturnType<typeof setInterval> | undefined;
 
@@ -431,6 +437,7 @@ class McpManager {
               }),
               mcpRequestDeadline(MCP_DISCOVERY_DEADLINES.connectMs),
             );
+            this.clientSnapshots.set(client, mcpRuntimeConnectionSnapshot(server));
           },
           async (client) => {
             this.toolInventories.forget(client);
@@ -560,6 +567,52 @@ class McpManager {
 
   hasExistingConnector(id: string): boolean {
     return this.clients.peekConnected(id) !== undefined;
+  }
+
+  /**
+   * Reuse an already connected, generation-fenced live client for Bot catalog
+   * tool inspection when its runtime configuration matches, avoiding a fresh
+   * process spawn and immediate teardown.
+   */
+  async inspectToolsForBotCatalog(
+    server: McpServer,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ): Promise<readonly SubagentMcpRemoteTool[] | undefined> {
+    if (this.closed) return undefined;
+    const generation = this.connectionGeneration(server.id);
+    const existing = this.clients.peekConnected(server.id);
+    if (!existing) return undefined;
+    const connectedSnapshot = this.clientSnapshots.get(existing);
+    if (
+      !connectedSnapshot ||
+      !sameMcpRuntimeConnection(connectedSnapshot, mcpRuntimeConnectionSnapshot(server))
+    ) {
+      return undefined;
+    }
+    isCurrent();
+    this.assertGeneration(server.id, generation);
+    if (!this.clients.isConnected(server.id, existing)) return undefined;
+    const end = this.activity.begin(server.id);
+    try {
+      const tools = await listMcpToolInventory({
+        signal,
+        assertCurrent: () => {
+          isCurrent();
+          this.assertGeneration(server.id, generation);
+          if (!this.clients.isConnected(server.id, existing)) {
+            throw new Error("The MCP connection was superseded.");
+          }
+        },
+        listPage: (cursor, pageSignal) =>
+          listMcpToolPage(existing, cursor, botMcpRequestOptions(pageSignal), reportSkippedMcpTool),
+      });
+      isCurrent();
+      this.assertGeneration(server.id, generation);
+      return tools.map((tool) => mcpRemoteToolDescriptor(tool));
+    } finally {
+      end();
+    }
   }
 
   /** An accepted watch may keep an existing approved session; it never reconnects it. */

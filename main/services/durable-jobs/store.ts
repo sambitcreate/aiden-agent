@@ -64,6 +64,7 @@ export class DurableJobStore {
   private readonly file: string;
   private readonly rootIdentity: { dev: number; ino: number };
   private readonly fileIdentity: { dev: number; ino: number };
+  private readonly listeners = new Set<() => void>();
   private closed = false;
 
   constructor(
@@ -150,6 +151,56 @@ export class DurableJobStore {
       this.db.close();
       throw error;
     }
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notifyChange(): void {
+    if (this.listeners.size === 0) return;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // Worker wake faults must not abort store mutations.
+      }
+    }
+  }
+
+  nextWakeState(): { now: number; wakeAt: number | null } {
+    return this.transaction((now) => {
+      const rows = this.db
+        .prepare("SELECT * FROM jobs WHERE state NOT IN ('succeeded','cancelled')")
+        .all() as unknown as Row[];
+      if (rows.length === 0) return { now, wakeAt: null };
+      let activeLeased = 0;
+      let earliestLease: number | null = null;
+      let hasUnleasedClaimable = false;
+      for (const row of rows) {
+        const job = this.snapshot(row);
+        const claimable =
+          job.pendingReconciliation ||
+          job.state === "queued" ||
+          job.state === "admitting" ||
+          job.state === "running";
+        if (row.lease_until !== null && row.lease_until > now) {
+          activeLeased += 1;
+          if (earliestLease === null || row.lease_until < earliestLease) {
+            earliestLease = row.lease_until;
+          }
+        } else if (claimable) {
+          hasUnleasedClaimable = true;
+        }
+      }
+      if (hasUnleasedClaimable && activeLeased < (this.options.maxConcurrent ?? 3)) {
+        return { now, wakeAt: now };
+      }
+      return { now, wakeAt: earliestLease };
+    });
   }
 
   private privatePath(file: string, directory = false) {
@@ -303,7 +354,7 @@ export class DurableJobStore {
     identifier(actor);
     identifier(key);
     if (input.profileId !== this.options.profileId) throw new JobError("unsafe");
-    return this.transaction((now) => {
+    const created = this.transaction((now) => {
       const fingerprint = digest(input);
       const previous = this.db
         .prepare("SELECT digest,job_id FROM admissions WHERE actor=? AND key=?")
@@ -359,6 +410,8 @@ export class DurableJobStore {
         .run(actor, key, fingerprint, job.id);
       return this.save(job, now);
     });
+    this.notifyChange();
+    return created;
   }
   claim(owner: string): { job: DurableJobSnapshot; lease: JobLease } | null {
     identifier(owner);
@@ -467,7 +520,7 @@ export class DurableJobStore {
   }
   settle(lease: JobLease, evidenceValue: RecoveryEvidence): DurableJobSnapshot {
     const evidence = parseEvidence(evidenceValue);
-    return this.transaction((now) => {
+    const settled = this.transaction((now) => {
       const job = this.owned(lease, now);
       if (evidence.checkpoint && evidence.checkpoint.inputMessageId !== job.input.messageId)
         throw new JobError("unsafe");
@@ -490,6 +543,8 @@ export class DurableJobStore {
       else job.state = "interrupted";
       return this.save(job, now, true, true);
     });
+    this.notifyChange();
+    return settled;
   }
   /** Host-only request to reread evidence; never grants resume or retry. */
   reconcile(id: string, expectedRevision: number): void {
@@ -506,6 +561,7 @@ export class DurableJobStore {
       job.pendingReconciliation = true;
       this.save(job, now);
     });
+    this.notifyChange();
   }
   control(request: JobControl): DurableJobSnapshot {
     return this.applyControl(request);
@@ -530,7 +586,7 @@ export class DurableJobStore {
       request.action,
       turnId ?? null,
     ]);
-    return this.transaction((now) => {
+    const result = this.transaction((now) => {
       const previous = this.db
         .prepare("SELECT digest,response FROM controls WHERE actor=? AND key=?")
         .get(request.actor, request.key) as { digest: string; response: string } | undefined;
@@ -593,6 +649,8 @@ export class DurableJobStore {
         .run(request.actor, request.key, fingerprint, JSON.stringify(response));
       return response;
     });
+    this.notifyChange();
+    return result;
   }
   close(): void {
     if (!this.closed) {

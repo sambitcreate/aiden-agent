@@ -1021,3 +1021,42 @@ test("a Bot row's preview is the host's own row line, as one plain line a paired
     );
   }
 });
+
+test("host feed diff skips serialization when identical summary object references repeat", async () => {
+  const { feed, state } = harness();
+  const rowA = summary("chat-a");
+  const rowB = summary("chat-b");
+  state.current = {
+    summaries: [rowA, rowB],
+    botChatIds: new Set(),
+    workspaces: [workspace("workspace-1")],
+    bots: [],
+  };
+  const client = await open(feed, desktop("device-a"));
+  try {
+    // Re-publish exact same row references and verify zero diff events are emitted.
+    state.current = {
+      ...state.current,
+      summaries: [rowA, rowB],
+    };
+    feed.invalidate();
+    await feed.refresh();
+    assert.equal(client.frames().length, 1);
+
+    // Mutating one row emits only its upsert, skipping the unchanged row reference.
+    state.current = {
+      ...state.current,
+      summaries: [summary("chat-a", { title: "Updated A" }), rowB],
+    };
+    feed.invalidate();
+    await feed.refresh();
+    const upserts = client
+      .frames()
+      .slice(1)
+      .filter((frame) => frame.event === "chat.upsert");
+    assert.equal(upserts.length, 1);
+    assert.equal((upserts[0]!.data.payload as { title: string }).title, "Updated A");
+  } finally {
+    feed.close();
+  }
+});

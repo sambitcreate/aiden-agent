@@ -628,10 +628,7 @@ export function parseMutableSubagentRunDatabaseV2(
   };
 }
 
-function serializeValidatedDatabase(database: MutableSubagentRunDatabaseV2): {
-  serialized: string;
-  rawBytes: Buffer;
-} {
+function serializeValidatedDatabase(database: MutableSubagentRunDatabaseV2): string {
   if (
     database.version !== STORE_VERSION ||
     !positiveInteger(database.storeRevision) ||
@@ -647,12 +644,11 @@ function serializeValidatedDatabase(database: MutableSubagentRunDatabaseV2): {
   ) {
     throw new Error("Invalid mutable subagent V2 database.");
   }
-  const serialized = `${JSON.stringify(database, null, 2)}\n`;
-  const rawBytes = Buffer.from(serialized, "utf8");
-  if (rawBytes.byteLength > MAX_SUBAGENT_RUN_STORE_BYTES) {
+  const serialized = `${JSON.stringify(database)}\n`;
+  if (Buffer.byteLength(serialized, "utf8") > MAX_SUBAGENT_RUN_STORE_BYTES) {
     throw new Error("Subagent V2 history exceeds the private store limit.");
   }
-  return { serialized, rawBytes };
+  return serialized;
 }
 
 function validateMutatedEffectPair(
@@ -764,6 +760,60 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
     effectsByChatId,
     pendingDeletionSet: new Set(database.pendingChatDeletions),
   };
+}
+
+function patchSnapshotRunIndex(
+  indexes: SubagentRunStoreV2Indexes,
+  snapshot: SubagentRunSnapshotV2,
+  manifest: MutableSubagentPrivateRunManifestV2,
+): void {
+  indexes.snapshotsByRunId.set(snapshot.runId, snapshot);
+  indexes.manifestsByRunId.set(manifest.runId, manifest);
+  const existingChat = indexes.snapshotsByChatId.get(snapshot.chatId);
+  if (!existingChat) {
+    indexes.snapshotsByChatId.set(snapshot.chatId, [snapshot]);
+  } else {
+    indexes.snapshotsByChatId.set(
+      snapshot.chatId,
+      newestFirst([snapshot, ...existingChat.filter((entry) => entry.runId !== snapshot.runId)]),
+    );
+  }
+}
+
+function upsertEffectInList(
+  map: Map<string, DurableSubagentEffectV2[]>,
+  key: string,
+  effect: DurableSubagentEffectV2,
+  replace: boolean,
+): void {
+  const existing = map.get(key);
+  if (!existing) {
+    map.set(key, [effect]);
+    return;
+  }
+  if (!replace) {
+    map.set(key, [...existing, effect]);
+    return;
+  }
+  const idx = existing.findIndex((candidate) => candidate.effectId === effect.effectId);
+  const next = [...existing];
+  if (idx >= 0) next[idx] = effect;
+  else next.push(effect);
+  map.set(key, next);
+}
+
+function patchEffectPairIndex(
+  indexes: SubagentRunStoreV2Indexes,
+  approval: DurableSubagentApprovalV2,
+  effect: DurableSubagentEffectV2,
+  replace: boolean,
+): void {
+  indexes.approvalsById.set(approval.approvalId, approval);
+  indexes.effectsById.set(effect.effectId, effect);
+  indexes.effectsByApprovalId.set(effect.approvalId, effect);
+  indexes.effectsByRunAndToolCall.set(effectToolCallKey(effect.runId, effect.toolCallId), effect);
+  upsertEffectInList(indexes.effectsByRunId, effect.runId, effect, replace);
+  upsertEffectInList(indexes.effectsByChatId, effect.chatId, effect, replace);
 }
 
 function decode(contents: Buffer): string {
@@ -1009,7 +1059,7 @@ export function createSubagentRunStoreV2(
     const loaded: CachedSubagentRunDatabaseV2 = {
       database,
       generation: durable.generation,
-      rawBytes: Buffer.from(durable.contents),
+      ...(storeStorage.stat === undefined ? { rawBytes: Buffer.from(durable.contents) } : {}),
       indexes: buildIndexes(database),
     };
     cache = loaded;
@@ -1020,22 +1070,33 @@ export function createSubagentRunStoreV2(
   async function write(
     expected: SubagentRunStoreGeneration,
     database: MutableSubagentRunDatabaseV2,
+    patchIndexes?: (indexes: SubagentRunStoreV2Indexes) => void,
   ): Promise<void> {
-    const { serialized: serializedJson, rawBytes } = serializeValidatedDatabase(database);
+    const serializedJson = serializeValidatedDatabase(database);
     const storeStorage = await storage();
+    const reusableIndexes =
+      patchIndexes && cache?.generation === expected ? cache.indexes : undefined;
     cache = undefined;
     const nextGeneration = await storeStorage.write(expected, serializedJson);
+    let indexes: SubagentRunStoreV2Indexes;
+    if (patchIndexes && reusableIndexes) {
+      patchIndexes(reusableIndexes);
+      indexes = reusableIndexes;
+    } else {
+      indexes = buildIndexes(database);
+    }
     cache = {
       database,
       generation: nextGeneration,
-      rawBytes,
-      indexes: buildIndexes(database),
+      ...(storeStorage.stat === undefined ? { rawBytes: Buffer.from(serializedJson, "utf8") } : {}),
+      indexes,
     };
   }
 
   async function mutate(
     transform: (current: CachedSubagentRunDatabaseV2) => MutableSubagentRunDatabaseV2 | undefined,
     skipInitialRead = false,
+    patchIndexes?: (indexes: SubagentRunStoreV2Indexes) => void,
   ): Promise<MutableSubagentRunDatabaseV2> {
     for (let attempt = 0; attempt <= MAX_NATIVE_GENERATION_CONFLICT_RETRIES; attempt += 1) {
       const current =
@@ -1043,7 +1104,7 @@ export function createSubagentRunStoreV2(
       const next = transform(current);
       if (!next) return current.database;
       try {
-        await write(current.generation, next);
+        await write(current.generation, next, patchIndexes);
         return next;
       } catch (error) {
         if (
@@ -1087,44 +1148,68 @@ export function createSubagentRunStoreV2(
       requireInitialized();
       const updatedAt = currentTime();
       let transitioned: DurableSubagentEffectV2 | undefined;
+      let nextApproval: DurableSubagentApprovalV2 | undefined;
       let expiredBeforeDispatch = false;
-      await mutate(({ database, indexes }) => {
-        const effect = indexes.effectsById.get(owner.effectId);
-        if (!effect || !effectOwnerMatches(effect, owner)) {
-          throw new Error("Durable subagent V2 effect ownership mismatch.");
-        }
-        if (effect.state !== expectedState) {
-          throw new Error(
-            `Durable subagent V2 effect cannot move from ${effect.state} to ${nextState}.`,
+      await mutate(
+        ({ database, indexes }) => {
+          const effect = indexes.effectsById.get(owner.effectId);
+          if (!effect || !effectOwnerMatches(effect, owner)) {
+            throw new Error("Durable subagent V2 effect ownership mismatch.");
+          }
+          if (effect.state !== expectedState) {
+            throw new Error(
+              `Durable subagent V2 effect cannot move from ${effect.state} to ${nextState}.`,
+            );
+          }
+          if (indexes.pendingDeletionSet.has(effect.chatId)) {
+            throw new Error("Invalid mutable subagent V2 database.");
+          }
+          const approval = indexes.approvalsById.get(owner.approvalId);
+          if (!approval) {
+            throw new Error("Invalid mutable subagent V2 database.");
+          }
+          const effectIndex = database.effects.findIndex(
+            ({ effectId }) => effectId === owner.effectId,
           );
-        }
-        if (indexes.pendingDeletionSet.has(effect.chatId)) {
-          throw new Error("Invalid mutable subagent V2 database.");
-        }
-        const approval = indexes.approvalsById.get(owner.approvalId);
-        if (!approval) {
-          throw new Error("Invalid mutable subagent V2 database.");
-        }
-        const effectIndex = database.effects.findIndex(
-          ({ effectId }) => effectId === owner.effectId,
-        );
-        const approvalIndex = database.approvals.findIndex(
-          ({ approvalId }) => approvalId === owner.approvalId,
-        );
-        if (expectedState === "prepared" && approval.expiresAt <= updatedAt) {
-          throw new Error("Durable subagent V2 approval expired before authorization.");
-        }
-        if (expectedState === "authorized" && approval.expiresAt <= updatedAt) {
-          expiredBeforeDispatch = true;
+          const approvalIndex = database.approvals.findIndex(
+            ({ approvalId }) => approvalId === owner.approvalId,
+          );
+          if (expectedState === "prepared" && approval.expiresAt <= updatedAt) {
+            throw new Error("Durable subagent V2 approval expired before authorization.");
+          }
+          if (expectedState === "authorized" && approval.expiresAt <= updatedAt) {
+            expiredBeforeDispatch = true;
+            transitioned = {
+              ...effect,
+              state: "cancelled_before_dispatch",
+              updatedAt: Math.max(effect.updatedAt, updatedAt),
+              terminalDigest: EXPLICIT_CANCELLED_EFFECT_DIGEST,
+            };
+            nextApproval = {
+              ...approval,
+              state: "cancelled",
+              updatedAt: transitioned.updatedAt,
+            };
+            validateMutatedEffectPair(nextApproval, transitioned);
+            const approvals = [...database.approvals];
+            approvals[approvalIndex] = nextApproval;
+            const effects = [...database.effects];
+            effects[effectIndex] = transitioned;
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              approvals,
+              effects,
+            };
+          }
           transitioned = {
             ...effect,
-            state: "cancelled_before_dispatch",
+            state: nextState,
             updatedAt: Math.max(effect.updatedAt, updatedAt),
-            terminalDigest: EXPLICIT_CANCELLED_EFFECT_DIGEST,
           };
-          const nextApproval: DurableSubagentApprovalV2 = {
+          nextApproval = {
             ...approval,
-            state: "cancelled",
+            state: approvalState,
             updatedAt: transitioned.updatedAt,
           };
           validateMutatedEffectPair(nextApproval, transitioned);
@@ -1132,30 +1217,15 @@ export function createSubagentRunStoreV2(
           approvals[approvalIndex] = nextApproval;
           const effects = [...database.effects];
           effects[effectIndex] = transitioned;
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            approvals,
-            effects,
-          };
-        }
-        transitioned = {
-          ...effect,
-          state: nextState,
-          updatedAt: Math.max(effect.updatedAt, updatedAt),
-        };
-        const nextApproval: DurableSubagentApprovalV2 = {
-          ...approval,
-          state: approvalState,
-          updatedAt: transitioned.updatedAt,
-        };
-        validateMutatedEffectPair(nextApproval, transitioned);
-        const approvals = [...database.approvals];
-        approvals[approvalIndex] = nextApproval;
-        const effects = [...database.effects];
-        effects[effectIndex] = transitioned;
-        return { ...database, storeRevision: database.storeRevision + 1, approvals, effects };
-      });
+          return { ...database, storeRevision: database.storeRevision + 1, approvals, effects };
+        },
+        false,
+        (indexes) => {
+          if (nextApproval && transitioned) {
+            patchEffectPairIndex(indexes, nextApproval, transitioned, true);
+          }
+        },
+      );
       if (expiredBeforeDispatch) {
         throw new Error("Durable subagent V2 approval expired before dispatch.");
       }
@@ -1239,71 +1309,82 @@ export function createSubagentRunStoreV2(
           throw new Error("Background lifecycle is no longer available for this chat.");
         }
         let applied = false;
-        await mutate(({ database, indexes }) => {
-          if (indexes.pendingDeletionSet.has(run.snapshot.chatId)) {
-            deletedChats.add(run.snapshot.chatId);
-            throw new Error("Background lifecycle is no longer available for this chat.");
-          }
-          const current = indexes.backgroundByRunId.get(run.snapshot.runId);
-          if (
-            expectedRevision === null
-              ? current !== undefined || indexes.snapshotsByRunId.has(run.snapshot.runId)
-              : !current || current.snapshot.revision !== expectedRevision
-          ) {
-            applied = false;
-            return undefined;
-          }
-          const manifest = nativeManifestForBackground(run);
-          if (!manifestMatchesSnapshot(manifest, run.snapshot)) {
-            throw new Error("Invalid mutable subagent V2 database.");
-          }
-          if (current) {
-            const existingSnapshot = indexes.snapshotsByRunId.get(run.snapshot.runId);
-            const existingManifest = indexes.manifestsByRunId.get(run.snapshot.runId);
-            const progresses =
-              existingSnapshot !== undefined &&
-              ((run.snapshot.revision > existingSnapshot.revision &&
-                subagentRunSnapshotProgresses(existingSnapshot, run.snapshot)) ||
-                isValidBackgroundTerminalNoticeDelivery(current, run));
-            if (
-              !existingSnapshot ||
-              !existingManifest ||
-              !sameSubagentRunSnapshotIdentity(existingSnapshot, run.snapshot) ||
-              !manifestProgressesValidly(
-                existingManifest,
-                manifest,
-                !SUBAGENT_V2_ACTIVE_STATES.has(run.snapshot.state),
-              ) ||
-              !progresses
-            ) {
-              throw new Error("Background lifecycle identity or progression changed.");
+        let patchedManifest: MutableSubagentPrivateRunManifestV2 | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            if (indexes.pendingDeletionSet.has(run.snapshot.chatId)) {
+              deletedChats.add(run.snapshot.chatId);
+              throw new Error("Background lifecycle is no longer available for this chat.");
             }
-          } else if (database.snapshots.length >= maxRuns) {
-            throw new Error("Subagent V2 history is at capacity.");
-          }
-          applied = true;
-          const snapshots = newestFirst([
-            run.snapshot,
-            ...database.snapshots.filter(({ runId }) => runId !== run.snapshot.runId),
-          ]);
-          const manifests = [
-            manifest,
-            ...database.manifests.filter(({ runId }) => runId !== run.snapshot.runId),
-          ];
-          const backgroundRuns = [
-            run,
-            ...database.backgroundRuns.filter(
-              (candidate) => candidate.snapshot.runId !== run.snapshot.runId,
-            ),
-          ];
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            snapshots,
-            manifests,
-            backgroundRuns,
-          };
-        });
+            const current = indexes.backgroundByRunId.get(run.snapshot.runId);
+            if (
+              expectedRevision === null
+                ? current !== undefined || indexes.snapshotsByRunId.has(run.snapshot.runId)
+                : !current || current.snapshot.revision !== expectedRevision
+            ) {
+              applied = false;
+              return undefined;
+            }
+            const manifest = nativeManifestForBackground(run);
+            if (!manifestMatchesSnapshot(manifest, run.snapshot)) {
+              throw new Error("Invalid mutable subagent V2 database.");
+            }
+            if (current) {
+              const existingSnapshot = indexes.snapshotsByRunId.get(run.snapshot.runId);
+              const existingManifest = indexes.manifestsByRunId.get(run.snapshot.runId);
+              const progresses =
+                existingSnapshot !== undefined &&
+                ((run.snapshot.revision > existingSnapshot.revision &&
+                  subagentRunSnapshotProgresses(existingSnapshot, run.snapshot)) ||
+                  isValidBackgroundTerminalNoticeDelivery(current, run));
+              if (
+                !existingSnapshot ||
+                !existingManifest ||
+                !sameSubagentRunSnapshotIdentity(existingSnapshot, run.snapshot) ||
+                !manifestProgressesValidly(
+                  existingManifest,
+                  manifest,
+                  !SUBAGENT_V2_ACTIVE_STATES.has(run.snapshot.state),
+                ) ||
+                !progresses
+              ) {
+                throw new Error("Background lifecycle identity or progression changed.");
+              }
+            } else if (database.snapshots.length >= maxRuns) {
+              throw new Error("Subagent V2 history is at capacity.");
+            }
+            applied = true;
+            patchedManifest = manifest;
+            const snapshots = newestFirst([
+              run.snapshot,
+              ...database.snapshots.filter(({ runId }) => runId !== run.snapshot.runId),
+            ]);
+            const manifests = [
+              manifest,
+              ...database.manifests.filter(({ runId }) => runId !== run.snapshot.runId),
+            ];
+            const backgroundRuns = [
+              run,
+              ...database.backgroundRuns.filter(
+                (candidate) => candidate.snapshot.runId !== run.snapshot.runId,
+              ),
+            ];
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              snapshots,
+              manifests,
+              backgroundRuns,
+            };
+          },
+          false,
+          (indexes) => {
+            if (applied && patchedManifest) {
+              patchSnapshotRunIndex(indexes, run.snapshot, patchedManifest);
+              indexes.backgroundByRunId.set(run.snapshot.runId, run);
+            }
+          },
+        );
         return applied;
       });
     },
@@ -1374,7 +1455,9 @@ export function createSubagentRunStoreV2(
         cache = {
           database: normalized,
           generation: prepared.generation,
-          rawBytes: prepared.rawBytes ? Buffer.from(prepared.rawBytes) : undefined,
+          ...(storeStorage.stat === undefined && prepared.rawBytes
+            ? { rawBytes: Buffer.from(prepared.rawBytes) }
+            : {}),
           indexes: buildIndexes(normalized),
         };
         reconcileLocalState(cache);
@@ -1461,54 +1544,60 @@ export function createSubagentRunStoreV2(
         requireInitialized();
         if (deletedChats.has(snapshot.chatId))
           throw new Error("Subagent history is no longer available for this chat.");
-        await mutate(({ database, indexes }) => {
-          if (indexes.pendingDeletionSet.has(snapshot.chatId)) {
-            deletedChats.add(snapshot.chatId);
-            throw new Error("Subagent history is no longer available for this chat.");
-          }
-          const existing = indexes.snapshotsByRunId.get(snapshot.runId);
-          if (existing) {
-            const existingManifest = indexes.manifestsByRunId.get(snapshot.runId)!;
-            if (
-              !sameSubagentRunSnapshotIdentity(existing, snapshot) ||
-              !manifestProgressesValidly(
-                existingManifest,
-                manifest,
-                !SUBAGENT_V2_ACTIVE_STATES.has(snapshot.state),
-              )
+        await mutate(
+          ({ database, indexes }) => {
+            if (indexes.pendingDeletionSet.has(snapshot.chatId)) {
+              deletedChats.add(snapshot.chatId);
+              throw new Error("Subagent history is no longer available for this chat.");
+            }
+            const existing = indexes.snapshotsByRunId.get(snapshot.runId);
+            if (existing) {
+              const existingManifest = indexes.manifestsByRunId.get(snapshot.runId)!;
+              if (
+                !sameSubagentRunSnapshotIdentity(existing, snapshot) ||
+                !manifestProgressesValidly(
+                  existingManifest,
+                  manifest,
+                  !SUBAGENT_V2_ACTIVE_STATES.has(snapshot.state),
+                )
+              ) {
+                throw new Error("Subagent V2 run identity or authority cannot change.");
+              }
+              if (snapshot.revision <= existing.revision) {
+                if (isDeepStrictEqual(snapshot, existing)) return undefined;
+                throw new Error("Subagent V2 run revisions must increase monotonically.");
+              }
+              if (!subagentRunSnapshotProgresses(existing, snapshot))
+                throw new Error("Subagent V2 lifecycle cannot move backward.");
+              const existingBackground = indexes.backgroundByRunId.get(snapshot.runId);
+              if (existingBackground && !isDeepStrictEqual(existingBackground.snapshot, snapshot)) {
+                throw new Error("Invalid mutable subagent V2 database.");
+              }
+            } else if (
+              database.snapshots.length +
+                runReservations.size -
+                (runReservations.has(snapshot.runId) ? 1 : 0) >=
+              maxRuns
             ) {
-              throw new Error("Subagent V2 run identity or authority cannot change.");
+              throw new Error(
+                "Subagent V2 history is at capacity. Delete an older chat before starting more delegated work.",
+              );
             }
-            if (snapshot.revision <= existing.revision) {
-              if (isDeepStrictEqual(snapshot, existing)) return undefined;
-              throw new Error("Subagent V2 run revisions must increase monotonically.");
-            }
-            if (!subagentRunSnapshotProgresses(existing, snapshot))
-              throw new Error("Subagent V2 lifecycle cannot move backward.");
-            const existingBackground = indexes.backgroundByRunId.get(snapshot.runId);
-            if (existingBackground && !isDeepStrictEqual(existingBackground.snapshot, snapshot)) {
-              throw new Error("Invalid mutable subagent V2 database.");
-            }
-          } else if (
-            database.snapshots.length +
-              runReservations.size -
-              (runReservations.has(snapshot.runId) ? 1 : 0) >=
-            maxRuns
-          ) {
-            throw new Error(
-              "Subagent V2 history is at capacity. Delete an older chat before starting more delegated work.",
-            );
-          }
-          const snapshots = newestFirst([
-            snapshot,
-            ...database.snapshots.filter(({ runId }) => runId !== snapshot.runId),
-          ]);
-          const manifests = [
-            manifest,
-            ...database.manifests.filter(({ runId }) => runId !== snapshot.runId),
-          ];
-          return { ...database, storeRevision: database.storeRevision + 1, snapshots, manifests };
-        });
+            const snapshots = newestFirst([
+              snapshot,
+              ...database.snapshots.filter(({ runId }) => runId !== snapshot.runId),
+            ]);
+            const manifests = [
+              manifest,
+              ...database.manifests.filter(({ runId }) => runId !== snapshot.runId),
+            ];
+            return { ...database, storeRevision: database.storeRevision + 1, snapshots, manifests };
+          },
+          false,
+          (indexes) => {
+            patchSnapshotRunIndex(indexes, snapshot, manifest);
+          },
+        );
         runReservations.delete(snapshot.runId);
         return structuredClone(snapshot);
       });
@@ -1567,75 +1656,84 @@ export function createSubagentRunStoreV2(
         if (input.expiresAt <= preparedAt)
           throw new Error("Durable subagent V2 approval is already expired.");
         let prepared: DurableSubagentEffectV2 | undefined;
-        await mutate(({ database, indexes }) => {
-          if (indexes.pendingDeletionSet.has(input.chatId) || deletedChats.has(input.chatId)) {
-            throw new Error("Subagent history is no longer available for this chat.");
-          }
-          const manifest = indexes.manifestsByRunId.get(input.runId);
-          if (
-            !manifest ||
-            manifest.provenance !== "v2_native" ||
-            manifest.chatId !== input.chatId ||
-            manifest.childId !== input.childId ||
-            manifestAuthorityDigest(manifest) !== input.authorityDigest
-          ) {
-            throw new Error("Durable subagent V2 effect ownership does not match its run.");
-          }
-          if (database.effects.length >= MAX_DURABLE_SUBAGENT_EFFECTS) {
-            throw new Error("Durable subagent V2 effect history is at capacity.");
-          }
-          if (
-            input.approvalId === input.effectId ||
-            indexes.effectsById.has(input.effectId) ||
-            indexes.effectsByApprovalId.has(input.approvalId) ||
-            indexes.effectsById.has(input.approvalId) ||
-            indexes.approvalsById.has(input.effectId) ||
-            indexes.effectsByRunAndToolCall.has(effectToolCallKey(input.runId, input.toolCallId))
-          ) {
-            throw new Error("Durable subagent V2 effect identity was reused.");
-          }
-          const approval: DurableSubagentApprovalV2 = {
-            version: 1,
-            approvalId: input.approvalId,
-            effectId: input.effectId,
-            runId: input.runId,
-            chatId: input.chatId,
-            childId: input.childId,
-            toolCallId: input.toolCallId,
-            toolName: input.toolName,
-            state: "prepared",
-            argumentDigest: input.argumentDigest,
-            effectDigest: input.effectDigest,
-            authorityDigest: input.authorityDigest,
-            createdAt: preparedAt,
-            updatedAt: preparedAt,
-            expiresAt: input.expiresAt,
-          };
-          prepared = {
-            version: 1,
-            effectId: input.effectId,
-            approvalId: input.approvalId,
-            runId: input.runId,
-            chatId: input.chatId,
-            childId: input.childId,
-            toolCallId: input.toolCallId,
-            toolName: input.toolName,
-            effectKind: input.effectKind,
-            state: "prepared",
-            argumentDigest: input.argumentDigest,
-            effectDigest: input.effectDigest,
-            authorityDigest: input.authorityDigest,
-            preparedAt,
-            updatedAt: preparedAt,
-          };
-          validateMutatedEffectPair(approval, prepared);
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            approvals: [...database.approvals, approval],
-            effects: [...database.effects, prepared],
-          };
-        });
+        let preparedApproval: DurableSubagentApprovalV2 | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            if (indexes.pendingDeletionSet.has(input.chatId) || deletedChats.has(input.chatId)) {
+              throw new Error("Subagent history is no longer available for this chat.");
+            }
+            const manifest = indexes.manifestsByRunId.get(input.runId);
+            if (
+              !manifest ||
+              manifest.provenance !== "v2_native" ||
+              manifest.chatId !== input.chatId ||
+              manifest.childId !== input.childId ||
+              manifestAuthorityDigest(manifest) !== input.authorityDigest
+            ) {
+              throw new Error("Durable subagent V2 effect ownership does not match its run.");
+            }
+            if (database.effects.length >= MAX_DURABLE_SUBAGENT_EFFECTS) {
+              throw new Error("Durable subagent V2 effect history is at capacity.");
+            }
+            if (
+              input.approvalId === input.effectId ||
+              indexes.effectsById.has(input.effectId) ||
+              indexes.effectsByApprovalId.has(input.approvalId) ||
+              indexes.effectsById.has(input.approvalId) ||
+              indexes.approvalsById.has(input.effectId) ||
+              indexes.effectsByRunAndToolCall.has(effectToolCallKey(input.runId, input.toolCallId))
+            ) {
+              throw new Error("Durable subagent V2 effect identity was reused.");
+            }
+            preparedApproval = {
+              version: 1,
+              approvalId: input.approvalId,
+              effectId: input.effectId,
+              runId: input.runId,
+              chatId: input.chatId,
+              childId: input.childId,
+              toolCallId: input.toolCallId,
+              toolName: input.toolName,
+              state: "prepared",
+              argumentDigest: input.argumentDigest,
+              effectDigest: input.effectDigest,
+              authorityDigest: input.authorityDigest,
+              createdAt: preparedAt,
+              updatedAt: preparedAt,
+              expiresAt: input.expiresAt,
+            };
+            prepared = {
+              version: 1,
+              effectId: input.effectId,
+              approvalId: input.approvalId,
+              runId: input.runId,
+              chatId: input.chatId,
+              childId: input.childId,
+              toolCallId: input.toolCallId,
+              toolName: input.toolName,
+              effectKind: input.effectKind,
+              state: "prepared",
+              argumentDigest: input.argumentDigest,
+              effectDigest: input.effectDigest,
+              authorityDigest: input.authorityDigest,
+              preparedAt,
+              updatedAt: preparedAt,
+            };
+            validateMutatedEffectPair(preparedApproval, prepared);
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              approvals: [...database.approvals, preparedApproval],
+              effects: [...database.effects, prepared],
+            };
+          },
+          false,
+          (indexes) => {
+            if (preparedApproval && prepared) {
+              patchEffectPairIndex(indexes, preparedApproval, prepared, false);
+            }
+          },
+        );
         return structuredClone(prepared!);
       });
     },
@@ -1658,46 +1756,55 @@ export function createSubagentRunStoreV2(
         requireInitialized();
         const updatedAt = currentTime();
         let cancelled: DurableSubagentEffectV2 | undefined;
-        await mutate(({ database, indexes }) => {
-          const effect = indexes.effectsById.get(owner.effectId);
-          if (!effect || !effectOwnerMatches(effect, owner))
-            throw new Error("Durable subagent V2 effect ownership mismatch.");
-          const provenUnsent =
-            effect.state === "dispatch_started" &&
-            effect.effectKind === "mcp_mutation" &&
-            unsent instanceof McpToolCallNotSentError;
-          if (effect.state !== "prepared" && effect.state !== "authorized" && !provenUnsent) {
-            throw new Error("Durable subagent V2 effect cannot be cancelled after dispatch.");
-          }
-          if (indexes.pendingDeletionSet.has(effect.chatId)) {
-            throw new Error("Invalid mutable subagent V2 database.");
-          }
-          const approval = indexes.approvalsById.get(owner.approvalId);
-          if (!approval) throw new Error("Invalid mutable subagent V2 database.");
-          cancelled = {
-            ...effect,
-            state: "cancelled_before_dispatch",
-            updatedAt: Math.max(effect.updatedAt, updatedAt),
-            terminalDigest: EXPLICIT_CANCELLED_EFFECT_DIGEST,
-          };
-          const nextApproval: DurableSubagentApprovalV2 = {
-            ...approval,
-            state: "cancelled",
-            updatedAt: cancelled.updatedAt,
-          };
-          validateMutatedEffectPair(nextApproval, cancelled);
-          const effectIndex = database.effects.findIndex(
-            ({ effectId }) => effectId === owner.effectId,
-          );
-          const approvalIndex = database.approvals.findIndex(
-            ({ approvalId }) => approvalId === owner.approvalId,
-          );
-          const approvals = [...database.approvals];
-          approvals[approvalIndex] = nextApproval;
-          const effects = [...database.effects];
-          effects[effectIndex] = cancelled;
-          return { ...database, storeRevision: database.storeRevision + 1, approvals, effects };
-        });
+        let nextApproval: DurableSubagentApprovalV2 | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            const effect = indexes.effectsById.get(owner.effectId);
+            if (!effect || !effectOwnerMatches(effect, owner))
+              throw new Error("Durable subagent V2 effect ownership mismatch.");
+            const provenUnsent =
+              effect.state === "dispatch_started" &&
+              effect.effectKind === "mcp_mutation" &&
+              unsent instanceof McpToolCallNotSentError;
+            if (effect.state !== "prepared" && effect.state !== "authorized" && !provenUnsent) {
+              throw new Error("Durable subagent V2 effect cannot be cancelled after dispatch.");
+            }
+            if (indexes.pendingDeletionSet.has(effect.chatId)) {
+              throw new Error("Invalid mutable subagent V2 database.");
+            }
+            const approval = indexes.approvalsById.get(owner.approvalId);
+            if (!approval) throw new Error("Invalid mutable subagent V2 database.");
+            cancelled = {
+              ...effect,
+              state: "cancelled_before_dispatch",
+              updatedAt: Math.max(effect.updatedAt, updatedAt),
+              terminalDigest: EXPLICIT_CANCELLED_EFFECT_DIGEST,
+            };
+            nextApproval = {
+              ...approval,
+              state: "cancelled",
+              updatedAt: cancelled.updatedAt,
+            };
+            validateMutatedEffectPair(nextApproval, cancelled);
+            const effectIndex = database.effects.findIndex(
+              ({ effectId }) => effectId === owner.effectId,
+            );
+            const approvalIndex = database.approvals.findIndex(
+              ({ approvalId }) => approvalId === owner.approvalId,
+            );
+            const approvals = [...database.approvals];
+            approvals[approvalIndex] = nextApproval;
+            const effects = [...database.effects];
+            effects[effectIndex] = cancelled;
+            return { ...database, storeRevision: database.storeRevision + 1, approvals, effects };
+          },
+          false,
+          (indexes) => {
+            if (nextApproval && cancelled) {
+              patchEffectPairIndex(indexes, nextApproval, cancelled, true);
+            }
+          },
+        );
         return structuredClone(cancelled!);
       });
     },
@@ -1719,44 +1826,53 @@ export function createSubagentRunStoreV2(
           }
           const updatedAt = currentTime();
           let finished: DurableSubagentEffectV2 | undefined;
-          await mutate(({ database, indexes }) => {
-            const effect = indexes.effectsById.get(input.effectId);
-            if (!effect || !effectOwnerMatches(effect, input))
-              throw new Error("Durable subagent V2 effect ownership mismatch.");
-            if (effect.state !== "dispatch_started") {
-              throw new Error(
-                "Durable subagent V2 effect must be dispatch-started before completion.",
+          let nextApproval: DurableSubagentApprovalV2 | undefined;
+          await mutate(
+            ({ database, indexes }) => {
+              const effect = indexes.effectsById.get(input.effectId);
+              if (!effect || !effectOwnerMatches(effect, input))
+                throw new Error("Durable subagent V2 effect ownership mismatch.");
+              if (effect.state !== "dispatch_started") {
+                throw new Error(
+                  "Durable subagent V2 effect must be dispatch-started before completion.",
+                );
+              }
+              if (indexes.pendingDeletionSet.has(effect.chatId)) {
+                throw new Error("Invalid mutable subagent V2 database.");
+              }
+              const approval = indexes.approvalsById.get(input.approvalId);
+              if (!approval) throw new Error("Invalid mutable subagent V2 database.");
+              dispatched = structuredClone(effect);
+              finished = {
+                ...effect,
+                state: input.state,
+                updatedAt: Math.max(effect.updatedAt, updatedAt),
+                terminalDigest: input.terminalDigest,
+              };
+              nextApproval = {
+                ...approval,
+                updatedAt: finished.updatedAt,
+              };
+              validateMutatedEffectPair(nextApproval, finished);
+              const effectIndex = database.effects.findIndex(
+                ({ effectId }) => effectId === input.effectId,
               );
-            }
-            if (indexes.pendingDeletionSet.has(effect.chatId)) {
-              throw new Error("Invalid mutable subagent V2 database.");
-            }
-            const approval = indexes.approvalsById.get(input.approvalId);
-            if (!approval) throw new Error("Invalid mutable subagent V2 database.");
-            dispatched = structuredClone(effect);
-            finished = {
-              ...effect,
-              state: input.state,
-              updatedAt: Math.max(effect.updatedAt, updatedAt),
-              terminalDigest: input.terminalDigest,
-            };
-            const nextApproval: DurableSubagentApprovalV2 = {
-              ...approval,
-              updatedAt: finished.updatedAt,
-            };
-            validateMutatedEffectPair(nextApproval, finished);
-            const effectIndex = database.effects.findIndex(
-              ({ effectId }) => effectId === input.effectId,
-            );
-            const approvalIndex = database.approvals.findIndex(
-              ({ approvalId }) => approvalId === input.approvalId,
-            );
-            const approvals = [...database.approvals];
-            approvals[approvalIndex] = nextApproval;
-            const effects = [...database.effects];
-            effects[effectIndex] = finished;
-            return { ...database, storeRevision: database.storeRevision + 1, approvals, effects };
-          });
+              const approvalIndex = database.approvals.findIndex(
+                ({ approvalId }) => approvalId === input.approvalId,
+              );
+              const approvals = [...database.approvals];
+              approvals[approvalIndex] = nextApproval;
+              const effects = [...database.effects];
+              effects[effectIndex] = finished;
+              return { ...database, storeRevision: database.storeRevision + 1, approvals, effects };
+            },
+            false,
+            (indexes) => {
+              if (nextApproval && finished) {
+                patchEffectPairIndex(indexes, nextApproval, finished, true);
+              }
+            },
+          );
           localUnknownEffects.delete(input.effectId);
           return structuredClone(finished!);
         });
@@ -1922,14 +2038,20 @@ export function createSubagentRunStoreV2(
       if (!isSafeSubagentIdentifier(chatId)) return;
       await serialized(async () => {
         requireInitialized();
-        await mutate(({ database }) => {
-          const pendingChatDeletions = database.pendingChatDeletions.filter(
-            (pending) => pending !== chatId,
-          );
-          if (pendingChatDeletions.length === database.pendingChatDeletions.length)
-            return undefined;
-          return { ...database, storeRevision: database.storeRevision + 1, pendingChatDeletions };
-        });
+        await mutate(
+          ({ database }) => {
+            const pendingChatDeletions = database.pendingChatDeletions.filter(
+              (pending) => pending !== chatId,
+            );
+            if (pendingChatDeletions.length === database.pendingChatDeletions.length)
+              return undefined;
+            return { ...database, storeRevision: database.storeRevision + 1, pendingChatDeletions };
+          },
+          false,
+          (indexes) => {
+            indexes.pendingDeletionSet.delete(chatId);
+          },
+        );
         deletedChats.delete(chatId);
         localDeletionAttempts.delete(chatId);
       });
@@ -1951,27 +2073,31 @@ export function createSubagentRunStoreV2(
       }
       await serialized(async () => {
         requireInitialized();
-        await mutate(({ database }) => {
-          if (
-            database.migration.source === value.source &&
-            database.migration.sourceGeneration === value.sourceGeneration &&
-            database.migration.sourceSha256 === value.sourceSha256
-          ) {
-            return undefined;
-          }
-          const nextMigration = parseMigration({
-            ...database.migration,
-            source: value.source,
-            sourceGeneration: value.sourceGeneration,
-            sourceSha256: value.sourceSha256,
-          });
-          if (!nextMigration) throw new Error("Invalid subagent V1 checkpoint.");
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            migration: nextMigration,
-          };
-        });
+        await mutate(
+          ({ database }) => {
+            if (
+              database.migration.source === value.source &&
+              database.migration.sourceGeneration === value.sourceGeneration &&
+              database.migration.sourceSha256 === value.sourceSha256
+            ) {
+              return undefined;
+            }
+            const nextMigration = parseMigration({
+              ...database.migration,
+              source: value.source,
+              sourceGeneration: value.sourceGeneration,
+              sourceSha256: value.sourceSha256,
+            });
+            if (!nextMigration) throw new Error("Invalid subagent V1 checkpoint.");
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              migration: nextMigration,
+            };
+          },
+          false,
+          () => {},
+        );
       });
     },
 
@@ -1991,34 +2117,54 @@ export function createSubagentRunStoreV2(
       }
       return serialized(async () => {
         requireInitialized();
-        await mutate(({ database, indexes }) => {
-          if (indexes.pendingDeletionSet.has(record.chatId) || deletedChats.has(record.chatId)) {
-            throw new Error("Subagent V2 chat was deleted.");
-          }
-          const existing = indexes.acceptanceByRunId.get(record.runId);
-          if (existing) {
-            if (isDeepStrictEqual(existing, record)) return undefined;
-            if (!subagentAcceptanceRecordIsMonotonic(existing, record)) {
-              throw new Error("Subagent V2 acceptance record moved backward or changed identity.");
+        let patchedRecords: SubagentAcceptanceRecordV2[] | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            if (indexes.pendingDeletionSet.has(record.chatId) || deletedChats.has(record.chatId)) {
+              throw new Error("Subagent V2 chat was deleted.");
             }
-          }
-          const snapshot = indexes.snapshotsByRunId.get(record.runId);
-          if (
-            snapshot &&
-            (snapshot.chatId !== record.chatId || snapshot.workspaceId !== record.workspaceId)
-          ) {
-            throw new Error("Subagent V2 acceptance record does not match snapshot owner.");
-          }
-          const acceptanceRecords = [
-            record,
-            ...database.acceptanceRecords.filter((candidate) => candidate.runId !== record.runId),
-          ].slice(0, MAX_SUBAGENT_ACCEPTANCE_RECORDS);
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            acceptanceRecords,
-          };
-        });
+            const existing = indexes.acceptanceByRunId.get(record.runId);
+            if (existing) {
+              if (isDeepStrictEqual(existing, record)) return undefined;
+              if (!subagentAcceptanceRecordIsMonotonic(existing, record)) {
+                throw new Error(
+                  "Subagent V2 acceptance record moved backward or changed identity.",
+                );
+              }
+            }
+            const snapshot = indexes.snapshotsByRunId.get(record.runId);
+            if (
+              snapshot &&
+              (snapshot.chatId !== record.chatId || snapshot.workspaceId !== record.workspaceId)
+            ) {
+              throw new Error("Subagent V2 acceptance record does not match snapshot owner.");
+            }
+            patchedRecords = [
+              record,
+              ...database.acceptanceRecords.filter((candidate) => candidate.runId !== record.runId),
+            ].slice(0, MAX_SUBAGENT_ACCEPTANCE_RECORDS);
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              acceptanceRecords: patchedRecords,
+            };
+          },
+          false,
+          (indexes) => {
+            if (
+              patchedRecords &&
+              patchedRecords.length === MAX_SUBAGENT_ACCEPTANCE_RECORDS &&
+              indexes.acceptanceByRunId.size >= MAX_SUBAGENT_ACCEPTANCE_RECORDS
+            ) {
+              indexes.acceptanceByRunId.clear();
+              for (const candidate of patchedRecords) {
+                indexes.acceptanceByRunId.set(candidate.runId, candidate);
+              }
+            } else {
+              indexes.acceptanceByRunId.set(record.runId, record);
+            }
+          },
+        );
         return structuredClone(record);
       });
     },
@@ -2053,44 +2199,65 @@ export function createSubagentRunStoreV2(
       return serialized(async () => {
         requireInitialized();
         let persisted = record;
-        await mutate(({ database, indexes }) => {
-          if (indexes.pendingDeletionSet.has(record.chatId) || deletedChats.has(record.chatId)) {
-            throw new Error("Subagent V2 chat was deleted.");
-          }
-          const existing = indexes.workflowsById.get(record.workflowId);
-          let nextRecord = record;
-          if (existing) {
-            if (existing.chatId !== record.chatId || existing.workspaceId !== record.workspaceId) {
-              throw new Error("Subagent V2 workflow record changed chat or workspace owner.");
+        let patchedWorkflows: WorkflowRunRecordV2[] | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            if (indexes.pendingDeletionSet.has(record.chatId) || deletedChats.has(record.chatId)) {
+              throw new Error("Subagent V2 chat was deleted.");
             }
-            const existingClaim = existing.activeClaim;
-            if (existingClaim && existingClaim.expiresAt > currentTime()) {
-              if (record.activeClaim === undefined) {
-                nextRecord = { ...record, activeClaim: existingClaim };
-              } else if (record.activeClaim.claimId !== existingClaim.claimId) {
-                throw new Error(
-                  "Subagent V2 workflow record cannot overwrite an active resume claim.",
-                );
+            const existing = indexes.workflowsById.get(record.workflowId);
+            let nextRecord = record;
+            if (existing) {
+              if (
+                existing.chatId !== record.chatId ||
+                existing.workspaceId !== record.workspaceId
+              ) {
+                throw new Error("Subagent V2 workflow record changed chat or workspace owner.");
+              }
+              const existingClaim = existing.activeClaim;
+              if (existingClaim && existingClaim.expiresAt > currentTime()) {
+                if (record.activeClaim === undefined) {
+                  nextRecord = { ...record, activeClaim: existingClaim };
+                } else if (record.activeClaim.claimId !== existingClaim.claimId) {
+                  throw new Error(
+                    "Subagent V2 workflow record cannot overwrite an active resume claim.",
+                  );
+                }
+              }
+              if (isDeepStrictEqual(existing, nextRecord)) {
+                persisted = existing;
+                return undefined;
               }
             }
-            if (isDeepStrictEqual(existing, nextRecord)) {
-              persisted = existing;
-              return undefined;
+            persisted = nextRecord;
+            patchedWorkflows = [
+              nextRecord,
+              ...(database.workflows ?? []).filter(
+                (candidate) => candidate.workflowId !== nextRecord.workflowId,
+              ),
+            ].slice(0, MAX_STORED_WORKFLOW_RUNS_V2);
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              workflows: patchedWorkflows,
+            };
+          },
+          false,
+          (indexes) => {
+            if (
+              patchedWorkflows &&
+              patchedWorkflows.length === MAX_STORED_WORKFLOW_RUNS_V2 &&
+              indexes.workflowsById.size >= MAX_STORED_WORKFLOW_RUNS_V2
+            ) {
+              indexes.workflowsById.clear();
+              for (const candidate of patchedWorkflows) {
+                indexes.workflowsById.set(candidate.workflowId, candidate);
+              }
+            } else {
+              indexes.workflowsById.set(persisted.workflowId, persisted);
             }
-          }
-          persisted = nextRecord;
-          const workflows = [
-            nextRecord,
-            ...(database.workflows ?? []).filter(
-              (candidate) => candidate.workflowId !== nextRecord.workflowId,
-            ),
-          ].slice(0, MAX_STORED_WORKFLOW_RUNS_V2);
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            workflows,
-          };
-        });
+          },
+        );
         return structuredClone(persisted);
       });
     },
@@ -2158,47 +2325,57 @@ export function createSubagentRunStoreV2(
           claimed: false,
           reason: "not_found",
         };
-        await mutate(({ database, indexes }) => {
-          if (indexes.pendingDeletionSet.has(input.chatId) || deletedChats.has(input.chatId)) {
-            outcome = { claimed: false, reason: "deleted" };
-            return undefined;
-          }
-          const existing = indexes.workflowsById.get(input.workflowId);
-          if (!existing || existing.chatId !== input.chatId) {
-            outcome = { claimed: false, reason: "not_found" };
-            return undefined;
-          }
-          const timestamp = currentTime();
-          if (existing.activeClaim && existing.activeClaim.expiresAt > timestamp) {
-            outcome = { claimed: false, reason: "busy" };
-            return undefined;
-          }
-          const ttlMs = Math.max(
-            1_000,
-            Math.min(2 * 60 * 60 * 1_000, input.ttlMs ?? DEFAULT_WORKFLOW_CLAIM_TTL_MS),
-          );
-          const updated = parseWorkflowRunRecordV2({
-            ...existing,
-            activeClaim: {
-              claimId: input.claimId,
-              ownerId: input.ownerId,
-              claimedAt: timestamp,
-              expiresAt: timestamp + ttlMs,
-            },
-          });
-          if (!updated) {
-            throw new Error("Invalid workflow resume claim.");
-          }
-          outcome = { claimed: true, workflow: structuredClone(updated) };
-          const workflows = (database.workflows ?? []).map((candidate) =>
-            candidate.workflowId === updated.workflowId ? updated : candidate,
-          );
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            workflows,
-          };
-        });
+        let patchedWorkflow: WorkflowRunRecordV2 | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            if (indexes.pendingDeletionSet.has(input.chatId) || deletedChats.has(input.chatId)) {
+              outcome = { claimed: false, reason: "deleted" };
+              return undefined;
+            }
+            const existing = indexes.workflowsById.get(input.workflowId);
+            if (!existing || existing.chatId !== input.chatId) {
+              outcome = { claimed: false, reason: "not_found" };
+              return undefined;
+            }
+            const timestamp = currentTime();
+            if (existing.activeClaim && existing.activeClaim.expiresAt > timestamp) {
+              outcome = { claimed: false, reason: "busy" };
+              return undefined;
+            }
+            const ttlMs = Math.max(
+              1_000,
+              Math.min(2 * 60 * 60 * 1_000, input.ttlMs ?? DEFAULT_WORKFLOW_CLAIM_TTL_MS),
+            );
+            const updated = parseWorkflowRunRecordV2({
+              ...existing,
+              activeClaim: {
+                claimId: input.claimId,
+                ownerId: input.ownerId,
+                claimedAt: timestamp,
+                expiresAt: timestamp + ttlMs,
+              },
+            });
+            if (!updated) {
+              throw new Error("Invalid workflow resume claim.");
+            }
+            patchedWorkflow = updated;
+            outcome = { claimed: true, workflow: structuredClone(updated) };
+            const workflows = (database.workflows ?? []).map((candidate) =>
+              candidate.workflowId === updated.workflowId ? updated : candidate,
+            );
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              workflows,
+            };
+          },
+          false,
+          (indexes) => {
+            if (patchedWorkflow) {
+              indexes.workflowsById.set(patchedWorkflow.workflowId, patchedWorkflow);
+            }
+          },
+        );
         return outcome;
       });
     },
@@ -2208,24 +2385,34 @@ export function createSubagentRunStoreV2(
       return serialized(async () => {
         requireInitialized();
         let released = false;
-        await mutate(({ database, indexes }) => {
-          const existing = indexes.workflowsById.get(workflowId);
-          if (!existing?.activeClaim || existing.activeClaim.claimId !== claimId) {
-            return undefined;
-          }
-          const { activeClaim: _removed, ...rest } = existing;
-          const updated = parseWorkflowRunRecordV2(rest);
-          if (!updated) return undefined;
-          released = true;
-          const workflows = (database.workflows ?? []).map((candidate) =>
-            candidate.workflowId === updated.workflowId ? updated : candidate,
-          );
-          return {
-            ...database,
-            storeRevision: database.storeRevision + 1,
-            workflows,
-          };
-        });
+        let patchedWorkflow: WorkflowRunRecordV2 | undefined;
+        await mutate(
+          ({ database, indexes }) => {
+            const existing = indexes.workflowsById.get(workflowId);
+            if (!existing?.activeClaim || existing.activeClaim.claimId !== claimId) {
+              return undefined;
+            }
+            const { activeClaim: _removed, ...rest } = existing;
+            const updated = parseWorkflowRunRecordV2(rest);
+            if (!updated) return undefined;
+            released = true;
+            patchedWorkflow = updated;
+            const workflows = (database.workflows ?? []).map((candidate) =>
+              candidate.workflowId === updated.workflowId ? updated : candidate,
+            );
+            return {
+              ...database,
+              storeRevision: database.storeRevision + 1,
+              workflows,
+            };
+          },
+          false,
+          (indexes) => {
+            if (patchedWorkflow) {
+              indexes.workflowsById.set(patchedWorkflow.workflowId, patchedWorkflow);
+            }
+          },
+        );
         return released;
       });
     },

@@ -11,6 +11,7 @@ import {
 } from "../../../renderer/shared/subagent-transcript.js";
 import { reconcilePendingChatDeletions } from "../chat-deletion-reconciliation.js";
 import { createSubagentRunStoreDispatcher } from "./subagent-run-store-dispatcher.js";
+import { SubagentTranscriptRecorder } from "./subagent-transcript-recorder.js";
 import {
   createSubagentTranscriptFactory,
   createSubagentTranscriptStore,
@@ -270,4 +271,42 @@ test("a normal chat delete removes helper conversations straight away", async (t
   assert.deepEqual(await savedFiles(root), []);
   await dispatcher.completeChatDeletion("chat-1");
   assert.deepEqual([...tombstones], []);
+});
+
+test("recorder trusted transcript JSON fast-path persists cleanly while untrusted invalid transcripts still reject", async (t) => {
+  const root = await tempRoot(t);
+  const store = createSubagentTranscriptStore(async () => root);
+  const recorder = new SubagentTranscriptRecorder({
+    runId: "run-fast-1",
+    task: "Verify trusted persistence.",
+    sink: {
+      persist: async (value: SubagentTranscriptV1, final: boolean) => {
+        await store.write("chat-1", value, { durable: final });
+      },
+    },
+    setTimer: () => null,
+    clearTimer: () => {},
+  });
+  recorder.messageStarted();
+  recorder.textDelta("Hello fast path\n");
+  recorder.messageEnded("Hello fast path\n");
+  await recorder.finish("completed");
+
+  const reloaded = await store.read("chat-1", "run-fast-1");
+  assert.ok(reloaded);
+  assert.equal(reloaded.entries[1]?.kind, "message");
+  if (reloaded.entries[1]?.kind === "message") {
+    assert.equal(reloaded.entries[1].text, "Hello fast path");
+  }
+
+  await assert.rejects(
+    store.write("chat-1", {
+      version: 1,
+      runId: "run-bad",
+      revision: 0,
+      trimmed: false,
+      entries: [],
+    }),
+    /Invalid helper conversation/u,
+  );
 });
