@@ -1,7 +1,7 @@
 # Maintainer: Sambit Biswas <sambit@chatwithaiden.com>
 pkgname=aiden-agent-bin
 _pkgname=aiden-agent
-pkgver=0.72.0
+pkgver=0.73.0
 pkgrel=1
 pkgdesc="A desktop AI workspace agent for local and hosted models"
 arch=('x86_64' 'aarch64')

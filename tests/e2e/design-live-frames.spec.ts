@@ -301,7 +301,13 @@ live(
   async ({ aiden, external }, testInfo) => {
     const { app, page, workspaceDir } = aiden;
     const tcp = await startTcpObserver("127.0.0.1");
-    const alt = await startTcpObserver("127.0.0.2");
+    // macOS binds only 127.0.0.1 on lo0 by default; fall back to port 9 when 127.0.0.2 is unbindable.
+    let alt: Awaited<ReturnType<typeof startTcpObserver>> | null = null;
+    try {
+      alt = await startTcpObserver("127.0.0.2");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EADDRNOTAVAIL") throw error;
+    }
     const udp = await startUdpObserver("127.0.0.1");
     try {
       // The control: outside the default session, a mapped host does reach the external observer.
@@ -316,7 +322,7 @@ live(
       await seedFixture(workspaceDir, FIXTURE);
       const { app: running } = await openLiveChat(aiden);
       const own = 9222;
-      const query = `target=127.0.0.1:${tcp.port}&alt=127.0.0.2:${alt.port}&udp=${udp.port}&own=${own}`;
+      const query = `target=127.0.0.1:${tcp.port}&alt=127.0.0.2:${alt?.port ?? 9}&udp=${udp.port}&own=${own}`;
       expect(running.port).not.toBe(tcp.port);
       await placeFrames(
         aiden,
@@ -385,7 +391,7 @@ live(
         connections: 0,
         bytes: 0,
       });
-      expect(alt.counts, "127.0.0.2").toEqual({ connections: 0, bytes: 0 });
+      if (alt) expect(alt.counts, "127.0.0.2").toEqual({ connections: 0, bytes: 0 });
       expect(external.counts, "example.com, the LAN host and www.youtube.com").toEqual(before);
 
       // The frame's title row counts what was blocked and names the hosts.
@@ -422,7 +428,7 @@ live(
       });
       expect(page.url()).toMatch(/^file:/u);
     } finally {
-      await Promise.all([tcp.close(), alt.close(), udp.close()]);
+      await Promise.all([tcp.close(), alt?.close(), udp.close()]);
     }
   },
 );

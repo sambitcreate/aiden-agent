@@ -383,12 +383,12 @@ live(
     // E. ⌥S keeps it: Inspect the first card, hold ⌥ over the second, press S.
     const inspectButton = designCanvas(page).getByRole("button", { name: "Inspect", exact: true });
     await inspectButton.click();
-    const first = await over(page, "Pricing", ".price-card");
+    const first = await over(page, "Pricing", ".price-card", { at: [0.5, 0.04] });
     await page.mouse.move(first.x, first.y);
     await page.mouse.click(first.x, first.y);
     const inspector = page.getByRole("dialog", { name: /^Inspector, / });
     await expect(inspector).toBeVisible({ timeout: 10_000 });
-    const second = await over(page, "Pricing", ".price-card", { nth: 1 });
+    const second = await over(page, "Pricing", ".price-card", { nth: 1, at: [0.5, 0.04] });
     await page.mouse.move(second.x, second.y);
     await page.keyboard.down("Alt");
     await page.mouse.move(second.x + 1, second.y);

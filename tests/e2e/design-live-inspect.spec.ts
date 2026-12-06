@@ -172,19 +172,17 @@ live(
     await shoot(page, testInfo, "inspect-popover-title");
 
     // A card: its radius and the background, converted to hex.
-    await clickAt(page, await over(page, "Pricing", ".price-card"));
+    // Hit the card's 16px top padding so macOS font metrics do not land on the inner <h2>/<p>.
+    await clickAt(page, await over(page, "Pricing", ".price-card", { at: [0.5, 0.04] }));
     await expect(dialog).toHaveAccessibleName("Inspector, PriceCard");
     await expect(row(dialog, "Radius")).toHaveText(/^12px(?: · |$)/u);
     await expect(row(dialog, "Background")).toContainText("#f0f6fc");
     await shoot(page, testInfo, "inspect-popover-card");
 
     // C. Measure: from the first card, ⌥ over the second shows the 24 px gap; over main, its 32 px padding.
-    await page.mouse.move(
-      (await over(page, "Pricing", ".price-card", { nth: 1 })).x,
-      (await over(page, "Pricing", ".price-card", { nth: 1 })).y,
-    );
+    const second = await over(page, "Pricing", ".price-card", { nth: 1, at: [0.5, 0.04] });
+    await page.mouse.move(second.x, second.y);
     await page.keyboard.down("Alt");
-    const second = await over(page, "Pricing", ".price-card", { nth: 1 });
     await page.mouse.move(second.x + 1, second.y);
     await expect(measureLabels(page).filter({ hasText: /^24$/u })).toHaveCount(1);
     await shoot(page, testInfo, "inspect-measure");
@@ -364,8 +362,8 @@ live(
     ).toEqual([]);
 
     // L. Holding and releasing ⌥ while measuring leaves focus where it was, with no menu bar focused.
-    const second = await over(page, "Pricing", ".price-card", { nth: 1 });
-    const first = await over(page, "Pricing", ".price-card");
+    const second = await over(page, "Pricing", ".price-card", { nth: 1, at: [0.5, 0.04] });
+    const first = await over(page, "Pricing", ".price-card", { at: [0.5, 0.04] });
     await page.mouse.move(first.x, first.y);
     await page.keyboard.down("Alt");
     await page.mouse.move(second.x, second.y);
