@@ -135,6 +135,7 @@ import {
   parseApprovalMode,
   parseWorkspaceMacGrants,
 } from "../../renderer/shared/approval-mode.js";
+import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import type {
   AppSettings,
   McpServer,
@@ -930,6 +931,7 @@ export function createConfigStore(
       await modelCache.update((config) => {
         config.byProvider = {};
       });
+      resetLegacyPiCredentialMigration();
     },
 
     /**

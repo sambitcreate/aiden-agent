@@ -69,7 +69,7 @@ export async function recordTranscription(input: {
 }
 
 async function transcribeOpenAI(input: TranscribeInput): Promise<string> {
-  await listProvidersWithLegacyPiCredentialMigration();
+  await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const auth = await providerRegistry.getBuiltinRequestAuth("openai");
   const key = auth?.auth.apiKey;
   if (!key) throw new Error("Set up OpenAI in Settings → Providers to use voice input.");
@@ -138,7 +138,7 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<string> {
 }
 
 async function transcribeGemini(input: TranscribeInput): Promise<string> {
-  await listProvidersWithLegacyPiCredentialMigration();
+  await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const auth = await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID);
   const key = auth?.auth.apiKey;
   if (!key) throw new Error("Set up Google Gemini in Settings → Providers to use voice input.");

@@ -96,7 +96,9 @@ async function hasBuiltinApiKey(providerId: string): Promise<boolean> {
       import("./legacy-pi-credential-migration.js"),
       import("./provider-registry.js"),
     ]);
-  await listProvidersWithLegacyPiCredentialMigration().catch(() => undefined);
+  await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false }).catch(
+    () => undefined,
+  );
   const auth = await providerRegistry.getBuiltinRequestAuth(providerId);
   return Boolean(auth?.auth.apiKey);
 }

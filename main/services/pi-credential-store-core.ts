@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
+import type { BigIntStats } from "fs";
 import * as path from "path";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import type {
   AuthOperationOptions,
   Credential,
@@ -260,8 +261,53 @@ function parseDocument(text: string): CredentialDocument {
   return { version: 1, entries };
 }
 
+function cloneDocument(document: CredentialDocument): CredentialDocument {
+  const entries = Object.assign(
+    Object.create(null) as Record<string, StoredCredential>,
+    document.entries,
+  );
+  return document.retiredAzureCredential
+    ? { version: 1, entries, retiredAzureCredential: document.retiredAzureCredential }
+    : { version: 1, entries };
+}
+
+interface DocumentStamp {
+  readonly filePath: string;
+  readonly stamp: string;
+}
+
+interface StampedDocument {
+  readonly stamp: DocumentStamp | null;
+  readonly document: CredentialDocument;
+}
+
+interface DecryptedCacheEntry {
+  readonly filePath: string;
+  readonly stamp: string;
+  readonly type: Credential["type"];
+  readonly ciphertextDigest: string;
+  readonly credential: Credential;
+}
+
+function formatFileStamp(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function digestCiphertext(ciphertext: string): string {
+  return createHash("sha256").update(ciphertext, "utf8").digest("hex");
+}
+
 export class EncryptedPiCredentialStore implements CredentialStore {
+  private cachedDocument: { stamp: DocumentStamp; document: CredentialDocument } | null = null;
+  private readonly decryptedCache = new Map<string, DecryptedCacheEntry>();
+
   constructor(private readonly options: EncryptedPiCredentialStoreOptions) {}
+
+  /** Clears cached ciphertext documents and plaintext decrypted credentials. */
+  clearCache(): void {
+    this.cachedDocument = null;
+    this.decryptedCache.clear();
+  }
 
   private async resolvedFilePath(): Promise<string> {
     return path.resolve(await this.options.filePath());
@@ -272,13 +318,68 @@ export class EncryptedPiCredentialStore implements CredentialStore {
     return sharedMutex(`${file}\0${scope}`);
   }
 
-  private async readDocument(): Promise<CredentialDocument> {
+  private async readFileStamp(filePath: string): Promise<DocumentStamp | null> {
+    let info: BigIntStats;
     try {
-      return parseDocument(await readRegularUtf8File(await this.resolvedFilePath()));
+      info = await fs.lstat(filePath, { bigint: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyDocument();
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
+    if (info.isSymbolicLink() || !info.isFile()) return null;
+    return { filePath, stamp: formatFileStamp(info) };
+  }
+
+  private pruneObsoleteDecryptedEntries(stamp: DocumentStamp): void {
+    for (const [key, cached] of this.decryptedCache) {
+      if (cached.filePath !== stamp.filePath || cached.stamp !== stamp.stamp) {
+        this.decryptedCache.delete(key);
+      }
+    }
+  }
+
+  private async readDocumentStamped(): Promise<StampedDocument> {
+    const filePath = await this.resolvedFilePath();
+    let info: BigIntStats;
+    try {
+      info = await fs.lstat(filePath, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.clearCache();
+        return { stamp: null, document: emptyDocument() };
+      }
+      throw error;
+    }
+
+    const beforeStamp = !info.isSymbolicLink() && info.isFile() ? formatFileStamp(info) : undefined;
+    if (
+      beforeStamp !== undefined &&
+      this.cachedDocument &&
+      this.cachedDocument.stamp.filePath === filePath &&
+      this.cachedDocument.stamp.stamp === beforeStamp
+    ) {
+      return this.cachedDocument;
+    }
+
+    let text: string;
+    try {
+      text = await readRegularUtf8File(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.clearCache();
+        return { stamp: null, document: emptyDocument() };
+      }
+      throw error;
+    }
+    const document = parseDocument(text);
+    const stampAfter = beforeStamp !== undefined ? await this.readFileStamp(filePath) : null;
+    if (stampAfter && stampAfter.stamp === beforeStamp) {
+      this.pruneObsoleteDecryptedEntries(stampAfter);
+      this.cachedDocument = { stamp: stampAfter, document };
+      return this.cachedDocument;
+    }
+    this.clearCache();
+    return { stamp: null, document };
   }
 
   private async writeDocument(
@@ -298,11 +399,14 @@ export class EncryptedPiCredentialStore implements CredentialStore {
       await handle.sync();
       await handle.close();
       handle = undefined;
+      this.clearCache();
       this.options.beforeWritePublish?.(change);
       beginPublication();
       await fs.rename(temporary, destination);
+      this.clearCache();
       this.options.afterWritePublish?.(change);
     } catch (error) {
+      this.clearCache();
       await handle?.close().catch(() => undefined);
       await fs.rm(temporary, { force: true }).catch(() => undefined);
       throw error;
@@ -320,15 +424,16 @@ export class EncryptedPiCredentialStore implements CredentialStore {
     }
   }
 
-  private async migrateAzureCredential(options?: AuthOperationOptions): Promise<void> {
+  private async migrateAzureCredential(options?: AuthOperationOptions): Promise<StampedDocument> {
     // Serialize with refresh/delete publication across all store instances. The
     // ciphertext moves intact: OS encryption need not be unlocked for migration.
     const mutex = await this.mutex("document");
-    await mutex.run(async () => {
+    return mutex.run(async () => {
       options?.signal?.throwIfAborted();
-      const document = await this.readDocument();
-      const legacy = document.entries["azure-openai-responses"];
-      if (!legacy) return;
+      const stamped = await this.readDocumentStamped();
+      const legacy = stamped.document.entries["azure-openai-responses"];
+      if (!legacy) return stamped;
+      const document = cloneDocument(stamped.document);
       if (document.entries.azure) {
         if (
           document.retiredAzureCredential &&
@@ -347,7 +452,25 @@ export class EncryptedPiCredentialStore implements CredentialStore {
         grantChanged: true,
         providerId: null,
       });
+      const stamp = await this.readFileStamp(await this.resolvedFilePath());
+      if (stamp) {
+        this.pruneObsoleteDecryptedEntries(stamp);
+        this.cachedDocument = { stamp, document };
+        return this.cachedDocument;
+      }
+      return { stamp: null, document };
     });
+  }
+
+  private async readDocumentEnsuringAzureMigration(
+    options: AuthOperationOptions | undefined,
+    migrateAzure: boolean,
+  ): Promise<StampedDocument> {
+    const initial = await this.readDocumentStamped();
+    if (!migrateAzure || !initial.document.entries["azure-openai-responses"]) {
+      return initial;
+    }
+    return this.migrateAzureCredential(options);
   }
 
   private async ensureEncryption(): Promise<void> {
@@ -356,24 +479,53 @@ export class EncryptedPiCredentialStore implements CredentialStore {
     }
   }
 
-  private async decrypt(entry: StoredCredential): Promise<Credential> {
+  private async decrypt(
+    providerId: string,
+    entry: StoredCredential,
+    stamp: DocumentStamp | null,
+  ): Promise<Credential> {
     await this.ensureEncryption();
+    const ciphertextDigest = digestCiphertext(entry.ciphertext);
+    if (stamp) {
+      const cached = this.decryptedCache.get(providerId);
+      if (
+        cached &&
+        cached.filePath === stamp.filePath &&
+        cached.stamp === stamp.stamp &&
+        cached.type === entry.type &&
+        cached.ciphertextDigest === ciphertextDigest
+      ) {
+        return structuredClone(cached.credential);
+      }
+    }
     let plaintext: string;
     try {
       plaintext = await this.options.cipher.decryptString(Buffer.from(entry.ciphertext, "base64"));
     } catch {
+      this.clearCache();
       throw new Error("Stored provider credential could not be decrypted.");
     }
     let credential: Credential;
     try {
       credential = validateCredential(JSON.parse(plaintext) as unknown);
     } catch {
+      this.clearCache();
       throw new Error("Stored provider credential is invalid or corrupted.");
     }
     if (credential.type !== entry.type) {
+      this.clearCache();
       throw new Error("Stored provider credential metadata does not match its encrypted value.");
     }
-    return credential;
+    if (stamp) {
+      this.decryptedCache.set(providerId, {
+        filePath: stamp.filePath,
+        stamp: stamp.stamp,
+        type: entry.type,
+        ciphertextDigest,
+        credential: structuredClone(credential),
+      });
+    }
+    return structuredClone(credential);
   }
 
   private async encrypt(credential: Credential): Promise<StoredCredential> {
@@ -386,18 +538,20 @@ export class EncryptedPiCredentialStore implements CredentialStore {
   async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
     validateProviderId(providerId);
     return credentialOperation(options, async () => {
-      if (providerId === "azure") await this.migrateAzureCredential(options);
-      const entry = (await this.readDocument()).entries[providerId];
+      const stamped = await this.readDocumentEnsuringAzureMigration(
+        options,
+        providerId === "azure",
+      );
+      const entry = stamped.document.entries[providerId];
       options?.signal?.throwIfAborted();
-      return entry ? this.decrypt(entry) : undefined;
+      return entry ? this.decrypt(providerId, entry, stamped.stamp) : undefined;
     });
   }
 
   async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
     return credentialOperation(options, async () => {
-      await this.migrateAzureCredential(options);
-      const document = await this.readDocument();
-      return Object.entries(document.entries)
+      const stamped = await this.readDocumentEnsuringAzureMigration(options, true);
+      return Object.entries(stamped.document.entries)
         .map(([providerId, entry]) => ({ providerId, type: entry.type }))
         .sort((left, right) => left.providerId.localeCompare(right.providerId));
     });
@@ -425,7 +579,7 @@ export class EncryptedPiCredentialStore implements CredentialStore {
           const documentMutex = await this.mutex("document");
           await documentMutex.run(async () => {
             options?.signal?.throwIfAborted();
-            const document = await this.readDocument();
+            const document = cloneDocument((await this.readDocumentStamped()).document);
             options?.signal?.throwIfAborted();
             document.entries[providerId] = encrypted;
             await this.writeDocument(document, beginPublication, {
@@ -433,7 +587,7 @@ export class EncryptedPiCredentialStore implements CredentialStore {
               providerId,
             });
           });
-          return next;
+          return structuredClone(next);
         },
         () => this.options.onLockQueued?.(`provider:${providerId}`),
       );
@@ -442,7 +596,9 @@ export class EncryptedPiCredentialStore implements CredentialStore {
 
   async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
     validateProviderId(providerId);
-    if (providerId === "azure") await this.migrateAzureCredential(options);
+    if (providerId === "azure") {
+      await this.readDocumentEnsuringAzureMigration(options, true);
+    }
     return credentialOperation(options, async (beginPublication) => {
       const providerMutex = await this.mutex(`provider:${providerId}`);
       await providerMutex.run(
@@ -451,9 +607,10 @@ export class EncryptedPiCredentialStore implements CredentialStore {
           const documentMutex = await this.mutex("document");
           await documentMutex.run(async () => {
             options?.signal?.throwIfAborted();
-            const document = await this.readDocument();
+            const stamped = await this.readDocumentStamped();
             options?.signal?.throwIfAborted();
-            if (!document.entries[providerId]) return;
+            if (!stamped.document.entries[providerId]) return;
+            const document = cloneDocument(stamped.document);
             delete document.entries[providerId];
             await this.writeDocument(document, beginPublication, {
               grantChanged: true,

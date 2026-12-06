@@ -691,3 +691,24 @@ test("unreported usage receives the dispatched attempt identity and persistence 
   assert.ok(preparedId);
   assert.equal(value.events.includes("usage_recorded"), false);
 });
+
+test("per-turn listCandidates override skips redundant dependency catalog loads", async () => {
+  const value = fixture();
+  let depCalls = 0;
+  let overrideCalls = 0;
+  value.dependencies.listCandidates = async () => {
+    depCalls += 1;
+    return [candidate];
+  };
+  const extension = await value.advisor.extensionForGeneration(
+    input({
+      listCandidates: async () => {
+        overrideCalls += 1;
+        return [candidate];
+      },
+    }),
+  );
+  assert.ok(extension);
+  assert.equal(overrideCalls, 1);
+  assert.equal(depCalls, 0);
+});

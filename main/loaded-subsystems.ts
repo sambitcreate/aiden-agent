@@ -51,6 +51,7 @@ import type {
 } from "./services/design-canvas/main.js";
 import type { forgetChatContextProfile } from "./services/context-pressure.js";
 import type { mcpManager } from "./services/mcp.js";
+import type { piCredentialStore } from "./services/pi-credential-store.js";
 import type { shutdownProviderAuthFlow } from "./services/provider-auth-flow.js";
 import type { storageUsageService } from "./services/storage-usage-main.js";
 import type { terminalService } from "./services/terminal.js";
@@ -147,6 +148,7 @@ export interface LoadedSubsystemMap {
     forgetChatContextProfile: typeof forgetChatContextProfile;
   };
   mcpManager: typeof mcpManager;
+  piCredentialStore: typeof piCredentialStore;
   providerAuthFlow: {
     shutdownProviderAuthFlow: typeof shutdownProviderAuthFlow;
   };

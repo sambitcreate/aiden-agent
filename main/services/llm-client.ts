@@ -369,6 +369,7 @@ import { advisorRuntime } from "./advisor-runtime-main.js";
 import {
   ADVISOR_NO_CHOOSER_TURN_NOTE,
   ADVISOR_TOOL_NAME,
+  advisorCandidatesFromProviders,
   type AdvisorExtensionInput,
 } from "./advisor-runtime.js";
 import { snapshotAdvisorRuntimeMessages } from "./advisor-context.js";
@@ -1699,6 +1700,9 @@ async function prepareGeneration(
   ownComputerUse: (controller: ComputerUseController) => void,
   getOwner: () => ChatGenerationOwner,
   options: GenerationExecutionOptions,
+  getConfiguredProviders: () => ReturnType<
+    typeof listConfiguredProviders
+  > = listConfiguredProviders,
 ) {
   const initialOwner = getOwner();
   const rendererOwner = initialOwner.id !== 0;
@@ -2385,7 +2389,7 @@ async function prepareGeneration(
           },
           candidates: subagentModelOverridesAllowed
             ? subagentModelCandidatesFromSettings(
-                await listConfiguredProviders().catch(() => []),
+                await getConfiguredProviders().catch(() => []),
                 subagentModelSettings,
                 sliderModels,
               )
@@ -4849,6 +4853,13 @@ export const llmClient = {
       this.detachRenderer(streamId, owner.documentId);
     });
     if (initialization.controller.signal.aborted) initialization.removeOwnerInvalidation();
+    let configuredProvidersPromise: ReturnType<typeof listConfiguredProviders> | null = null;
+    const getConfiguredProviders = (): ReturnType<typeof listConfiguredProviders> => {
+      if (!configuredProvidersPromise) {
+        configuredProvidersPromise = listConfiguredProviders();
+      }
+      return configuredProvidersPromise;
+    };
     let setup: Awaited<ReturnType<typeof prepareGeneration>>;
     let authoritativeChat: Chat | undefined;
     let authoritativeBot: BotDefinition | undefined;
@@ -5047,6 +5058,7 @@ export const llmClient = {
         },
         currentOwner,
         options,
+        getConfiguredProviders,
       );
     } catch (error) {
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
@@ -5702,24 +5714,45 @@ export const llmClient = {
             memoryWorkspace?.folderPath,
             memoryWorkspace?.noWorkspace === true,
           );
-          const indexing = await memoryStore.replaceChatMetadata(
-            scope,
-            generationChat.id,
-            memoryMetadataForChat(generationChat),
-          );
-          if (indexing.rejected || indexing.evicted)
-            writeDiagnosticEvent({
-              level: "info",
-              area: "persistence",
-              event: "memory-indexed",
-              outcome: "completed",
-              fields: {
-                accepted: indexing.accepted,
-                rejected: indexing.rejected,
-                evicted: indexing.evicted,
-                truncated: indexing.atCapacity,
-              },
-            });
+          let pendingChatMetadataSync: Promise<void> | null = null;
+          const syncChatMetadata = (): Promise<void> => {
+            if (!pendingChatMetadataSync) {
+              pendingChatMetadataSync = (async () => {
+                try {
+                  const indexing = await memoryStore.replaceChatMetadata(
+                    scope,
+                    generationChat.id,
+                    memoryMetadataForChat(generationChat),
+                  );
+                  if (indexing.rejected || indexing.evicted) {
+                    writeDiagnosticEvent({
+                      level: "info",
+                      area: "persistence",
+                      event: "memory-indexed",
+                      outcome: "completed",
+                      fields: {
+                        accepted: indexing.accepted,
+                        rejected: indexing.rejected,
+                        evicted: indexing.evicted,
+                        truncated: indexing.atCapacity,
+                      },
+                    });
+                  }
+                } catch (error) {
+                  logger.warn("memory", "Background chat metadata indexing failed.", {
+                    chatId: generationChat.id,
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              })();
+            }
+            return pendingChatMetadataSync;
+          };
+          const metadataSyncTimer = setImmediate(() => {
+            if (quitInProgress) return;
+            void syncChatMetadata();
+          });
+          metadataSyncTimer.unref?.();
           const provenance = memoryProvenanceForGeneration(
             generationChat,
             options.turnId,
@@ -5729,6 +5762,7 @@ export const llmClient = {
             store: memoryStore,
             enabled: () => memoryEnabledForChat(configStore, generationChat),
             scope,
+            beforeRecall: syncChatMetadata,
             ...(provenance ? { provenance } : {}),
           });
           if (provenance) memoryApprovalContext = { scope, provenance };
@@ -5822,23 +5856,6 @@ export const llmClient = {
             // Journalless runs must not offer VCC recall over an empty
             // in-memory journal; history recall would be dishonest.
             ...(piJournalless ? [] : [recallExtension]),
-            // The person's hooks: PostToolUse feedback on tool results and the
-            // SessionStart/UserPromptSubmit context for this turn only.
-            ...(chatHooks
-              ? [
-                  chatHooks.extension({
-                    promptTimestamp: () =>
-                      currentPromptMessage && "timestamp" in currentPromptMessage
-                        ? currentPromptMessage.timestamp
-                        : undefined,
-                    // A turn with a new prompt journals its context right
-                    // after the prompt (`turnFollowingMessages`); only a turn
-                    // without one adds it to its own requests.
-                    turnContext: () => (currentPromptMessage ? undefined : hookTurnContext),
-                    inputContext: hookInputContexts.lookup,
-                  }),
-                ]
-              : []),
           ];
       const toolsBeforeAdvisor = resolvePiAgentRuntimeStaticContributions(
         "",
@@ -5905,6 +5922,7 @@ export const llmClient = {
         // A review by this chat's own model continues its last request, so it
         // reads the prefix that request cached.
         sideCallPrefix: () => chatSideCallPrefixes.latest(params.chatId),
+        listCandidates: async () => advisorCandidatesFromProviders(await getConfiguredProviders()),
         ...advisorChooser,
       });
       const advisorTurnNote =
@@ -6698,8 +6716,26 @@ export const llmClient = {
         retention: promptCacheRetention,
       });
       const promptCacheTtl = promptCacheTtlMs(model, promptCacheRetention);
+      const hooksExtension = chatHooks?.runtimeExtension({
+        promptTimestamp: () =>
+          currentPromptMessage && "timestamp" in currentPromptMessage
+            ? currentPromptMessage.timestamp
+            : undefined,
+        // A turn with a new prompt journals its context right after the prompt
+        // (`turnFollowingMessages`); only a turn without one adds it to its own
+        // requests.
+        turnContext: () => (currentPromptMessage ? undefined : hookTurnContext),
+        inputContext: hookInputContexts.lookup,
+        hasInputContext: hookInputContexts.hasAny,
+      });
       candidate = new PiAgentRuntimeHarness({
-        contributions: { ...runtimeContributions, tools: runtimeTools },
+        contributions: {
+          ...runtimeContributions,
+          tools: runtimeTools,
+          ...(hooksExtension
+            ? { extensions: [...runtimeContributions.extensions, hooksExtension] }
+            : {}),
+        },
         deferredTools,
         contextPromptSections,
         // Servers that finished discovery after the turn started stay behind

@@ -1177,6 +1177,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   await flushSubagentRuntimeDiagnostics(1_000);
   await flushDiagnosticJournal(1_000);
   await flushDiagnosticHealth(1_000);
+  peekLoadedSubsystem("piCredentialStore")?.clearCache();
   forceAppQuit = true;
   if (updateInstall.take()) {
     if (appUpdateService.installDownloadedUpdateAndRestart()) {
@@ -2759,6 +2760,7 @@ if (!ownsSingleInstanceLock) {
     logger.info("electron-lifecycle", "Application will-quit");
     disposeVisualSnapshots();
     cleanupApplication();
+    peekLoadedSubsystem("piCredentialStore")?.clearCache();
   });
   app.on("quit", (_event, exitCode) => {
     logger.info("electron-lifecycle", "Application quit", { exitCode });

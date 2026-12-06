@@ -626,3 +626,87 @@ test("writing an aiden-internal slot keeps running Bot turns, while a provider k
   await store.delete("openrouter");
   assert.throws(() => next.assertCurrent());
 });
+
+test("stat-stamped decrypt cache reuses decrypted entries, isolates mutations, and invalidates on writes or clearCache", async () => {
+  let decryptCalls = 0;
+  let available = true;
+  const base = cipher();
+  const { store, makeStore } = await fixture({
+    isEncryptionAvailable: () => available,
+    decryptString: async (value) => {
+      decryptCalls += 1;
+      return base.decryptString(value);
+    },
+  });
+
+  await store.modify("openai-codex", async () => oauth("access-1"));
+  decryptCalls = 0;
+
+  // list() must read metadata without decrypting.
+  assert.deepEqual(await store.list(), [{ providerId: "openai-codex", type: "oauth" }]);
+  assert.equal(decryptCalls, 0);
+
+  // First read decrypts once; repeated reads hit cache without decrypting again.
+  const first = await store.read("openai-codex");
+  assert.equal(decryptCalls, 1);
+  if (first?.type === "oauth") {
+    first.access = "mutated-by-caller";
+  }
+  const second = await store.read("openai-codex");
+  assert.equal(decryptCalls, 1);
+  assert.equal(second?.type, "oauth");
+  if (second?.type === "oauth") {
+    assert.equal(second.access, "access-1");
+  }
+
+  // Unavailable secure storage still fails closed even on a warm cache.
+  available = false;
+  await assert.rejects(store.read("openai-codex"), /Secure storage is unavailable/);
+  available = true;
+
+  // clearCache() forces a fresh decrypt on next read.
+  store.clearCache();
+  assert.deepEqual(await store.read("openai-codex"), oauth("access-1"));
+  assert.equal(decryptCalls, 2);
+
+  // Another store instance replacing the file changes the stat stamp and invalidates cache.
+  await makeStore().modify("openai-codex", async () => oauth("access-2"));
+  assert.equal(decryptCalls, 3); // makeStore().modify called read() on the uncached instance
+  const afterExternalWrite = await store.read("openai-codex");
+  assert.equal(decryptCalls, 4);
+  assert.deepEqual(afterExternalWrite, oauth("access-2"));
+
+  // Delete immediately clears cached entry.
+  await store.delete("openai-codex");
+  assert.equal(await store.read("openai-codex"), undefined);
+});
+
+test("read('azure') and list() avoid duplicate reads when legacy azure-openai-responses is absent", async () => {
+  const { store } = await fixture();
+  await store.modify("azure", async () => oauth("azure-current"));
+  store.clearCache();
+
+  const parseSpy = JSON.parse;
+  let parseCount = 0;
+  const originalParse = JSON.parse;
+  // Count JSON.parse calls only for the outer credential document (version: 1).
+  JSON.parse = ((
+    text: string,
+    reviver?: (this: unknown, key: string, value: unknown) => unknown,
+  ) => {
+    const parsed = originalParse.call(JSON, text, reviver) as { version?: number } | undefined;
+    if (parsed && typeof parsed === "object" && parsed.version === 1) {
+      parseCount += 1;
+    }
+    return parsed;
+  }) as typeof JSON.parse;
+
+  try {
+    await store.list();
+    assert.equal(parseCount, 1);
+    await store.read("azure");
+    assert.equal(parseCount, 1);
+  } finally {
+    JSON.parse = parseSpy;
+  }
+});

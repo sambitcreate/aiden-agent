@@ -209,6 +209,7 @@ export interface MemoryImportSource {
 export class MemoryStore {
   private database?: DatabaseSync;
   private databaseFile?: string;
+  private readonly securedPaths = new Set<string>();
   private opening?: Promise<DatabaseSync>;
   private openGeneration = 0;
   /** Compiled queries per open handle; a closed handle takes its cache with it. */
@@ -277,10 +278,8 @@ export class MemoryStore {
   }
 
   private async db(): Promise<DatabaseSync> {
-    // Modes are repaired when the handle opens, after every write and on
-    // close. SQLite creates any WAL or SHM file (a read can recreate them in
-    // WAL mode) with the database file's mode, so a cached handle needs no
-    // chmod round trip per query.
+    // Private modes are applied once when the database file and WAL/SHM sidecars
+    // are created, so steady-state commits skip per-commit chmod round trips.
     if (this.database) return this.database;
     // Concurrent cold opens would each build a handle and race the schema;
     // share a single in-flight open instead.
@@ -315,7 +314,7 @@ export class MemoryStore {
     database.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+      PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS memory_facts (
         id TEXT PRIMARY KEY,
         scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),
@@ -406,20 +405,25 @@ export class MemoryStore {
       }
     }
     this.databaseFile = file;
+    this.securedPaths.clear();
     this.repairPrivateModes();
     try {
       await this.applyMigrations(database);
       purgeLegacyBotRows(database);
       reclaimSqlitePages(database);
+      // Sidecar -wal and -shm files may be created during schema initialization.
+      this.repairPrivateModes();
     } catch (error) {
       // Don't cache an unmigrated handle — the next db() call must retry.
       database.close();
+      this.securedPaths.clear();
       this.databaseFile = undefined;
       throw error;
     }
     // A close() that ran during the open must not leave a resurrected handle.
     if (generation !== this.openGeneration) {
       database.close();
+      this.securedPaths.clear();
       this.databaseFile = undefined;
       throw new Error("The memory store was closed while it was opening.");
     }
@@ -726,8 +730,10 @@ export class MemoryStore {
       `${this.databaseFile}-wal`,
       `${this.databaseFile}-shm`,
     ]) {
+      if (this.securedPaths.has(file)) continue;
       try {
         chmodSync(file, 0o600);
+        this.securedPaths.add(file);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -1448,6 +1454,7 @@ export class MemoryStore {
     this.database?.close();
     this.database = undefined;
     this.repairPrivateModes();
+    this.securedPaths.clear();
     this.databaseFile = undefined;
   }
 }

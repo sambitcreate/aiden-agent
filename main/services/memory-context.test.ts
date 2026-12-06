@@ -475,3 +475,47 @@ test("memoryMetadataForChat reuses cached per-message entries across turns and r
   const differentChat = memoryMetadataForChat(chat({ id: "other-chat", messages: baseMessages }));
   assert.notEqual(differentChat[0]?.id, initial[0]?.id);
 });
+
+test("recall_memory awaits pending background metadata sync via beforeRecall", async (t) => {
+  const store = await fixture(t);
+  const scope = memoryScopeForChat(chat());
+  let synced = false;
+  let syncCalls = 0;
+
+  const extension = await createMemoryExtension({
+    store,
+    scope,
+    beforeRecall: async () => {
+      syncCalls += 1;
+      if (!synced) {
+        await store.replaceChatMetadata(
+          scope,
+          "chat-deferred",
+          memoryMetadataForChat(
+            chat({
+              id: "chat-deferred",
+              messages: [
+                {
+                  id: "m-deferred",
+                  role: "user",
+                  content: "Deferred aurora-lantern deployment milestone.",
+                  createdAt: 100,
+                },
+              ],
+            }),
+          ),
+        );
+        synced = true;
+      }
+    },
+  });
+
+  const recallTool = extension.tools?.find((tool) => tool.name === RECALL_MEMORY_TOOL_NAME);
+  assert.ok(recallTool);
+  const result = await recallTool.execute("call-1", { query: "aurora-lantern" });
+  assert.equal(syncCalls, 1);
+  assert.equal(result.content[0]?.type, "text");
+  if (result.content[0]?.type === "text") {
+    assert.match(result.content[0].text, /aurora-lantern/u);
+  }
+});

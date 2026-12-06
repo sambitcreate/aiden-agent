@@ -375,7 +375,7 @@ export function registerProviderHandlers(): void {
       if (!isGeminiTranscriptionModel(modelValue)) {
         throw new Error("Choose a supported Gemini transcription model.");
       }
-      await listProvidersWithLegacyPiCredentialMigration();
+      await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
       if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
         throw new Error("Add a Google API key in Providers before enabling Gemini voice.");
       }
@@ -386,7 +386,7 @@ export function registerProviderHandlers(): void {
     if (!isGeminiUsageScope(scopeValue)) {
       throw new Error("Invalid Gemini usage scope.");
     }
-    await listProvidersWithLegacyPiCredentialMigration();
+    await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
     if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
       throw new Error("Add a Google API key in Providers before updating Gemini access.");
     }
