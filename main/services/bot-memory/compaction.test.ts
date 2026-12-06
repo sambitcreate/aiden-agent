@@ -504,7 +504,7 @@ test("a manual compaction from the session asks for the Bot's focus", async () =
       ...recordingDeps(),
       beforeCompact: async (_botId, compaction) => {
         seen.push(compaction);
-        return { summary: "Kept." };
+        return { kind: "summary", summary: "Kept." };
       },
     },
     resolveModel: async () => FAUX_MODEL_REF,

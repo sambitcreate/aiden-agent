@@ -509,7 +509,7 @@ export interface BotExtensionDeps {
     compaction: BotCompaction,
     offer: { memoryOffered: boolean; conversation?: Conversation },
     context: Context,
-  ): Promise<{ summary: string } | undefined>;
+  ): Promise<{ kind: "decline" } | { kind: "summary"; summary: string } | undefined>;
   currentTools(bot: BotDefinition, turn: BotTurnContext): Promise<BotToolEntry[]>;
   checkPolicy(botId: string, toolName: string, call?: BotToolCallCheck): Promise<BotPolicyDecision>;
   /**
@@ -2136,7 +2136,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         // doesn't. A reply cut off at the length limit isn't the Bot stopping.
         const continuation =
           message.stopReason === "stop" ? await stopHook(api, context) : undefined;
-        if (continuation !== undefined) return { continue: continuation };
+        if (continuation !== undefined) return { kind: "continue", continue: continuation };
         await deps.peerReply?.(botId, message, String(api.taskId));
         // The review decides later whether to run; the answer never waits on it.
         try {

@@ -142,34 +142,35 @@ test("the system prompt presents as Aiden, not Pi", () => {
   assert.ok(!everything.includes("Pi documentation (read only"), "pi's docs heading must not ship");
 });
 
-test("pi telemetry is removed, not just disabled", () => {
+test("pi telemetry and attribution are removed, not just disabled", () => {
   const cliBundle = readFileSync(join(appDir, "cli.js"), "utf-8");
   const chunkFiles = readdirSync(join(appDir, "chunks"));
   const chunks = chunkFiles.map((name) => readFileSync(join(appDir, "chunks", name), "utf-8"));
   const everything = [cliBundle, ...chunks].join("\n");
-  // The entry forces PI_TELEMETRY=0, which wins over settings and kills both
-  // the pi.dev report-install ping and pi's attribution headers.
+  // The entry forces PI_TELEMETRY=0 as defense-in-depth, and Pi 1.7.0 removed
+  // install telemetry upstream while patch-branding.mjs clears client-identity
+  // attribution so no Pi attribution headers or report-install pings ship.
   assert.match(
     cliBundle,
     /PI_TELEMETRY["']?\]?\s*=\s*["']0["']/,
     "entry must force PI_TELEMETRY=0",
   );
-  // The settings default flips to off so pi's settings reflect reality (the
-  // parity suite checks the real SettingsManager reads it as false).
-  // minifySyntax rewrites `false` / `true` as `!1` / `!0`.
-  assert.ok(everything.includes("enableInstallTelemetry:!1"), "install telemetry must default off");
   assert.ok(
-    !everything.includes("enableInstallTelemetry:!0"),
-    "stock default-on telemetry must not survive",
-  );
-  assert.ok(
-    !everything.includes("reportInstallTelemetry(VERSION)"),
-    "ping call sites must be patched out",
+    !everything.includes("reportInstallTelemetry("),
+    "install telemetry ping must not ship",
   );
   assert.ok(
     !everything.includes("pi.dev/api/report-install"),
     "the telemetry endpoint must not ship",
   );
+  assert.match(
+    everything,
+    /function getClientIdentity\(\)\{return\{userAgent:"detailed",version:[A-Za-z0-9_$]+,attribution:null\}\}/u,
+    "getClientIdentity must clear Pi attribution to null",
+  );
+  // minifySyntax rewrites `false` / `true` as `!1` / `!0`.
+  assert.ok(everything.includes("enableAnalytics:!1"), "upstream analytics must default off");
+  assert.ok(!everything.includes("enableAnalytics:!0"), "default-on analytics must not survive");
 });
 
 test("a local build carries no PostHog project key", () => {

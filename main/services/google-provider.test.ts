@@ -362,7 +362,9 @@ test("Google compatibility wrapper sends XHIGH thinkingLevel for Gemini 4 models
   });
 });
 
-test("Google xhigh compatibility covers google-vertex, opencode, fallback levels, and caller onPayload overrides", async () => {
+test("Pi 1.8 natively handles Google xhigh on google-vertex, opencode, opencode-go, and budget models", async () => {
+  const vertexProvider = builtinProviders().find((entry) => entry.id === "google-vertex");
+  assert.ok(vertexProvider);
   const vertexModel = {
     id: "gemini-4-neon",
     name: "Gemini 4 Neon",
@@ -384,62 +386,80 @@ test("Google xhigh compatibility covers google-vertex, opencode, fallback levels
     contextWindow: 1_048_576,
     maxTokens: 65_536,
   };
-  const adapted = adaptGoogleXHighStreamOptions(vertexModel, {
-    reasoning: "xhigh",
-    onPayload: (payload) => ({
-      ...(payload as Record<string, unknown>),
-      extraTag: "kept",
-    }),
-  });
-  assert.equal(adapted?.reasoning, "medium");
-  const patched = await adapted?.onPayload?.(
-    {
-      model: "gemini-4-neon",
-      config: { thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" } },
-    },
-    vertexModel,
+  let vertexPayload: unknown;
+  await withAidenPiCompatibility(vertexProvider)
+    .streamSimple(
+      vertexModel,
+      normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }),
+      {
+        apiKey: "offline-fixture",
+        reasoning: "xhigh",
+        onPayload: (payload) => {
+          vertexPayload = payload;
+          throw new Error("captured before network");
+        },
+      },
+    )
+    .result();
+  assert.deepEqual(
+    (vertexPayload as { config?: { thinkingConfig?: unknown } })?.config?.thinkingConfig,
+    { includeThoughts: true, thinkingLevel: "XHIGH" },
   );
-  assert.deepEqual(patched, {
-    model: "gemini-4-neon",
-    config: { thinkingConfig: { includeThoughts: true, thinkingLevel: "XHIGH" } },
-    extraTag: "kept",
-  });
 
-  // Budget-based payloads are left untouched rather than mixing thinkingBudget and thinkingLevel.
-  const budgetPayload = {
-    model: "gemini-2.5-pro",
-    config: { thinkingConfig: { includeThoughts: true, thinkingBudget: 8192 } },
-  };
-  const untouched = await adaptGoogleXHighStreamOptions(vertexModel, {
-    reasoning: "xhigh",
-  })?.onPayload?.(budgetPayload, vertexModel);
-  assert.deepEqual(untouched, budgetPayload);
+  // Budget-based Gemini 2.5 models use high thinkingBudget rather than mixing thinkingLevel.
+  const budgetModel = { ...vertexModel, id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" };
+  let budgetPayload: unknown;
+  await withAidenPiCompatibility(vertexProvider)
+    .streamSimple(
+      budgetModel,
+      normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }),
+      {
+        apiKey: "offline-fixture",
+        reasoning: "xhigh",
+        onPayload: (payload) => {
+          budgetPayload = payload;
+          throw new Error("captured before network");
+        },
+      },
+    )
+    .result();
+  assert.deepEqual(
+    (budgetPayload as { config?: { thinkingConfig?: unknown } })?.config?.thinkingConfig,
+    { includeThoughts: true, thinkingBudget: 32768 },
+  );
 
-  // opencode and opencode-go also serve google-generative-ai models and receive xhigh compatibility.
+  // adaptGoogleXHighStreamOptions preserves caller options unchanged now that Pi handles xhigh natively.
+  const originalOptions = { reasoning: "xhigh" as const };
+  assert.equal(adaptGoogleXHighStreamOptions(vertexModel, originalOptions), originalOptions);
+
+  // opencode and opencode-go also serve google-generative-ai models with native xhigh support.
   for (const providerId of ["opencode", "opencode-go"] as const) {
     const base = builtinProviders().find((entry) => entry.id === providerId);
     assert.ok(base);
-    let capturedReasoning: unknown;
-    const wrapped = withAidenPiCompatibility({
-      ...base,
-      streamSimple: (_model, _context, options) => {
-        capturedReasoning = options?.reasoning;
-        throw new Error("intercepted");
-      },
-    });
+    let capturedPayload: unknown;
     const opencodeGoogleModel = {
       ...vertexModel,
       api: "google-generative-ai" as const,
       provider: providerId,
       thinkingLevelMap: { low: "low", medium: "medium", high: "high", xhigh: "xhigh" },
     };
-    assert.throws(
-      () =>
-        wrapped.streamSimple(opencodeGoogleModel, normalizeContext({ messages: [] }), {
+    await withAidenPiCompatibility(base)
+      .streamSimple(
+        opencodeGoogleModel,
+        normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }),
+        {
+          apiKey: "offline-fixture",
           reasoning: "xhigh",
-        }),
-      /intercepted/u,
+          onPayload: (payload) => {
+            capturedPayload = payload;
+            throw new Error("captured before network");
+          },
+        },
+      )
+      .result();
+    assert.deepEqual(
+      (capturedPayload as { config?: { thinkingConfig?: unknown } })?.config?.thinkingConfig,
+      { includeThoughts: true, thinkingLevel: "XHIGH" },
     );
-    assert.equal(capturedReasoning, "high");
   }
 });

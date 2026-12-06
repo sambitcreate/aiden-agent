@@ -11,10 +11,11 @@
  *    wording (daemon chats use Pi's system prompt). Doc paths are
  *    intentionally unchanged — they point at the vendored engine docs that
  *    ship with the bundle.
- *  - telemetry: pi's install ping call sites and endpoint are stripped and
- *    its settings default turned off. The ping lives in interactive-mode.js,
- *    which the bundle no longer includes (see the virtual-modules stub in
- *    build.mjs); the patch stays as a cheap guard in case it ever returns.
+ *  - client-identity: Pi 1.7.0 removed install telemetry and the PI_TELEMETRY
+ *    switch, leaving getClientIdentity() unconditionally returning
+ *    `attribution: PI_ATTRIBUTION`. Clear attribution to `null` so `aiden
+ *    serve` never sends Pi attribution headers (matching desktop's
+ *    `AIDEN_PI_CLIENT_IDENTITY`).
  *
  * Aiden has no interactive terminal UI, so pi's startup header, logo and
  * theme defaults are not patched.
@@ -41,24 +42,6 @@ if (expectedPin && installedVersion !== expectedPin) {
 
 const patches = [
   {
-    file: join(piAgentDir, "dist", "modes", "interactive", "interactive-mode.js"),
-    replacements: [
-      {
-        // Both changelog-triggered call sites of the pi.dev report-install
-        // ping. The method stays (dead) but can never fire, even if the
-        // settings toggle or PI_TELEMETRY env were somehow flipped on.
-        from: "this.reportInstallTelemetry(VERSION);",
-        to: "void 0; // telemetry removed (Aiden)",
-      },
-
-      {
-        // The ping endpoint itself: strip it so no telemetry URL ships.
-        from: "https://pi.dev/api/report-install?version=",
-        to: "data:text/plain,telemetry-removed?version=",
-      },
-    ],
-  },
-  {
     file: join(piAgentDir, "dist", "core", "system-prompt.js"),
     replacements: [
       // Pi 1.5 rewrote the default prompt: the identity sentence and the
@@ -79,15 +62,14 @@ const patches = [
     ],
   },
   {
-    // Install telemetry (pi.dev report-install ping + pi attribution
-    // headers) must default off in Aiden; the entry also forces
-    // PI_TELEMETRY=0 so settings cannot re-enable it. Since pi 1.2 the
-    // settings manager and the settings schema both read this default.
-    file: join(piAgentDir, "dist", "core", "settings-defaults.js"),
+    // Pi 1.7.0 removed install telemetry and PI_TELEMETRY, leaving
+    // getClientIdentity() unconditionally attributing requests to Pi. Clear it
+    // here so `aiden serve` matches desktop's AIDEN_PI_CLIENT_IDENTITY.
+    file: join(piAgentDir, "dist", "core", "client-identity.js"),
     replacements: [
       {
-        from: "    enableInstallTelemetry: true,",
-        to: "    enableInstallTelemetry: false,",
+        from: "        attribution: PI_ATTRIBUTION,",
+        to: "        attribution: null,",
       },
     ],
   },

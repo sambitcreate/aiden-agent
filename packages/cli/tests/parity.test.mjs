@@ -5474,17 +5474,17 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
   assert.equal(existsSync(join(dir, "mcp.json")), false);
 });
 
-test("native settings keep install telemetry off and persist one installation identity on demand", async (t) => {
+test("native settings keep upstream analytics off and persist one installation identity on demand", async (t) => {
   const dir = temporary(t);
   const settings = api.SettingsManager.create(dir, dir);
-  assert.equal(settings.getEnableInstallTelemetry(), false);
+  assert.equal(settings.getEnableAnalytics(), false);
   assert.equal(settings.getGlobalSettings().deviceId, undefined);
   const id = settings.getOrCreateDeviceId();
   assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   await settings.flush();
   const reopened = api.SettingsManager.create(dir, dir);
   assert.equal(reopened.getOrCreateDeviceId(), id);
-  assert.equal(reopened.getEnableInstallTelemetry(), false);
+  assert.equal(reopened.getEnableAnalytics(), false);
 });
 
 for (const oidc of [false, true])

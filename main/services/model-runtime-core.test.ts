@@ -519,7 +519,7 @@ async function sentAnthropicBody(model: Model<Api>, sessionId: string) {
 test("Anthropic requests through a resolved runtime send the whole conversation, never a message thread", async () => {
   const { getBuiltinModels } = await import("@earendil-works/pi-ai/providers/all");
   const native = getBuiltinModels("anthropic").find(
-    (model) => model.id === "claude-sonnet-4-5",
+    (model) => model.id === "claude-sonnet-4-6",
   ) as Model<Api>;
   assert.ok(native, "the fixture uses Pi's own Anthropic model record");
   const provider: StoredProvider = {
@@ -552,12 +552,12 @@ test("a custom Anthropic connection on api.anthropic.com never opens a message t
     kind: "anthropic",
     label: "Anthropic direct",
     baseUrl: "https://api.anthropic.com",
-    models: ["claude-sonnet-4-5"],
+    models: ["claude-sonnet-4-6"],
     needsKey: true,
   };
-  // Pi 1.6.0 turns threads on for any provider whose baseUrl is on api.anthropic.com.
+  // Pi turns threads on for any provider whose baseUrl is on api.anthropic.com.
   const piDefault = await sentAnthropicBody(
-    buildModel(provider, "claude-sonnet-4-5", CONSERVATIVE_RUNTIME_LIMITS),
+    buildModel(provider, "claude-sonnet-4-6", CONSERVATIVE_RUNTIME_LIMITS),
     "custom-thread-check-pi",
   );
   assert.deepEqual(piDefault.body.thread, { type: "create" });
@@ -566,7 +566,7 @@ test("a custom Anthropic connection on api.anthropic.com never opens a message t
   const runtime = await resolveModelRuntimeWith(
     dependencies({ provider, key: "saved-key" }),
     provider.id,
-    "claude-sonnet-4-5",
+    "claude-sonnet-4-6",
   );
   const sent = await sentAnthropicBody(runtime.model, "custom-thread-check-aiden");
   assert.equal("thread" in sent.body, false);

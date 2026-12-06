@@ -40,7 +40,8 @@ const HOUR = 60 * MINUTE;
  * - MiniMax M2 series, explicit caching: https://platform.minimax.io/docs/api-reference/text-prompt-caching
  *   (5 min, renewed with continued use; automatic caching varies with load).
  * - GitHub Copilot: https://docs.github.com/en/enterprise-cloud@latest/copilot/tutorials/optimize-ai-usage
- *   (24 h idle for OpenAI models, 1 h for Claude).
+ *   (24 h idle for OpenAI models; Pi 1.7+ declares 5 min short / 1 h long on
+ *   Copilot Claude models, falling back to 1 h when undeclared).
  */
 export function promptCacheTtlMs(
   model: PromptCacheModel,

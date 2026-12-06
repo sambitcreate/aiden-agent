@@ -207,7 +207,7 @@ export type BotCompactionSteering = (
   compaction: BotCompaction,
   offer: BotCompactionOffer,
   context: Context,
-) => Promise<{ summary: string } | undefined>;
+) => Promise<{ kind: "summary"; summary: string } | undefined>;
 
 /** The flush's "Memory updated" marker, appended to the compacted conversation. */
 async function recordFlush(
@@ -330,7 +330,7 @@ export function createBotCompactionSteering(
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join("\n")
           .trim();
-        return summary.length === 0 ? undefined : { summary };
+        return summary.length === 0 ? undefined : { kind: "summary", summary };
       } catch (error) {
         if (context.abortSignal?.aborted) throw error;
         deps.onError?.(botId, error);

@@ -20,12 +20,12 @@ const CHAT_KEY = "sk-or-chat-only-key";
 
 function bundledOpenRouter(): ImageModel<ImageApi>[] {
   return [
-    imageModel("openrouter", "google/gemini-3.1-flash-image", "openrouter-images", [
+    imageModel("openrouter", "google/gemini-3.1-flash-image", "openrouter-chat-images", [
       "text",
       "image",
     ]),
     imageModel("openrouter", "black-forest-labs/flux.2-pro", "openrouter-images"),
-    imageModel("openrouter", "openrouter/auto", "openrouter-images"),
+    imageModel("openrouter", "openrouter/auto", "openrouter-chat-images"),
   ];
 }
 
@@ -282,7 +282,7 @@ test("with no stored default, Nano Banana 2 is preferred over earlier-listed mod
     env: { AIDEN_IMAGE_OPENROUTER_API_KEY: "sk-or-image-env" },
     openRouterModels: () => [
       imageModel("openrouter", "black-forest-labs/flux-3-image", "openrouter-images"),
-      imageModel("openrouter", "google/gemini-3.1-flash-image", "openrouter-images", [
+      imageModel("openrouter", "google/gemini-3.1-flash-image", "openrouter-chat-images", [
         "text",
         "image",
       ]),
@@ -543,7 +543,7 @@ test("registered OpenRouter models carry the same name Settings shows, and maker
     env: { AIDEN_IMAGE_OPENROUTER_API_KEY: "sk-or-image-env" },
     openRouterModels: () => [
       {
-        ...imageModel("openrouter", "google/gemini-3.1-flash-image", "openrouter-images"),
+        ...imageModel("openrouter", "google/gemini-3.1-flash-image", "openrouter-chat-images"),
         name: "Google: Nano Banana 2",
       },
     ],
@@ -693,6 +693,11 @@ test("a requested aspect ratio reaches each provider only in a field that model 
         response_url: falQueue,
         cancel_url: `${falQueue}/cancel`,
       });
+    if (request.url.endsWith("/images")) {
+      return json({
+        data: [{ b64_json: Buffer.from(png(3)).toString("base64"), media_type: "image/png" }],
+      });
+    }
     return json({
       id: "gen-1",
       object: "chat.completion",
@@ -762,11 +767,19 @@ test("a requested aspect ratio reaches each provider only in a field that model 
   assert.deepEqual(portrait.image_size, { width: 1024, height: 1536 });
   const noPreset = await generate("fal", "bytedance/seedream/v5/flash/text-to-image", "3:2");
   assert.deepEqual([noPreset.aspect_ratio, noPreset.image_size], [undefined, undefined]);
-  // OpenRouter: `image_config.aspect_ratio` in the chat-completions body.
-  const routed = await generate("openrouter", "google/gemini-3.1-flash-image", "4:3");
-  assert.deepEqual(routed.image_config, { aspect_ratio: "4:3" });
+  // OpenRouter chat-images: `image_config.aspect_ratio` in the chat-completions body.
+  const routedChat = await generate("openrouter", "google/gemini-3.1-flash-image", "4:3");
+  assert.deepEqual(routedChat.image_config, { aspect_ratio: "4:3" });
   assert.equal(
     (await generate("openrouter", "google/gemini-3.1-flash-image")).image_config,
+    undefined,
+  );
+  // OpenRouter dedicated `/images` endpoint: top-level `aspect_ratio` without `image_config`.
+  const routedImages = await generate("openrouter", "black-forest-labs/flux.2-pro", "16:9");
+  assert.equal(routedImages.aspect_ratio, "16:9");
+  assert.equal(routedImages.image_config, undefined);
+  assert.equal(
+    (await generate("openrouter", "black-forest-labs/flux.2-pro")).aspect_ratio,
     undefined,
   );
   // Anything other than a known ratio is never forwarded.
