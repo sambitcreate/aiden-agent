@@ -634,7 +634,7 @@ fn aborted_error(what: &str) -> CompactionError {
 
 /// One summary request through the summary transport, with Pi's retry, its own request
 /// identity, and no cache write.
-async fn request(
+pub(crate) async fn request(
     context: &SummaryRequestContext<'_>,
     prompt: SummaryPrompt,
     what: &str,
@@ -653,6 +653,7 @@ async fn request(
             timestamp: context.now,
         })],
         max_tokens: prompt.max_tokens,
+        temperature: None,
         reasoning,
         signal: signal.clone(),
     };

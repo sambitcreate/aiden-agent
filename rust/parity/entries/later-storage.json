@@ -4,16 +4,26 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chats_append_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "06659643d76fd41990ff4245d90585b7718e4384b3cb3b072373e0e2fec0d973"
+    },
+    "reason": "17/17 cases pass. App path: the desktop send path (apps/aiden-desktop/src/turns/mod.rs start_turn_with_skill) now admits ordinary sends through aiden_chat_orchestration::renderer_mutations::RendererChatMutations (App::renderer_chat_mutations = ChatStore + ChatTurnAdmission + staged-artifact guard + generation ownership) and pays the parse-derived retainedBytes: begin_append parses/fences/reserves, PendingRendererAppend::commit_leased persists and hands the lease to the generation registration; the turn is admitted under meta.turnId and the visible message id is the frame userMessageId. Explicit $skill sends keep the desktop skill frame (the channel refuses skill references, as its header documents; TS commits them through commitSkillInvocationForAppend). The create half ports the chats:create channel, which the React desktop itself reaches only from e2e specs (desktop flows use chats:createWithFirstMessage, a separate later row)."
   },
   {
     "ts": "main/handlers/chats.test.ts",
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Its one case greps the Electron IPC source of main/handlers/chats.ts (the chats:todoSnapshot ipcMain handler, openChatIfEligible, owner.isDestroyed) for statement order. The Rust desktop has no IPC handlers: it reads the durable todo snapshot in-process (apps/aiden-desktop/src/turns/extensions.rs over aiden_extensions::rpiv_todo), whose behaviour is covered by the rpiv_todo_snapshot parity tests."
   },
   {
     "ts": "main/services/aiden-live-thread-store.test.ts",
@@ -28,16 +38,32 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_deletion_gate.rs"
+    ],
+    "reason": "1/1 case (aiden_chats::deletion::ChatDeletionGate). Production: desktop App::delete_chat_entry holds the gate across the runtime journals and the store removal (services.deleting_chats; GenerationService with_is_chat_deleting, owed-turn host, fork begin_chat_copy); aiden-server and the desktop-hosted Remote DELETE /chats/{id} through aiden_remote_server::chat_deletion::GatedChats (gate + journal/effects cleanup), with the same gate refusing run inputs and forks.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "310d64e12a68bed99a5c7040144e9b35364e9940457e8def3caede293906e88a"
+    }
   },
   {
     "ts": "main/services/chat-export.test.ts",
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_export.rs"
+    ],
+    "reason": "8/8 cases (aiden_chats::export). Production: apps/aiden-desktop/src/chat_copy_export.rs (G-copy /export and Save chat) calls write_aiden_chat_export_for_renderer + safe_export_file_name.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "dd70fa770dda213c6d2f9dcb4c6c34d4f0c847a73e1d61daa1057943d8d522c0"
+    }
   },
   {
     "ts": "main/services/chat-image-actions.test.ts",
@@ -244,8 +270,16 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "unit",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-compaction/tests/parity/pi_journal_fork.rs"
+    ],
+    "reason": "4/4 cases (PiCompactionSessionStore::fork_chat + JournalSession::import_branch + pi_journal_fork_prefix). Production: desktop Fork/Edit in fork/Duplicate (apps/aiden-desktop/src/turns/fork.rs journal = StoreForkJournal over the profile store) and Remote chat-fork-v1 on the desktop-hosted Remote and aiden-server (StoreForks::with_journal), so a forked chat keeps the source journal through the cut (frozen head included).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "9ca0e11cb36e952fbcadd7eea3df70d2001467450ffd248b7995c6ce9c79e653"
+    }
   },
   {
     "ts": "main/services/pi-session-migration.test.ts",
@@ -376,8 +410,16 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "2/2 cases (aiden_chats::chat_cache::{DeletedChats, ChatCache}). Production: desktop App::forget_deleted_chat tombstones every deleted chat (window and phone deletes) through DeletedChatCache (cancels a held copy into it, clears its transcript, discards per-chat state); App::navigate and turns::fork::finish_copy refuse to reopen a tombstoned chat.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "66b7ad5b0f2888beb8d373d035c35ff342437ee78ed4f57433fa7d505e7e748f"
+    },
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_deletion_cache.rs"
+    ]
   },
   {
     "ts": "scripts/check-ios-app-store-metadata.test.mjs",

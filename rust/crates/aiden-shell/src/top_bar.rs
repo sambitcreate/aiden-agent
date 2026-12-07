@@ -376,8 +376,36 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     };
     let title_min_w = if tools.is_some() { TITLE_MIN_WIDTH_WITH_ACCESSORY } else { 0.0 };
     // A row, so the trigger inside shrinks with the heading (`h1.min-w-0 truncate`) instead of
-    // overflowing onto the chip.
-    let mut heading = row().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title);
+    // overflowing onto the chip. When the chat has fork lineage, React wraps the title trigger and
+    // `ChatLineageLine` in a vertical block under the title (`chat-pane.tsx:4477-4507`).
+    let mut heading = if let Some((source_id, source_title)) = h.forked_from() {
+        let label = aiden_transcript_core::chat_copy_view::forked_from_label(Some(&source_title));
+        let deleted = source_title.trim().is_empty();
+        let lineage_content = if deleted {
+            text(label).key("chat-fork-lineage-source").font(look.t.small).color(p.text2).truncate().min_w(0.0)
+        } else {
+            let target_id = source_id.clone();
+            rune::el()
+                .key("chat-fork-lineage-source")
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .min_w(0.0)
+                .radius(RADII.control)
+                .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
+                .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
+        };
+        let lineage = row()
+            .key("chat-fork-lineage")
+            .min_w(0.0)
+            .items_center()
+            .gap(4.0)
+            .child(icon(&lucide::GIT_FORK, 12.0).color(p.text2).a11y_hidden())
+            .child(lineage_content);
+        rune::col().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title).child(lineage)
+    } else {
+        row().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title)
+    };
     if tools.is_some() {
         heading = heading.shrink();
     }
@@ -392,17 +420,6 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
             chip_el = chip_el.shrink();
         }
         middle = middle.child(chip_el);
-    }
-    if let Some((source_id, source_title)) = h.forked_from() {
-        let label = format!("Forked from “{source_title}”");
-        let target_id = source_id.clone();
-        middle = middle.child(
-            Button::<H>::new("chat-fork-lineage-source", label)
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .on_press(move |s: &mut H, tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
-                .build(p, &look.t),
-        );
     }
     let mut bar = row()
         .key(TOP_BAR_KEY)
@@ -458,8 +475,15 @@ pub fn title_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Option<El> {
         _ => {}
     });
     let mut entries = title_menu_entries();
+    // `ChatTitleMenu`: Rename…, Duplicate chat, separator, Copy title. A host without duplicate
+    // (the v0.1 goldens) keeps the first two-item list.
     if h.can_duplicate_chat() {
-        entries.push(MenuEntry::Item(MenuItem::new("duplicate", "Duplicate chat")));
+        let reason = h.duplicate_disabled_reason();
+        let mut item = MenuItem::new("duplicate", "Duplicate chat").icon(&lucide::COPY).disabled(reason.is_some());
+        if let Some(reason) = reason {
+            item = item.help(reason);
+        }
+        entries.insert(1, MenuEntry::Item(item));
     }
     Some(shell_menu(h, TITLE_MENU, TITLE_KEY, &h.top_bar().title, entries, None, select, look))
 }

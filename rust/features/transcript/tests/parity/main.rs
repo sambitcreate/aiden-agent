@@ -5,6 +5,8 @@
 
 mod activity_feed;
 mod ask_user_question_recap;
+mod chat_find_bar;
+mod fork_summary_card;
 mod interface_polish;
 mod markdown_math;
 mod message_attachments_snapshots;

@@ -176,6 +176,10 @@ pub struct GenerationEnd {
     /// The run's final timeline snapshot even when [`Self::timeline`] is not kept (a completed
     /// run with no steps), for the reply's `turnStats`. Not part of the wire event.
     pub timeline_snapshot: Option<Value>,
+    /// Each tool call's raw provider id → its renderer-safe `call-N` id, so the writer can place a
+    /// reply's images at the call that produced them (`timeline.publicToolCallId`). Not part of the
+    /// wire event.
+    pub public_tool_call_ids: Option<Value>,
 }
 
 /// What a generation streams.
@@ -417,6 +421,10 @@ pub enum ApprovalDecision {
     },
     /// Deny.
     Deny,
+    /// `detachRenderer`: the window left the chat, so the card is unavailable rather than denied.
+    /// The model is told the approval is unavailable while the response continues in the
+    /// background, never that the person refused it.
+    Detached,
 }
 
 /// What a turn starts with.

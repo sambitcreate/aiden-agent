@@ -453,6 +453,24 @@ pub fn assert_story<S: 'static>(h: &mut Harness<S>, shard: &str, story: &str, va
         return;
     }
 
+    // Rect and pixel references are platform-specific: macOS Electron captures live in `dir`,
+    // Linux Chromium captures beside them in `linux-<variant>`. A story captured on macOS has no
+    // Linux set until the container tool captures it; say so instead of comparing the wrong one.
+    let platform = crate::golden::platform::platform();
+    let dir = if platform == crate::golden::GoldenPlatform::Linux {
+        let linux = dir.with_file_name(crate::golden::platform::reference_variant(platform, variant));
+        if !linux.join("rects.json").is_file() {
+            println!(
+                "aiden-rune-test: {what} has no Linux reference yet (capture with \
+                 rust/tools/reference-shots in rust/tools/linux); skipped rects and pixels"
+            );
+            return;
+        }
+        linux
+    } else {
+        dir
+    };
+
     // The case and the rects, relative to it.
     let (vw, vh) = h.viewport();
     let case_key = manifest.case_key().to_owned();

@@ -150,6 +150,12 @@ pub struct FakeComposerHost {
     pub supports_history_fork: bool,
     /// Session slash/fork block reason.
     pub slash_session_blocked_reason: Option<String>,
+    /// Whether the slash palette overlay is blocked (`slashPaletteBlocked`).
+    pub slash_palette_blocked: bool,
+    /// Slash command names marked unavailable in this fake host (with reason).
+    pub unavailable_slash_commands: std::collections::BTreeMap<String, String>,
+    /// Skill catalog returned by `skill_catalog()`.
+    pub skills: Vec<aiden_slash::catalog::SkillCatalogEntry>,
     /// Recorded `(message_id, position)` forks triggered by Alt+Enter in history.
     pub forks: Vec<(String, String)>,
     /// Whether Aiden slash commands are enabled (`false` on remote chats).
@@ -232,6 +238,9 @@ impl Default for FakeComposerHost {
             pending_clone_select: None,
             supports_history_fork: false,
             slash_session_blocked_reason: None,
+            slash_palette_blocked: false,
+            unavailable_slash_commands: std::collections::BTreeMap::new(),
+            skills: Vec::new(),
             forks: Vec::new(),
             slash_commands_enabled: true,
             supports_argument_slash_commands: false,
@@ -372,6 +381,21 @@ impl ComposerHost for FakeComposerHost {
     }
     fn run_slash_command(&mut self, name: &str, argument: &str) {
         self.slash_runs.push((name.to_owned(), argument.to_owned()));
+    }
+    fn slash_palette_blocked(&self) -> bool {
+        self.slash_palette_blocked
+    }
+    fn slash_command_availability(
+        &self,
+        command: &aiden_slash::catalog::SlashCommandDefinition,
+    ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
+        match self.unavailable_slash_commands.get(command.name) {
+            Some(reason) => aiden_slash::actions::SlashCommandAvailabilityResult::unavailable(reason),
+            None => aiden_slash::actions::SlashCommandAvailabilityResult::ok(),
+        }
+    }
+    fn skill_catalog(&self) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
+        self.skills.clone()
     }
     fn cancel_compaction(&mut self) {
         self.compaction_cancels += 1;

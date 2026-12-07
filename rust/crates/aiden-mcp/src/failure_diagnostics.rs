@@ -372,11 +372,11 @@ pub fn mcp_diagnostic_server_host(server: &McpDiagnosticServer) -> Option<McpDia
     })
 }
 
-/// A salt for diagnostic references, random per process until the diagnostic journal owns one
-/// (`diagnostic-ref-salt.ts`).
-fn diagnostic_ref_salt() -> &'static str {
-    static SALT: OnceLock<String> = OnceLock::new();
-    SALT.get_or_init(|| format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()))
+/// A salt for diagnostic references (`diagnostic-ref-salt.ts`): persisted beside the diagnostic
+/// journal so a server's references stay stable across restarts, random per process before one is
+/// bound or when the file cannot be written.
+fn diagnostic_ref_salt() -> String {
+    aiden_analytics::diagnostic_ref_salt::diagnostic_ref_salt()
 }
 
 /// A stable reference for one configured server, so its degraded and recovered lines can be

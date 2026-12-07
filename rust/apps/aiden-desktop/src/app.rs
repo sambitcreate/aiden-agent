@@ -2,7 +2,7 @@
 //! keeps in it. [`App::new`] reads the profile once; [`App::start`] starts the tokio runtime and
 //! the generation service (`AppSpec::setup`); [`poll`] drains background events each frame.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -113,6 +113,8 @@ pub enum AppEvent {
     ChatTitleChanged { chat_id: String },
     /// Background external editor discovery finished (`workspaces:externalEditors`).
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
+    /// A connector's live status changed (`mcp:statusChanged`, pushed by the status registry).
+    McpStatusChanged { status: aiden_mcp::status_events::McpLiveStatus },
     /// A Settings → Connectors browser sign-in (`mcp:authorize`) finished on its worker thread.
     McpAuthorizeFinished { server_id: String, result: Result<aiden_feature_settings::mcp::McpAuthorizeResult, String> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
@@ -137,6 +139,11 @@ pub enum AppEvent {
     /// A paired phone's turn saved its reply (or failed to start); refresh the chat list and the
     /// open transcript, and drop the live run of `stream_id`.
     RemoteChatChanged { chat_id: String, stream_id: Option<String> },
+    /// A paired phone deleted `chat_id` (the store removal and its journals already landed).
+    RemoteChatDeleted { chat_id: String },
+    /// `chats:pendingAttention` changed with no generation event to carry it (a detached prompt
+    /// was recorded or dismissed): the Inbox and Dock badge recount.
+    PendingAttentionChanged,
 }
 
 /// State of the `⌘/` Keyboard shortcuts modal dialog (`KeyboardShortcutsDialog`).
@@ -248,6 +255,13 @@ fn memory_scope_aliases(local: Option<&Value>) -> Vec<aiden_memory::ScopeAlias> 
         .collect()
 }
 
+/// `interruptedWaits`: what a reply was waiting on, saved in `<userData>/interrupted-waits.json`
+/// so the Resume card and the Inbox can offer it after a quit or crash.
+pub type InterruptedWaits = aiden_chat_orchestration::interrupted_wait::InterruptedWaitStore<
+    aiden_chat_orchestration::interrupted_wait::InterruptedWaitFile,
+    Box<dyn Fn() -> f64 + Send + Sync>,
+>;
+
 /// The headless services the window runs on.
 pub struct Services {
     pub stores: Arc<PortableConfigStores>,
@@ -269,7 +283,11 @@ pub struct Services {
     pub memory: Arc<aiden_memory::MemoryStore>,
     pub memory_facts: Arc<dyn MemoryFactsPort>,
     pub stable_heads: Arc<Mutex<StableHeadRegistry>>,
-    pub deleting_chats: Arc<Mutex<BTreeSet<String>>>,
+    /// `chatDeletionGate`: closes turn admission while a chat and its runtime state are deleted.
+    pub deleting_chats: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    /// `deletedChatIds`: exact tombstones for the window's life, so a late delivery (a held
+    /// copy, a navigation) cannot reinstall a chat the person deleted.
+    pub deleted_chats: Arc<aiden_chats::chat_cache::DeletedChats>,
     pub tool_folders: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub chat_workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     pub wake: WakeSlot,
@@ -280,10 +298,26 @@ pub struct Services {
     pub admission: ChatTurnAdmission,
     pub background: Option<Background>,
     pub pi_runtime: Option<PiRuntime>,
+    /// `forkSummaryService`: summarizes a fork's source after the cut (set in `start`).
+    pub fork_summaries: Arc<std::sync::OnceLock<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
+    /// `interruptedWaits`: approvals and questions a reply was waiting on when Aiden quit or
+    /// crashed (`interrupted-waits-main.ts`).
+    pub interrupted_waits: Arc<InterruptedWaits>,
+    /// `hostRunRegistry`: every local run and what it is waiting on, for the Inbox and dock badge.
+    pub host_runs: Arc<aiden_chat_orchestration::host_runs::HostRunRegistry>,
+    /// The runs started as owed turns (`owed:<stream>` owners): the cards `owedTurnPrompts` keeps,
+    /// which another surface may answer and which are denied once their lifetime ends.
+    pub owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns,
+    /// `detachedPrompts`: prompts a window left behind, kept for the Inbox's Unavailable rows.
+    pub detached_prompts: Arc<aiden_chat_orchestration::pending_attention::DetachedPromptLog>,
+    /// `chatTitleService`: a first turn's model-generated title (set in `start`).
+    pub titles: Arc<std::sync::OnceLock<aiden_chat_orchestration::title::ChatTitleService>>,
     pub limits: Limits,
     pub web_tools: Arc<crate::turns::tools::WebToolsRuntime>,
     /// The bounded local diagnostics journal (`diagnostic-journal.ts`).
     pub diagnostics: Arc<aiden_analytics::diagnostic_journal::Journal>,
+    /// The 90-day closed-outcome counters beside the journal (`diagnostic-health.ts`).
+    pub diagnostic_health: Arc<aiden_analytics::diagnostic_health::DiagnosticHealth>,
     /// `toolOutputStore`: `<userData>/tool-output-spills.json` (retained oversized tool output).
     pub tool_outputs: Arc<aiden_tools::tool_output_store::ToolOutputStore>,
     /// `displayImageArtifactStore`: `<userData>/display-image-artifacts.json` (staged image recovery).
@@ -334,8 +368,11 @@ pub struct App {
     // Feature UI state.
     pub shell: ShellUi,
     pub sidebar: SidebarData,
+    pub inbox: crate::dock_badge::InboxDesktopState,
     pub top: TopBarData,
     pub transcript_ui: TranscriptUi,
+    /// Queued `/copy` / `/export` and the one-export-at-a-time gate (`chat_copy_export`).
+    pub chat_copy_export: crate::chat_copy_export::ChatCopyExportState,
     /// The chat's shared math engine (`renderer/lib/markdown-math.ts`): loaded at launch, so
     /// every reply's Markdown typesets formulas and a re-parse reuses its formula cache.
     pub markdown_math: std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
@@ -410,14 +447,18 @@ pub struct App {
     /// State of the `⌘K` Command palette modal dialog while open (v0.2).
     pub command_palette: Option<crate::command_palette::PaletteState>,
     pub palette_faults: crate::command_palette::PaletteFaultSeams,
-    /// UI state for Settings → Context & Limits (v0.2).
-    pub limits_ui: crate::limits_settings::LimitsSettingsUi,
     /// Resolved window chrome for this window (`Mac`, `Aiden` Linux title bar, or `System`).
     pub window_chrome: aiden_shared::window_chrome::WindowChrome,
     /// Missing workspace/worktree notice and draft New-worktree selection.
     pub workspace_folder: crate::workspace_folder::WorkspaceFolderState,
     /// In-flight repository clones for the workspace picker (v0.2).
     pub workspace_clones: crate::workspace_intake::WorkspaceCloneManager,
+    /// Floating Quick Chat window & state machine (v0.2).
+    pub quick_chat: crate::quick_chat::FloatingChatState,
+    /// Shared bridge connecting the main `App` to the secondary Quick Chat Rune window.
+    pub quick_chat_bridge: Arc<crate::quick_chat::QuickChatBridge>,
+    /// Main-window "Attach to workspace" dialog target chat id for an expanded temporary chat.
+    pub ephemeral_attach_dialog_chat: Option<String>,
     /// Quick View docked panel state (v0.2).
     pub quick_view: crate::quick_view::QuickViewState,
     /// Workspace terminal drawer state and active PTY panes (v0.2).
@@ -432,6 +473,18 @@ pub struct App {
     pub environment_ui: crate::environment_ui::EnvironmentUi,
     /// In-chat inert settings cards (`aiden_show_controls`) and confirmation dialog state.
     pub app_controls: crate::app_controls::AppControlsUi,
+    /// The open chat's read marker writer (`useMarkChatRead` → `chats:markRead`).
+    pub read_marks: crate::read_marks::ReadMarks,
+    /// `ambientProfiles`: the composer meter's per-chat ambient options (`RecentChatCache`, 16).
+    pub ambient_profiles:
+        std::sync::Mutex<aiden_chats::recent_cache::RecentChatCache<crate::hosts::transcript::AmbientContextProfile>>,
+    /// The renderer-diagnostics limiter and the UI error boundary's fault.
+    pub ui_diagnostics: crate::diagnostics::UiDiagnostics,
+    /// Settings → Approvals rules page state backed by `approval-rules.json`.
+    pub approval_rules: crate::hosts::approval_rules::ApprovalRulesState,
+    /// The renderer document the window's chat mutations are admitted under
+    /// (`rendererDocumentOwner`; invalidated on window reload, never in this single-window app).
+    pub renderer_owner: Arc<aiden_chat_orchestration::renderer_mutations::RendererDocumentOwner>,
 }
 
 fn str_of<'a>(o: &'a Object, key: &str) -> Option<&'a str> {
@@ -546,12 +599,59 @@ impl Services {
             .ids(env.ids.clone())
             .write_mode(diagnostics_write_mode),
         ));
+        // `initDiagnosticHealth(...)`: 90 days of closed-outcome counters beside the journal, fed
+        // by every event the journal admits and off entirely when production diagnostics are
+        // disabled.
+        let health_disabled = diagnostics_profile == aiden_analytics::diagnostic_journal::JournalProfile::Production
+            && env.env_snapshot.get("AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS") == Some("1");
+        let health_options = aiden_analytics::diagnostic_health::HealthOptions::new(
+            paths.user_data.join("logs").join("diagnostic-health.json"),
+            env.clock.clone(),
+        );
+        let diagnostic_health =
+            Arc::new(aiden_analytics::diagnostic_health::DiagnosticHealth::open(if health_disabled {
+                health_options.disabled()
+            } else {
+                health_options
+            }));
+        // `recordDiagnosticHealth` runs in the journal's write path (only admitted events count);
+        // the journal's one observer stays free for analytics, as in TS.
+        diagnostics.record_health(Some((*diagnostic_health).clone()));
+        // `writeRemoteLog`: desktop-hosted Remote requests feed the same health and journal.
+        let remote_diagnostics = crate::remote_access::RemoteDiagnostics {
+            journal: Arc::clone(&diagnostics),
+            health: Arc::clone(&diagnostic_health),
+            production: diagnostics_profile == aiden_analytics::diagnostic_journal::JournalProfile::Production,
+        };
+        // References in diagnostics are salted per install, beside this journal, and forgotten
+        // when the person deletes diagnostic data.
+        aiden_analytics::diagnostic_ref_salt::bind_diagnostic_ref_salt_journal(diagnostics.path().as_deref());
+        // `pruneExpiredDiagnosticCrashDumps(runtimeProfile.crashDumpsPath)` at launch.
+        drop(aiden_analytics::diagnostic_support::prune_expired_diagnostic_crash_dumps(
+            &paths.user_data.join("Crashpad"),
+        ));
         let skills = crate::turns::skills::host_skills_from_stores(&config, &stores, env);
         let sessions = Arc::new(
             Sessions::persistent(&paths.user_data, env.clock.clone(), env.ids.clone())
-                .with_skill_projection(stores.clone()),
+                .with_skill_projection(stores.clone())
+                .with_fork_summaries(chats.clone()),
         );
         let chat_workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>> = Arc::default();
+        // `interruptedWaits` (`interrupted-waits-main.ts`): one store for the extensions that save
+        // a reply's cards, the turns that clear them and the Resume/Inbox readers.
+        let interrupted_waits: Arc<InterruptedWaits> = Arc::new(InterruptedWaits::new(
+            aiden_chat_orchestration::interrupted_wait::InterruptedWaitFile::at(paths.user_data.clone()),
+            {
+                let clock = env.clock.clone();
+                Box::new(move || clock.now_ms() as f64) as Box<dyn Fn() -> f64 + Send + Sync>
+            },
+        ));
+        // `hostRunRegistry`: every run this host starts, for the Inbox, dock badge and Remote.
+        let host_runs: Arc<aiden_chat_orchestration::host_runs::HostRunRegistry> =
+            Arc::new(aiden_chat_orchestration::host_runs::HostRunRegistry::new({
+                let clock = env.clock.clone();
+                Arc::new(move || clock.now_ms() as f64)
+            }));
         let display_image_artifacts = {
             let store = Arc::new(aiden_chats::display_image_store::DisplayImageArtifactStore::at(&paths.user_data));
             if let Err(error) = store.initialize() {
@@ -573,6 +673,8 @@ impl Services {
                 config_dir: paths.config_dir.clone(),
                 clock: env.clock.clone(),
                 sessions: Some(Arc::clone(&sessions)),
+                interrupted_waits: Arc::clone(&interrupted_waits),
+                host_runs: Arc::clone(&host_runs),
             });
         let btw =
             crate::turns::btw::DesktopBtwService::new(Arc::clone(&chats), provider_book.clone(), None, ui.clone());
@@ -591,6 +693,13 @@ impl Services {
                 env.clock.clone(),
             ))
         };
+        // `emitNotification("mcp:statusChanged")`: every pushed live status reaches Settings →
+        // Connectors (a background connect after a save lands without another interaction). The
+        // listener lives as long as the registry; the handle has nothing to release.
+        let status_ui = ui.clone();
+        drop(mcp.status_registry().subscribe(move |status| {
+            status_ui.send(UiEvent::App(AppEvent::McpStatusChanged { status: status.clone() }));
+        }));
         let credential_snapshot = crate::credential_snapshot::install(
             Arc::clone(&provider_services.credential_snapshot),
             Arc::clone(&stores),
@@ -616,6 +725,7 @@ impl Services {
             memory_facts,
             stable_heads: Arc::new(Mutex::new(StableHeadRegistry::new())),
             deleting_chats: Arc::default(),
+            deleted_chats: Arc::default(),
             tool_folders: Arc::default(),
             chat_workspaces,
             wake,
@@ -624,9 +734,16 @@ impl Services {
             admission: ChatTurnAdmission::new(ChatTurnAdmissionOptions::default()),
             background: None,
             pi_runtime: None,
+            fork_summaries: Arc::default(),
+            interrupted_waits,
+            host_runs,
+            owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new(),
+            detached_prompts: Arc::default(),
+            titles: Arc::default(),
             limits,
             web_tools: Arc::default(),
             diagnostics,
+            diagnostic_health,
             tool_outputs: Arc::new(aiden_tools::tool_output_store::ToolOutputStore::new(
                 {
                     let root = paths.user_data.clone();
@@ -652,6 +769,7 @@ impl Services {
                     aiden_profile::RuntimeProfileId::Production
                 },
                 loopback_only: env.env_snapshot.get("AIDEN_REMOTE_LOOPBACK_ONLY") == Some("1"),
+                diagnostics: Some(remote_diagnostics),
             })),
             skills,
             mcp,
@@ -693,6 +811,21 @@ impl App {
         // Provider-key sharing (`mcp-provider-auth.ts`): a connector reusing a built-in provider's
         // saved API key needs an opt-in and a per-connection grant in the same encrypted store.
         crate::hosts::mcp_controls::install_provider_auth(&services.provider_services, &services.mcp);
+        // Web Search's existing-provider auth (`web-search-auth-reuse-main.ts`) and the provider-zoo
+        // rollout pinned from the launch environment (`AIDEN_WEB_SEARCH_PROVIDER_ZOO_ENABLED`).
+        services.web_tools.install_web_search(
+            std::sync::Arc::new(crate::hosts::web_search_existing_auth::existing_auth_service(
+                &paths.user_data,
+                services.provider_services.pi_credentials.clone(),
+                services.provider_services.pi_models.clone(),
+                env.clock.clone(),
+            )),
+            aiden_web::search::rollout::WebSearchRolloutPolicy::new(
+                aiden_web::search::rollout::web_search_provider_zoo_enabled(&|key| {
+                    env.env_snapshot.get(key).map(str::to_owned)
+                }),
+            ),
+        );
         // The durable credential-cleanup journal (`mcp-credential-cleanup.ts`): a save or removal
         // writes its intent before publishing the config; anything left after a crash is retried.
         services.mcp.install_cleanup_journal(std::sync::Arc::new(
@@ -761,8 +894,14 @@ impl App {
             toasts: aiden_ui::toast::ToastStack::new(),
             shell,
             sidebar: SidebarData { caps: aiden_shell::host::NavCapabilities::V0_2, ..SidebarData::default() },
+            inbox: crate::dock_badge::InboxDesktopState::new(
+                paths.user_data.clone(),
+                env.clock.clone(),
+                &env.env_snapshot,
+            ),
             top: TopBarData::default(),
             transcript_ui: TranscriptUi::default(),
+            chat_copy_export: crate::chat_copy_export::ChatCopyExportState::default(),
             markdown_math: {
                 let engine = std::rc::Rc::new(std::cell::RefCell::new(aiden_markdown::math::MathTypesetter::new()));
                 engine.borrow_mut().load();
@@ -808,10 +947,12 @@ impl App {
             shortcuts_dialog: None,
             command_palette: None,
             palette_faults: crate::command_palette::PaletteFaultSeams::default(),
-            limits_ui: crate::limits_settings::LimitsSettingsUi::default(),
             window_chrome: aiden_shell_core::chrome::v0_1_window_chrome(env.platform),
             workspace_folder: crate::workspace_folder::WorkspaceFolderState::default(),
             workspace_clones: crate::workspace_intake::WorkspaceCloneManager::default(),
+            quick_chat: crate::quick_chat::FloatingChatState::default(),
+            quick_chat_bridge: Arc::new(crate::quick_chat::QuickChatBridge::new()),
+            ephemeral_attach_dialog_chat: None,
             quick_view,
             terminal: crate::terminal::TerminalState::default(),
             image_actions: std::cell::OnceCell::new(),
@@ -822,6 +963,16 @@ impl App {
                 panels_by_chat: crate::app_controls::load_panels(&paths.user_data),
                 ..Default::default()
             },
+            read_marks: crate::read_marks::ReadMarks::open(&paths.user_data, env.clock.clone()),
+            ambient_profiles: std::sync::Mutex::new(aiden_chats::recent_cache::RecentChatCache::with_limit(
+                crate::hosts::transcript::RECENT_CHAT_PROFILE_LIMIT,
+            )),
+            ui_diagnostics: crate::diagnostics::UiDiagnostics::default(),
+            approval_rules: crate::hosts::approval_rules::ApprovalRulesState::open(
+                paths.user_data.clone(),
+                env.clock.clone(),
+            ),
+            renderer_owner: aiden_chat_orchestration::renderer_mutations::RendererDocumentOwner::new(DOCUMENT_ID),
             paths,
             env,
             services,
@@ -829,6 +980,7 @@ impl App {
         app.shell_cores.readiness.reset();
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
+        crate::hosts::approval_rules::refresh_cache(&mut app);
         {
             let pref = match app.appearance.linux_title_bar {
                 aiden_theme::LinuxTitleBar::Auto => aiden_shared::window_chrome::LinuxTitleBarPreference::Auto,
@@ -848,13 +1000,37 @@ impl App {
         crate::startup_artifacts::recover_and_migrate_at_launch(&mut app);
         app.reload_chats();
         app.reconcile_runtime_chats();
+        // `void interruptedWaits.prune()`: waits too old to offer leave the disk.
+        app.services.interrupted_waits.prune();
         app.open_latest_chat_on_launch();
         app.sync_current_draft(None);
         app.open_onboarding_if_needed();
         app.sync();
+        app.quick_chat_bridge.attach_runtime(crate::quick_chat::window::QuickChatRuntime {
+            chats: Arc::clone(&app.services.chats),
+            stores: Arc::clone(&app.services.stores),
+            paths: app.paths.clone(),
+            ids: Arc::clone(&app.env.ids),
+            clock: Arc::clone(&app.env.clock),
+        });
+        crate::quick_chat::sync_main_bridge(&mut app);
         app.shell_cores.readiness.mark_ready();
         app.ready = app.shell_cores.readiness.is_ready();
         app
+    }
+
+    /// Replaces this app's Quick Chat bridge with the shared instance created by `rune_app` for
+    /// the secondary Quick Chat window, attaching the shared runtime and pushing the initial snapshot.
+    pub fn attach_quick_chat_bridge(&mut self, bridge: Arc<crate::quick_chat::QuickChatBridge>) {
+        bridge.attach_runtime(crate::quick_chat::window::QuickChatRuntime {
+            chats: Arc::clone(&self.services.chats),
+            stores: Arc::clone(&self.services.stores),
+            paths: self.paths.clone(),
+            ids: Arc::clone(&self.env.ids),
+            clock: Arc::clone(&self.env.clock),
+        });
+        self.quick_chat_bridge = bridge;
+        crate::quick_chat::sync_main_bridge(self);
     }
 
     /// `reconcilePendingMcpCredentialCleanup`: finish a cleanup a crash interrupted between the
@@ -899,6 +1075,10 @@ impl App {
                 stores: s.stores.clone(),
                 usage: s.limits.usage.clone(),
                 sessions: s.sessions.clone(),
+                effects: s.effects.clone(),
+                deletion: s.deleting_chats.clone(),
+                fork_summaries: s.fork_summaries.clone(),
+                titles: s.titles.clone(),
                 tool_folders: s.tool_folders.clone(),
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),
@@ -909,6 +1089,8 @@ impl App {
                 ids: self.env.ids.clone(),
                 random: Arc::new(aiden_remote_crypto::OsRandom),
                 extensions: remote_extensions,
+                host_runs: Arc::clone(&s.host_runs),
+                owed_runs: s.owed_runs.clone(),
             }));
         let deleting_chats = s.deleting_chats.clone();
         let pi_runtime = PiRuntime::new(
@@ -938,8 +1120,15 @@ impl App {
                 stable_heads: s.stable_heads.clone(),
                 skills,
                 extensions: Some(s.extensions.clone()),
+                git_branch: Some(crate::turns::generation::git_branch_lookup(crate::workspace_folder::git_service(
+                    self,
+                ))),
             }),
-            approvals: Arc::new(AskPolicy { stores: s.stores.clone(), workspaces: s.chat_workspaces.clone() }),
+            approvals: Arc::new(AskPolicy {
+                stores: s.stores.clone(),
+                workspaces: s.chat_workspaces.clone(),
+                home: self.paths.home.clone(),
+            }),
             rules: Some(s.rules.clone()),
             limits: Arc::new(s.limits.clone()),
             usage: Some(s.limits.usage_port()),
@@ -958,9 +1147,7 @@ impl App {
         .with_memory_facts(s.memory_facts.clone())
         .with_effect_store(s.effects.clone())
         .with_chat_store(s.chats.clone())
-        .with_is_chat_deleting(Arc::new(move |chat_id| {
-            deleting_chats.lock().unwrap_or_else(PoisonError::into_inner).contains(chat_id)
-        }))
+        .with_is_chat_deleting(Arc::new(move |chat_id| deleting_chats.is_deleting(chat_id)))
         .with_owed_turn_host(Arc::new(DesktopOwedTurnHost {
             ui: s.ui.clone(),
             deleting_chats: s.deleting_chats.clone(),
@@ -970,6 +1157,24 @@ impl App {
             service.start()
         };
         remote_runtime.attach(commands.clone(), service.clone(), s.admission.clone());
+        // `forkSummaryService` + `initializeForkSummaries()`: a summary pending from an earlier
+        // run settles as interrupted.
+        let fork_summaries = crate::turns::fork_summary::desktop_fork_summaries(
+            &self.services,
+            &self.env,
+            &pi_runtime,
+            self.services.sessions.pi_store(),
+            runtime.handle().clone(),
+        );
+        drop(self.services.fork_summaries.set(fork_summaries));
+        // `chatTitleService`: a first turn's title comes from the chat's model.
+        if crate::turns::titles::chat_titles_enabled(&self.env) {
+            drop(self.services.titles.set(crate::turns::titles::desktop_chat_titles(
+                &self.services,
+                &self.env,
+                &pi_runtime,
+            )));
+        }
         self.services.remote.attach_runtime(remote_runtime);
         self.services.remote.start_if_enabled(&runtime);
         self.services.pi_runtime = Some(pi_runtime);
@@ -1095,6 +1300,7 @@ impl App {
         );
         self.shell.appearance = Some(self.applied.clone());
         self.shell.dark = self.applied.scheme == aiden_theme::Scheme::Dark;
+        crate::dock_badge::sync_dock_icon(self);
     }
 
     pub fn reload_workspaces(&mut self) {
@@ -1132,7 +1338,9 @@ impl App {
             self.sidebar.load = LoadState::Error;
             return;
         }
-        match self.services.chats.list(None) {
+        // `chats:list` is `listRegular`: Quick Chat's temporary chats, Bot and feature-owned
+        // chats stay out of the sidebar.
+        match self.services.chats.list_regular(None) {
             Ok(rows) => {
                 self.sidebar.chats = rows
                     .iter()
@@ -1146,6 +1354,9 @@ impl App {
                             num_of(m, "createdAt"),
                         );
                         chat.last_activity_at = num_of(m, "updatedAt").max(chat.created_at);
+                        chat.last_assistant_at = m.get("lastAssistantAt").and_then(Value::as_f64);
+                        chat.last_assistant_sequence = m.get("lastAssistantSequence").and_then(Value::as_f64);
+                        chat.failed = m.get("lastAssistantFailed").and_then(Value::as_bool).unwrap_or(false);
                         if let Some(branch) =
                             crate::workspace_folder::workspace_record_value(self, workspace).and_then(|r| {
                                 r.get("managedWorktree")
@@ -1202,6 +1413,7 @@ impl App {
             || self.onboarding_ui.open
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
+            || self.chat_copy_export.modal_open()
             || providers.key_dialog.is_some()
             || providers.local_dialog.is_some()
             || providers.builtin.is_some()
@@ -1273,6 +1485,7 @@ impl App {
         self.key_approvals_to_chat();
         self.sync_draft_rows();
         self.sync_chat_row_states();
+        crate::dock_badge::sync_inbox(self);
         self.expand_active_workspaces(open.as_deref());
         self.sidebar.open_chat =
             open.clone().or_else(|| matches!(self.route(), Route::Home).then(|| self.draft_id.clone()));
@@ -1369,8 +1582,17 @@ impl App {
             .and_then(|l| l.live_timeline.clone())
             .or_else(|| self.turns.manual_compacting.get(&chat_id).and_then(Clone::clone));
         self.transcript.stream_complete = false;
+        self.transcript.work_details = match self.appearance.work_details {
+            aiden_theme::WorkDetails::Compact => aiden_transcript_core::work_details::WorkDetailsMode::Compact,
+            aiden_theme::WorkDetails::Standard => aiden_transcript_core::work_details::WorkDetailsMode::Standard,
+            aiden_theme::WorkDetails::Detailed => aiden_transcript_core::work_details::WorkDetailsMode::Detailed,
+            aiden_theme::WorkDetails::Verbose => aiden_transcript_core::work_details::WorkDetailsMode::Verbose,
+        };
+        self.transcript.retain_latest_work_details =
+            self.appearance.work_details_collapse_timing == aiden_theme::CollapseTiming::NextInput;
         let is_open_persisted = self.open_chat_id() == Some(chat_id.as_str());
         self.transcript.can_fork = is_open_persisted;
+        self.transcript.can_fork_with_summary = is_open_persisted;
         // TS chat-pane `forkDisabledReason`: busy, then reload, then visual-artifact recovery.
         self.transcript.fork_busy_reason = if live.is_some() || self.approvals.pending.is_some() {
             Some("Finish the current response or approval before forking".to_owned())
@@ -1385,8 +1607,18 @@ impl App {
             && live.is_none()
             && crate::turns::interrupted::is_chat_reply_interrupted(&self.services.effects, &chat_id)
         {
+            // TS chat-pane: the saved approvals the reply was waiting on are named on the card.
+            let approval_summaries = crate::turns::interrupted::saved_waits_for_chat(self, &chat_id)
+                .into_iter()
+                .filter_map(|wait| match wait {
+                    aiden_chat_orchestration::interrupted_wait::InterruptedWait::Approval { summary, .. } => {
+                        Some(summary)
+                    }
+                    aiden_chat_orchestration::interrupted_wait::InterruptedWait::Question { .. } => None,
+                })
+                .collect();
             Some(aiden_feature_transcript::InterruptedReply {
-                approval_summaries: Vec::new(),
+                approval_summaries,
                 busy: self.transcript.interrupted.as_ref().is_some_and(|i| i.busy),
             })
         } else {
@@ -1463,6 +1695,8 @@ impl App {
         self.composer_snap.todo = self.turns.todos.get(&chat_id).cloned();
         self.composer_snap.has_messages = !self.transcript.messages.is_empty() || busy;
         self.composer_snap.compacting = compacting;
+        self.composer_snap.session_command_status =
+            self.chat_copy_export.export_active.then(|| crate::chat_copy_export::EXPORTING_CHAT_STATUS.to_owned());
         self.composer_snap.queue_during_compaction = compacting;
         self.composer_snap.can_cancel_compaction = false;
         self.composer_snap.is_generating = busy || compacting;
@@ -1583,6 +1817,11 @@ impl App {
         // replacing redirect (TS `redirectRetiredRoute`, `StudioCapabilityRoute`): the history
         // gets home, never the redirected location.
         let route = if matches!(route, Route::Retired | Route::Studio { .. }) { Route::Home } else { route };
+        // A deleted chat is never reopened by a late navigation (`isChatCacheDeleted`).
+        let route = match route {
+            Route::Chat { chat_id } if self.is_chat_deleted(&chat_id) => Route::Home,
+            route => route,
+        };
         if *self.route() == route {
             return;
         }
@@ -1626,9 +1865,19 @@ impl App {
             return;
         }
         let previous = std::mem::replace(&mut self.approvals_owner, owner.clone());
-        let state = std::mem::take(&mut self.approvals);
-        if !previous.is_empty() && (state.pending.is_some() || state.answered.is_some()) {
-            self.approvals_by_chat.insert(previous, state);
+        let mut state = std::mem::take(&mut self.approvals);
+        if !previous.is_empty() {
+            if let Some(pending) = state.pending.clone()
+                && self.detach_local_approval_on_leave(&previous, &pending)
+            {
+                state.pending = None;
+            }
+            if state.pending.is_some() || state.answered.is_some() {
+                self.approvals_by_chat.insert(previous, state);
+            }
+        }
+        if !owner.is_empty() && self.open_chat_id() == Some(owner.as_str()) {
+            crate::dock_badge::clear_detached_approval(self, &owner);
         }
         self.approvals = self.approvals_by_chat.remove(&owner).unwrap_or_default();
     }
@@ -1852,6 +2101,12 @@ impl App {
                 AppEvent::AppControlOpen { destination } => {
                     drop(self.request_app_navigation(&destination));
                 }
+                AppEvent::McpStatusChanged { status } => {
+                    self.settings_ui.mcp.apply_live_status(status);
+                }
+                AppEvent::PendingAttentionChanged => {
+                    self.sync();
+                }
                 AppEvent::McpAuthorizeFinished { server_id, result } => {
                     crate::hosts::mcp_controls::finish_authorize(self, &server_id, result);
                 }
@@ -1875,6 +2130,10 @@ impl App {
                     if self.transcript.chat_id == chat_id {
                         self.reload_transcript();
                     }
+                }
+                AppEvent::RemoteChatDeleted { chat_id } => {
+                    let deleted_workspace = crate::workspaces::chat_workspace_id(self, &chat_id);
+                    self.after_chat_removed(&chat_id, deleted_workspace.as_deref());
                 }
                 AppEvent::RemoteChatChanged { chat_id, stream_id } => {
                     // The phone's run settled: its reply is saved, so the live run goes before the
@@ -2014,6 +2273,34 @@ impl App {
         }
     }
 
+    /// The chat application service over this window's stores (`createChatApplicationService`).
+    pub(crate) fn chat_application(
+        &self,
+    ) -> aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps> {
+        let deps = Arc::new(crate::chat_application::DesktopChatApplicationDeps {
+            store: Arc::clone(&self.services.chats),
+            stores: Arc::clone(&self.services.stores),
+            generation: crate::chat_application::DesktopGenerationControl {
+                service: self.services.background.as_ref().map(|background| background.service.clone()),
+                admission: self.services.admission.clone(),
+                deleting: Arc::clone(&self.services.deleting_chats),
+            },
+            display_images: Arc::clone(&self.services.display_image_artifacts),
+            effects: Arc::clone(&self.services.effects),
+            sessions: Arc::clone(&self.services.sessions),
+            memory: Arc::clone(&self.services.memory),
+            tool_outputs: Arc::clone(&self.services.tool_outputs),
+            interrupted_waits: Arc::clone(&self.services.interrupted_waits),
+            read_markers: Arc::clone(&self.read_marks.store),
+            triage: Arc::clone(&self.inbox.triage_store),
+            workspace_operations: Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
+            empty_artifacts: crate::chat_application::EmptyStagedArtifacts,
+            no_subagent_runs: crate::chat_application::NoSubagentRuns,
+            workspace_gate: crate::chat_application::DesktopWorkspaceMutationGate,
+        });
+        deps.service()
+    }
+
     /// Deletes a draft or persisted chat (rejecting live replies, compactions, or active durable effects).
     pub(crate) fn delete_chat_entry(&mut self, id: &str) -> Result<(), String> {
         if self.turns.live.contains_key(id) || self.turns.manual_compacting.contains_key(id) {
@@ -2029,8 +2316,28 @@ impl App {
             return Ok(());
         }
         let deleted_workspace = crate::workspaces::chat_workspace_id(self, id);
-        self.delete_chat_runtime_state(id)?;
-        self.services.chats.remove(id).map_err(|e| e.to_string())?;
+        // `chatDeletionGate.begin` throws for a chat another surface (a paired phone) is already
+        // deleting; the service's `beginChatDeletion` hook cannot refuse, so refuse here.
+        if self.services.deleting_chats.is_deleting(id) {
+            return Err("This chat is already being deleted.".to_owned());
+        }
+        // `chatApplicationService.remove(chatId, { rejectFeatureOwned: true })`: the service holds
+        // `beginChatDeletion` across the runtime journals and the store removal, then settles it.
+        let service = self.chat_application();
+        service.remove(
+            id,
+            &aiden_chats::application::ChatMutationOptions { reject_feature_owned: true, ..Default::default() },
+        )?;
+        self.after_chat_removed(id, deleted_workspace.as_deref());
+        Ok(())
+    }
+
+    /// The shared deletion's cleanup once `chat_id`'s store removal landed, from the window or a
+    /// paired phone (`DELETE /chats/{id}` on the desktop-hosted Remote).
+    pub(crate) fn after_chat_removed(&mut self, id: &str, deleted_workspace: Option<&str>) {
+        self.forget_deleted_chat(id);
+        // `interruptedWaits.forgetChat(chatId)`: a deleted chat's saved cards go with it.
+        self.services.interrupted_waits.forget_chat(id);
         // `memoryStore.deleteSourceChat(chatId)`: drop the facts and index the chat left behind.
         if let Err(error) = self.services.memory.delete_source_chat(id, None) {
             eprintln!("aiden: memory cleanup for {id} failed: {error}");
@@ -2049,7 +2356,7 @@ impl App {
         self.services.extensions.clear_chat(id);
         self.services.btw.clear(id);
         self.cleanup_deleted_chat_state(id);
-        crate::workspaces::after_chat_deleted(self, deleted_workspace.as_deref());
+        crate::workspaces::after_chat_deleted(self, deleted_workspace);
         if self.open_chat_id() == Some(id) {
             self.replace_route_in_history(Route::Home);
             self.reload_chats();
@@ -2058,7 +2365,18 @@ impl App {
             self.reload_chats();
             self.sync();
         }
-        Ok(())
+    }
+
+    /// `removeDeletedChatFromCache(queryClient, chatId)`: tombstones a durably deleted chat and
+    /// drops its cached view and per-chat state.
+    pub(crate) fn forget_deleted_chat(&mut self, chat_id: &str) {
+        let tombstones = Arc::clone(&self.services.deleted_chats);
+        tombstones.remove_deleted_chat_from_cache(&DeletedChatCache(std::cell::RefCell::new(self)), chat_id);
+    }
+
+    /// Whether `chat_id` was deleted in this window (`isChatCacheDeleted`).
+    pub fn is_chat_deleted(&self, chat_id: &str) -> bool {
+        self.services.deleted_chats.is_deleted(chat_id)
     }
 
     /// Cleans up in-memory chat state after removing `chat_id` from storage and runtime journals.
@@ -2072,6 +2390,10 @@ impl App {
         }
         self.composer_drafts.remove(chat_id);
         self.draft_workspaces.remove(chat_id);
+        // `forgetChatContextProfile`: the deleted chat's cached ambient profile goes with it.
+        if let Ok(mut profiles) = self.ambient_profiles.lock() {
+            profiles.delete(chat_id);
+        }
         self.known_titles.remove(chat_id);
         if self.title_reveal.as_ref().is_some_and(|r| r.chat_id == chat_id) {
             self.title_reveal = None;
@@ -2088,6 +2410,28 @@ impl App {
     /// The write allowlist this app runs under.
     pub const fn allowlist() -> WriteAllowlist {
         WriteAllowlist::desktop()
+    }
+}
+
+/// The window's per-chat caches as a [`aiden_chats::chat_cache::ChatCache`].
+struct DeletedChatCache<'a>(std::cell::RefCell<&'a mut App>);
+
+impl aiden_chats::chat_cache::ChatCache for DeletedChatCache<'_> {
+    fn cancel_chat_read(&self, chat_id: &str) {
+        // A held copy into the deleted chat must not open it when it settles.
+        self.0.borrow_mut().turns.test_seams.pending_copies.retain(|copy| copy.new_chat_id != chat_id);
+    }
+
+    fn remove_chat(&self, chat_id: &str) {
+        let mut app = self.0.borrow_mut();
+        if app.transcript.chat_id == chat_id {
+            app.transcript.messages.clear();
+            app.transcript.failure_actions = None;
+        }
+    }
+
+    fn discard_chat_state(&self, chat_id: &str) {
+        self.0.borrow_mut().cleanup_deleted_chat_state(chat_id);
     }
 }
 
@@ -2120,6 +2464,30 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     }
     changed |= crate::turns::queue::tick_steer(s, tx);
     changed |= crate::turns::tick_text_streaming(s, tx);
+    // `useMarkChatRead`: the open chat reads as seen while the window shows.
+    if crate::read_marks::tick(s, tx.window_visible()) {
+        s.sync();
+        changed = true;
+    }
+    if s.shell.view == aiden_shell_core::sidebar::organize::SidebarView::Inbox {
+        // The Inbox's Needs-you linger and freeze run on the clock, not only on data changes:
+        // re-time it now, and redraw when a lingering row has left.
+        s.sidebar.now = s.now() as f64;
+        let shown = s.shell.inbox_state.shown_needs_you.clone();
+        let frozen = s.shell.inbox_frozen;
+        let due = aiden_shell::sidebar::sync_inbox_view(s);
+        if s.shell.inbox_state.shown_needs_you != shown || s.shell.inbox_frozen != frozen {
+            changed = true;
+        }
+        if let Some(due) = due {
+            let remaining = (due - s.now() as f64).max(16.0).ceil() as u64;
+            tx.wake_after(std::time::Duration::from_millis(remaining));
+        }
+    }
+    changed |= crate::turns::tick_owed_turn_card_lifetime(s, tx);
+    changed |= crate::dock_badge::tick_approval_focus(s, tx);
+    changed |= crate::chat_copy_export::tick(s, tx);
+    crate::quick_chat::sync_live_turn(s);
     if s.environment_ui.open_file.is_some() {
         let dirty = s.environment_ui.file_editor.text != s.environment_ui.file_saved_content;
         if dirty != s.environment_ui.file_dirty {
@@ -2189,7 +2557,10 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     let reasoning_before = s.transcript_ui.reasoning.clone();
     let copied_before = s.transcript_ui.copied.clone();
     let handed_off_before = s.transcript_ui.handed_off.clone();
-    let next = aiden_feature_transcript::sync(s);
+    // Find in chat rescans in `sync` as the transcript changes; a new count or clamped current
+    // match redraws the bar's status and highlights.
+    let find_before = (s.transcript_ui.find.total, s.transcript_ui.find.current, s.transcript_ui.find.rows.clone());
+    let next = aiden_feature_transcript::sync_with_tx(s, Some(tx));
     // A deadline that came due redraws: the view reads the clock (the jump button's show delay)
     // without any state changing. Only a due deadline does, so an idle window stays idle.
     if s.transcript_due.take().is_some_and(|due| s.now() as f64 >= due) {
@@ -2204,6 +2575,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         || s.transcript_ui.reasoning != reasoning_before
         || s.transcript_ui.copied != copied_before
         || s.transcript_ui.handed_off != handed_off_before
+        || (s.transcript_ui.find.total, s.transcript_ui.find.current, &s.transcript_ui.find.rows)
+            != (find_before.0, find_before.1, &find_before.2)
     {
         changed = true;
     }
@@ -2238,6 +2611,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         }
     }
     crate::quick_view::poll(s);
+    // The palette's polite result count settles 500 ms after it last changed.
+    changed |= crate::command_palette::tick(s, tx);
     let was_closing = s.terminal.is_closing();
     // The cursor blinks only while the terminal input has focus (`shouldBlinkTerminalCursor`).
     s.terminal.input_focused = tx.focus_within(crate::terminal::TERMINAL_INPUT_KEY);

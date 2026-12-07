@@ -1,4 +1,4 @@
-//! The 295 Lucide glyphs the renderer imports (264 import sites). Generated; do not edit. Regenerate with `cargo xtask parity fixtures design`
+//! The 299 Lucide glyphs the renderer imports (264 import sites). Generated; do not edit. Regenerate with `cargo xtask parity fixtures design`
 //! (rust/tools/ts-fixtures/design/icons.mjs) from the installed lucide-react 0.542.0 and renderer sources.
 
 use rune::Icon;
@@ -12,6 +12,8 @@ pub static A_LARGE_SMALL: Icon = Icon { name: "a-large-small", view: 24.0, body:
 pub static ACTIVITY: Icon = Icon { name: "activity", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></g>"# };
 /// `AlarmClock`.
 pub static ALARM_CLOCK: Icon = Icon { name: "alarm-clock", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M6.38 18.7 4 21"/><path d="M17.64 18.67 20 21"/></g>"# };
+/// `AlarmClockOff`.
+pub static ALARM_CLOCK_OFF: Icon = Icon { name: "alarm-clock-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.87 6.87a8 8 0 1 0 11.26 11.26"/><path d="M19.9 14.25a8 8 0 0 0-9.15-9.15"/><path d="m22 6-3-3"/><path d="M6.26 18.67 4 21"/><path d="m2 2 20 20"/><path d="M4 4 2 6"/></g>"# };
 /// `AlignCenter`.
 pub static ALIGN_CENTER: Icon = Icon { name: "align-center", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12H7"/><path d="M19 18H5"/><path d="M21 6H3"/></g>"# };
 /// `AlignLeft`.
@@ -64,6 +66,8 @@ pub static BOOKMARK: Icon = Icon { name: "bookmark", view: 24.0, body: r#"<g fil
 pub static BOT: Icon = Icon { name: "bot", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></g>"# };
 /// `Box`.
 pub static BOX: Icon = Icon { name: "box", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></g>"# };
+/// `Brain`.
+pub static BRAIN: Icon = Icon { name: "brain", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/></g>"# };
 /// `Bug`.
 pub static BUG: Icon = Icon { name: "bug", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/></g>"# };
 /// `Building2`.
@@ -102,6 +106,8 @@ pub static CIRCLE: Icon = Icon { name: "circle", view: 24.0, body: r#"<g fill="n
 pub static CIRCLE_ALERT: Icon = Icon { name: "circle-alert", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></g>"# };
 /// `CheckCircle2`, `CircleCheck`.
 pub static CIRCLE_CHECK: Icon = Icon { name: "circle-check", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></g>"# };
+/// `CircleDashed`.
+pub static CIRCLE_DASHED: Icon = Icon { name: "circle-dashed", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.1 2.182a10 10 0 0 1 3.8 0"/><path d="M13.9 21.818a10 10 0 0 1-3.8 0"/><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"/><path d="M2.182 13.9a10 10 0 0 1 0-3.8"/><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"/><path d="M21.818 10.1a10 10 0 0 1 0 3.8"/><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"/><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"/></g>"# };
 /// `CircleDollarSign`.
 pub static CIRCLE_DOLLAR_SIGN: Icon = Icon { name: "circle-dollar-sign", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></g>"# };
 /// `CircleGauge`.
@@ -538,6 +544,8 @@ pub static THUMBS_DOWN: Icon = Icon { name: "thumbs-down", view: 24.0, body: r#"
 pub static THUMBS_UP: Icon = Icon { name: "thumbs-up", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></g>"# };
 /// `Timer`.
 pub static TIMER: Icon = Icon { name: "timer", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></g>"# };
+/// `Trash`.
+pub static TRASH: Icon = Icon { name: "trash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></g>"# };
 /// `Trash2`.
 pub static TRASH_2: Icon = Icon { name: "trash-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></g>"# };
 /// `TrendingDown`.
@@ -602,6 +610,7 @@ pub static ALL: &[&Icon] = &[
     &A_LARGE_SMALL,
     &ACTIVITY,
     &ALARM_CLOCK,
+    &ALARM_CLOCK_OFF,
     &ALIGN_CENTER,
     &ALIGN_LEFT,
     &ALIGN_RIGHT,
@@ -628,6 +637,7 @@ pub static ALL: &[&Icon] = &[
     &BOOKMARK,
     &BOT,
     &BOX,
+    &BRAIN,
     &BUG,
     &BUILDING_2,
     &CALENDAR,
@@ -647,6 +657,7 @@ pub static ALL: &[&Icon] = &[
     &CIRCLE,
     &CIRCLE_ALERT,
     &CIRCLE_CHECK,
+    &CIRCLE_DASHED,
     &CIRCLE_DOLLAR_SIGN,
     &CIRCLE_GAUGE,
     &CIRCLE_PAUSE,
@@ -865,6 +876,7 @@ pub static ALL: &[&Icon] = &[
     &THUMBS_DOWN,
     &THUMBS_UP,
     &TIMER,
+    &TRASH,
     &TRASH_2,
     &TRENDING_DOWN,
     &TRENDING_UP,
@@ -901,6 +913,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("ALargeSmall", &A_LARGE_SMALL),
     ("Activity", &ACTIVITY),
     ("AlarmClock", &ALARM_CLOCK),
+    ("AlarmClockOff", &ALARM_CLOCK_OFF),
     ("AlertCircle", &CIRCLE_ALERT),
     ("AlertTriangle", &TRIANGLE_ALERT),
     ("AlignCenter", &ALIGN_CENTER),
@@ -929,6 +942,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Bookmark", &BOOKMARK),
     ("Bot", &BOT),
     ("Box", &BOX),
+    ("Brain", &BRAIN),
     ("Bug", &BUG),
     ("Building2", &BUILDING_2),
     ("Calendar", &CALENDAR),
@@ -949,6 +963,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Circle", &CIRCLE),
     ("CircleAlert", &CIRCLE_ALERT),
     ("CircleCheck", &CIRCLE_CHECK),
+    ("CircleDashed", &CIRCLE_DASHED),
     ("CircleDollarSign", &CIRCLE_DOLLAR_SIGN),
     ("CircleGauge", &CIRCLE_GAUGE),
     ("CirclePause", &CIRCLE_PAUSE),
@@ -1171,6 +1186,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("ThumbsDown", &THUMBS_DOWN),
     ("ThumbsUp", &THUMBS_UP),
     ("Timer", &TIMER),
+    ("Trash", &TRASH),
     ("Trash2", &TRASH_2),
     ("TrendingDown", &TRENDING_DOWN),
     ("TrendingUp", &TRENDING_UP),

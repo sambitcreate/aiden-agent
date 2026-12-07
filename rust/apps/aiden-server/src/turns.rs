@@ -341,6 +341,9 @@ impl TurnRunner for Turns {
                 clock: &self.book.clock,
                 extensions: self.extensions.get(),
                 log: Arc::new(|error| eprintln!("aiden-server: could not persist the initialization outcome: {error}")),
+                // TS `aiden serve` (packages/cli) has no chat title service: a phone's chat
+                // keeps the seed title its first message gave it.
+                titles: None,
             };
             start_remote_turn(engine, self, start).await
         })
@@ -619,6 +622,8 @@ mod tests {
             user_data: user_data.clone(),
             config_dir: config_dir.clone(),
             clock: clock.clone(),
+            skills_enabled: None,
+            git_branch: None,
         };
         let limits = crate::runtime::Limits::open(&user_data, stores, clock.clone(), ids.clone());
         let service = GenerationService::new(aiden_chat_orchestration::ServiceDeps {

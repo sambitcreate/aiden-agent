@@ -144,7 +144,15 @@ impl BtwServiceDependencies for DesktopBtwDeps {
                     }
                     // `Math.min(4_096, runtime.model.maxTokens)` (rpiv-btw service-core).
                     let max_tokens = model.max_tokens.min(4_096.0);
-                    let req = CompletionRequest { model, system_prompt, messages, max_tokens, reasoning: None, signal };
+                    let req = CompletionRequest {
+                        model,
+                        system_prompt,
+                        messages,
+                        max_tokens,
+                        temperature: None,
+                        reasoning: None,
+                        signal,
+                    };
                     match pi_runtime.complete(req).await {
                         Ok(message) => {
                             let text: String = message

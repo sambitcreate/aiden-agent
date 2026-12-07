@@ -1,0 +1,14 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 560,
+    "height": 88
+  },
+  "case-title": {
+    "x": 16,
+    "y": 16,
+    "width": 528,
+    "height": 20
+  }
+}

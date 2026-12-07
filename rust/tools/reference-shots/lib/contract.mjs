@@ -60,3 +60,32 @@ export function appearanceSeed(variant) {
     reduceMotion: "on",
   };
 }
+
+/**
+ * The reference platform (`macos` by default, `linux` in the Linux container). Linux captures go
+ * to `linux-<variant>` beside the macOS directory, because the two Chromium builds and their
+ * pinned test fonts render text slightly differently; the Rust golden reads that directory when
+ * it runs with `AIDEN_GOLDEN_PLATFORM=linux`.
+ */
+export function referencePlatform() {
+  const value = process.env.AIDEN_REFERENCE_PLATFORM;
+  if (value === undefined || value === "macos") return "macos";
+  if (value === "linux") return "linux";
+  throw new Error(`AIDEN_REFERENCE_PLATFORM must be macos or linux, not ${JSON.stringify(value)}`);
+}
+
+/** The reference directory name for a variant on the active platform. */
+export function referenceVariantName(variantName, platform = referencePlatform()) {
+  return platform === "linux" ? `linux-${variantName}` : variantName;
+}
+
+/**
+ * The pinned test font of a Linux capture (`AIDEN_REFERENCE_FONT_SANS`/`_MONO`), or null for the
+ * host's system fonts. The Rust side registers the same files through `AIDEN_GOLDEN_FONT`.
+ */
+export function pinnedTestFont() {
+  const sans = process.env.AIDEN_REFERENCE_FONT_SANS;
+  if (!sans) return null;
+  return { sans, mono: process.env.AIDEN_REFERENCE_FONT_MONO ?? sans };
+}
+

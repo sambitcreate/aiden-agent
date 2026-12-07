@@ -418,10 +418,15 @@ fn chat_width_setting_resizes_the_transcript_and_composer_together_and_persists(
     wait_for_saved(&mut app, "Wide chatWidth persisted", |ap| {
         ap.get("chatWidth").and_then(Value::as_str) == Some("wide")
     });
+    // The generated title is the fake reply normalized as a title (no trailing period).
+    let generated_title = E2E_ASSISTANT_RESPONSE.trim_end_matches('.');
+    app.wait_until("the generated title is saved", |a| a.starting_with("button", generated_title).is_some());
     let mut app = app.relaunch();
     app.resize((1800.0, 900.0));
-    app.wait_until("chat row in sidebar", |a| a.starting_with("button", "Chat width geometry probe").is_some());
-    app.click_starting("button", "Chat width geometry probe");
+    // `chatTitleService.startForFirstTurn` replaces the seed title with the model's title; the
+    // fake provider answers the tool-free title request with the deterministic reply.
+    app.wait_until("chat row in sidebar", |a| a.starting_with("button", generated_title).is_some());
+    app.click_starting("button", generated_title);
     app.wait_until("restored transcript column", |a| {
         column_geometry(a).is_some_and(|(t, ..)| (t - measured["Wide"]).abs() <= 1.0)
     });
@@ -584,22 +589,22 @@ fn model_compaction_budgets_validate_survive_relaunch_and_reset_to_defaults() {
     // the numbers typed for it.
     fill_revealed(&mut app, aiden_desktop::limits_settings::BUDGET_MODEL_KEY, "fixture/exact");
     app.type_text("-model");
-    assert_eq!(app.state().limits_ui.model.text, "fixture/exact-model");
-    assert_eq!(app.state().limits_ui.reserved.text, "8192");
-    assert_eq!(app.state().limits_ui.recent.text, "0");
+    assert_eq!(app.state().settings_ui.limits.model.text, "fixture/exact-model");
+    assert_eq!(app.state().settings_ui.limits.reserved.text, "8192");
+    assert_eq!(app.state().settings_ui.limits.recent.text, "0");
     click_revealed(&mut app, "limits-save-budget");
     app.wait_until("saved model button", |a| a.button("fixture/exact-model").is_some());
 
     let mut app = app.relaunch();
     open_context_and_limits(&mut app);
     click_revealed(&mut app, "limits-saved-fixture/exact-model");
-    assert_eq!(app.state().limits_ui.reserved.text, "8192");
-    assert_eq!(app.state().limits_ui.recent.text, "0");
+    assert_eq!(app.state().settings_ui.limits.reserved.text, "8192");
+    assert_eq!(app.state().settings_ui.limits.recent.text, "0");
 
     click_revealed(&mut app, "limits-reset-budget");
     app.wait_until("saved model removed", |a| a.button("fixture/exact-model").is_none());
-    assert_eq!(app.state().limits_ui.reserved.text, "");
-    assert_eq!(app.state().limits_ui.recent.text, "");
+    assert_eq!(app.state().settings_ui.limits.reserved.text, "");
+    assert_eq!(app.state().settings_ui.limits.recent.text, "");
 
     let mut app = app.relaunch();
     open_context_and_limits(&mut app);

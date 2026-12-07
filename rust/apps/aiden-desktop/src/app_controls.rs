@@ -60,6 +60,36 @@ pub fn app_control_revision(settings_doc: &Value, control: &str, workspace_id: O
     aiden_settings_service::app_controls::app_control_revision(&state, workspace.as_ref(), control)
 }
 
+/// `AppControlService.apply` with `humanGesture: false` (`aiden_set_preference`): the policy
+/// Settings → Approvals → Controls in chat sets. A disabled policy refuses every change; Ask every
+/// time, turning a feature on, and Workspace memory need the person's foreground choice on a
+/// card; and picking a preset over custom theme colors (which chat cannot undo) needs one too.
+///
+/// # Errors
+/// The TS refusal message for the first rule the change breaks.
+pub fn agent_operation_gate(settings_doc: &Value, control: &str, value: &Value) -> Result<(), String> {
+    let empty = Object::new();
+    let settings =
+        settings_doc.get("settings").and_then(Value::as_object).or_else(|| settings_doc.as_object()).unwrap_or(&empty);
+    let state = aiden_settings_service::runtime_settings_from(settings);
+    let policy = aiden_settings_service::app_controls::app_control_policy(&state);
+    if policy == "disabled" {
+        return Err("This control is not authorized.".to_owned());
+    }
+    if policy == "ask" || *value == Value::Bool(true) || control == "memory.workspace" {
+        return Err("Show this control for an explicit foreground confirmation.".to_owned());
+    }
+    if control == "appearance.theme"
+        && aiden_settings_service::app_controls::app_control_value(&state, None, "appearance.theme").as_str()
+            == Some("custom")
+    {
+        return Err(
+            "Show this control for an explicit foreground confirmation: it replaces custom theme colors.".to_owned()
+        );
+    }
+    Ok(())
+}
+
 fn panels_file(user_data: &Path) -> PathBuf {
     user_data.join("app-control-panels.json")
 }
@@ -261,6 +291,7 @@ pub fn build_app_control_tools(
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::new("Invalid control operation."))?;
             let current_doc = set_stores.settings.load().unwrap_or_else(|_| json!({ "settings": {} }));
+            agent_operation_gate(&current_doc, control, &value).map_err(ToolError::new)?;
             let actual_rev = app_control_revision(&current_doc, control, set_ws.as_deref());
             if expected_rev != actual_rev {
                 return Err(ToolError::new("Settings changed. Refresh this control before trying again."));
@@ -538,4 +569,48 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
         ));
     }
     Some(stack)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_operation_gate;
+    use aiden_json::{Value, json};
+
+    const FOREGROUND: &str = "Show this control for an explicit foreground confirmation.";
+
+    #[test]
+    fn agent_changes_follow_the_controls_in_chat_policy() {
+        let safe = json!({ "settings": { "appControlPolicy": "safe" } });
+        assert_eq!(agent_operation_gate(&safe, "skills.enabled", &Value::Bool(false)), Ok(()));
+        assert_eq!(agent_operation_gate(&safe, "appearance.mode", &json!("dark")), Ok(()));
+        // Safe controls never let the agent turn a feature on or change Workspace memory.
+        assert_eq!(agent_operation_gate(&safe, "webSearch.enabled", &Value::Bool(true)), Err(FOREGROUND.to_owned()));
+        assert_eq!(agent_operation_gate(&safe, "memory.workspace", &Value::Bool(false)), Err(FOREGROUND.to_owned()));
+
+        let ask = json!({ "settings": { "appControlPolicy": "ask" } });
+        assert_eq!(agent_operation_gate(&ask, "skills.enabled", &Value::Bool(false)), Err(FOREGROUND.to_owned()));
+
+        let disabled = json!({ "settings": { "appControlPolicy": "disabled" } });
+        assert_eq!(
+            agent_operation_gate(&disabled, "appearance.mode", &json!("dark")),
+            Err("This control is not authorized.".to_owned())
+        );
+        // An unset policy is Safe controls unless the legacy assistant permission denied it.
+        assert_eq!(agent_operation_gate(&json!({ "settings": {} }), "skills.enabled", &Value::Bool(false)), Ok(()));
+        let legacy = json!({ "settings": { "assistant": { "settingsPermission": "none" } } });
+        assert!(agent_operation_gate(&legacy, "skills.enabled", &Value::Bool(false)).is_err());
+    }
+
+    #[test]
+    fn agent_cannot_replace_custom_theme_colors() {
+        let custom = json!({ "settings": {
+            "appControlPolicy": "safe",
+            "appearance": { "light": { "preset": "moss" }, "dark": { "preset": "aiden" } }
+        } });
+        assert_eq!(
+            agent_operation_gate(&custom, "appearance.theme", &json!("moss")),
+            Err("Show this control for an explicit foreground confirmation: it replaces custom theme colors."
+                .to_owned())
+        );
+    }
 }

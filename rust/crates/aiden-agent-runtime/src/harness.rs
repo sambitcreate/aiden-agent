@@ -371,6 +371,23 @@ pub trait AppendMessages: Send + Sync {
         }
         Ok(())
     }
+
+    /// Journal `preceding_entries` (custom entries the prompt's append carries, such as the chat
+    /// head's state), then `messages`, then the visible-chat marker (`syncChatMessagesToPiSession`
+    /// `precedingEntries`). Implementations that write one transaction include the entries in it,
+    /// so a prompt the journal already holds skips them with it.
+    async fn append_with_entries(
+        &self,
+        session: &dyn SessionPort,
+        preceding_entries: &[(String, aiden_json::Value)],
+        messages: &[AgentMessage],
+        visible_chat_message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
+        for (custom_type, data) in preceding_entries {
+            session.append_custom_entry(custom_type, data.clone()).await.map_err(|e| AgentError::new(e.0))?;
+        }
+        self.append_with_visible_id(session, messages, visible_chat_message_id).await
+    }
 }
 
 /// `appendPiMessages`: one transaction holding every entry of the batch (and its visible-chat
@@ -390,8 +407,21 @@ impl AppendMessages for AppendEach {
         messages: &[AgentMessage],
         visible_chat_message_id: Option<&str>,
     ) -> Result<(), AgentError> {
+        self.append_with_entries(session, &[], messages, visible_chat_message_id).await
+    }
+
+    async fn append_with_entries(
+        &self,
+        session: &dyn SessionPort,
+        preceding_entries: &[(String, aiden_json::Value)],
+        messages: &[AgentMessage],
+        visible_chat_message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
         let transaction_id = aiden_core::RandomIds.uuid();
         crate::session::append_transaction(session, &transaction_id, async {
+            for (custom_type, data) in preceding_entries {
+                session.append_custom_entry(custom_type, data.clone()).await?;
+            }
             for message in messages {
                 session.append_message(message).await?;
             }
@@ -608,6 +638,10 @@ pub struct HarnessExtras {
 pub struct RunExtras {
     /// Opens the host's visible-turn transaction after prior-tail repair.
     pub before_durable_turn: Option<Arc<dyn BeforeDurableTurn>>,
+    /// Custom entries journaled ahead of the run's prompt in its transaction (the frozen chat
+    /// head's `aiden.chat-head-state.v1` state), so a prompt the journal already holds skips the
+    /// head with it (`chatHeadJournaling(...).withPrompt`).
+    pub preceding_entries: Vec<(String, aiden_json::Value)>,
 }
 
 const EXPLICIT_HOST_FAULT_PREFIX: &str = "\x00aiden-host-fault:";
@@ -2247,8 +2281,9 @@ impl RuntimeHarness {
             let session = durability.session.clone();
             let batch = journal.clone();
             let visible_id = self.0.extras.input_visible_id.clone();
+            let preceding = extras.preceding_entries.clone();
             tokio::spawn(async move {
-                let res = append.append_with_visible_id(session.as_ref(), &batch, visible_id.as_deref()).await;
+                let res = append.append_with_entries(session.as_ref(), &preceding, &batch, visible_id.as_deref()).await;
                 res_tx.send(res).ok();
                 done_tx.send(true).ok();
             });

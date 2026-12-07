@@ -21,8 +21,9 @@
 //! - **No pixel sizes.** Stored image references carry `sha256` but not `width`/`height`
 //!   (`imagePixelSize` arrives with the transcript port); both are optional in every reader.
 //!
-//! Not in v0.1: clear, fork, copy, export, the image sweep, Computer Use access, design
-//! mode, hook-blocked prompts, visual snapshots and workspace moves.
+//! This module also carries v0.2's visible-history copy and fork
+//! ([`ChatStore::copy_visible_history_with`]) and fork-summary settlement
+//! ([`ChatStore::update_fork_summary`]); the export document lives in [`crate::export`].
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -211,6 +212,270 @@ pub struct ChatStoreOptions {
     pub clock: Option<Arc<dyn Clock>>,
     /// Ids for new chats, messages, staging and quarantine names.
     pub ids: Option<Arc<dyn IdSource>>,
+}
+
+/// `MAX_VISIBLE_COPY_MESSAGES` (`renderer/shared/chat-copy-contract.ts`).
+pub const MAX_VISIBLE_COPY_MESSAGES: usize = 10_000;
+/// `MAX_VISIBLE_COPY_BYTES`.
+const MAX_VISIBLE_COPY_BYTES: usize = 64 * 1024 * 1024;
+/// `MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS`.
+pub const MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS: usize = 1_000;
+
+/// A fork's summary instructions (`forkSummary`).
+#[derive(Debug, Clone, Copy)]
+pub struct CopyForkSummary<'a> {
+    /// The person's focus for the summary.
+    pub instructions: Option<&'a str>,
+}
+
+/// `assertSource`: a caller's check of the source under the copy lock.
+pub type CopySourceFence<'a> = &'a dyn Fn(&Object) -> Result<()>;
+/// `beforeInstall`: prepare dependent records before the copy becomes visible.
+pub type CopyBeforeInstall<'a> = &'a dyn Fn(&Object, &[String]) -> Result<()>;
+
+/// `copyVisibleHistory(input)`.
+#[derive(Default)]
+pub struct CopyVisibleHistory<'a> {
+    /// The chat to copy.
+    pub source_chat_id: &'a str,
+    /// Main-owned target identity used by recoverable Bot-copy workflows.
+    pub target_chat_id: Option<&'a str>,
+    /// Main-owned destination for copies that move legacy Bot history into its hidden home.
+    pub target_workspace_id: Option<&'a str>,
+    /// Refuse when the source moved to another workspace since the caller looked.
+    pub expected_workspace_id: Option<&'a str>,
+    /// Legacy cut used by Bot copies: through a settled assistant reply, without lineage.
+    pub through_assistant_message_id: Option<&'a str>,
+    /// Fork cut that records `forkedFrom` lineage on the new chat.
+    pub fork_at: Option<(&'a str, &'a str)>,
+    /// Start the fork with a pending summary of the source after the cut.
+    pub fork_summary: Option<CopyForkSummary<'a>>,
+    /// Authority fence checked before the copy and again at install.
+    pub assert_current: Option<&'a dyn Fn() -> Result<()>>,
+    /// Check the source under the copy lock, for example against a client's revision.
+    pub assert_source: Option<CopySourceFence<'a>>,
+    /// Prepare dependent durable records before this chat becomes visible.
+    pub before_install: Option<CopyBeforeInstall<'a>>,
+}
+
+/// What [`ChatStore::update_fork_summary`] does with the stored summary.
+pub enum ForkSummaryUpdate {
+    /// Leave the chat as it is (`null` in TS).
+    Refuse,
+    /// Remove the summary.
+    Clear,
+    /// Store this summary.
+    Set(Value),
+}
+
+/// `projectVisibleChatMetadata(chat)` plus the bounded-identifier checks.
+struct VisibleMetadata {
+    title: String,
+    workspace_id: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+}
+
+fn bounded_metadata_string(
+    value: Option<&Value>,
+    label: &str,
+    max_chars: usize,
+    max_bytes: usize,
+    optional: bool,
+) -> Result<Option<String>> {
+    let Some(value) = value else {
+        if optional {
+            return Ok(None);
+        }
+        return Err(ChatStoreError::refused(format!("This chat contains an invalid {label}.")));
+    };
+    let Some(text) = value.as_str() else {
+        return Err(ChatStoreError::refused(format!("This chat contains an invalid {label}.")));
+    };
+    let length = aiden_shared::js::length(&aiden_json::JsString::from(text));
+    if length == 0 || length > max_chars || text.len() > max_bytes {
+        return Err(ChatStoreError::refused(format!("This chat contains an invalid {label}.")));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+/// `projectVisibleChatMetadata`.
+fn project_visible_metadata(chat: &Object) -> Result<VisibleMetadata> {
+    let title = bounded_metadata_string(chat.get("title"), "title", 1_024, 4_096, false)?
+        .unwrap_or_else(|| DEFAULT_CHAT_TITLE.to_owned());
+    Ok(VisibleMetadata {
+        title,
+        workspace_id: bounded_metadata_string(
+            chat.get("workspaceId"),
+            "workspace identifier",
+            aiden_protocol::chat_message_contract::MAX_WORKSPACE_ID_CHARS,
+            aiden_protocol::chat_message_contract::MAX_WORKSPACE_ID_BYTES,
+            true,
+        )?,
+        provider_id: bounded_metadata_string(
+            chat.get("providerId"),
+            "provider identifier",
+            aiden_protocol::chat_message_contract::MAX_PROVIDER_ID_CHARS,
+            aiden_protocol::chat_message_contract::MAX_PROVIDER_ID_BYTES,
+            true,
+        )?,
+        model: bounded_metadata_string(
+            chat.get("model"),
+            "model identifier",
+            aiden_protocol::chat_message_contract::MAX_MODEL_ID_CHARS,
+            aiden_protocol::chat_message_contract::MAX_MODEL_ID_BYTES,
+            true,
+        )?,
+    })
+}
+
+/// The visible copy's content: the message plus any app panels' readable fallbacks.
+fn copy_message_content(message: &Object) -> String {
+    let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
+    let fallbacks: Vec<String> = message
+        .get("appPanels")
+        .and_then(Value::as_array)
+        .map(|panels| {
+            panels.iter().filter_map(|panel| panel.get("fallback").and_then(Value::as_str)).map(str::to_owned).collect()
+        })
+        .unwrap_or_default();
+    [content.to_owned()].into_iter().chain(fallbacks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// `remappedHtmlArtifactMediaId(targetChatId, sourceMediaId)`.
+fn remapped_html_artifact_media_id(target_chat_id: &str, source_media_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(target_chat_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(source_media_id.as_bytes());
+    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+type RemappedArtifacts = (Option<Value>, Option<Value>, Option<Value>);
+
+/// The copy's `htmlArtifacts`, `htmlArtifactPlacements` and `visualSnapshots`, with artifact
+/// media ids remapped to `new_chat_id`.
+fn remap_html_artifacts(message: &Object, new_chat_id: &str) -> Option<RemappedArtifacts> {
+    let source_artifacts = message.get("htmlArtifacts").and_then(Value::as_array);
+    let artifacts = source_artifacts.map(|artifacts| {
+        Value::Array(
+            artifacts
+                .iter()
+                .filter_map(|artifact| {
+                    let record = artifact.as_object()?;
+                    let media_id = record.get("mediaId").and_then(Value::as_str)?;
+                    let mut remapped = record.clone();
+                    remapped.insert("mediaId", remapped_html_artifact_media_id(new_chat_id, media_id).into());
+                    Some(Value::Object(remapped))
+                })
+                .collect(),
+        )
+    });
+    let media_ids: HashSet<String> = source_artifacts
+        .map(|artifacts| {
+            artifacts
+                .iter()
+                .filter_map(|artifact| artifact.get("mediaId").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let placements = source_artifacts.and_then(|_| {
+        message.get("htmlArtifactPlacements").and_then(Value::as_array).map(|placements| {
+            Value::Array(
+                placements
+                    .iter()
+                    .filter_map(|placement| {
+                        let record = placement.as_object()?;
+                        let media_id = record.get("mediaId").and_then(Value::as_str)?;
+                        let mut remapped = Object::new();
+                        remapped.insert("mediaId", remapped_html_artifact_media_id(new_chat_id, media_id).into());
+                        if let Some(tool_call_id) = record.get("toolCallId").and_then(Value::as_str) {
+                            remapped.insert("toolCallId", tool_call_id.into());
+                        }
+                        if record.get("layout").and_then(Value::as_str) == Some("wide") {
+                            remapped.insert("layout", "wide".into());
+                        }
+                        Some(Value::Object(remapped))
+                    })
+                    .collect(),
+            )
+        })
+    });
+    let snapshots = message.get("visualSnapshots").and_then(Value::as_array).map(|snapshots| {
+        Value::Array(
+            snapshots
+                .iter()
+                .filter_map(|snapshot| {
+                    let record = snapshot.as_object()?;
+                    let visual_id = record.get("visualId").and_then(Value::as_str)?;
+                    let attachment_id = record.get("attachmentId").and_then(Value::as_str)?;
+                    let visual_id = if media_ids.contains(visual_id) {
+                        remapped_html_artifact_media_id(new_chat_id, visual_id)
+                    } else {
+                        visual_id.to_owned()
+                    };
+                    Some(aiden_json::json!({ "visualId": visual_id, "attachmentId": attachment_id }))
+                })
+                .collect(),
+        )
+    });
+    (artifacts.is_some() || placements.is_some() || snapshots.is_some()).then_some((artifacts, placements, snapshots))
+}
+
+/// The copy's bounded byte budget (`createExportBudget`'s copy twin).
+struct CopyBudget {
+    charged: usize,
+}
+
+impl CopyBudget {
+    fn new() -> Self {
+        Self { charged: 4 * 1024 }
+    }
+
+    fn charge(&mut self, text: Option<&str>) -> Result<()> {
+        let Some(text) = text else { return Ok(()) };
+        let remaining = MAX_VISIBLE_COPY_BYTES.saturating_sub(self.charged);
+        self.charged += crate::export::json_string_bytes_bounded(text, remaining);
+        if self.charged > MAX_VISIBLE_COPY_BYTES {
+            return Err(ChatStoreError::refused("This chat is too large to copy safely."));
+        }
+        Ok(())
+    }
+
+    fn charge_message(&mut self, message: &Object, content: &str) -> Result<()> {
+        self.charged += 512;
+        self.charge(Some(content))?;
+        self.charge(message.get("model").and_then(Value::as_str))?;
+        for attachment in message.get("attachments").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+            self.charged += 256;
+            self.charge(attachment.get("id").and_then(Value::as_str))?;
+            self.charge(attachment.get("name").and_then(Value::as_str))?;
+            self.charge(attachment.get("mimeType").and_then(Value::as_str))?;
+            let payload = if attachment.get("kind").and_then(Value::as_str) == Some("image") {
+                attachment.get("data").or_else(|| attachment.get("sha256"))
+            } else {
+                attachment.get("text")
+            };
+            self.charge(payload.and_then(Value::as_str))?;
+        }
+        for artifact in message.get("htmlArtifacts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+            self.charged += 128;
+            self.charge(artifact.get("title").and_then(Value::as_str))?;
+            self.charge(artifact.get("mediaId").and_then(Value::as_str))?;
+        }
+        for visual in message.get("uiVisuals").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+            self.charge(Some(&aiden_json::to_string(visual)))?;
+        }
+        for element in message.get("grabbedElements").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+            self.charged += 256;
+            self.charge(Some(&aiden_json::to_string(element)))?;
+        }
+        if self.charged > MAX_VISIBLE_COPY_BYTES {
+            return Err(ChatStoreError::refused("This chat is too large to copy safely."));
+        }
+        Ok(())
+    }
 }
 
 /// How a payload read may react to what it finds (`ReadPolicy`).
@@ -2191,66 +2456,138 @@ impl ChatStore {
     /// Duplicate, or cut at `fork_at = Some((message_id, "before" | "after"))` for a fork) into a new
     /// chat in `target_workspace_id`, recording `forkedFrom` lineage when `fork_at` is present.
     /// Private runtime fields (`pi`, timelines, reasoning) never enter the copy.
+    ///
+    /// This is the positional wrapper over [`Self::copy_visible_history_with`] used by callers
+    /// that only need the plain copy and fork cut.
     pub fn copy_visible_history(
         &self,
         source_chat_id: &str,
         target_workspace_id: &str,
         fork_at: Option<(&str, &str)>,
     ) -> Result<Object> {
-        self.shared(&[source_chat_id], true, |inner| {
+        self.copy_visible_history_with(CopyVisibleHistory {
+            source_chat_id,
+            target_workspace_id: Some(target_workspace_id),
+            fork_at,
+            ..Default::default()
+        })
+    }
+
+    /// `copyVisibleHistory(input)`: the full copy/fork request.
+    ///
+    /// `before_install` receives the prepared chat and, for each copied message, the source
+    /// message id, so dependent durable records (the model journal, visual artifacts) are
+    /// prepared before the chat becomes visible. `assert_source` runs under the copy lock.
+    pub fn copy_visible_history_with(&self, input: CopyVisibleHistory<'_>) -> Result<Object> {
+        let new_chat_id = input.target_chat_id.map(str::to_owned).unwrap_or_else(|| self.ids.uuid());
+        self.shared(&[input.source_chat_id, new_chat_id.as_str()], true, |inner| {
+            if let Some(assert_current) = input.assert_current {
+                assert_current()?;
+            }
             let source = self
-                .read_chat(inner, source_chat_id, Policy::Owner)?
-                .ok_or_else(|| ChatStoreError::not_found(source_chat_id))?;
+                .read_chat(inner, input.source_chat_id, Policy::Owner)?
+                .ok_or_else(|| ChatStoreError::not_found(input.source_chat_id))?;
             if source.get("owner").is_some() {
                 return Err(ChatStoreError::refused(
                     "This chat belongs to another Aiden feature and cannot be copied.",
                 ));
             }
-            let source_messages = source.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-            let role_of = |m: &Value| m.get("role").and_then(Value::as_str).map(str::to_owned);
-            let find = |id: &str, role: &str| {
-                source_messages.iter().position(|m| {
-                    m.get("id").and_then(Value::as_str) == Some(id) && role_of(m).as_deref() == Some(role)
-                })
-            };
-            // Exclusive end of the copied range.
-            let end = match fork_at {
-                Some((message_id, "after")) => {
-                    find(message_id, "assistant")
-                        .ok_or_else(|| ChatStoreError::refused("Choose a completed assistant turn to fork from."))?
-                        + 1
-                }
-                Some((message_id, "before")) => find(message_id, "user")
-                    .ok_or_else(|| ChatStoreError::refused("Choose one of your messages to edit in a fork."))?,
-                Some(_) => return Err(ChatStoreError::refused("Invalid fork position.")),
-                None => source_messages.len(),
-            };
-            if let Some((_, position)) = fork_at
-                && !source_messages[..end].iter().any(|m| role_of(m).as_deref() == Some("user"))
-            {
-                return Err(ChatStoreError::refused(if position == "before" {
-                    "Nothing comes before the first message to fork."
-                } else {
-                    "The selected turn has no user message to copy."
-                }));
+            if let Some(assert_source) = input.assert_source {
+                assert_source(&source)?;
             }
-            let source_title = as_str(&source, "title").unwrap_or(DEFAULT_CHAT_TITLE);
-            let title = if fork_at.is_some() {
+            let source_workspace = source
+                .get("workspaceId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WORKSPACE_ID);
+            if let Some(expected) = input.expected_workspace_id
+                && source_workspace != expected
+            {
+                return Err(ChatStoreError::refused("The chat workspace changed before it could be copied."));
+            }
+            let metadata = project_visible_metadata(&source)?;
+
+            let cut = match (input.fork_at, input.through_assistant_message_id) {
+                (Some(cut), _) => Some(cut),
+                (None, Some(message_id)) => Some((message_id, "after")),
+                (None, None) => None,
+            };
+            let messages = source.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+            // Inclusive end of the copied range; -1 copies nothing (before the first message).
+            let mut through_index: i64 = messages.len() as i64 - 1;
+            if let Some((message_id, position)) = cut {
+                let matches = |message: &Value, role: &str| {
+                    message.get("id").and_then(Value::as_str) == Some(message_id)
+                        && message.get("role").and_then(Value::as_str) == Some(role)
+                };
+                if position == "after" {
+                    let found = messages.iter().position(|m| matches(m, "assistant"));
+                    through_index = found
+                        .map(|index| index as i64)
+                        .ok_or_else(|| ChatStoreError::refused("Choose a completed assistant turn to fork from."))?;
+                } else if position == "before" {
+                    let found = messages.iter().position(|m| matches(m, "user"));
+                    through_index = found
+                        .map(|index| index as i64 - 1)
+                        .ok_or_else(|| ChatStoreError::refused("Choose one of your messages to edit in a fork."))?;
+                } else {
+                    return Err(ChatStoreError::refused("Invalid fork position."));
+                }
+                let has_visible_user = messages
+                    .iter()
+                    .take((through_index + 1).max(0) as usize)
+                    .any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+                if !has_visible_user {
+                    return Err(ChatStoreError::refused(if position == "before" {
+                        "Nothing comes before the first message to fork."
+                    } else {
+                        "The selected turn has no user message to copy."
+                    }));
+                }
+            }
+            if let Some(fork_summary) = input.fork_summary.as_ref() {
+                if input.fork_at.is_none() || source.get("botId").is_some() {
+                    return Err(ChatStoreError::refused("Only a fork can carry a summary."));
+                }
+                if through_index >= messages.len() as i64 - 1 {
+                    return Err(ChatStoreError::refused("Nothing happened after this point to summarize."));
+                }
+                if let Some(instructions) = fork_summary.instructions
+                    && instructions.chars().count() > MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS
+                {
+                    return Err(ChatStoreError::refused("The summary instructions are too long."));
+                }
+            }
+
+            let target_workspace = input
+                .target_workspace_id
+                .map(str::to_owned)
+                .or_else(|| metadata.workspace_id.clone())
+                .unwrap_or_else(|| DEFAULT_WORKSPACE_ID.to_owned());
+            let title = if cut.is_some() {
                 let siblings: Vec<String> = self
                     .load_index(inner)?
                     .iter()
-                    .filter(|meta| as_str(meta, "workspaceId").unwrap_or(DEFAULT_WORKSPACE_ID) == target_workspace_id)
+                    .filter(|meta| as_str(meta, "workspaceId").unwrap_or(DEFAULT_WORKSPACE_ID) == target_workspace)
                     .filter_map(|meta| as_str(meta, "title").map(str::to_owned))
                     .collect();
-                next_fork_title(source_title, siblings.iter().map(String::as_str))
+                next_fork_title(&metadata.title, siblings.iter().map(String::as_str))
             } else {
                 let suffix = " (copy)";
-                let base: String = source_title.chars().take(MAX_CHAT_TITLE_CHARS - suffix.chars().count()).collect();
+                let max_base = MAX_CHAT_TITLE_CHARS.saturating_sub(suffix.chars().count()).max(1);
+                let base: String = metadata.title.chars().take(max_base).collect();
                 format!("{base}{suffix}")
             };
-            let now = self.now();
-            let mut copied_messages = Vec::with_capacity(end);
-            for raw in &source_messages[..end] {
+
+            let mut budget = CopyBudget::new();
+            budget.charge(Some(&title))?;
+            budget.charge(Some(&target_workspace))?;
+            budget.charge(metadata.provider_id.as_deref())?;
+            budget.charge(metadata.model.as_deref())?;
+
+            let mut copied_messages = Vec::with_capacity(messages.len());
+            let mut source_message_ids = Vec::with_capacity(messages.len());
+            for raw in messages.iter().take((through_index + 1).max(0) as usize) {
                 let Some(message) = raw.as_object() else {
                     return Err(ChatStoreError::refused("This chat contains an invalid visible message."));
                 };
@@ -2258,20 +2595,35 @@ impl ChatStore {
                 if role != Some("user") && role != Some("assistant") {
                     continue;
                 }
+                if copied_messages.len() >= MAX_VISIBLE_COPY_MESSAGES {
+                    return Err(ChatStoreError::refused("This chat has too many messages to copy safely."));
+                }
+                let Some(created_at) = message
+                    .get("createdAt")
+                    .and_then(Value::as_f64)
+                    .filter(|at| aiden_shared::js::is_safe_integer(*at) && *at >= 0.0)
+                else {
+                    return Err(ChatStoreError::refused("This chat contains an invalid visible message timestamp."));
+                };
+                let content = copy_message_content(message);
+                budget.charge_message(message, &content)?;
+
+                let role = role.unwrap_or_default();
                 let mut copy = Object::new();
                 copy.insert("id", self.ids.uuid().into());
-                copy.insert("role", role.unwrap_or_default().into());
-                copy.insert("content", as_str(message, "content").unwrap_or_default().into());
-                if let Some(created_at) = message.get("createdAt") {
-                    copy.insert("createdAt", created_at.clone());
-                }
+                copy.insert("role", role.into());
+                copy.insert("content", content.into());
+                copy.insert("createdAt", Value::Number(created_at));
                 if let Some(model) = as_str(message, "model") {
                     copy.insert("model", model.into());
                 }
                 if let Some(attachments) = safe_stored_attachments(message.get("attachments")) {
                     copy.insert("attachments", Value::Array(attachments));
                 }
-                if role == Some("user") {
+                if role == "user" {
+                    if let Some(elements) = message.get("grabbedElements").filter(|v| v.as_array().is_some()) {
+                        copy.insert("grabbedElements", elements.clone());
+                    }
                     if let Some(skill) = message.get("skill").and_then(parse_skill_provenance_v1) {
                         copy.insert(
                             "skill",
@@ -2284,47 +2636,212 @@ impl ChatStore {
                     if as_str(message, "inputSource") == Some("voice") {
                         copy.insert("inputSource", "voice".into());
                     }
-                } else if let Some(failure) = parse_provider_failure_v1(message.get("providerFailure")) {
-                    copy.insert("providerFailure", failure.to_value());
+                    if let Some(mark) = crate::message_fields::parse_hook_blocked_prompt(message.get("hookBlocked")) {
+                        copy.insert("hookBlocked", mark);
+                    }
+                } else {
+                    if let Some(placements) =
+                        crate::image_placements::parse_chat_image_placements(message.get("imagePlacements"))
+                    {
+                        copy.insert("imagePlacements", Value::Array(placements));
+                    }
+                    if let Some(visuals) = message.get("uiVisuals").filter(|v| v.as_array().is_some()) {
+                        copy.insert("uiVisuals", visuals.clone());
+                    }
+                    if let Some(failure) = parse_provider_failure_v1(message.get("providerFailure")) {
+                        copy.insert("providerFailure", failure.to_value());
+                    }
+                    let remapped = remap_html_artifacts(message, &new_chat_id);
+                    if let Some((artifacts, placements, snapshots)) = remapped {
+                        if let Some(artifacts) = artifacts {
+                            copy.insert("htmlArtifacts", artifacts);
+                        }
+                        if let Some(placements) = placements {
+                            copy.insert("htmlArtifactPlacements", placements);
+                        }
+                        if let Some(snapshots) = snapshots {
+                            copy.insert("visualSnapshots", snapshots);
+                        }
+                    }
                 }
+                source_message_ids.push(as_str(message, "id").unwrap_or_default().to_owned());
                 copied_messages.push(Value::Object(copy));
             }
-            let new_id = self.ids.uuid();
+
+            let now = self.now();
             let mut chat = Object::new();
-            chat.insert("id", new_id.into());
+            chat.insert("id", new_chat_id.clone().into());
             chat.insert("title", title.into());
-            chat.insert("workspaceId", target_workspace_id.into());
-            if let Some(provider) = as_str(&source, "providerId") {
+            chat.insert("workspaceId", target_workspace.into());
+            if let Some(bot) = as_str(&source, "botId").filter(|bot| !bot.is_empty()) {
+                chat.insert("botId", bot.into());
+            }
+            if let Some(provider) = metadata.provider_id.clone() {
                 chat.insert("providerId", provider.into());
             }
-            if let Some(model) = as_str(&source, "model") {
+            if let Some(model) = metadata.model.clone() {
                 chat.insert("model", model.into());
             }
-            if let Some((msg_id, position)) = fork_at {
+            if let Some((message_id, position)) = input.fork_at
+                && source.get("botId").is_none()
+            {
                 let mut lineage = Object::new();
-                lineage.insert("chatId", source_chat_id.into());
-                lineage.insert("messageId", msg_id.into());
+                lineage.insert("chatId", input.source_chat_id.into());
+                lineage.insert("messageId", message_id.into());
                 lineage.insert("position", position.into());
                 lineage.insert("at", now.into());
+                if let Some(fork_summary) = input.fork_summary.as_ref() {
+                    let last = copied_messages
+                        .last()
+                        .and_then(|m| m.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let mut summary = Object::new();
+                    summary.insert("state", "pending".into());
+                    summary.insert("afterMessageId", last.into());
+                    if let Some(instructions) = fork_summary.instructions {
+                        summary.insert("instructions", instructions.into());
+                    }
+                    lineage.insert("summary", Value::Object(summary));
+                }
                 chat.insert("forkedFrom", Value::Object(lineage));
             }
             chat.insert("createdAt", now.into());
             chat.insert("updatedAt", now.into());
             chat.insert("messages", Value::Array(copied_messages));
-            self.install_new_chat(inner, chat, &|| Ok(()))
+
+            if let Some(before_install) = input.before_install {
+                before_install(&chat, &source_message_ids)?;
+            }
+            let no_fence = || Ok(());
+            let assert_current: &dyn Fn() -> Result<()> = match input.assert_current {
+                Some(fence) => fence,
+                None => &no_fence,
+            };
+            self.install_new_chat(inner, chat, assert_current)
         })
     }
 
-    /// Moves `id` to `workspace_id`, updating both its chat file and index metadata.
+    /// `updateForkSummary(id, next)`: settle a fork's summary.
+    ///
+    /// The callback receives the stored summary and chat and returns [`ForkSummaryUpdate`]:
+    /// `Refuse` leaves the chat untouched (`null` in TS), `Clear` removes the summary, and
+    /// `Set` stores it. Returns `None` when the chat has no fork lineage.
+    pub fn update_fork_summary(
+        &self,
+        id: &str,
+        next: &dyn Fn(Option<&Value>, &Object) -> ForkSummaryUpdate,
+    ) -> Result<Option<Object>> {
+        self.shared(&[id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else {
+                return Ok(None);
+            };
+            let Some(lineage) = chat.get("forkedFrom").and_then(Value::as_object).cloned() else {
+                return Ok(None);
+            };
+            let update = next(lineage.get("summary"), &chat);
+            let summary = match update {
+                ForkSummaryUpdate::Refuse => return Ok(None),
+                ForkSummaryUpdate::Clear => None,
+                ForkSummaryUpdate::Set(summary) => Some(summary),
+            };
+            let mut lineage = lineage;
+            lineage.remove("summary");
+            if let Some(summary) = summary {
+                lineage.insert("summary", summary);
+            }
+            chat.insert("forkedFrom", Value::Object(lineage));
+            chat.insert("updatedAt", self.now().into());
+            let no_fence = || Ok(());
+            self.write_chat_and_meta(inner, &mut chat, &no_fence)?;
+            Ok(Some(chat))
+        })
+    }
+
+    /// Moves `id` to `workspace_id`, clearing `ephemeral` and updating both its chat file and index metadata.
     pub fn move_to_workspace(&self, id: &str, workspace_id: &str) -> Result<Option<Object>> {
         self.shared(&[id], true, |inner| {
             let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else {
                 return Ok(None);
             };
             chat.insert("workspaceId", workspace_id.into());
+            chat.remove("ephemeral");
             chat.insert("updatedAt", self.now().into());
             self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
             Ok(Some(chat))
+        })
+    }
+
+    /// Promotes an ephemeral Quick Chat to a regular sidebar chat (`chats:promoteEphemeral`).
+    pub fn promote_ephemeral(&self, id: &str) -> Result<Option<Object>> {
+        self.shared(&[id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else {
+                return Ok(None);
+            };
+            // `promoteEphemeralChat`: a chat that is not ephemeral is returned unchanged.
+            if chat.get("ephemeral").and_then(Value::as_bool) != Some(true) {
+                return Ok(Some(chat));
+            }
+            chat.remove("ephemeral");
+            chat.insert("updatedAt", self.now().into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(Some(chat))
+        })
+    }
+
+    /// `promoteEphemeralChat(id, assertAllowed)`: [`Self::promote_ephemeral`] with the authority
+    /// fence run against the stored chat before anything changes.
+    pub fn promote_ephemeral_if(&self, id: &str, assert_current: ChatFence<'_>) -> Result<Object> {
+        self.shared(&[id], true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            assert_current(&chat)?;
+            if chat.get("ephemeral").and_then(Value::as_bool) != Some(true) {
+                return Ok(chat);
+            }
+            chat.remove("ephemeral");
+            chat.insert("updatedAt", self.now().into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+
+    /// `moveEmptyChatToWorkspace(id, workspaceId, assertCurrent)`: [`Self::move_empty_chat_to_workspace`]
+    /// with the authority fence run against the stored chat.
+    pub fn move_empty_chat_to_workspace_if(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        assert_current: ChatFence<'_>,
+    ) -> Result<Object> {
+        self.shared(&[id], true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            assert_current(&chat)?;
+            if chat.get("messages").and_then(Value::as_array).is_some_and(|m| !m.is_empty()) {
+                return Err(ChatStoreError::refused("Only a new chat can change workspaces."));
+            }
+            chat.insert("workspaceId", workspace_id.into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+
+    /// `attachChatToWorkspace(id, workspaceId, assertCurrent)`: moves a chat with its history,
+    /// clearing `ephemeral`, after the authority fence passes against the stored chat.
+    pub fn attach_chat_to_workspace(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        assert_current: ChatFence<'_>,
+    ) -> Result<Object> {
+        self.shared(&[id], true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            assert_current(&chat)?;
+            chat.insert("workspaceId", workspace_id.into());
+            chat.remove("ephemeral");
+            chat.insert("updatedAt", self.now().into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
         })
     }
 }

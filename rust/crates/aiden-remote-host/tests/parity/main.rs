@@ -14,4 +14,5 @@ mod aiden_remote_ports;
 mod aiden_remote_revocation;
 mod aiden_remote_state;
 mod aiden_remote_streams;
+mod chat_application_attachments;
 mod support;

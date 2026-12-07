@@ -30,6 +30,9 @@ fn displayed_chats(s: &App) -> Vec<String> {
 /// `chat.previous` / `chat.next` (`sidebarChatNavigationTargets`): the neighbour in the
 /// displayed order; nothing at either end, and nothing when no chat is open.
 fn step_chat(s: &mut App, previous: bool) {
+    if crate::dock_badge::step_inbox_chat(s, previous) {
+        return;
+    }
     let rows: Vec<DisplayedChat> = displayed_chats(s).into_iter().map(DisplayedChat).collect();
     let targets = aiden_keymap::chat_shortcuts::sidebar_chat_navigation_targets(&rows, s.open_chat_id());
     let target = if previous { targets.previous } else { targets.next };
@@ -77,6 +80,46 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             }
         })
         .enabled_when(open_chat),
+        CommandHandler::new(CommandId::ChatDuplicate, |s: &mut App, _| {
+            if let Some(id) = s.open_chat_id().map(str::to_owned) {
+                match crate::turns::fork::fork_or_duplicate(s, &id, None) {
+                    Ok(_) => s.toast_now(aiden_ui::toast::ToastKind::Success, "Chat cloned", None),
+                    Err(err) => s.toast_error_now(&err, None),
+                }
+            }
+        })
+        .enabled_when(|s| {
+            open_chat(s) && s.transcript.fork_busy_reason.is_none() && !crate::chat_copy_export::is_clone_blocked(s)
+        }),
+        CommandHandler::new(CommandId::ChatExport, |s: &mut App, tx| {
+            crate::chat_copy_export::export_open_chat(s, tx);
+        })
+        .enabled_when(|s| open_chat(s) && !s.open_chat_busy() && !s.chat_copy_export.export_active),
+        CommandHandler::new(CommandId::ChatFork, |s: &mut App, tx| {
+            crate::chat_copy_export::open_fork_picker(s, tx);
+        })
+        .enabled_when(|s| {
+            open_chat(s)
+                && s.transcript.fork_busy_reason.is_none()
+                && crate::chat_copy_export::has_completed_fork_turn(s)
+        }),
+        CommandHandler::new(CommandId::ChatCopyLatest, |s: &mut App, tx| {
+            if let Some(id) = s.open_chat_id().map(str::to_owned) {
+                crate::chat_copy_export::copy_latest_response(s, &id, tx);
+            }
+        })
+        .enabled_when(|s| {
+            open_chat(s)
+                && s.transcript
+                    .messages
+                    .iter()
+                    .rev()
+                    .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty())
+        }),
+        CommandHandler::new(CommandId::ChatFind, |s: &mut App, tx| {
+            s.transcript_ui.find.open(tx);
+        })
+        .enabled_when(|s| open_chat(s) && !matches!(s.route(), Route::Settings { .. })),
         CommandHandler::new(CommandId::ChatDelete, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
                 let title = s.top.title.clone();
@@ -122,6 +165,19 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             aiden_shell::host::ChatTopBarHost::open_preferred_editor(s, tx);
         })
         .enabled_when(|s| aiden_shell::host::ChatTopBarHost::top_bar_editors(s).ready()),
+        CommandHandler::new(CommandId::WorkspaceSettings, |s: &mut App, _tx| {
+            if let Some(ws_id) = s.top_bar_workspace_entry().map(|w| w.id.clone()) {
+                s.open_workspace_settings_for(&ws_id, None);
+            }
+        })
+        .enabled_when(|s| {
+            s.top_bar_workspace_entry().is_some_and(|w| {
+                aiden_feature_settings::workspace_settings::workspace_has_own_settings(
+                    w.folder_path.as_deref(),
+                    w.no_workspace,
+                )
+            })
+        }),
         CommandHandler::new(CommandId::EnvironmentToggle, |s: &mut App, tx| {
             if matches!(s.route(), Route::Settings { .. }) {
                 return;

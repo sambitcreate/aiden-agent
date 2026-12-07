@@ -1,5 +1,8 @@
 # Subagents, Multi-Chat Orchestration & Proactivity Playbook
 
+## Rune Port Notes
+- **Inbox attention source (Rune port):** `aiden-chat-orchestration::host_runs::HostRunRegistry` (attention half) + `pending_attention` feed the Inbox/Dock; the desktop wires `Services.host_runs`/`detached_prompts` and exposes `App::{pending_attention, dismiss_detached_attention, live_run_attention, goal_needs_you}` plus `AppEvent::PendingAttentionChanged`. Draft ids are validated as local owner ids (UUID draft or safe identifier); a UUID goes through the known-chat check because TS's credential scanner redacts long hex. Publish/resolveAttention must never be called while holding the runs lock (the original port deadlocked in commit()).
+
 ## Subagent Runtime, Time Limits & Helper Transcripts
 - **Time limits (`subagent-child-policy.ts`):** Chat helpers get a 24 h safety net; Bot helpers get 60 min per reply via `SubagentReplyClock` (starts at first helper launch, keyed per execution claim in `bot-subagent-reply-clocks.ts` with NO size cap — evicting an active clock would grant a fresh 60 min). Manual Resume resets the clock; quiet auto-retry (`{ automatic: true }`) keeps it. CLI durable Bots must create one clock per turn refresh because `bindTool` rebuilds the subagent tool on every call.
 - **Partial work & settlement:** Partial findings + "Files it changed:" (one path per line) return on stop, timeout, and all failure limits; `SubagentEventProjector.finish` honors `summaryTruncated` for any status. Supervisor keeps a child's completed result only if it arrived before timeout/budget/parent stop; settlement seal waits cancellation grace + 25% margin (50 ms–1 s).

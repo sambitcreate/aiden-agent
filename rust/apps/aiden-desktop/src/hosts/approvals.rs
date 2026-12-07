@@ -1,7 +1,10 @@
 //! `ApprovalsHost`: the approval card's state and the decision it sends to the gate.
 
 use aiden_composer_core::keys::ShortcutTarget;
-use aiden_feature_approvals::{ApprovalReply, ApprovalsHost, ApprovalsState};
+use aiden_feature_approvals::{ApprovalReply, ApprovalsHost, ApprovalsState, Decision};
+use aiden_generation_core::contracts::GenerationOwnerKind;
+use aiden_remote_proto::dto::{ApprovalDecision as RemoteApprovalDecision, ApprovalScope as RemoteApprovalScope};
+use aiden_shared::tool_approval_scope::ToolApprovalScope;
 
 use crate::app::App;
 
@@ -16,6 +19,68 @@ impl ApprovalsHost for App {
         &mut self.approvals
     }
     fn send_decision(&mut self, reply: &ApprovalReply) {
+        let is_remote = self
+            .turns
+            .approval_owners
+            .get(&reply.approval_id)
+            .is_some_and(|owner| owner.kind == GenerationOwnerKind::Remote);
+        // An owed turn's card is a host card in TS (no window owns the run): the window answers it
+        // through `remote:respondApprovalFromHost` → `decideOwedTurnApproval`, with its checks.
+        let is_owed = self
+            .services
+            .host_runs
+            .run_for_prompt(&reply.approval_id)
+            .is_some_and(|run_id| self.services.owed_runs.contains(&run_id));
+        if is_remote || is_owed {
+            // `remote:respondApprovalFromHost`: route paired-phone approvals through
+            // `StreamService::respond_approval_from_host` so chat-id, expiry, and scope checks
+            // run before settling the gate. A card the stream service does not hold falls through
+            // to `decideOwedTurnApproval`, which answers only an owed turn's card.
+            let decision = match reply.decision {
+                Decision::Allow => RemoteApprovalDecision::Allow,
+                Decision::Deny => RemoteApprovalDecision::Deny,
+            };
+            let scope = match (reply.decision, reply.scope) {
+                (Decision::Allow, Some(ToolApprovalScope::Once)) => Some(RemoteApprovalScope::Once),
+                (Decision::Allow, Some(ToolApprovalScope::Chat)) => Some(RemoteApprovalScope::Chat),
+                (Decision::Allow, Some(ToolApprovalScope::Always)) => Some(RemoteApprovalScope::Always),
+                _ => None,
+            };
+            // The card's own chat: the open chat's card, else the background chat whose card
+            // holds this approval (`chat-pane.tsx` answers with the pane's `chatId`).
+            let holds = |state: &ApprovalsState| {
+                state.pending.as_ref().is_some_and(|pending| pending.approval_id == reply.approval_id)
+            };
+            let chat_id = if holds(&self.approvals) {
+                self.open_chat_id().map(str::to_owned)
+            } else {
+                self.approvals_by_chat.iter().find(|(_, state)| holds(state)).map(|(id, _)| id.clone())
+            };
+            let resolved = chat_id.as_deref().is_some_and(|cid| {
+                self.services.remote.respond_approval_from_host(cid, &reply.approval_id, decision, scope)
+            });
+            self.turns.approval_owners.remove(&reply.approval_id);
+            if resolved {
+                self.services.ui.send(crate::app::UiEvent::Turns(crate::turns::Event::Approved {
+                    approval_id: reply.approval_id.clone(),
+                    settled: true,
+                }));
+            } else {
+                // `remote:respondApprovalFromHost` throws "This approval is no longer available."
+                // (wrong chat, expired, or already answered); `decideApproval` drops a remote
+                // card and toasts the error instead of keeping it for a retry.
+                for state in std::iter::once(&mut self.approvals).chain(self.approvals_by_chat.values_mut()) {
+                    if holds(state) {
+                        state.pending = None;
+                        state.pending_count = 0;
+                        state.ui.menu_open = false;
+                        state.reply.present("");
+                    }
+                }
+                self.toast_error_now("This approval is no longer available.", None);
+            }
+            return;
+        }
         self.decide(reply);
     }
     fn shortcut_target(&self, focused: Option<&str>) -> ShortcutTarget {

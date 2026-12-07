@@ -2321,13 +2321,21 @@ impl ChatService {
     }
 }
 
-/// `createChatForkService` over the chat store: copies the source's visible history through the
-/// cut into a new chat in the same workspace. One copy runs at a time; a chat with a live turn
-/// is not copied.
+/// `startSummary(chatId)`: begin summarizing a fork whose summary is pending.
+pub type StartForkSummary = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// `createChatForkService` over the chat store ([`aiden_chats::fork::ChatForkService`]): copies the
+/// source's visible history through the cut into a new chat in the same workspace. One copy runs
+/// at a time; a chat with a live turn is not copied; a copy the caller refuses is never installed.
 pub struct StoreForks {
     store: Arc<aiden_chats::store::ChatStore>,
     begin_copy: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     workspace_exists: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// `journal`: the fork carries the source's model-side journal through the cut, so its first
+    /// turn reuses the frozen chat head and the prompt cache (desktop TS
+    /// `chat-fork-service-main.ts`; `aiden serve` seeds from visible history instead).
+    journal: Option<Arc<dyn aiden_chats::fork::ChatForkJournal + Send + Sync>>,
+    start_summary: Option<StartForkSummary>,
     active: std::sync::atomic::AtomicBool,
 }
 
@@ -2339,92 +2347,144 @@ impl StoreForks {
         begin_copy: Arc<dyn Fn(&str) -> bool + Send + Sync>,
         workspace_exists: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> Self {
-        Self { store, begin_copy, workspace_exists, active: std::sync::atomic::AtomicBool::new(false) }
+        Self {
+            store,
+            begin_copy,
+            workspace_exists,
+            journal: None,
+            start_summary: None,
+            active: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// `journal`: the fork keeps the source's Pi journal (tool results, compaction checkpoints and
+    /// the frozen chat head) through the cut. Without one it rebuilds from visible history.
+    #[must_use]
+    pub fn with_journal(mut self, journal: Arc<dyn aiden_chats::fork::ChatForkJournal + Send + Sync>) -> Self {
+        self.journal = Some(journal);
+        self
+    }
+
+    /// `startSummary(chatId)`: the host summarizes forks, so Fork with summary is offered.
+    #[must_use]
+    pub fn with_summaries(mut self, start_summary: StartForkSummary) -> Self {
+        self.start_summary = Some(start_summary);
+        self
     }
 
     fn fork_inner(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure> {
-        let unavailable = || ForkFailure::Fork(ForkErrorCode::NotFound, "The chat is no longer available.".to_owned());
-        if !(self.begin_copy)(&request.chat_id) {
-            return Err(ForkFailure::Fork(
-                ForkErrorCode::Busy,
-                "Finish the current response or approval before copying this chat.".to_owned(),
-            ));
+        let caller = StoreForkCaller { caller, host_error: Mutex::new(None) };
+        let service = aiden_chats::fork::ChatForkService::new(self);
+        let fork_request = aiden_chats::fork::ChatForkRequest {
+            chat_id: &request.chat_id,
+            fork_at: Some((&request.message_id, &request.position)),
+            summary: request
+                .summary
+                .as_ref()
+                .map(|instructions| aiden_chats::fork::ForkSummaryRequest { instructions: instructions.as_deref() }),
+            continue_in: None,
+        };
+        let result = service.fork(&fork_request, &caller);
+        // A caller check's own error passes through unchanged.
+        if let Some(error) = lock_or_recover(&caller.host_error).take() {
+            return Err(ForkFailure::Host(error));
         }
-        let source =
-            self.store.get_with_image_references(&request.chat_id).map_err(store_error)?.ok_or_else(unavailable)?;
-        caller.assert_source(&source)?;
-        let surface = aiden_chats::contracts::chat_surface(&source);
-        if !matches!(surface, "regular" | "bot" | "assistant") {
-            return Err(ForkFailure::Fork(
-                ForkErrorCode::Ineligible,
-                "This chat belongs to another Aiden feature and cannot be copied.".to_owned(),
-            ));
+        result.map_err(|error| {
+            let code = match error.code {
+                aiden_chats::fork::ChatForkErrorCode::Busy => ForkErrorCode::Busy,
+                aiden_chats::fork::ChatForkErrorCode::NotFound => ForkErrorCode::NotFound,
+                aiden_chats::fork::ChatForkErrorCode::MessageNotFound => ForkErrorCode::MessageNotFound,
+                aiden_chats::fork::ChatForkErrorCode::Ineligible => ForkErrorCode::Ineligible,
+                aiden_chats::fork::ChatForkErrorCode::TooLarge => ForkErrorCode::TooLarge,
+                aiden_chats::fork::ChatForkErrorCode::Unavailable => ForkErrorCode::Unavailable,
+                aiden_chats::fork::ChatForkErrorCode::FolderMissing => ForkErrorCode::FolderMissing,
+            };
+            ForkFailure::Fork(code, error.to_string())
+        })
+    }
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl aiden_chats::fork::ChatForkDeps for StoreForks {
+    fn store(&self) -> &aiden_chats::store::ChatStore {
+        &self.store
+    }
+
+    fn begin_chat_copy(&self, chat_id: &str) -> Option<Box<dyn Fn() + '_>> {
+        (self.begin_copy)(chat_id).then(|| Box::new(|| {}) as Box<dyn Fn()>)
+    }
+
+    fn workspace_exists(&self, workspace_id: &str) -> Result<bool, aiden_chats::fork::ChatForkError> {
+        Ok((self.workspace_exists)(workspace_id))
+    }
+
+    fn supports_summaries(&self) -> bool {
+        self.start_summary.is_some()
+    }
+
+    fn start_summary(&self, chat_id: &str) {
+        if let Some(start) = &self.start_summary {
+            start(chat_id);
         }
-        if source.contains_key("botId") {
-            return Err(unavailable());
+    }
+
+    fn journal(&self) -> Option<&dyn aiden_chats::fork::ChatForkJournal> {
+        self.journal.as_ref().map(|journal| journal.as_ref() as &dyn aiden_chats::fork::ChatForkJournal)
+    }
+}
+
+/// The Remote caller as an [`aiden_chats::fork::ChatForkCaller`]; its own refusals keep their
+/// [`HostError`] in `host_error`.
+struct StoreForkCaller<'a> {
+    caller: &'a dyn ForkCaller,
+    host_error: Mutex<Option<HostError>>,
+}
+
+impl StoreForkCaller<'_> {
+    fn refuse(&self, error: HostError) -> aiden_chats::fork::ChatForkError {
+        let message = error.to_string();
+        *lock_or_recover(&self.host_error) = Some(error);
+        aiden_chats::fork::ChatForkError::new(aiden_chats::fork::ChatForkErrorCode::Unavailable, message)
+    }
+}
+
+struct StoreForkHold(Mutex<Option<WorkspaceAdmission>>);
+
+impl aiden_chats::fork::WorkspaceHold for StoreForkHold {
+    fn is_aborted(&self) -> bool {
+        lock_or_recover(&self.0).as_ref().is_some_and(|admission| (admission.is_aborted)())
+    }
+
+    fn release(&self) {
+        if let Some(admission) = lock_or_recover(&self.0).take() {
+            (admission.release)();
         }
-        let workspace_id = source
-            .get("workspaceId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(aiden_chats::store::DEFAULT_WORKSPACE_ID)
-            .to_owned();
-        if workspace_id == "assistant" {
-            return Err(ForkFailure::Fork(
-                ForkErrorCode::Ineligible,
-                "Assistant chats cannot be copied into the main chat surface.".to_owned(),
-            ));
-        }
-        if request.summary.is_some() {
-            return Err(ForkFailure::Fork(
-                ForkErrorCode::Unavailable,
-                "Fork with summary is unavailable here.".to_owned(),
-            ));
-        }
-        let admission = caller.admit_workspace(&workspace_id);
-        let result = (|| {
-            if !(self.workspace_exists)(&workspace_id) {
-                return Err(ForkFailure::Fork(
-                    ForkErrorCode::Unavailable,
-                    "The chat workspace is no longer available.".to_owned(),
-                ));
-            }
-            if (admission.is_aborted)() {
-                return Err(ForkFailure::Fork(
-                    ForkErrorCode::Busy,
-                    "The workspace changed before the chat was copied.".to_owned(),
-                ));
-            }
-            let copied = self
-                .store
-                .copy_visible_history(&request.chat_id, &workspace_id, Some((&request.message_id, &request.position)))
-                .map_err(|error| match error {
-                    aiden_chats::store::ChatStoreError::Refused(message) if message.starts_with("Chat ") => {
-                        ForkFailure::Fork(ForkErrorCode::NotFound, "The chat is no longer available.".to_owned())
-                    }
-                    aiden_chats::store::ChatStoreError::Refused(message) => {
-                        ForkFailure::Fork(ForkErrorCode::Ineligible, message)
-                    }
-                    other => ForkFailure::Host(store_error(other)),
-                })?;
-            // TS checks the copy before installing it; the store installs as it copies, so a
-            // copy the caller cannot send is removed again before the refusal is reported.
-            if let Err(error) = caller.assert_installable(&copied) {
-                if let Some(id) = copied.get("id").and_then(Value::as_str) {
-                    self.store.remove(id).map_err(store_error)?;
-                }
-                return Err(ForkFailure::Host(error));
-            }
-            Ok(copied)
-        })();
-        (admission.release)();
-        result
+    }
+}
+
+impl aiden_chats::fork::ChatForkCaller for StoreForkCaller<'_> {
+    fn admit_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Box<dyn aiden_chats::fork::WorkspaceHold + '_>, aiden_chats::fork::ChatForkError> {
+        Ok(Box::new(StoreForkHold(Mutex::new(Some(self.caller.admit_workspace(workspace_id))))))
+    }
+
+    fn assert_source(&self, source: &Object) -> Result<(), aiden_chats::fork::ChatForkError> {
+        self.caller.assert_source(source).map_err(|error| self.refuse(error))
+    }
+
+    fn assert_installable(&self, chat: &Object) -> Result<(), aiden_chats::fork::ChatForkError> {
+        self.caller.assert_installable(chat).map_err(|error| self.refuse(error))
     }
 }
 
 impl ChatForks for StoreForks {
     fn supports_summaries(&self) -> bool {
-        false
+        self.start_summary.is_some()
     }
 
     fn fork(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure> {

@@ -12,6 +12,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use aiden_markdown::MarkdownTheme;
@@ -37,7 +39,7 @@ use crate::activity_feed::{self, FeedModel};
 use crate::bubble::{self, ForkOffer};
 use crate::callouts;
 use crate::follow::ScrollPadding;
-use crate::host::{TranscriptHost, TranscriptSnapshot, TranscriptSource};
+use crate::host::{AttachmentImage, TranscriptHost, TranscriptSnapshot, TranscriptSource};
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
@@ -252,7 +254,8 @@ struct Reply<'a> {
     timeline: Option<&'a GenerationTimeline>,
     reasoning: &'a str,
     attachments: &'a [Attachment],
-    footer: Option<El>,
+    /// The settled message whose `TurnFooter` follows the actions, built after they are painted.
+    footer: Option<&'a ChatMessage>,
     fork: Option<ForkOffer>,
     retain: bool,
     /// `Some` while it streams.
@@ -269,7 +272,15 @@ fn text_doc_key(row_key: &str, part: &str) -> String {
 
 /// `AssistantResponse`: chronological rows when the timeline places them, else the
 /// activity-first layout; one action row closes the turn.
-fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &MarkdownTheme) -> Vec<El> {
+///
+/// Find-in-chat paints each visible piece as it is built ([`FindPaint`]); a footer's words are
+/// `a11y_hidden`, so they are attached without ever being searched.
+fn reply_view<H: TranscriptHost + 'static>(
+    host: &H,
+    reply: Reply<'_>,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> Vec<El> {
     let snap = host.transcript();
     let ui = host.transcript_ui();
     let streaming = reply.live.is_some();
@@ -293,23 +304,30 @@ fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &M
             }
             None => crate::reveal::RevealSource { source: content.to_owned(), fading: false },
         };
-        col().key(format!("{doc}-wrap")).w_full().min_w(0.0).child(bubble::assistant_text(
+        let doc_el = col().key(format!("{doc}-wrap")).w_full().min_w(0.0).child(bubble::assistant_text(
             host,
             &doc,
             &reply.scope,
             &source.source,
             source.fading,
             theme,
-        ))
+        ));
+        crate::chat_find_bar::painted(find, doc_el)
     };
+    let sticky_top = ui.sticky_top.get();
     let feed = |key: String, timeline: Option<&GenerationTimeline>| -> Option<El> {
         let choice = ui.activity_choice.get(&key).copied();
-        FeedModel::new(timeline, snap.work_details, retain, choice)
-            .map(|m| activity_feed::view::<H>(&key, &m, paused, theme))
+        FeedModel::new(timeline, snap.work_details, retain, choice).map(|m| {
+            let lives = (m.disclosure && m.open).then(|| ui.sticky_lives_for(&key));
+            activity_feed::view_with_find_and_sticky::<H>(&key, &m, paused, theme, find, sticky_top, lives.as_ref())
+        })
     };
     let reasoning_row = |key: String, content: &str, active: bool, label: &str| -> El {
+        let r_ui = ui.reasoning(&key);
         let props = ReasoningProps { key: &key, content, streaming: active, active, label, paused };
-        reasoning::view::<H>(&props, &ui.reasoning(&key), theme)
+        let lives = (r_ui.phase == aiden_transcript_core::reasoning::ReasoningDisclosurePhase::Open)
+            .then(|| ui.sticky_lives_for(&key));
+        reasoning::view_with_find_and_sticky::<H>(&props, &r_ui, theme, find, sticky_top, lives.as_ref())
     };
     match (rows, reply.timeline) {
         (Some(rows), Some(timeline)) => {
@@ -326,7 +344,10 @@ fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &M
                         if let Some(r) = questionnaire(step)
                             .and_then(aiden_composer_core::ask_user_question::parse_ask_user_question_recap)
                         {
-                            out.push(recap::view(&format!("{row_key}-{key}"), &r, theme));
+                            out.push(crate::chat_find_bar::painted(
+                                find,
+                                recap::view(&format!("{row_key}-{key}"), &r, theme),
+                            ));
                         }
                     }
                     PresentationRow::Activity { key, steps, .. } => {
@@ -352,7 +373,10 @@ fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &M
                         && let Some(r) = questionnaire(tool)
                             .and_then(aiden_composer_core::ask_user_question::parse_ask_user_question_recap)
                     {
-                        out.push(recap::view(&format!("{row_key}-questionnaire-{}", tool.id), &r, theme));
+                        out.push(crate::chat_find_bar::painted(
+                            find,
+                            recap::view(&format!("{row_key}-questionnaire-{}", tool.id), &r, theme),
+                        ));
                     }
                 }
             }
@@ -371,36 +395,49 @@ fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &M
     // Settled replies' stored images get Copy and Save (`MessageImageActions`).
     let image_chat = (!streaming).then(|| host.transcript().chat_id.as_str()).filter(|id| !id.is_empty());
     if let Some(media) = crate::attachments::view(host, row_key, reply.attachments, false, image_chat, theme) {
-        out.push(media);
+        out.push(crate::chat_find_bar::painted(find, media));
     }
     let actions_key = format!("{row_key}-actions");
     let copied = ui.copied.as_ref().is_some_and(|(k, _)| *k == format!("{actions_key}-copy"));
     let fork = if streaming { None } else { reply.fork.as_ref() };
+    let footer = reply.footer.map(|m| (format!("{row_key}-footer"), m));
     if !reply.content.is_empty() {
         out.push(bubble::message_actions::<H>(
             host,
             &actions_key,
             reply.content,
             running,
-            reply.footer,
+            footer.as_ref().map(|(k, m)| (k.as_str(), *m)),
             fork,
             copied,
             theme,
+            find,
         ));
     } else if fork.is_some() {
-        out.push(bubble::message_actions::<H>(host, &actions_key, "", false, reply.footer, fork, false, theme));
-    } else if let Some(footer) = reply.footer {
+        let footer = footer.as_ref().map(|(k, m)| (k.as_str(), *m));
+        out.push(bubble::message_actions::<H>(host, &actions_key, "", false, footer, fork, false, theme, find));
+    } else if let Some(footer) = footer.and_then(|(k, m)| bubble::turn_footer_with_find(&k, m, theme, find)) {
         out.push(footer);
     }
     out
 }
 
-fn fork_offer(snap: &TranscriptSnapshot, message: &ChatMessage) -> Option<ForkOffer> {
+fn fork_offer(
+    snap: &TranscriptSnapshot,
+    message: &ChatMessage,
+    summary_rows: Option<&std::collections::HashSet<String>>,
+) -> Option<ForkOffer> {
     if !snap.can_fork || message.role == ChatRole::System || message.extra.contains_key("notice") {
         return None;
     }
     let position = if message.role == ChatRole::User { ForkPosition::Before } else { ForkPosition::At };
-    Some(ForkOffer { message_id: message.id.clone(), position, busy_reason: snap.fork_busy_reason.clone() })
+    let can_summarize = summary_rows.is_some_and(|rows| rows.contains(&message.id));
+    Some(ForkOffer {
+        message_id: message.id.clone(),
+        position,
+        busy_reason: snap.fork_busy_reason.clone(),
+        can_summarize,
+    })
 }
 
 /// One saved message's row.
@@ -410,15 +447,19 @@ fn settled_row<H: TranscriptHost + 'static>(
     index: usize,
     key: &str,
     theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
 ) -> El {
     let snap = host.transcript();
     let message = &snap.messages[index];
     let scope = format!("{}:{key}", snap.chat_id);
+    let summary_rows =
+        snap.can_fork_with_summary.then(|| aiden_transcript_core::chat_copy_view::fork_summary_rows(&snap.messages));
+    let offer = fork_offer(snap, message, summary_rows.as_ref());
     let mut row_el = col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0);
     match message.role {
         ChatRole::Assistant => {
             let attachments = crate::attachments::attachments_shown_with_visuals(message);
-            let footer = bubble::turn_footer(&format!("{key}-footer"), message, theme);
+            let footer = Some(message);
             let reply = Reply {
                 row_key: key,
                 scope,
@@ -427,45 +468,65 @@ fn settled_row<H: TranscriptHost + 'static>(
                 reasoning: message.reasoning.as_ref().map_or("", |r| r.as_str()),
                 attachments: &attachments,
                 footer,
-                fork: fork_offer(snap, message),
+                fork: offer.clone(),
                 retain: snap.retain_latest_work_details && index >= plan.latest_exchange_start,
                 live: None,
             };
-            row_el = row_el.hover_group().children(reply_view(host, reply, theme));
+            row_el = row_el.hover_group().children(reply_view(host, reply, theme, find));
             if let Some(failure) = parse_provider_failure_v1(message.provider_failure.as_ref()) {
-                row_el = row_el.child(callouts::provider_failure::<H>(
-                    &format!("{key}-failure"),
-                    &message.id,
-                    &failure,
-                    snap.failure_actions.as_ref(),
-                    theme,
+                row_el = row_el.child(crate::chat_find_bar::painted(
+                    find,
+                    callouts::provider_failure::<H>(
+                        &format!("{key}-failure"),
+                        &message.id,
+                        &failure,
+                        snap.failure_actions.as_ref(),
+                        theme,
+                    ),
                 ));
             }
         }
         ChatRole::User => {
             row_el =
-                row_el.child(bubble::user_message(host, key, message, fork_offer(snap, message).as_ref(), true, theme));
+                row_el.child(bubble::user_message_with_find(host, key, message, offer.as_ref(), true, theme, find));
             if let Some(blocked) = &message.hook_blocked {
-                row_el = row_el.child(callouts::hook_blocked(
-                    &format!("{key}-hook-blocked"),
-                    blocked.reason.as_str(),
-                    theme,
+                row_el = row_el.child(crate::chat_find_bar::painted(
+                    find,
+                    callouts::hook_blocked(&format!("{key}-hook-blocked"), blocked.reason.as_str(), theme),
                 ));
             }
         }
         ChatRole::System => {
-            row_el = row_el.child(bubble::assistant_text(
-                host,
-                &format!("{key}-text-0"),
-                &scope,
-                message.content.as_str(),
-                false,
-                theme,
+            row_el = row_el.child(crate::chat_find_bar::painted(
+                find,
+                bubble::assistant_text(host, &format!("{key}-text-0"), &scope, message.content.as_str(), false, theme),
             ));
         }
     }
+    if let Some(offer) = offer {
+        let menu_message_id = offer.message_id;
+        let position = offer.position;
+        let can_summarize = offer.can_summarize;
+        let anchor_key = format!("{key}-fork-menu-anchor");
+        let menu_anchor = anchor_key.clone();
+        row_el = row_el.on_secondary_press_local(move |h: &mut H, at: rune::PointerEvent, tx: &mut rune::Tx| {
+            h.transcript_ui_mut().fork_context_menu = Some(crate::ui::ForkContextMenu {
+                message_id: menu_message_id.clone(),
+                position,
+                can_summarize,
+                anchor_key: menu_anchor.clone(),
+                x: at.x,
+                y: at.y,
+                highlighted: Some(0),
+            });
+            tx.focus(FORK_CONTEXT_MENU_KEY, false);
+        });
+        if let Some(ctx) = host.transcript_ui().fork_context_menu.as_ref().filter(|c| c.anchor_key == anchor_key) {
+            row_el = row_el.child(rune::el().key(anchor_key).absolute(ctx.x, ctx.y).size(0.0, 0.0));
+        }
+    }
     if let Some(card) = host.fork_summary_slot(&message.id) {
-        row_el = row_el.child(card);
+        row_el = row_el.child(crate::chat_find_bar::painted(find, card));
     }
     row_el
 }
@@ -477,6 +538,7 @@ fn live_row<H: TranscriptHost + 'static>(
     key: &str,
     timeline: Option<&GenerationTimeline>,
     theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
 ) -> El {
     let snap = host.transcript();
     let settling_index = plan.settling.as_ref().and_then(|id| snap.messages.iter().position(|m| &m.id == id));
@@ -492,7 +554,346 @@ fn live_row<H: TranscriptHost + 'static>(
         retain: snap.retain_latest_work_details && settling_index.is_none_or(|i| i >= plan.latest_exchange_start),
         live: Some(Live { complete: snap.stream_complete, reduced: host.reduced_motion(), ui: host.transcript_ui() }),
     };
-    col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0).hover_group().children(reply_view(host, reply, theme))
+    col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0).hover_group().children(reply_view(host, reply, theme, find))
+}
+
+/// The painter for one mounted row, when the bar is open and the row's scan found matches.
+fn row_painter<'a, H: TranscriptHost>(
+    host: &'a H,
+    key: &str,
+    pal: &'a aiden_ui::pal::Pal,
+) -> Option<crate::chat_find_bar::FindPaint<'a>> {
+    let find = &host.transcript_ui().find;
+    let start = find.row_start(key)?;
+    crate::chat_find_bar::FindPaint::row(&find.query.text, pal, start, find.current)
+}
+
+/// Element key for the empty-chat view inside the transcript scrollport.
+pub const EMPTY_STATE_SLOT_KEY: &str = "transcript-empty-state";
+fn hash_el_text(el: El, hasher: &mut DefaultHasher) {
+    let cell = std::cell::RefCell::new(hasher);
+    let _ = el.highlight_texts(move |s| {
+        s.hash(&mut **cell.borrow_mut());
+        Vec::new()
+    });
+}
+
+/// Feeds JSON straight into the hasher: no per-poll string allocation for a message's values.
+struct HashWriter<'a>(&'a mut DefaultHasher);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::hash::Hasher::write(self.0, buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_json(value: Option<&aiden_protocol::Value>, hasher: &mut DefaultHasher) {
+    match value {
+        Some(v) => {
+            1u8.hash(hasher);
+            // The writer never fails; the flag only keeps the result in the hash.
+            let wrote = serde_json::to_writer(HashWriter(hasher), v).is_ok();
+            wrote.hash(hasher);
+        }
+        None => 0u8.hash(hasher),
+    }
+}
+
+/// An attachment's name and, for one that draws inline, whether its image decoded: a failed
+/// decode turns the picture into a file card whose name Find counts.
+fn hash_attachments<H: TranscriptHost>(host: &H, attachments: &[Attachment], hasher: &mut DefaultHasher) {
+    attachments.len().hash(hasher);
+    for a in attachments {
+        a.id.hash(hasher);
+        a.name.hash(hasher);
+        if crate::attachments::shows_inline(a) {
+            let state: u8 = match host.attachment_image(a) {
+                AttachmentImage::Pending => 0,
+                AttachmentImage::Ready(_) => 1,
+                AttachmentImage::Failed => 2,
+            };
+            state.hash(hasher);
+        }
+    }
+}
+
+fn hash_timeline(tl: &GenerationTimeline, hasher: &mut DefaultHasher) {
+    std::mem::discriminant(&tl.status).hash(hasher);
+    tl.claim_check.is_some().hash(hasher);
+    tl.steps.len().hash(hasher);
+    for step in &tl.steps {
+        match step {
+            AgentStep::Tool(t) => {
+                0u8.hash(hasher);
+                t.id.hash(hasher);
+                t.tool_name.hash(hasher);
+                t.label.hash(hasher);
+                t.target.hash(hasher);
+                std::mem::discriminant(&t.status).hash(hasher);
+                t.finished_at.is_some().hash(hasher);
+                if let Some(lc) = &t.line_changes {
+                    lc.additions.to_bits().hash(hasher);
+                    lc.deletions.to_bits().hash(hasher);
+                }
+                t.detail.hash(hasher);
+                hash_json(t.extra.get("producedFile"), hasher);
+                hash_json(t.extra.get("questionnaire"), hasher);
+            }
+            AgentStep::Thinking(t) => {
+                1u8.hash(hasher);
+                t.id.hash(hasher);
+                t.finished_at.is_some().hash(hasher);
+                t.reasoning_start_offset.map(f64::to_bits).hash(hasher);
+                t.reasoning_end_offset.map(f64::to_bits).hash(hasher);
+                t.duration_ms.map(f64::to_bits).hash(hasher);
+            }
+        }
+    }
+}
+
+/// Cheap content fingerprint of everything that affects Find-in-chat matches, so [`sync_with_tx`]
+/// rescans only when the transcript or query actually changed (mirroring React's `MutationObserver`).
+fn find_fingerprint<H: TranscriptHost + 'static>(
+    host: &H,
+    snap: &TranscriptSnapshot,
+    live_tl: Option<&GenerationTimeline>,
+    plan: &RowPlan,
+) -> u64 {
+    let ui = host.transcript_ui();
+    let mut h = DefaultHasher::new();
+    ui.find.query.text.hash(&mut h);
+    snap.chat_id.hash(&mut h);
+    std::mem::discriminant(&snap.work_details).hash(&mut h);
+    snap.retain_latest_work_details.hash(&mut h);
+    snap.can_fork.hash(&mut h);
+    snap.can_fork_with_summary.hash(&mut h);
+    snap.fork_busy_reason.hash(&mut h);
+    snap.lead_chat_label.hash(&mut h);
+    snap.stream_complete.hash(&mut h);
+    snap.persisted_handoff_message_id.hash(&mut h);
+    snap.streaming_text.hash(&mut h);
+    snap.streaming_reasoning.hash(&mut h);
+    hash_attachments(host, &snap.streaming_artifacts, &mut h);
+    snap.error.hash(&mut h);
+    if let Some(int) = &snap.interrupted {
+        1u8.hash(&mut h);
+        int.busy.hash(&mut h);
+        int.approval_summaries.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    if let Some(act) = &snap.agent_activity {
+        1u8.hash(&mut h);
+        std::mem::discriminant(&act.phase).hash(&mut h);
+        act.label.hash(&mut h);
+        act.can_retry_now.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    if let Some(fa) = &snap.failure_actions {
+        1u8.hash(&mut h);
+        fa.message_id.hash(&mut h);
+        fa.busy.hash(&mut h);
+        fa.switch_model.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    snap.messages.len().hash(&mut h);
+    for m in &snap.messages {
+        m.id.hash(&mut h);
+        role_str(&m.role).hash(&mut h);
+        m.content.hash(&mut h);
+        m.reasoning.hash(&mut h);
+        m.model.hash(&mut h);
+        hash_json(m.turn_stats.as_ref(), &mut h);
+        hash_json(m.provider_failure.as_ref(), &mut h);
+        hash_json(m.skill.as_ref(), &mut h);
+        m.hook_blocked.as_ref().map(|b| b.reason.as_str()).hash(&mut h);
+        hash_attachments(host, m.attachments.as_deref().unwrap_or_default(), &mut h);
+        for key in ["visualSnapshots", "uiVisuals", "htmlArtifacts"] {
+            hash_json(m.extra.get(key), &mut h);
+        }
+        if let Some(tl) = &m.timeline {
+            1u8.hash(&mut h);
+            hash_timeline(tl, &mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        m.extra.get("inputSource").and_then(|v| v.as_str()).hash(&mut h);
+        m.extra.get("fromLeadChat").and_then(|v| v.as_bool()).hash(&mut h);
+        if let Some(card) = host.fork_summary_slot(&m.id) {
+            1u8.hash(&mut h);
+            hash_el_text(card, &mut h);
+        }
+    }
+    if let Some(tl) = live_tl {
+        1u8.hash(&mut h);
+        hash_timeline(tl, &mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    for (k, r) in &ui.reasoning {
+        k.hash(&mut h);
+        std::mem::discriminant(&r.phase).hash(&mut h);
+    }
+    ui.activity_choice.hash(&mut h);
+    for (k, r) in &ui.reveal {
+        k.hash(&mut h);
+        r.gate.text.len().hash(&mut h);
+    }
+    ui.unfolded.hash(&mut h);
+    ui.copied.as_ref().map(|(k, _)| k).hash(&mut h);
+    for ((scope, src), entry) in &ui.images {
+        scope.hash(&mut h);
+        src.hash(&mut h);
+        (entry.consent.loading, entry.consent.loaded, &entry.consent.error).hash(&mut h);
+        entry.image.as_ref().map(|i| (i.is_ready(), i.error().is_some())).hash(&mut h);
+    }
+    ui.fork_summary_open.hash(&mut h);
+    ui.fork_summary_busy.hash(&mut h);
+    ui.code_previews.hash(&mut h);
+    if plan.rows.is_empty()
+        && let Some(empty) = host.empty_state_slot()
+    {
+        1u8.hash(&mut h);
+        hash_el_text(empty, &mut h);
+    }
+    h.finish()
+}
+
+/// Re-scans rendered transcript rows for Find-in-chat matches (`findChatMatches`).
+///
+/// Each row is built with a painter, so only the text a reader can see is counted, exactly as
+/// it is painted in the frame.
+pub fn refresh_find_matches<H: TranscriptHost + 'static>(host: &mut H, reveal: bool, tx: Option<&mut rune::Tx>) {
+    if !host.transcript_ui().find.open {
+        return;
+    }
+    let now = host.now_ms();
+    let snap = host.transcript().clone();
+    let live_tl = resolved_live_timeline(host).cloned();
+    let plan = plan_rows_with_timeline(&snap, live_tl.as_ref(), host.transcript_ui());
+    let fp = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+    let query = host.transcript_ui().find.query.text.clone();
+    if query.trim().is_empty() {
+        let find = &mut host.transcript_ui_mut().find;
+        find.last_fingerprint = Some(fp);
+        find.last_refresh_ms = if reveal { None } else { Some(now) };
+        find.scan_count = find.scan_count.saturating_add(1);
+        find.update_matches(Vec::new(), 0, reveal, tx);
+        return;
+    }
+    let theme = host.markdown_theme();
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    let limit = aiden_transcript_core::chat_find::CHAT_FIND_MATCH_LIMIT;
+    if plan.rows.is_empty() {
+        if let Some(empty) = host.empty_state_slot() {
+            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
+            let _ = crate::chat_find_bar::painted(painter.as_ref(), empty);
+            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
+            if count > 0 {
+                rows.push(crate::chat_find_bar::RowMatches {
+                    row_key: EMPTY_STATE_SLOT_KEY.to_owned(),
+                    start: total,
+                    count,
+                });
+                total += count;
+            }
+        }
+    } else {
+        for slot in &plan.rows {
+            if total >= limit {
+                break;
+            }
+            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
+            let _ = match slot {
+                RowSlot::Message { index, key } => settled_row(host, &plan, *index, key, &theme, painter.as_ref()),
+                RowSlot::Live { key } => live_row(host, &plan, key, live_tl.as_ref(), &theme, painter.as_ref()),
+            };
+            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
+            if count > 0 {
+                rows.push(crate::chat_find_bar::RowMatches { row_key: slot.key().to_owned(), start: total, count });
+                total += count;
+            }
+        }
+    }
+    // `MessageList`'s tail sits inside the same `[data-scroll-content]` React walks.
+    for slot in TailSlot::ALL {
+        if total >= limit {
+            break;
+        }
+        let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
+        let _ = tail_slot(host, &plan, live_tl.as_ref(), &theme, slot, painter.as_ref());
+        let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
+        if count > 0 {
+            rows.push(crate::chat_find_bar::RowMatches { row_key: slot.key().to_owned(), start: total, count });
+            total += count;
+        }
+    }
+    let find = &mut host.transcript_ui_mut().find;
+    find.last_fingerprint = Some(fp);
+    find.last_refresh_ms = if reveal { None } else { Some(now) };
+    find.scan_count = find.scan_count.saturating_add(1);
+    find.update_matches(rows, total, reveal, tx);
+}
+
+/// The slots after the rows, in `MessageList`'s order: the interrupted-reply callout, the agent
+/// activity line, and the generation failure. React renders them
+/// inside the transcript's `[data-scroll-content]`, so Find in chat searches them after the last
+/// row. (The approval card is not one: React docks it in the `ScrollArea` footer, outside the
+/// searched content.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TailSlot {
+    Interrupted,
+    AgentActivity,
+    GenerationFailed,
+}
+
+impl TailSlot {
+    const ALL: [Self; 3] = [Self::Interrupted, Self::AgentActivity, Self::GenerationFailed];
+
+    /// The slot's element key, which is also its row key in the find match table.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Interrupted => "interrupted-reply",
+            Self::AgentActivity => "agent-activity-slot",
+            Self::GenerationFailed => "generation-error",
+        }
+    }
+}
+
+/// One tail slot, painted for Find in chat when `find` is given; `None` when it is not shown.
+fn tail_slot<H: TranscriptHost + 'static>(
+    host: &H,
+    plan: &RowPlan,
+    live_tl: Option<&GenerationTimeline>,
+    theme: &MarkdownTheme,
+    slot: TailSlot,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> Option<El> {
+    let snap = host.transcript();
+    match slot {
+        TailSlot::Interrupted => match (&snap.interrupted, plan.live_visible) {
+            (Some(reply), false) => Some(crate::chat_find_bar::painted(find, callouts::interrupted::<H>(reply, theme))),
+            _ => None,
+        },
+        TailSlot::AgentActivity => callouts::agent_activity::<H>(
+            visible_agent_activity_with_timeline(snap, live_tl).as_ref(),
+            snap.streaming_text.is_some(),
+            host.window_hidden() || host.transcript_ui().far,
+            theme,
+            find,
+        ),
+        TailSlot::GenerationFailed => snap
+            .error
+            .as_ref()
+            .map(|error| crate::chat_find_bar::painted(find, callouts::generation_failed(error, theme))),
+    }
 }
 
 /// The chat's toolbar and footer, floating over the scrollport (`ScrollArea`'s `toolbar` and
@@ -544,8 +945,12 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         ESTIMATED_ROW_HEIGHT,
         move |_: &H, i| keys.rows.get(i).map_or(Cow::Borrowed(""), |slot| Cow::Owned(slot.key().to_owned())),
         move |h: &H, i| match built.rows.get(i) {
-            Some(RowSlot::Message { index, key }) => settled_row(h, &built, *index, key, &theme),
-            Some(RowSlot::Live { key }) => live_row(h, &built, key, resolved_live_timeline(h), &theme),
+            Some(RowSlot::Message { index, key }) => {
+                settled_row(h, &built, *index, key, &theme, row_painter(h, key, &theme.pal).as_ref())
+            }
+            Some(RowSlot::Live { key }) => {
+                live_row(h, &built, key, resolved_live_timeline(h), &theme, row_painter(h, key, &theme.pal).as_ref())
+            }
             None => col(),
         },
     );
@@ -555,6 +960,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     // in the commit that changed it, so the room kept never lags a frame behind the chrome.
     let measured = |present: bool, key: &str| if present { cx.layout_size(key).map_or(0.0, |s| s[1]) } else { 0.0 };
     let toolbar_h = measured(chrome.toolbar.is_some(), TOOLBAR_KEY).max(insets.toolbar_height.max(0.0));
+    ui.sticky_top.set(toolbar_h);
     let footer_h = measured(chrome.footer.is_some(), FOOTER_KEY).max(insets.composer_height.max(0.0));
     // The viewport's `padding-top`/`padding-bottom`: it scrolls with the rows, so they run
     // under the toolbar and the composer and rest clear of both at either end.
@@ -573,23 +979,31 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     if let Some(max_w) = max_width {
         stack = stack.max_w(max_w);
     }
-    if !plan.rows.is_empty() {
+    let empty_state = if plan.rows.is_empty() { host.empty_state_slot() } else { None };
+    if let Some(empty) = empty_state {
+        // `flex min-h-full items-center justify-center` inside `[data-scroll-content]`: the
+        // stack fills the scrollport so the empty state centres between the toolbar and footer.
+        if let Some([_, h]) = size {
+            stack = stack.min_h(h);
+        }
+        let find = row_painter(host, EMPTY_STATE_SLOT_KEY, &theme.pal);
+        stack = stack.child(
+            col()
+                .key(EMPTY_STATE_SLOT_KEY)
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .child(crate::chat_find_bar::painted(find.as_ref(), empty)),
+        );
+    } else {
         stack = stack.child(rows);
     }
-    if let (Some(reply), false) = (&snap.interrupted, plan.live_visible) {
-        stack = stack.child(callouts::interrupted::<H>(reply, &theme));
-    }
-    let paused = host.window_hidden() || ui.far;
-    if let Some(slot) = callouts::agent_activity::<H>(
-        visible_agent_activity_with_timeline(snap, live_tl).as_ref(),
-        snap.streaming_text.is_some(),
-        paused,
-        &theme,
-    ) {
-        stack = stack.child(slot);
-    }
-    if let Some(error) = &snap.error {
-        stack = stack.child(callouts::generation_failed(error, &theme));
+    for slot in TailSlot::ALL {
+        let find = row_painter(host, slot.key(), &theme.pal);
+        if let Some(el) = tail_slot(host, &plan, live_tl, &theme, slot, find.as_ref()) {
+            stack = stack.child(el);
+        }
     }
     if let Some(approval) = host.approval_slot() {
         stack = stack.child(approval);
@@ -597,6 +1011,8 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     let replacement = host.body_replacement_slot();
     let covered = replacement.is_some();
     let hover_scope = ui.hover.scope(covered);
+    let scroll_pos = ui.scroll_pos.clone();
+    let following = ui.following.clone();
     let mut scroll = col()
         .key(SCROLL_KEY)
         .scroll(ScrollSpec::stick_bottom())
@@ -610,6 +1026,19 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         // it (the mask a scroll listener toggles on in React), none at the edge it rests on.
         // The viewport runs under the toolbar and the composer, so the fade sits under them.
         .scroll_fade(rune::ScrollFade::strength(SCROLL_EDGE_FADE).full_at(1.0).linear())
+        .drawn_rect_into(&ui.viewport_live)
+        .on_scroll_offset(move |pos| {
+            let prev_max = scroll_pos.get().map_or(0.0, |p| p.max[1]);
+            scroll_pos.set(Some(pos));
+            let at_end = (pos.max[1] - pos.offset[1]).max(0.0) <= 1.0;
+            if !at_end {
+                following.set(false);
+            } else if pos.max[1] >= prev_max - 1.0
+                || matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum)
+            {
+                following.set(true);
+            }
+        })
         .on_far_from_bottom(JUMP_THRESHOLD, |h: &mut H, far| {
             let now = h.now_ms();
             h.transcript_ui_mut().set_far(far, now);
@@ -663,6 +1092,14 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     // subtree (`own_surface`), so its own hover cards and tooltips still show.
     if let Some(surface) = host.hover_surface_slot(hover_scope.own_surface()) {
         root = root.child(surface.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if !covered && let Some(find_bar) = crate::chat_find_bar::view(host, &theme.pal, &theme.ty) {
+        root = root.child(
+            find_bar.pin(None, Some(toolbar_h + 8.0), Some(gutter + 12.0), None).paint_order(OVERLAY_PAINT_ORDER),
+        );
+    }
+    if let Some(fork_menu) = fork_context_menu_overlay(host, &theme) {
+        root = root.child(fork_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     if let Some(menu) = crate::attachments::image_context_menu_overlay(host, &theme) {
         root = root.child(menu.paint_order(OVERLAY_PAINT_ORDER));
@@ -767,10 +1204,110 @@ fn live_text_rows(snap: &TranscriptSnapshot, timeline: Option<&GenerationTimelin
     }
 }
 
+/// Every activity disclosure `(feed_key, open)` rendered by `plan`, matching `reply_view`.
+fn collect_activity_disclosures(
+    snap: &TranscriptSnapshot,
+    live_tl: Option<&GenerationTimeline>,
+    plan: &RowPlan,
+    choices: &std::collections::BTreeMap<String, bool>,
+    tracked: &BTreeSet<String>,
+) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut push_reply = |row_key: &str,
+                          content: &str,
+                          timeline: Option<&GenerationTimeline>,
+                          reasoning: &str,
+                          retain: bool,
+                          streaming: bool| {
+        let rows = if streaming {
+            live_assistant_presentation_rows(content, timeline, reasoning)
+        } else {
+            assistant_presentation_rows(content, timeline, reasoning)
+        };
+        let mut push_feed = |key: String, tl: Option<&GenerationTimeline>| {
+            let choice = choices.get(&key).copied();
+            if let Some(open) = activity_feed::disclosure_open(tl, snap.work_details, retain, choice) {
+                out.push((key, open));
+            }
+        };
+        match (rows, timeline) {
+            (Some(rows), Some(tl)) => {
+                for presentation in &rows {
+                    if let PresentationRow::Activity { key, steps, .. } = presentation {
+                        let fragment = activity_timeline_fragment(tl, steps);
+                        push_feed(format!("{row_key}-{key}"), Some(&fragment));
+                    }
+                }
+            }
+            _ => {
+                let activity = timeline.map(|t| {
+                    let steps: Vec<AgentStep> =
+                        t.steps.iter().filter(|s| is_tool_step(s) && !is_questionnaire_step(s)).cloned().collect();
+                    activity_timeline_fragment(t, &steps)
+                });
+                push_feed(format!("{row_key}-activity"), activity.as_ref());
+            }
+        }
+    };
+    // Only an open -> closed change restores anything, so only rows holding a disclosure that was
+    // drawn open are examined: a long settled chat costs nothing per poll.
+    let tracked_row = |row_key: &str| {
+        let prefix = format!("{row_key}-");
+        tracked.iter().any(|k| k.starts_with(prefix.as_str()))
+    };
+    for slot in &plan.rows {
+        if !tracked_row(slot.key()) {
+            continue;
+        }
+        match slot {
+            RowSlot::Message { index, key } => {
+                let Some(message) = snap.messages.get(*index) else {
+                    continue;
+                };
+                if message.role != ChatRole::Assistant {
+                    continue;
+                }
+                let retain = snap.retain_latest_work_details && *index >= plan.latest_exchange_start;
+                push_reply(
+                    key,
+                    message.content.as_str(),
+                    message.timeline.as_ref(),
+                    message.reasoning.as_deref().unwrap_or(""),
+                    retain,
+                    false,
+                );
+            }
+            RowSlot::Live { key } => {
+                let settling_index =
+                    plan.settling.as_ref().and_then(|id| snap.messages.iter().position(|m| &m.id == id));
+                let running = !snap.stream_complete;
+                let retain = (snap.retain_latest_work_details
+                    && settling_index.is_none_or(|i| i >= plan.latest_exchange_start))
+                    || running;
+                push_reply(
+                    key,
+                    snap.streaming_text.as_deref().unwrap_or(""),
+                    live_tl,
+                    snap.streaming_reasoning.as_deref().unwrap_or(""),
+                    retain,
+                    true,
+                );
+            }
+        }
+    }
+    out
+}
+
 /// The TS layout effects: advance the live reply's reveal gates, keep the live reasoning
 /// lines, record the keys handed over, and forget state of rows that left. Returns the next
 /// time (host ms) it needs to run again.
-pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
+pub fn sync<H: TranscriptHost + 'static>(host: &mut H) -> Option<f64> {
+    sync_with_tx(host, None)
+}
+
+/// [`sync`] with a live [`rune::Tx`] so automatic sticky-section collapses restore scroll position
+/// (`useStickySectionCollapse` / `DisclosureCollapseBoundary`).
+pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, tx: Option<&mut rune::Tx>) -> Option<f64> {
     let now = host.now_ms();
     let reduced = host.reduced_motion();
     let floating = host.floating_panel_open();
@@ -820,7 +1357,29 @@ pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
     let keep = |k: &String| present.iter().any(|p| k.starts_with(p.as_str()));
     ui.reasoning.retain(|k, _| keep(k));
     ui.activity_choice.retain(|k, _| keep(k));
+    ui.sticky_sections.retain(|k, _| keep(k));
+    ui.sticky_lives.borrow_mut().retain(|k, _| keep(k));
     ui.reveal.retain(|k, _| keep(k));
+    if let Some(tx) = tx {
+        // Sections drawn open (live rect handles) or last reconciled open.
+        let mut tracked: BTreeSet<String> = ui.sticky_lives.borrow().keys().cloned().collect();
+        tracked.extend(ui.sticky_sections.iter().filter(|(_, s)| s.was_open()).map(|(k, _)| k.clone()));
+        let mut disclosures = if tracked.is_empty() {
+            Vec::new()
+        } else {
+            collect_activity_disclosures(&snap, live_tl.as_ref(), &plan, &ui.activity_choice, &tracked)
+        };
+        for key in &tracked {
+            if let Some(r) = ui.reasoning.get(key) {
+                let open = r.phase == aiden_transcript_core::reasoning::ReasoningDisclosurePhase::Open;
+                disclosures.push((key.clone(), open));
+            }
+        }
+        for (key, open) in disclosures {
+            let geom = ui.sticky_geometry(&key);
+            ui.sync_activity_collapse(&key, open, geom, tx);
+        }
+    }
     // A gate no longer fed by a live stream keeps its released text but has nothing left to
     // time: a stale wake here would wake an idle window every frame.
     for (doc, reveal) in &mut ui.reveal {
@@ -829,7 +1388,98 @@ pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
         }
     }
     ui.code_previews.retain(|(k, _)| keep(k));
-    ui.tick(now)
+    let mut next = ui.tick(now);
+    // The bar's `MutationObserver`: rescan only when the transcript or query changed, at most
+    // once per `REFRESH_DELAY_MS`; an idle open bar schedules no wakeup and runs no scan.
+    if host.transcript_ui().find.open {
+        let fp = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+        if host.transcript_ui().find.last_fingerprint != Some(fp) {
+            let delay = crate::chat_find_bar::CHAT_FIND_REFRESH_DELAY_MS;
+            match host.transcript_ui().find.last_refresh_ms {
+                Some(last) if now - last < delay => {
+                    let due = last + delay;
+                    next = Some(next.map_or(due, |n| n.min(due)));
+                }
+                _ => {
+                    refresh_find_matches(host, false, None);
+                }
+            }
+        }
+    }
+    next
+}
+
+/// The message fork context menu's key (`MessageForkContextMenu`).
+pub const FORK_CONTEXT_MENU_KEY: &str = "message-fork-context-menu";
+
+/// Renders the right-click / Shift+F10 context menu for a settled message (`MessageForkContextMenu`).
+fn fork_context_menu_overlay<H: TranscriptHost + 'static>(host: &H, theme: &MarkdownTheme) -> Option<El> {
+    let ctx = host.transcript_ui().fork_context_menu.clone()?;
+    let disabled = host.transcript().fork_busy_reason.is_some();
+    let (fork_label, fork_icon) = match ctx.position {
+        ForkPosition::At => (crate::strings::FORK_FROM_HERE, &aiden_icons::lucide::GIT_FORK),
+        ForkPosition::Before => (crate::strings::EDIT_IN_FORK, &aiden_icons::lucide::SQUARE_PEN),
+    };
+    let mut entries = vec![aiden_ui::components::overlay::MenuEntry::Item(
+        aiden_ui::components::overlay::MenuItem::new("fork", fork_label).icon(fork_icon).disabled(disabled),
+    )];
+    if ctx.can_summarize {
+        let summary_label = match ctx.position {
+            ForkPosition::At => "Fork with summary…",
+            ForkPosition::Before => "Edit in fork with summary…",
+        };
+        entries.push(aiden_ui::components::overlay::MenuEntry::Item(
+            aiden_ui::components::overlay::MenuItem::new("fork-with-summary", summary_label)
+                .icon(&aiden_icons::lucide::LIST_COLLAPSE)
+                .disabled(disabled),
+        ));
+    }
+    let message_id = ctx.message_id.clone();
+    let position = ctx.position;
+    let motion = aiden_ui::Motion::new(host.reduced_motion());
+    let handlers = aiden_ui::components::overlay::MenuHandlers {
+        select: Rc::new(move |h: &mut H, id: &str, tx: &mut rune::Tx| {
+            h.transcript_ui_mut().fork_context_menu = None;
+            let chat_id = h.transcript().chat_id.clone();
+            match id {
+                "fork" => h.transcript_effect(
+                    aiden_transcript_core::effects::TranscriptEffect::Fork {
+                        chat_id,
+                        message_id: message_id.clone(),
+                        position,
+                    },
+                    tx,
+                ),
+                "fork-with-summary" => h.transcript_effect(
+                    aiden_transcript_core::effects::TranscriptEffect::ForkWithSummary {
+                        chat_id,
+                        message_id: message_id.clone(),
+                        position,
+                    },
+                    tx,
+                ),
+                _ => {}
+            }
+        }),
+        highlight: Rc::new(|h: &mut H, row: Option<usize>| {
+            if let Some(m) = &mut h.transcript_ui_mut().fork_context_menu {
+                m.highlighted = row;
+            }
+        }),
+        dismiss: Box::new(|h: &mut H, _tx: &mut rune::Tx| {
+            h.transcript_ui_mut().fork_context_menu = None;
+        }),
+    };
+    Some(aiden_ui::components::overlay::menu(
+        FORK_CONTEXT_MENU_KEY,
+        &ctx.anchor_key,
+        &entries,
+        ctx.highlighted,
+        handlers,
+        &motion,
+        &theme.pal,
+        &theme.ty,
+    ))
 }
 
 /// The visible rows' keys, top to bottom (tests and the e2e driver read it).

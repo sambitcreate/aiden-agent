@@ -510,74 +510,32 @@ fn clip(text: &str, max: usize) -> (String, bool) {
     (format!("{kept}…"), false)
 }
 
-fn has_hidden_character(ch: char) -> bool {
-    let code = u32::from(ch);
-    matches!(code, 0x00..=0x08 | 0x0b..=0x1f | 0x7f..=0x9f | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x2069 | 0xfeff)
-}
-
-/// `commandExplanation`: one trimmed line, bounded.
+/// `commandExplanation`: one trimmed line, bounded. One implementation lives in
+/// `aiden_shared::command_reading` (port of the same module); the card reads it from there.
 pub fn command_explanation(value: &Value) -> Option<String> {
-    let text = value.as_str()?;
-    let replaced: String = text.chars().map(|c| if has_hidden_character(c) { ' ' } else { c }).collect();
-    let mut line = String::with_capacity(replaced.len());
-    let mut in_space = false;
-    for ch in replaced.chars() {
-        if crate::text::is_js_whitespace(ch) {
-            if !in_space {
-                line.push(' ');
-            }
-            in_space = true;
-        } else {
-            line.push(ch);
-            in_space = false;
-        }
-    }
-    let line = js_trim(&line);
-    if line.is_empty() {
-        return None;
-    }
-    if line.chars().count() <= limits::EXPLANATION {
-        return Some(line.to_owned());
-    }
-    let kept: String = line.chars().take(limits::EXPLANATION - 1).collect();
-    Some(format!("{}…", kept.trim_end()))
+    let value = serde_json::to_value(value).ok()?;
+    aiden_shared::command_reading::command_explanation(&value)
 }
 
-/// `parseCommandReading`: strict, or dropped whole.
+/// `parseCommandReading`: strict, or dropped whole. Validation and normalization are the shared
+/// module's; this only re-types the result for the card's public shape.
 pub fn parse_command_reading(value: Option<&Value>) -> Option<CommandReading> {
-    let record = value?.as_object()?;
-    if record.keys().any(|key| key != "explanation" && key != "tags") {
-        return None;
-    }
-    let raw_tags = record.get("tags")?.as_array()?;
-    if raw_tags.len() > limits::TAGS {
-        return None;
-    }
-    let mut tags = Vec::with_capacity(raw_tags.len());
-    for entry in raw_tags {
-        let entry = entry.as_object()?;
-        if entry.keys().any(|key| key != "label" && key != "tone") {
-            return None;
-        }
-        let label = entry.get("label")?.as_str()?;
-        if js_trim(label).is_empty() || label.chars().count() > limits::TAG_LABEL {
-            return None;
-        }
-        let tone = match entry.get("tone")?.as_str()? {
-            "calm" => "calm",
-            "risk" => "risk",
-            _ => return None,
-        };
-        tags.push(CommandTag { label: label.to_owned(), tone });
-    }
-    match record.get("explanation") {
-        Some(raw) => {
-            let explanation = command_explanation(raw)?;
-            (raw.as_str() == Some(explanation.as_str()))
-                .then_some(CommandReading { explanation: Some(explanation), tags })
-        }
-        None => Some(CommandReading { explanation: None, tags }),
-    }
+    let value = serde_json::to_value(value?).ok()?;
+    let reading = aiden_shared::command_reading::parse_command_reading(&value)?;
+    Some(CommandReading {
+        explanation: reading.explanation,
+        tags: reading
+            .tags
+            .into_iter()
+            .map(|tag| CommandTag {
+                label: tag.label,
+                tone: match tag.tone {
+                    aiden_shared::command_reading::CommandTagTone::Calm => "calm",
+                    aiden_shared::command_reading::CommandTagTone::Risk => "risk",
+                },
+            })
+            .collect(),
+    })
 }
 
 fn truthy(value: Option<&Value>) -> bool {

@@ -12,8 +12,10 @@ pub mod activity_feed;
 pub mod attachments;
 pub mod bubble;
 pub mod callouts;
+pub mod chat_find_bar;
 pub mod fakes;
 pub mod follow;
+pub mod fork_summary;
 pub mod host;
 pub mod hover_surfaces;
 pub mod list;
@@ -30,7 +32,7 @@ pub use host::{
     AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock,
     TranscriptHost, TranscriptSnapshot, TranscriptSource,
 };
-pub use list::{TranscriptChrome, sync};
+pub use list::{TranscriptChrome, sync, sync_with_tx};
 pub use ui::TranscriptUi;
 
 /// The transcript view.

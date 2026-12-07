@@ -125,8 +125,12 @@ fn usage_recorded_in_ts_format_per_provider_response() {
     let db = normalize_usage_database(Some(&raw));
     // The TS loader (`normalizeUsageDatabase`) keeps the written document whole.
     assert_eq!(db.to_value(), raw, "usage.json is not in the TS document format");
-    assert_eq!(db.buckets.len(), 1, "expected one usage bucket, got {db:?}");
-    let bucket = &db.buckets[0];
+    // The first reply also titles the chat (chat titles are on by default, as in TS e2e), and
+    // that tool-free request is its own `chat-title` bucket; the turn itself is the one `chat`.
+    let sources: Vec<&str> = db.buckets.iter().map(|b| b.source.as_str()).collect();
+    assert_eq!(sources.iter().filter(|s| **s == "chat").count(), 1, "expected one chat bucket, got {db:?}");
+    assert!(sources.iter().all(|s| *s == "chat" || *s == "chat-title"), "unexpected usage bucket in {db:?}");
+    let bucket = db.buckets.iter().find(|b| b.source == "chat").expect("chat bucket");
     assert_eq!(bucket.source, "chat");
     assert_eq!(bucket.provider_id, LM_STUDIO_PROVIDER_ID);
     assert_eq!(bucket.provider_label, "LM Studio (local)");
@@ -142,9 +146,10 @@ fn usage_recorded_in_ts_format_per_provider_response() {
     app.send("Record my second request.");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     let db2 = normalize_usage_database(Some(&read_json(&usage_path)));
-    assert_eq!(db2.buckets.len(), 1);
-    assert_eq!(db2.buckets[0].requests, 2.0);
-    assert_eq!(db2.buckets[0].completed_requests, 2.0);
+    let chat_buckets: Vec<_> = db2.buckets.iter().filter(|b| b.source == "chat").collect();
+    assert_eq!(chat_buckets.len(), 1, "the relaunch should add to the same chat bucket, got {db2:?}");
+    assert_eq!(chat_buckets[0].requests, 2.0);
+    assert_eq!(chat_buckets[0].completed_requests, 2.0);
 }
 
 /// rust-only: a held usage limit saved to `usage-limits.json` makes the next turn wait after a

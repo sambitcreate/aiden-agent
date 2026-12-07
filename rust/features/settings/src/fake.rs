@@ -13,8 +13,8 @@ use aiden_updater::{AppUpdateCheckOutcome, AppUpdateSnapshot, UpdateCapabilities
 
 use crate::Look;
 use crate::host::{
-    AppInfo, AppInfoState, GlobalShortcutState, SettingsHost, SettingsUi, ShortcutMutation, SidebarView,
-    UsageDataStatus,
+    AppInfo, AppInfoState, GlobalShortcutState, MemoryWorkspaceSwitchView, SettingsHost, SettingsUi, ShortcutMutation,
+    SidebarView, UsageDataStatus,
 };
 use crate::registry::PageRegistry;
 
@@ -58,6 +58,8 @@ pub struct FakeSettingsHost {
     pub hold_shortcut_saves: bool,
     /// Recorded shortcut mutations.
     pub shortcut_mutations: Vec<ShortcutMutation>,
+    /// Recorded `set_shortcut_recording(bool)` calls.
+    pub shortcut_recording_calls: Vec<bool>,
     pub info: AppInfoState,
     pub update: AppUpdateSnapshot,
     pub update_caps: Option<UpdateCapabilities>,
@@ -81,6 +83,44 @@ pub struct FakeSettingsHost {
     pub discovered: Vec<crate::skills::DiscoveredSkillView>,
     /// `skills:save` rejects with this message.
     pub fail_skill_save: Option<String>,
+    /// Workspaces with their memory switches (`MemorySettings`' Workspaces group).
+    pub memory_switches: Vec<MemoryWorkspaceSwitchView>,
+    /// Accepted `workspacesApi.update(id, { memoryEnabled })` calls.
+    pub workspace_memory_updates: Vec<(String, bool)>,
+    /// Approval model choices (`(providerId, providerLabel, model)`).
+    pub approval_model_choices: Vec<(String, String, String)>,
+    /// Approval rules rows (`None` while loading).
+    pub approval_rules_rows: Option<Vec<aiden_approvals::rules_page::ApprovalRuleRow>>,
+    /// Approval rules error banner.
+    pub approval_rules_error: Option<String>,
+    /// Whether `approval-rules.json` is unreadable.
+    pub approval_rules_unreadable: bool,
+    /// Pending approval rule row key.
+    pub approval_rules_pending: Option<String>,
+    /// Picker options for Add rule (`None` while loading).
+    pub approval_rules_picker_options: Option<Vec<aiden_approvals::rules_page::ApprovalRulePickerOption>>,
+    /// Whether Computer Use is supported on this host.
+    pub approval_rules_computer_use: Option<bool>,
+    /// Recorded approval rules calls (`"decide ..."`, `"handoff ..."`, `"remove ..."`, `"add ..."`, `"open ..."`, `"retry"`, `"refresh"`, `"set aside"`).
+    pub approval_rules_calls: Vec<String>,
+    /// Recorded `ApprovalRuleAddInput` values.
+    pub approval_rules_added: Vec<aiden_approvals::approval_rules::ApprovalRuleAddInput>,
+    /// Optional error returned by `approval_rules_add`.
+    pub approval_rules_add_error: Option<String>,
+    /// Providers for Context & Limits (`None` while loading).
+    pub limits_providers: Option<Vec<crate::limits::LimitsProviderView>>,
+    /// Whether `settings:get` failed for Context & Limits.
+    pub limits_settings_error: bool,
+    /// Whether `providers:list` failed for Context & Limits.
+    pub limits_providers_error: bool,
+    /// When true, `start_limits_save` holds each save in `held_limits_saves` until settled.
+    pub hold_limits_saves: bool,
+    /// Held Context & Limits saves `(patch, lane)`.
+    pub held_limits_saves: Vec<(Value, crate::limits::LimitsSaveLane)>,
+    /// Recorded `settings:setCompactionModelBudget(modelKey, budget)` calls.
+    pub compaction_budget_saves: Vec<(String, Option<Object>)>,
+    /// Whether Appearance → Sidebar offers Inbox (Beta) (the v0.2 desktop's `sidebar.caps.inbox`).
+    pub sidebar_inbox: bool,
 }
 
 impl FakeSettingsHost {
@@ -111,6 +151,7 @@ impl FakeSettingsHost {
             binding_overrides: std::collections::BTreeMap::new(),
             hold_shortcut_saves: false,
             shortcut_mutations: Vec::new(),
+            shortcut_recording_calls: Vec::new(),
             info: AppInfoState::Ready(AppInfo {
                 name: "Aiden Agent".to_owned(),
                 version: "0.67.0".to_owned(),
@@ -134,6 +175,25 @@ impl FakeSettingsHost {
             skills: Vec::new(),
             discovered: Vec::new(),
             fail_skill_save: None,
+            memory_switches: Vec::new(),
+            workspace_memory_updates: Vec::new(),
+            approval_model_choices: Vec::new(),
+            approval_rules_rows: Some(Vec::new()),
+            approval_rules_error: None,
+            approval_rules_unreadable: false,
+            approval_rules_pending: None,
+            approval_rules_picker_options: Some(Vec::new()),
+            approval_rules_computer_use: None,
+            approval_rules_calls: Vec::new(),
+            approval_rules_added: Vec::new(),
+            approval_rules_add_error: None,
+            limits_providers: Some(Vec::new()),
+            limits_settings_error: false,
+            limits_providers_error: false,
+            hold_limits_saves: false,
+            held_limits_saves: Vec::new(),
+            compaction_budget_saves: Vec::new(),
+            sidebar_inbox: false,
         };
         host.set_stored(Object::new());
         host
@@ -333,6 +393,20 @@ impl SettingsHost for FakeSettingsHost {
         Ok(())
     }
 
+    fn memory_workspace_switches(&self) -> Vec<MemoryWorkspaceSwitchView> {
+        self.memory_switches.clone()
+    }
+
+    fn set_workspace_memory_enabled(&mut self, workspace_id: &str, enabled: bool) -> Result<(), String> {
+        self.workspace_memory_updates.push((workspace_id.to_owned(), enabled));
+        for workspace in &mut self.memory_switches {
+            if workspace.id == workspace_id {
+                workspace.memory_enabled = enabled;
+            }
+        }
+        Ok(())
+    }
+
     fn appearance_config(&self) -> Option<&AppearanceConfig> {
         self.appearance.as_ref()
     }
@@ -368,6 +442,9 @@ impl SettingsHost for FakeSettingsHost {
         self.sidebar
     }
 
+    fn sidebar_inbox_enabled(&self) -> bool {
+        self.sidebar_inbox
+    }
     fn set_sidebar_view(&mut self, view: SidebarView) {
         self.sidebar = view;
     }
@@ -447,6 +524,125 @@ impl SettingsHost for FakeSettingsHost {
             status.enabled = enabled;
             status.notice_pending = false;
         }
+        Ok(())
+    }
+
+    fn set_shortcut_recording(&mut self, recording: bool) {
+        self.shortcut_recording_calls.push(recording);
+    }
+
+    fn approval_model_choices(&self) -> Vec<(String, String, String)> {
+        self.approval_model_choices.clone()
+    }
+
+    fn approval_rules_rows(&self) -> Option<&[aiden_approvals::rules_page::ApprovalRuleRow]> {
+        self.approval_rules_rows.as_deref()
+    }
+
+    fn approval_rules_error(&self) -> Option<&str> {
+        self.approval_rules_error.as_deref()
+    }
+
+    fn approval_rules_unreadable(&self) -> bool {
+        self.approval_rules_unreadable
+    }
+
+    fn approval_rules_pending(&self) -> Option<&str> {
+        self.approval_rules_pending.as_deref()
+    }
+
+    fn approval_rules_picker_options(&self) -> Option<&[aiden_approvals::rules_page::ApprovalRulePickerOption]> {
+        self.approval_rules_picker_options.as_deref()
+    }
+
+    fn approval_rules_computer_use(&self) -> bool {
+        self.approval_rules_computer_use.unwrap_or(self.platform == Platform::MacOs)
+    }
+
+    fn approval_rules_open_add(&mut self, decision: aiden_approvals::approval_rules::ApprovalRuleDecision) {
+        self.approval_rules_calls.push(format!("add {}", decision.as_str()));
+    }
+
+    fn approval_rules_decide(
+        &mut self,
+        row: &aiden_approvals::rules_page::ApprovalRuleRow,
+        decision: aiden_approvals::approval_rules::ApprovalRuleDecision,
+    ) {
+        self.approval_rules_calls.push(format!("decide {} {}", row.title, decision.as_str()));
+    }
+
+    fn approval_rules_hand_off(&mut self, row: &aiden_approvals::rules_page::ApprovalRuleRow, on: bool) {
+        self.approval_rules_calls.push(format!("handoff {} {on}", row.title));
+    }
+
+    fn approval_rules_remove(&mut self, row: &aiden_approvals::rules_page::ApprovalRuleRow) {
+        self.approval_rules_calls.push(format!("remove {}", row.title));
+    }
+
+    fn approval_rules_add(
+        &mut self,
+        input: aiden_approvals::approval_rules::ApprovalRuleAddInput,
+    ) -> Result<(), String> {
+        if let Some(err) = &self.approval_rules_add_error {
+            return Err(err.clone());
+        }
+        self.approval_rules_added.push(input);
+        Ok(())
+    }
+
+    fn approval_rules_retry(&mut self) {
+        self.approval_rules_calls.push("retry".to_owned());
+    }
+
+    fn approval_rules_refresh(&mut self) {
+        self.approval_rules_calls.push("refresh".to_owned());
+    }
+
+    fn approval_rules_set_aside(&mut self) {
+        self.approval_rules_calls.push("set aside".to_owned());
+    }
+
+    fn approval_rules_open_section(&mut self, section: SettingsSection, tx: &mut rune::Tx) {
+        self.approval_rules_calls.push(format!("open {}", section.id()));
+        crate::shell::open_section(self, section, tx);
+    }
+
+    fn limits_providers(&self) -> Option<Vec<crate::limits::LimitsProviderView>> {
+        self.limits_providers.clone()
+    }
+
+    fn limits_settings_error(&self) -> bool {
+        self.limits_settings_error
+    }
+
+    fn limits_providers_error(&self) -> bool {
+        self.limits_providers_error
+    }
+
+    fn start_limits_save(&mut self, patch: &Value, lane: crate::limits::LimitsSaveLane) -> Option<Result<(), String>> {
+        if self.hold_limits_saves {
+            self.held_limits_saves.push((patch.clone(), lane));
+            return None;
+        }
+        Some(self.save_settings(patch))
+    }
+
+    fn set_compaction_model_budget(&mut self, model_key: &str, budget: Option<&Object>) -> Result<(), String> {
+        self.compaction_budget_saves.push((model_key.to_owned(), budget.cloned()));
+        let mut stored = self.stored.clone().unwrap_or_default();
+        let mut overrides =
+            stored.get("compactionModelOverrides").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(b) = budget {
+            overrides.insert(model_key.to_owned(), Value::Object(b.clone()));
+        } else {
+            overrides.remove(model_key);
+        }
+        if overrides.is_empty() {
+            stored.remove("compactionModelOverrides");
+        } else {
+            stored.insert("compactionModelOverrides", Value::Object(overrides));
+        }
+        self.set_stored(stored);
         Ok(())
     }
 }

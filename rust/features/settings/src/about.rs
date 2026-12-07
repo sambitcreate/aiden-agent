@@ -224,8 +224,11 @@ fn status_description(status: Option<&DiagnosticsStatusView>, failed: bool) -> S
         .as_deref()
         .and_then(|at| at.get(..10))
         .map_or_else(String::new, |date| format!(" Oldest retained event: {date}."));
+    let damaged =
+        aiden_analytics::renderer_diagnostics::quarantined_chats_notice(Some(status.quarantined_chats as f64))
+            .map_or_else(String::new, |notice| format!(" {notice}"));
     format!(
-        "{} across {} local file{}.{range} {}",
+        "{} across {} local file{}.{range} {}{damaged}",
         format_bytes(status.retained_bytes),
         status.file_count,
         if status.file_count == 1 { "" } else { "s" },

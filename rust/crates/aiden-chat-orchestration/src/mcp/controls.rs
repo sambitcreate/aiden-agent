@@ -37,7 +37,7 @@ use aiden_mcp::secrets::{
     serialize_mcp_field_secret_record, stage_mcp_field_secrets_with,
 };
 use aiden_mcp::server::{McpServer, McpTransport};
-use aiden_mcp::status::{McpStatusView, inspect_initialized_mcp_status};
+use aiden_mcp::status::McpStatusView;
 use aiden_mcp::status_events::{McpLiveStatus, McpToolSummary};
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
@@ -549,18 +549,12 @@ impl ManagerControlDeps {
         if resolved.transport != McpTransport::Stdio {
             return not_connected("Streamable HTTP MCP transport is not available for this server yet.");
         }
-        let client = match self.manager.connect_stdio_client(&resolved).await {
-            Ok(client) => client,
-            Err(error) => return not_connected(error.message()),
-        };
-        let view = match inspect_initialized_mcp_status(client.as_ref(), is_current).await {
+        // `mcpManager.status(server, isCurrent, statusGeneration, draftCredentialResolver)`: a
+        // one-shot probe a disconnect of this server supersedes.
+        match self.manager.probe_resolved_status(&resolved, is_current).await {
             Ok(view) => control_status(view),
-            Err(error) => {
-                McpControlStatus { server_capabilities: client.server_capabilities(), ..not_connected(error.message()) }
-            }
-        };
-        client.close().await.ok();
-        view
+            Err(error) => not_connected(error.message()),
+        }
     }
 }
 

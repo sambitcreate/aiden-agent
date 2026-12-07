@@ -12,8 +12,48 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/approval_rules_host.rs"
+    ],
+    "reason": "Implementation: aiden_approvals::rules_host registers list/picker/add/change/remove/refresh/setAside over the real page and book. The Bot grant/rule rows need the Bot runtime (v0.5) and are excluded.",
+    "portedAgainst": {
+      "commit": "c198e6539",
+      "sha256": "3e976ac616d5c528005a0a0eef52bfc5e37312654b2d21b7441422bca2747fa9"
+    },
+    "excludedCases": [
+      {
+        "title": "list shows every legacy grant in place, scoped to its owner, with the page's own rules",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
+      },
+      {
+        "title": "Allow → Block on a Bot's allowance removes it for good and blocks it for that Bot only",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
+      },
+      {
+        "title": "Remove reaches each grant's own store, and Ask drops an allowance without widening anything",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
+      },
+      {
+        "title": "Do it myself turns a Bot's rule in words into a hand-off and back; words never allow",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
+      },
+      {
+        "title": "Block on a Bot's rule in words keeps every character, emoji included, and survives the next launch",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
+      },
+      {
+        "title": "a Block the rules page can't hold is refused, and the Bot's rule or allowance stays as it was",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
+      }
+    ]
   },
   {
     "ts": "main/handlers/goals.test.ts",
@@ -68,8 +108,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/web_fetch_handlers.rs"
+    ],
+    "reason": "aiden_settings_service::web_fetch_commands carries the four webSearch:pages:* operations (liveness, type checks, extract-readiness gate, account-ID normalization) with 1:1 channel tests; the desktop Settings host (hosts/settings.rs -> hosts/web_search.rs) reaches the same operations for Settings -> Web Pages.",
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "7be68390c4930aa0c9e70a388cf66e55adf96e6867efd319dd77a3179e5eb41f"
+    }
   },
   {
     "ts": "main/handlers/web-search-contract.test.ts",
@@ -188,48 +236,110 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/approval_analytics.rs"
+    ],
+    "reason": "All 5 non-Bot cases ported 1:1 and passing against aiden_approvals::approval_analytics::ApprovalCardAnalytics through the real ToolApprovalCoordinator (registry-only enum props, the same seam the TS test drives). App gap, tracked in .orch/reports/R-D-approvals.md: the Rust desktop has no analytics transport (no PostHog key or sender in v0.2, providers/analytics.rs), so no app path emits approval_shown/approval_answered yet; the service card path (aiden_chat_orchestration::service::before_tool_call) must call ApprovalAnalytics when the transport lands.",
+    "portedAgainst": {
+      "commit": "a7e377140",
+      "sha256": "af8458110c9a5843b0308c7f81d3197d5a905febcc418e3322ccef2cfd6c2550"
+    },
+    "excludedCases": [
+      {
+        "title": "a Bot's Always is counted as the Bot's allow list; an expiry is not the person's answer",
+        "milestone": "v0.5",
+        "reason": "Plan section 10: Bots are v0.5; createBotApprovals (the Bot approval bridge) does not exist before it."
+      }
+    ]
   },
   {
     "ts": "main/services/approval-gate/run-taint.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/run_taint.rs"
+    ],
+    "reason": "Implementation: aiden_approvals::run_taint. App: aiden_chat_orchestration::run_approval::RunApproval builds the run taint from the saved chat and model context, observes running calls and new tool results, and answers newDestination for the desktop gate (Ask asks, Auto judges) and aiden serve (asks); child-chat start propagation is v0.4.",
+    "portedAgainst": {
+      "commit": "09768a160",
+      "sha256": "211de82147c0dbc39cf2d9347e4f9070a394a88094510037a9077b93e4cc569f"
+    },
+    "excludedCases": [
+      {
+        "title": "a lead woken by a started chat's reply passes its taint to the chats it starts next",
+        "milestone": "v0.4",
+        "reason": "Plan section 10: child chats are v0.4; createChildChatsTool and startedChatRunTrust do not exist before it."
+      }
+    ]
   },
   {
     "ts": "main/services/approval-judge/judge.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/approval_judge.rs"
+    ],
+    "reason": "Implementation: aiden_approvals::approval_judge (fail-closed verdicts, per-effect cache, prompt/action redaction, reply parsing). App: aiden_chat_orchestration::run_approval::RunApproval builds it per run on the approval model or the chat model; desktop AskPolicy::review_in_run (turns/tools.rs review_workspace_tool_call_in_run) asks it when the gate reads the judge (Auto); e2e apps/aiden-desktop/tests/e2e/approval_auto.rs.",
+    "portedAgainst": {
+      "commit": "0771aaac1",
+      "sha256": "52a9e8e169faa1290863825c32de965a5261d1a57c028f881feeaf4b6ba0fc29"
+    }
   },
   {
     "ts": "main/services/approval-judge/replay.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/approval_judge_replay.rs"
+    ],
+    "reason": "Implementation: ApprovalJudge through workspace_tool_approval; the desktop turn path decides again with the verdict (turns/tools.rs review_workspace_tool_call_in_run).",
+    "portedAgainst": {
+      "commit": "952962ae0",
+      "sha256": "70e34cd733e76abd9e98241ba082106a70b9d10dd203d2094f336f72c993f3c1"
+    }
   },
   {
     "ts": "main/services/approval-judge/spend.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/approval_judge_spend.rs"
+    ],
+    "reason": "Implementation: aiden_approvals::model_complete (approval-judge usage + spend). App: aiden_chat_orchestration::run_approval::RuntimeJudgeComplete runs the judge on the real ModelRuntimePort, records approval-judge usage through the service UsageRecorder and counts its cost through the SpendingPort.",
+    "portedAgainst": {
+      "commit": "b41539217",
+      "sha256": "c2dcf0a8985e614590c9cec8078925e405826e498cef161cf211e3c6fcc2ab22"
+    }
   },
   {
     "ts": "main/services/approval-rules/rules.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/approval_rules_page.rs"
+    ],
+    "reason": "Implementation: aiden_approvals::rules_page (ApprovalRuleBook, approval-rules.json file store, page rows) and aiden_approvals::approval_rules (target/owner parsing, normalize, resolve). Reached by the real desktop review path (turns/tools.rs reads the rules file into the gate's pageRule) and by Settings → Approvals through aiden_approvals::rules_host.",
+    "portedAgainst": {
+      "commit": "c198e6539",
+      "sha256": "84f4a9e7f5992324f294873a2d5d283799e84db43dc6ba0c4445c86066ee344c"
+    }
   },
   {
     "ts": "main/services/ask-user-question-coordinator.test.ts",
@@ -292,8 +402,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "aiden_agent_runtime::tool_loop_guard and aiden_chat_orchestration::generation::turn_prep port all 11 cases, including the managed recovery that publishes the removed schemas before emergency context reduction (the context transform and turn preparation share one options handle, as TS shares generationOptions). GenerationService ServiceHooks run the preparation in prepare_next_turn and end_run_after_ignored_tool_recovery in finish_turn for desktop and aiden-server turns, gated on the start param mode: \"assistant\" exactly like TS attendedAssistant; tests/generation_service.rs proves an attended turn stops with one text-only reply and a workspace turn keeps its tools.",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/tool_loop_guard.rs"
+    ],
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "4fc78a32575cdc6e3d91aeffbba23d3d9161e51734a4f8c889afcbdcfb8720d5"
+    }
   },
   {
     "ts": "main/services/chat-attach-workspace.test.ts",
@@ -428,8 +546,28 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/context_pressure_tools.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "b92603f9ca64999f4a741e45fc96100eef9a52e77dc6381d54b194fb6a0c4c0b"
+    },
+    "reason": "aiden_chat_orchestration::generation::context_pressure_tools ports the direct lane (MAX_AMBIENT_MCP_TOOLS cap) and aiden_mcp::discovery::McpBuiltToolsMemo peek (2/2 direct cases). McpManager memoizes built tools like mcp.ts built/peekBuiltTools (peek_built_tools/peek_built_context_tools, never connecting, lease-bound), and the desktop passive context meter (hosts/transcript.rs) adds them for the chat enabled tool-offering servers like context-pressure.ts withRuntimeTools; e2e mcp_turn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily proves the meter counts the built tool and drops it after disconnect. Every Rust turn is direct until codemode (v0.4).",
+    "excludedCases": [
+      {
+        "title": "the passive context estimate counts the codemode lane in workspace turns and declared MCP tools elsewhere",
+        "milestone": "v0.4",
+        "reason": "asserts the codemode and tool_search lane declarations; codemode is plan section 10 v0.4 \"codemode, MCP in the loop\"."
+      },
+      {
+        "title": "codemode estimates also count MCP tools from servers set to Always visible",
+        "milestone": "v0.4",
+        "reason": "codemode lane plus Always-visible servers under codemode; plan section 10 v0.4 \"codemode, MCP in the loop\"."
+      }
+    ]
   },
   {
     "ts": "main/services/first-message-worktree.test.ts",
@@ -540,8 +678,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/generation_bound_connection_cache.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "916af998e44a0e25ec9dfb93fe26c5dc4f0ba7cda86dcf87ff59767514c416f8"
+    },
+    "reason": "aiden_mcp::connection ports GenerationBoundConnectionCache and GenerationBoundConnectionAttempts 1:1 (18/18 cases). McpManager (aiden-chat-orchestration mcp.rs, desktop and aiden-server) keeps live clients in GenerationBoundConnectionCache with the MCP discovery connect deadline and runs Settings status/testDraft probes through Attempts.run like mcp.ts clients/statusClients; tests/mcp_manager_connections.rs covers a disconnect during connect never publishing the stale client and superseded probes."
   },
   {
     "ts": "main/services/git-repo-watcher.test.ts",
@@ -1287,8 +1433,38 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "visual and design tools tell the model when to load them, without a cut-off line",
+        "milestone": "v0.3",
+        "reason": "render_ui is generative UI (plan v0.3 capabilities) and design_mode is design mode (v0.6); neither tool exists yet."
+      },
+      {
+        "title": "a design chat starts with the everyday canvas tools and loads the page and duplicate tools when it needs them",
+        "milestone": "v0.6",
+        "reason": "design canvas tools are design mode (plan v0.6 design and Studios)."
+      },
+      {
+        "title": "loading a visual tool answers with its guide in the same step, and a guide part two loaded tools share comes once",
+        "milestone": "v0.3",
+        "reason": "render_ui/render_artifact/visualize_guide are the generative UI extension (plan v0.3 generative UI)."
+      },
+      {
+        "title": "a load answer leaves out the guide parts the chat has already read, and its lead-in goes with what is sent",
+        "milestone": "v0.3",
+        "reason": "the visualize_guide load notes belong to the generative UI extension (plan v0.3 generative UI)."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/on_demand_tools.rs"
+    ],
+    "reason": "aiden_chat_orchestration::prompt::on_demand (OnDemandTools, create_on_demand_tools, prepare/initial_tools/declared_names, on_demand_declared_names) drives chat prompt assembly; desktop turns/generation.rs and aiden-server runtime.rs pass allowOnDemandTools = !preparedBotContext (true) like llm-client.ts, and as in chat-prompt-assembly.ts the controller engages only when codemode is declared, so it stays inert on the real run path until codemode (plan section 10 v0.4 \"codemode, MCP in the loop\").",
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "80da2ebe1b06bf19354720b4372b17dbb8d92c2e65cd4b2d3089ac7b73a63730"
+    }
   },
   {
     "ts": "main/services/pi-cache-telemetry.test.ts",
@@ -1319,8 +1495,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-compaction/tests/parity/pi_legacy_session.rs"
+    ],
+    "reason": "aiden-compaction legacy_session decode/project/verify feed migrate_pi_session_journal (session_migration.rs), which the desktop sessions reconcile applies at launch and on chat open.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "96ebab6dfd93e90e1e1925dea5ec48d8785b6a372bef26929a1b6c17fa016185"
+    }
   },
   {
     "ts": "main/services/pi-local-classifier.test.ts",
@@ -1344,7 +1528,8 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "later",
-    "status": "pending"
+    "status": "pending",
+    "reason": "createPiToolDiscovery (tool_search) is declared only inside the workspace-codemode extension (llm-client.ts aiden.workspace-codemode, pi-codemode.ts) and the codemode lane of context-pressure-tools; codemode is plan section 10 \"v0.4 peers and delegation | ... codemode, MCP in the loop\"."
   },
   {
     "ts": "main/services/pi-upgrade-evaluation.test.ts",
@@ -1639,8 +1824,23 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "aiden_web::search::existing_auth ports the binding document/consent/status/options/resolve contracts (8/9 cases; Bot inventory leases are v0.5). Desktop: hosts/web_search_existing_auth.rs binds the owner-only userData web-search-existing-auth-bindings.json (aiden-profile allowlist: desktop allowed, server denied; plan section 4.7 row), Pi credentials and the Pi model registry; Settings consent/revoke and the snapshot status/options/readiness go through it, and turns resolve the binding before every OpenAI request (WebSearchService credentials resolve_existing_auth). aiden serve has no binding, as the server profile denies the file. Desktop lib test consenting_to_reuse_an_openai_sign_in_makes_openai_web_search_ready_and_revoke_keeps_the_key.",
+    "excludedCases": [
+      {
+        "title": "binding publication invalidates active Bot inventory leases before and after durable writes",
+        "milestone": "v0.5",
+        "reason": "Bot inventory leases are Bot-runtime inventory (plan v0.5 Bots and Bot computers)."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_auth_reuse.rs"
+    ],
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "306e6c9846dd15182896b2ca02e8d7ddf7753618f297510560e300045b8e9532"
+    }
   },
   {
     "ts": "main/services/web-search-key-pool-core.test.ts",
@@ -1663,8 +1863,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/web_search_rollout.rs"
+    ],
+    "reason": "aiden_web::search::rollout resolves/pins the startup provider-zoo policy, fences rollback mutations, projects durable settings onto fixed Exa without mutating them, and WebSearchService::with_rollout applies the projection before every prepared route (desktop turns and Settings availability).",
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "2758314dabc3100d576221bb2c49dc7b53fbd0bf1d1b59cfe3dcbd69a01ee67f"
+    }
   },
   {
     "ts": "main/services/web-search-wave1-adapters.test.ts",
@@ -2036,8 +2244,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/compaction_command_admission.rs"
+    ],
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "e9e01454ff0d35317daeaa14b9aa9f5b5a04419a1a75809d60d730da771cb550"
+    },
+    "reason": "aiden_composer_core::compaction_command::claim_compaction_command reserves the busy ref synchronously; the composer views call it before the manual compaction command."
   },
   {
     "ts": "renderer/lib/draft-git-menu.test.ts",

@@ -2,7 +2,7 @@
 //! package's menu and `main-window-state.json` steps, over the in-process [`AppHarness`].
 //!
 //! The menu model is `main/services/application-menu-core.ts` (`aiden-keymap`'s port) filtered to
-//! v0.1's command surface (D10); the window state follows `main-window-state(-core).ts`.
+//! the build's command surface (v0.2 since the v0.2 wave, D10); the window state follows `main-window-state(-core).ts`.
 
 use std::path::Path;
 
@@ -56,28 +56,40 @@ fn e2e_the_menu_model_is_the_v0_1_surface_with_the_effective_key_equivalents() {
     assert_eq!(item(file, "New Chat in…").accelerator.as_deref(), Some("Command+Shift+N"));
     assert_eq!(item(file, "Open Workspace in Preferred Editor").accelerator.as_deref(), Some("Command+O"));
 
-    // View: commands without a v0.1 surface are gone; Reload stays.
+    // View: v0.2 surfaces the terminal and Environment; Reload stays.
     let view = submenu(&model, "View");
-    assert!(MenuNode::find(view, "Toggle Terminal").is_none());
-    assert!(MenuNode::find(view, "Toggle Environment").is_none());
+    assert!(MenuNode::find(view, "Toggle Terminal").is_some());
+    assert!(MenuNode::find(view, "Toggle Environment").is_some());
     assert!(MenuNode::find(view, "Toggle Sidebar").is_some());
     assert!(MenuNode::find(view, "Reload").is_some());
 
     // Go/Chat: sidebar and chat commands stay; hidden surfaces (bots, scheduled, profile,
-    // fork, compact) are removed.
+    // compact) are removed while v0.2 chat fork/copy/export/find are present.
     let go = submenu(&model, "Go");
     assert!(MenuNode::find(go, "Back").is_some());
     assert!(MenuNode::find(go, "Scheduled").is_none());
     assert!(MenuNode::find(go, "Profile").is_none());
     let chat = submenu(&model, "Chat");
+    assert!(MenuNode::find(chat, "Find in Chat").is_some());
     assert!(MenuNode::find(chat, "Rename…").is_some());
+    assert!(MenuNode::find(chat, "Duplicate").is_some());
+    assert!(MenuNode::find(chat, "Fork…").is_some());
+    assert!(MenuNode::find(chat, "Export").is_some());
+    assert!(MenuNode::find(chat, "Copy Last Reply").is_some());
     assert!(MenuNode::find(chat, "Delete…").is_some());
-    assert!(MenuNode::find(chat, "Fork…").is_none());
     assert!(MenuNode::find(chat, "Compact").is_none());
 
     let mut all = Vec::new();
     commands(&model, &mut all);
-    assert!(!all.iter().any(|(id, _)| *id == CommandId::TerminalToggle), "{all:?}");
+    // v0.2: command palette, chat search, terminal, find in chat, and copy/export/fork reach the menu bar.
+    assert!(all.contains(&(CommandId::CommandPaletteToggle, CommandItemMode::Registered)), "{all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatSearch), "{all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::TerminalToggle), "{all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatFind), "Find in chat is in v0.2: {all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatDuplicate), "{all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatFork), "{all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatExport), "{all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatCopyLatest), "{all:?}");
 
     // The updater item is not in a v0.1 build (zero update traffic).
     assert!(!format!("{model:?}").contains("Check for Updates"));

@@ -1,0 +1,150 @@
+//! port-of: tests/e2e/settings-connectors.spec.ts
+//!
+//! Cases 1 & 2 port the v0.2 MCP stdio connector flow through Settings → Connectors: the custom
+//! connector editor is filled and saved through the UI (`SettingsHost::mcp_save` →
+//! `McpSettingsControls::save`). Deviation (aiden-chat-orchestration `mcp::controls`): the Rust
+//! app has no separate native launch-review box; the editor that lists the command and arguments
+//! is the review (`EditorShownLaunch`), so "shown once with the fake server path" is the editor
+//! showing that path when Save is pressed, and nothing is left pending to hold up other saves.
+//! The Rust stdio fixture serves one tool (`echo`) where the TS fake serves two.
+//! Case 3 (`Composio metadata and Calendar read checks...`) is excluded (Plan §10: v0.3 capabilities ships Composio).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use aiden_e2e::{AppHarness, Options};
+use aiden_feature_settings::shell::nav_key;
+use aiden_json::Value;
+use aiden_settings_core::SettingsPageId;
+
+fn fixture_bin() -> PathBuf {
+    let exe = std::env::current_exe().expect("current_exe");
+    let profile_dir = exe
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "debug" || name == "release"))
+        .expect("cargo profile dir");
+    let candidate = profile_dir.join("aiden-mcp-stdio-fixture");
+    if candidate.is_file() {
+        return candidate;
+    }
+    let target_dir = profile_dir.parent().expect("target dir");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let status = Command::new("cargo")
+        .arg("build")
+        .arg("--locked")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("-p")
+        .arg("aiden-mcp")
+        .arg("--bin")
+        .arg("aiden-mcp-stdio-fixture")
+        .env("CARGO_TARGET_DIR", target_dir)
+        .status()
+        .expect("build aiden-mcp-stdio-fixture");
+    assert!(status.success(), "cargo build aiden-mcp-stdio-fixture failed");
+    assert!(candidate.is_file(), "expected fixture binary at {}", candidate.display());
+    candidate
+}
+
+fn open_connectors(app: &mut AppHarness) {
+    app.click_button("Settings");
+    app.wait_until("Settings nav", |a| a.h.by_key(&nav_key(SettingsPageId::Mcp)).is_some());
+    app.click_key(&nav_key(SettingsPageId::Mcp));
+    app.wait_until("Connectors heading", |a| a.role("heading", "Connectors").is_some());
+    app.pump();
+}
+
+/// The text shown inside the row labelled `label` (`getByLabel(label)` + `toContainText`).
+fn text_within(app: &AppHarness, label: &str) -> String {
+    let Some(node) = app.h.by_name(label) else { return String::new() };
+    let prefix = format!("{}/", node.info.path);
+    app.h
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&prefix))
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fills the Add custom connector editor with the stdio fixture and presses Save.
+fn add_fixture_connector(app: &mut AppHarness, bin: &Path) {
+    app.click_role("button", "Add custom connector");
+    app.wait_until("Add custom connector dialog", |a| a.role("dialog", "Add custom connector").is_some());
+    app.fill("mcp-editor-name", "E2E Tools");
+    app.fill("mcp-editor-command", &bin.to_string_lossy());
+    // The editor shows exactly the launch it will approve: the fixture path is on screen.
+    assert!(app.role("textbox", "Command").is_some());
+    assert!(app.has_text(&bin.to_string_lossy()), "the launch review shows the fixture command");
+    app.click_role("button", "Save");
+    app.wait_until("dialog to close", |a| a.role("dialog", "Add custom connector").is_none());
+}
+
+/// ts: adds a custom local connector and shows its live status and tools
+#[test]
+fn adds_a_custom_local_connector_and_shows_its_live_status_and_tools() {
+    let bin = fixture_bin();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Connectors E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+
+    open_connectors(&mut app);
+
+    // Hosted Figma can't be set up; it points at Figma Desktop instead.
+    assert!(app.button("Use Figma Desktop instead of Figma").is_some());
+    assert!(app.button("Set Up Figma").is_none());
+
+    add_fixture_connector(&mut app, &bin);
+
+    // Approving that review approves the command it showed, and Aiden connects in the background.
+    app.wait_until("E2E Tools to connect", |a| text_within(a, "E2E Tools status").contains("Connected"));
+    assert!(text_within(&app, "E2E Tools status").contains("Tools 1"), "{}", text_within(&app, "E2E Tools status"));
+    assert!(app.has_state("switch", "Enable E2E Tools", "checked"));
+}
+
+/// ts: an open launch review does not hold up changes to other connectors
+#[test]
+fn an_open_launch_review_does_not_hold_up_changes_to_other_connectors() {
+    let bin = fixture_bin();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Connectors Review E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+
+    // A remote connector saved earlier, switched off.
+    app.state()
+        .services
+        .stores
+        .portable
+        .update(
+            |doc| {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert(
+                        "mcpServers",
+                        Value::from(serde_json::json!([
+                            { "id": "docs", "name": "Docs", "transport": "http", "url": "http://127.0.0.1:9/mcp", "enabled": false }
+                        ])),
+                    );
+                }
+                Ok(())
+            },
+            &|| true,
+            None,
+        )
+        .expect("seed docs connector");
+
+    let mut app = app.relaunch();
+    open_connectors(&mut app);
+    assert!(app.role("switch", "Enable Docs").is_some());
+    assert!(!app.has_state("switch", "Enable Docs", "checked"));
+
+    add_fixture_connector(&mut app, &bin);
+
+    // Saving another connector still finishes.
+    app.click_role("switch", "Enable Docs");
+    app.wait_until("Docs to be enabled", |a| {
+        a.state().services.mcp.configured_servers().iter().any(|s| s.id == "docs" && s.enabled)
+    });
+
+    app.wait_until("E2E Tools to connect", |a| text_within(a, "E2E Tools status").contains("Connected"));
+    assert!(app.has_state("switch", "Enable Docs", "checked"));
+}

@@ -1,7 +1,9 @@
 //! The transcript's own view state: what React keeps in component state, keyed by stable row
 //! keys so it survives the live-to-saved handoff (transcript.md 2.1, 2.2).
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use aiden_markdown::ImageView;
 use aiden_transcript_core::effects::TranscriptImageConsent;
@@ -67,13 +69,40 @@ pub struct ImageContextMenu {
     pub highlighted: Option<usize>,
 }
 
+/// Live drawn-rect handles (`El::drawn_rect_into`) for an open sticky activity section.
+/// Only attached while `open == true`, so on collapse they preserve the exact pre-collapse rects
+/// with zero layout-feedback suppression and zero extra view commits.
+#[derive(Clone)]
+pub struct StickyLives {
+    pub section: rune::Live<[f32; 4]>,
+    pub header: rune::Live<[f32; 4]>,
+}
+
+impl Default for StickyLives {
+    fn default() -> Self {
+        Self { section: rune::Live::new([f32::NAN; 4]), header: rune::Live::new([f32::NAN; 4]) }
+    }
+}
+
 /// Everything the transcript remembers between frames.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TranscriptUi {
     /// The chat these states belong to; a different chat starts over.
     pub chat_id: String,
     pub follow: FollowController,
     pub port: Option<Scrollport>,
+    /// Latest scrollport position from `SCROLL_KEY`'s `on_scroll_offset` (updated every scroll
+    /// frame without rebuilding the view).
+    pub scroll_pos: Rc<Cell<Option<rune::ScrollPos>>>,
+    /// Whether `SCROLL_KEY` is currently following the tail (`[data-follow="true"]`). Updated on
+    /// every `on_scroll_offset`; content shrinkage alone never flips `false` back to `true`.
+    pub following: Rc<Cell<bool>>,
+    /// Live drawn rect `[x, y, w, h]` of `SCROLL_KEY` in window points (`El::drawn_rect_into`).
+    pub viewport_live: rune::Live<[f32; 4]>,
+    /// Current `--scroll-area-sticky-top` inset (measured toolbar height).
+    pub sticky_top: Cell<f32>,
+    /// Live drawn-rect handles for open sticky activity sections, keyed by feed key.
+    pub sticky_lives: RefCell<BTreeMap<String, StickyLives>>,
     pub reasoning: BTreeMap<String, ReasoningUi>,
     /// User messages the reader unfolded.
     pub unfolded: BTreeSet<String>,
@@ -81,6 +110,8 @@ pub struct TranscriptUi {
     pub copied: Option<(String, f64)>,
     /// Activity disclosures the reader chose (`None`: the automatic choice).
     pub activity_choice: BTreeMap<String, bool>,
+    /// Sticky-header collapse & focus-return state per activity section (`useStickySectionCollapse`).
+    pub sticky_sections: BTreeMap<String, crate::sticky::StickySectionCollapse>,
     /// Code blocks showing their drawing: (document key, block index).
     pub code_previews: BTreeSet<(String, usize)>,
     /// External images: (scope, exact source).
@@ -104,6 +135,65 @@ pub struct TranscriptUi {
     pub image_context_menu: Option<ImageContextMenu>,
     /// The transcript's hover cards and tooltips, and the floating side panel's dismissal epoch.
     pub hover: crate::hover_surfaces::HoverSurfaces,
+    /// Ready fork summary cards expanded by the reader (keyed by `after_message_id`).
+    pub fork_summary_open: BTreeSet<String>,
+    /// True while a fork summary action (cancel/retry/skip) is in flight.
+    pub fork_summary_busy: bool,
+    /// Find in chat (`⌘F`, `ChatFindBar`) state.
+    pub find: crate::chat_find_bar::ChatFindUi,
+    /// Open right-click / Shift+F10 context menu on a settled message's fork actions.
+    pub fork_context_menu: Option<ForkContextMenu>,
+}
+
+/// Context menu state on a settled message (`MessageForkContextMenu`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForkContextMenu {
+    pub message_id: String,
+    pub position: aiden_transcript_core::effects::ForkPosition,
+    pub can_summarize: bool,
+    /// The zero-size anchor drawn inside the pressed row at the pointer (`{row}-fork-menu-anchor`).
+    pub anchor_key: String,
+    /// Where the secondary press landed, in the row's own layout points (Radix opens the
+    /// context menu at the pointer).
+    pub x: f32,
+    pub y: f32,
+    pub highlighted: Option<usize>,
+}
+
+impl Default for TranscriptUi {
+    fn default() -> Self {
+        Self {
+            chat_id: String::new(),
+            follow: FollowController::default(),
+            port: None,
+            scroll_pos: Rc::new(Cell::new(None)),
+            following: Rc::new(Cell::new(true)),
+            viewport_live: rune::Live::new([f32::NAN; 4]),
+            sticky_top: Cell::new(0.0),
+            sticky_lives: RefCell::new(BTreeMap::new()),
+            reasoning: BTreeMap::new(),
+            unfolded: BTreeSet::new(),
+            copied: None,
+            activity_choice: BTreeMap::new(),
+            sticky_sections: BTreeMap::new(),
+            code_previews: BTreeSet::new(),
+            images: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+            far: false,
+            far_since: None,
+            handed_off: BTreeMap::new(),
+            live_key: None,
+            live_run: None,
+            settled_reply_keys: BTreeSet::new(),
+            expanded_image: None,
+            image_context_menu: None,
+            hover: crate::hover_surfaces::HoverSurfaces::default(),
+            fork_summary_open: BTreeSet::new(),
+            fork_summary_busy: false,
+            find: crate::chat_find_bar::ChatFindUi::default(),
+            fork_context_menu: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for TranscriptUi {
@@ -120,7 +210,20 @@ impl TranscriptUi {
     pub fn open_chat(&mut self, chat_id: &str) {
         if self.chat_id != chat_id {
             let port = self.port;
-            *self = TranscriptUi { chat_id: chat_id.to_owned(), port, ..TranscriptUi::default() };
+            let scroll_pos = self.scroll_pos.clone();
+            let following = self.following.clone();
+            following.set(true);
+            let viewport_live = self.viewport_live.clone();
+            let sticky_top = self.sticky_top.clone();
+            *self = TranscriptUi {
+                chat_id: chat_id.to_owned(),
+                port,
+                scroll_pos,
+                following,
+                viewport_live,
+                sticky_top,
+                ..TranscriptUi::default()
+            };
             if let Some(port) = &mut self.port {
                 self.follow.reset(port);
             }
@@ -143,7 +246,69 @@ impl TranscriptUi {
     pub fn retain_rows(&mut self, live: &BTreeSet<String>) {
         self.reasoning.retain(|k, _| live.contains(k));
         self.activity_choice.retain(|k, _| live.contains(k));
+        self.sticky_sections.retain(|k, _| live.contains(k));
+        self.sticky_lives.borrow_mut().retain(|k, _| live.contains(k));
         self.reveal.retain(|k, _| live.contains(k));
+    }
+
+    /// Whether the transcript scrollport is currently following the tail (`[data-follow="true"]`).
+    pub fn is_following(&self) -> bool {
+        if self.scroll_pos.get().is_some() {
+            return self.following.get();
+        }
+        self.port.map_or_else(|| self.follow.following(), |p| p.distance() <= 1.0)
+    }
+
+    /// Returns (or creates) the live drawn-rect handles for an open sticky activity section.
+    pub fn sticky_lives_for(&self, key: &str) -> StickyLives {
+        self.sticky_lives.borrow_mut().entry(key.to_owned()).or_default().clone()
+    }
+
+    /// Builds [`crate::sticky::StickyCollapseGeometry`] from the latest measured viewport, section,
+    /// and drawn header rects for `key`.
+    pub fn sticky_geometry(&self, key: &str) -> Option<crate::sticky::StickyCollapseGeometry> {
+        let viewport = self.viewport_live.get();
+        if !viewport[1].is_finite() || !viewport[3].is_finite() {
+            return None;
+        }
+        let lives = self.sticky_lives.borrow().get(key).cloned()?;
+        let section = lives.section.get();
+        let header = lives.header.get();
+        if !section[1].is_finite() || !header[1].is_finite() || !header[3].is_finite() {
+            return None;
+        }
+        Some(crate::sticky::StickyCollapseGeometry {
+            follow: self.is_following(),
+            viewport_top: viewport[1],
+            viewport_bottom: viewport[1] + viewport[3],
+            sticky_top: self.sticky_top.get().max(0.0),
+            section_top: section[1],
+            header_top: header[1],
+            header_bottom: header[1] + header[3],
+        })
+    }
+
+    /// Reconciles an activity feed's open/closed state with [`crate::sticky::StickySectionCollapse`]:
+    /// restores scroll when a visibly stuck header collapses while not tail-following.
+    pub fn sync_activity_collapse(
+        &mut self,
+        key: &str,
+        open: bool,
+        geom: Option<crate::sticky::StickyCollapseGeometry>,
+        tx: &mut rune::Tx,
+    ) -> crate::sticky::StickyCollapseOutcome {
+        let outcome = self.sticky_sections.entry(key.to_owned()).or_default().sync_open(open, geom);
+        if !open {
+            self.sticky_lives.borrow_mut().remove(key);
+        }
+        if outcome.restore_scroll
+            && let Some(g) = geom
+        {
+            // Matches `section.scrollIntoView({ block: "start", behavior: "auto" })` with
+            // `.transcript-sticky-section { scroll-margin-top: var(--scroll-area-sticky-top, 0px); }`.
+            tx.scroll_key_to(key.to_owned(), g.sticky_top.max(0.0));
+        }
+        outcome
     }
 
     /// The reader asked to load an image; `true` when the host should fetch it.

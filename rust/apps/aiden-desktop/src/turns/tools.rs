@@ -10,8 +10,10 @@ use aiden_agent_core::{AgentTool, SpecTool};
 use aiden_approvals::approval_mode::{
     ApprovalMode, MacGrantClass, effective_approval_mode, parse_approval_mode, workspace_approval_policy,
 };
-use aiden_approvals::gate::GateAccess;
+use aiden_approvals::approval_rules::{ApprovalRuleSubject, approval_rule_host_of, resolve_approval_rule};
+use aiden_approvals::gate::{GateAccess, PageRule};
 use aiden_approvals::rules::{MAC_GRANT_OFFER, SCOPED_APPROVAL_OFFER};
+use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
 use aiden_approvals::workspace_tool_approval::{
     RunModeGrants, WorkspaceBlockReason, WorkspaceToolApproval, WorkspaceToolApprovalInput, workspace_tool_approval,
 };
@@ -41,6 +43,10 @@ use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_p
 struct WebToolsOverrides {
     exa_endpoint: Option<String>,
     fetch_page: Option<FetchPage>,
+    /// `webSearchExistingAuthReuse` (installed by `App::new`).
+    existing_auth: Option<Arc<aiden_web::search::existing_auth::ExistingAuthReuseService>>,
+    /// The startup-pinned provider-zoo rollout (`webSearchRollout`).
+    rollout: aiden_web::search::rollout::WebSearchRolloutPolicy,
 }
 
 /// Process-local runtime configuration and test-only loopback transport overrides for web tools.
@@ -61,6 +67,27 @@ impl WebToolsRuntime {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         guard.exa_endpoint = exa_endpoint;
         guard.fetch_page = fetch_page;
+    }
+
+    /// `App::new`: the existing-auth service and the rollout policy resolved once at startup.
+    pub fn install_web_search(
+        &self,
+        existing_auth: Arc<aiden_web::search::existing_auth::ExistingAuthReuseService>,
+        rollout: aiden_web::search::rollout::WebSearchRolloutPolicy,
+    ) {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.existing_auth = Some(existing_auth);
+        guard.rollout = aiden_web::search::rollout::pin_web_search_rollout_policy(rollout);
+    }
+
+    /// The installed existing-auth service, if any.
+    pub fn existing_auth(&self) -> Option<Arc<aiden_web::search::existing_auth::ExistingAuthReuseService>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).existing_auth.clone()
+    }
+
+    /// The pinned rollout policy (provider zoo on unless the startup environment rolled it back).
+    pub fn rollout(&self) -> aiden_web::search::rollout::WebSearchRolloutPolicy {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).rollout
     }
 
     fn snapshot(&self) -> (Option<String>, Option<FetchPage>) {
@@ -402,13 +429,22 @@ impl WorkspaceTools {
         // `web-search:<provider>:api-key` id (or the legacy `exa` slot), bound to its fixed origin.
         // The service asks only for providers the stored route selects and whose mode is
         // `api-key`, so the store is never decrypted for a provider that is not in use.
+        let existing_auth = self.web_runtime.existing_auth();
         let search_credentials = self.web_extract_keys.as_ref().map(|key_store| {
-            web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings)
+            let mut credentials =
+                web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings);
+            // `resolveExistingAuth`: re-verified before every OpenAI request and again after I/O.
+            credentials.resolve_existing_auth = existing_auth.clone().map(|service| {
+                Arc::new(move || service.resolve().ok().map(crate::hosts::web_search_existing_auth::adapter_auth))
+                    as aiden_web::search::ExistingAuthResolver
+            });
+            credentials
         });
         let clock = Arc::clone(&self.clock);
-        let mut search_service = WebSearchService::new(adapter_for).with_key_pool_tracker(
-            aiden_web::search::key_pool::KeyPoolTracker::shared(|| Arc::new(move || clock.now_ms())),
-        );
+        let mut search_service =
+            WebSearchService::new(adapter_for).with_rollout(self.web_runtime.rollout()).with_key_pool_tracker(
+                aiden_web::search::key_pool::KeyPoolTracker::shared(|| Arc::new(move || clock.now_ms())),
+            );
         if let Some(credentials) = search_credentials {
             search_service = search_service.with_credentials(credentials);
         }
@@ -698,7 +734,7 @@ pub const BLOCK_RULE_REASON: &str = "A Block rule in Settings → Approvals stop
 ///
 /// Deviation (stricter than TS, recorded for v0.2): TS `llm-client.ts` always runs a workspace chat
 /// under its approval mode (`generationApprovalPolicy` + `legacyAccessOf`). This build has no
-/// "Allow in this workspace" Mac-grant write or Auto judge yet, so a workspace with no explicit
+/// "Allow in this workspace" Mac-grant write yet, so a workspace with no explicit
 /// mode anywhere keeps the legacy Ask card with exact-action scopes. A legacy
 /// `permission: "full"` workspace needs neither, so it runs as TS `legacyAccessOf` says (Never
 /// ask with both Mac grants is full). With an explicit mode the gate input matches TS. No remembered approvals are read here;
@@ -710,49 +746,47 @@ pub fn review_workspace_tool_call(
     tool_name: &str,
     args: &Object,
 ) -> ApprovalNeed {
+    review_workspace_tool_call_in_run(
+        stores,
+        workspaces,
+        chat_id,
+        tool_name,
+        "",
+        args,
+        &aiden_chat_orchestration::run_approval::NoRunApproval,
+    )
+}
+
+/// [`review_workspace_tool_call`] inside a live run (`llm-client.ts`): with an approval mode, the
+/// run says whether it can ask the judge (`judgeAvailable`) and whether outside content made this
+/// call a new destination (`newDestination`); a gate that reads the judge (`readsJudge`, Auto)
+/// asks it once and decides again with its verdict. Anything but a clear pass shows the card.
+pub fn review_workspace_tool_call_in_run(
+    stores: &PortableConfigStores,
+    workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
+    chat_id: &str,
+    tool_name: &str,
+    tool_call_id: &str,
+    args: &Object,
+    run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
+) -> ApprovalNeed {
     if crate::app_controls::is_app_control_tool(tool_name) {
         return ApprovalNeed::Allow;
     }
     if matches!(tool_name, "todo" | "propose_goal" | "ask_user_question" | "advisor" | "display_image") {
         return ApprovalNeed::Allow;
     }
-    let workspace = workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
-    let settings_doc = stores.settings.load().ok();
-    let local_doc = stores.local.load().ok();
-    let ws_record = workspace.as_ref().and_then(|(id, _)| find_workspace_record(local_doc.as_ref(), id));
+    let (mut input, args_value) = workspace_gate_input(stores, workspaces, chat_id, tool_name, args, run);
 
-    let settings_inner = settings_doc.as_ref().and_then(|d| d.get("settings"));
-    let global_mode = effective_approval_mode(settings_inner, true);
-    let has_explicit_mode = settings_inner.and_then(|s| parse_approval_mode(s.get("approvalMode"))).is_some()
-        || ws_record.as_ref().and_then(|w| parse_approval_mode(w.get("approvalMode"))).is_some();
-    let policy = workspace_approval_policy(ws_record.as_ref(), global_mode);
-
-    // TS: `workspace?.permission ?? "ask"` without a workspace; `legacyAccessOf` with one.
-    let permission = if workspace.is_none() {
-        GateAccess::Ask
-    } else if policy.chat_only {
-        GateAccess::None
-    } else if (has_explicit_mode || policy.legacy_full)
-        && policy.mode == ApprovalMode::Never
-        && policy.mac_grants.contains(&MacGrantClass::Shell)
-        && policy.mac_grants.contains(&MacGrantClass::Files)
-    {
-        GateAccess::Full
-    } else {
-        GateAccess::Ask
-    };
-
-    let args_value = Value::Object(args.clone());
-    let mut input = WorkspaceToolApprovalInput::new(tool_name, args_value.clone(), permission);
-    if let Some((ref workspace_id, ref folder)) = workspace {
-        input.workspace_id = Some(workspace_id.clone());
-        input.workspace_identity = crate::turns::generation::workspace_identity(folder);
+    let mut gate = workspace_tool_approval(&input);
+    if gate.reads_judge {
+        // Auto: one short call on the chat's model. It passes or defers; anything but a clear
+        // pass shows the card.
+        let summary = summarize_tool_call(tool_name, &args_value);
+        input.judge = Some(run.judge(tool_name, tool_call_id, args, &summary));
+        gate = workspace_tool_approval(&input);
     }
-    if has_explicit_mode || policy.legacy_full {
-        input.approval = Some(RunModeGrants { mode: policy.mode, mac_grants: policy.mac_grants });
-    }
-
-    let decision = workspace_tool_approval(&input).decision;
+    let decision = gate.decision;
     match decision {
         WorkspaceToolApproval::Allow { .. } => ApprovalNeed::Allow,
         // `memoryToolApproval` (`memory-context.ts`): the memory policy owns the decision, and a
@@ -796,6 +830,140 @@ pub fn review_workspace_tool_call(
     }
 }
 
+/// `workspaceGateInput` (`llm-client.ts`) without a judge verdict: settings, the workspace's
+/// identity, the mode's grants, the run's live facts (judge, taint, connector) and the page rule.
+fn workspace_gate_input(
+    stores: &PortableConfigStores,
+    workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
+    chat_id: &str,
+    tool_name: &str,
+    args: &Object,
+    run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
+) -> (WorkspaceToolApprovalInput, Value) {
+    let workspace = workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
+    let settings_doc = stores.settings.load().ok();
+    let local_doc = stores.local.load().ok();
+    let ws_record = workspace.as_ref().and_then(|(id, _)| find_workspace_record(local_doc.as_ref(), id));
+
+    let settings_inner = settings_doc.as_ref().and_then(|d| d.get("settings"));
+    let global_mode = effective_approval_mode(settings_inner, true);
+    let has_explicit_mode = settings_inner.and_then(|s| parse_approval_mode(s.get("approvalMode"))).is_some()
+        || ws_record.as_ref().and_then(|w| parse_approval_mode(w.get("approvalMode"))).is_some();
+    let policy = workspace_approval_policy(ws_record.as_ref(), global_mode);
+
+    // TS: `workspace?.permission ?? "ask"` without a workspace; `legacyAccessOf` with one.
+    let permission = if workspace.is_none() {
+        GateAccess::Ask
+    } else if policy.chat_only {
+        GateAccess::None
+    } else if (has_explicit_mode || policy.legacy_full)
+        && policy.mode == ApprovalMode::Never
+        && policy.mac_grants.contains(&MacGrantClass::Shell)
+        && policy.mac_grants.contains(&MacGrantClass::Files)
+    {
+        GateAccess::Full
+    } else {
+        GateAccess::Ask
+    };
+
+    let args_value = Value::Object(args.clone());
+    let mut input = WorkspaceToolApprovalInput::new(tool_name, args_value.clone(), permission);
+    if let Some((ref workspace_id, ref folder)) = workspace {
+        input.workspace_id = Some(workspace_id.clone());
+        input.workspace_identity = crate::turns::generation::workspace_identity(folder);
+    }
+    if has_explicit_mode || policy.legacy_full {
+        input.approval = Some(RunModeGrants { mode: policy.mode, mac_grants: policy.mac_grants });
+        // `runJudgeAvailable(…)` and `runTaint.isNewDestination(taintCall)` ride with the mode.
+        input.judge_available = run.judge_available();
+        // `calledMcp && !preparedBotContext`: a connector's write is consequential.
+        input.connector = run.connector(tool_name);
+        input.new_destination = run.is_new_destination(tool_name, args);
+    }
+    input.page_rule = page_rule_for(stores, tool_name, &args_value, workspace.as_ref().map(|(id, _)| id.as_str()));
+    (input, args_value)
+}
+
+/// `workspaceAutoWouldJudge(...)`: on an Ask-mode card, whether switching this call to Auto would
+/// hand it to the judge. The card-only tools never ask, so they never say yes.
+pub fn auto_would_judge_in_run(
+    stores: &PortableConfigStores,
+    workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
+    chat_id: &str,
+    tool_name: &str,
+    args: &Object,
+    run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
+) -> bool {
+    if crate::app_controls::is_app_control_tool(tool_name)
+        || matches!(tool_name, "todo" | "propose_goal" | "ask_user_question" | "advisor" | "display_image")
+    {
+        return false;
+    }
+    let (input, _) = workspace_gate_input(stores, workspaces, chat_id, tool_name, args, run);
+    // TS computes it only in the card branch: `workspaceDecision.outcome === "ask"` (a memory
+    // proposal, a refusal or an allowed call never says Auto would judge it).
+    if aiden_approvals::workspace_tool_approval::workspace_tool_approval(&input).decision.outcome() != "ask" {
+        return false;
+    }
+    aiden_approvals::workspace_tool_approval::workspace_auto_would_judge(&input)
+}
+
+/// `commandReadingForCall` with the chat's workspace folder and the home directory as context
+/// (`llm-client.ts`: `folderPath` when the chat has a workspace, `homedir()`).
+pub fn command_reading_for_call(
+    workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
+    home: Option<&std::path::Path>,
+    chat_id: &str,
+    tool_name: &str,
+    args: &Object,
+) -> Option<aiden_shared::command_reading::CommandReading> {
+    let folder = workspaces
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(chat_id)
+        .map(|(_, folder)| folder.to_string_lossy().into_owned());
+    let args = serde_json::to_value(Value::Object(args.clone())).ok()?;
+    aiden_shared::command_reading::command_reading_for_call(
+        tool_name,
+        &args,
+        aiden_shared::command_reading::CommandReadingOptions {
+            workspace_root: folder.as_deref(),
+            home: home.map(|home| home.to_string_lossy()).as_deref(),
+        },
+    )
+}
+
+/// Settings → Approvals' rule for this call, read from `approval-rules.json` (plan §3.5).
+///
+/// An unreadable rules file asks once in every mode (`PageRule::Unreadable`): the Block it can't
+/// show may be the one that should refuse the call. A question to the person never reaches here.
+fn page_rule_for(
+    stores: &PortableConfigStores,
+    tool_name: &str,
+    args: &Value,
+    workspace_id: Option<&str>,
+) -> Option<PageRule> {
+    let root = stores.roots().user_data.clone();
+    let book = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
+    // `pageRuleFor`: any failure to read the book is "unreadable" (asks in every mode).
+    let Ok(rules) = book.list() else { return Some(PageRule::Unreadable) };
+    let connector = tool_name.split_once("__").and_then(|(server_id, tool)| {
+        (!server_id.is_empty() && !tool.is_empty()).then(|| (server_id.to_owned(), tool.to_owned()))
+    });
+    let subject = ApprovalRuleSubject {
+        tool: Some(tool_name.to_owned()),
+        connector,
+        host: approval_rule_host_of(args),
+        workspace_id: workspace_id.map(str::to_owned),
+        bot_id: None,
+    };
+    resolve_approval_rule(&rules, &subject).map(|found| match found.decision {
+        aiden_approvals::approval_rules::ApprovalRuleDecision::Allow => PageRule::Allow,
+        aiden_approvals::approval_rules::ApprovalRuleDecision::Ask => PageRule::Ask,
+        aiden_approvals::approval_rules::ApprovalRuleDecision::Block => PageRule::Block,
+    })
+}
+
 /// The turn's Web Search key seam (`getCredential`/`getCredentialPool` in `web-search-main.ts`).
 /// Reads go through the credential core, so the legacy `exa` slot of a pre-v2 keyed-Exa profile
 /// still answers after migration and pools resolve against their index.
@@ -831,6 +999,7 @@ mod tests {
 
     use aiden_config::{ConfigRoots, StoreHooks};
     use aiden_core::{FakeClock, SequentialIds};
+    use aiden_json::json;
     use aiden_tools::seam::ExecutionMode;
     use tempfile::TempDir;
 
@@ -1158,6 +1327,159 @@ mod tests {
         ));
     }
 
+    /// A run whose answers the test fixes: a connector tool's facts, taint and the judge's verdict.
+    struct FixedRun {
+        connector: Option<aiden_approvals::workspace_tool_approval::ConnectorFacts>,
+        new_destination: bool,
+        verdict: aiden_approvals::gate::JudgeVerdict,
+        judged: Mutex<Vec<String>>,
+    }
+
+    impl aiden_chat_orchestration::run_approval::RunApprovalPort for FixedRun {
+        fn judge_available(&self) -> bool {
+            true
+        }
+        fn is_new_destination(&self, _tool_name: &str, _args: &Object) -> bool {
+            self.new_destination
+        }
+        fn judge(
+            &self,
+            tool_name: &str,
+            _tool_call_id: &str,
+            _args: &Object,
+            _summary: &str,
+        ) -> aiden_approvals::gate::JudgeVerdict {
+            self.judged.lock().unwrap().push(tool_name.to_owned());
+            self.verdict
+        }
+        fn connector(&self, _tool_name: &str) -> Option<aiden_approvals::workspace_tool_approval::ConnectorFacts> {
+            self.connector.clone()
+        }
+    }
+
+    fn fixed_run(
+        remote: &str,
+        read_only_hint: Option<bool>,
+        new_destination: bool,
+        verdict: aiden_approvals::gate::JudgeVerdict,
+    ) -> FixedRun {
+        FixedRun {
+            connector: Some(aiden_approvals::workspace_tool_approval::ConnectorFacts {
+                remote_name: remote.to_owned(),
+                read_only_hint,
+            }),
+            new_destination,
+            verdict,
+            judged: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn with_mode(stores: &PortableConfigStores, mode: &str) {
+        stores
+            .settings
+            .mutate(|doc| {
+                *doc = aiden_json::json!({ "settings": { "approvalMode": mode } });
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_connector_write_asks_in_ask_mode_and_auto_judges_it_while_a_declared_read_runs() {
+        use aiden_approvals::gate::JudgeVerdict;
+        let temp = TempDir::new().unwrap();
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = test_stores(temp.path());
+        let workspaces = Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), ("w1".to_owned(), workspace))])));
+        let review = |run: &FixedRun| {
+            review_workspace_tool_call_in_run(
+                &stores,
+                &workspaces,
+                "c1",
+                "github__create_issue",
+                "t1",
+                &Object::new(),
+                run,
+            )
+        };
+
+        with_mode(&stores, "ask");
+        let write = fixed_run("create_issue", None, false, JudgeVerdict::Pass);
+        assert!(matches!(review(&write), ApprovalNeed::Ask(_)), "a connector's write asks");
+        assert!(write.judged.lock().unwrap().is_empty(), "outside Auto nothing is judged");
+        let read = fixed_run("list_issues", Some(true), false, JudgeVerdict::Defer);
+        assert_eq!(review(&read), ApprovalNeed::Allow, "a read-only tool runs");
+        // A write verb in the name wins over a declared read-only hint.
+        let hinted_write = fixed_run("create_issue", Some(true), false, JudgeVerdict::Defer);
+        assert!(matches!(review(&hinted_write), ApprovalNeed::Ask(_)));
+
+        with_mode(&stores, "auto");
+        let passed = fixed_run("create_issue", None, false, JudgeVerdict::Pass);
+        assert_eq!(review(&passed), ApprovalNeed::Allow, "Auto runs what the judge passes");
+        assert_eq!(*passed.judged.lock().unwrap(), ["github__create_issue"]);
+        let deferred = fixed_run("create_issue", None, false, JudgeVerdict::Defer);
+        assert!(matches!(review(&deferred), ApprovalNeed::Ask(_)), "anything but a pass shows the card");
+        // A new destination after outside content is judged too, even for a declared read.
+        let new_read = fixed_run("list_issues", Some(true), true, JudgeVerdict::Defer);
+        assert!(matches!(review(&new_read), ApprovalNeed::Ask(_)));
+        assert_eq!(*new_read.judged.lock().unwrap(), ["github__create_issue"]);
+    }
+
+    #[test]
+    fn rules_page_allow_runs_a_connector_write_and_block_refuses_it() {
+        use aiden_approvals::approval_rules::{
+            ApprovalRuleAddInput, ApprovalRuleDecision, ApprovalRuleOwner, ApprovalRuleTarget,
+        };
+        use aiden_approvals::gate::JudgeVerdict;
+        let temp = TempDir::new().unwrap();
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = test_stores(temp.path());
+        let workspaces = Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), ("w1".to_owned(), workspace))])));
+        with_mode(&stores, "ask");
+        let root = stores.roots().user_data.clone();
+        let book = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
+        let add = |tool: &str, decision| {
+            book.add(&ApprovalRuleAddInput {
+                target: ApprovalRuleTarget::ConnectorTool { server_id: "github".to_owned(), tool: tool.to_owned() },
+                decision,
+                owner: Some(ApprovalRuleOwner::Mac),
+                hand_off: false,
+                label: None,
+            })
+            .unwrap();
+        };
+        add("create_issue", ApprovalRuleDecision::Allow);
+        add("delete_repo", ApprovalRuleDecision::Block);
+        let review = |name: &str, remote: &str| {
+            let run = fixed_run(remote, None, false, JudgeVerdict::Defer);
+            review_workspace_tool_call_in_run(&stores, &workspaces, "c1", name, "t1", &Object::new(), &run)
+        };
+        assert_eq!(review("github__create_issue", "create_issue"), ApprovalNeed::Allow, "an Allow rule skips the card");
+        assert_eq!(review("github__delete_repo", "delete_repo"), ApprovalNeed::Refuse(BLOCK_RULE_REASON.to_owned()));
+        assert!(matches!(review("github__close_issue", "close_issue"), ApprovalNeed::Ask(_)), "no rule: the card");
+    }
+
+    #[test]
+    fn an_unreadable_rules_file_asks_even_in_never_ask() {
+        let temp = TempDir::new().unwrap();
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = test_stores(temp.path());
+        let workspaces = Arc::new(Mutex::new(HashMap::from([("c1".to_owned(), ("w1".to_owned(), workspace))])));
+        with_mode(&stores, "never");
+        assert_eq!(
+            review_workspace_tool_call(&stores, &workspaces, "c1", "web_fetch", &Object::new()),
+            ApprovalNeed::Allow
+        );
+        std::fs::write(stores.roots().user_data.join("approval-rules.json"), "{ not json").unwrap();
+        assert!(matches!(
+            review_workspace_tool_call(&stores, &workspaces, "c1", "web_fetch", &Object::new()),
+            ApprovalNeed::Ask(_)
+        ));
+    }
+
     #[test]
     fn a_chat_without_a_workspace_runs_web_tools_under_ask_access() {
         let temp = TempDir::new().unwrap();
@@ -1283,5 +1605,108 @@ mod tests {
         let exa = prepared.attempts.iter().find(|a| a.entry.provider_id == "exa").unwrap();
         assert_eq!(exa.credential.as_deref(), Some("exa-legacy-slot-key"));
         assert!(exa.ready);
+    }
+
+    /// A run with only the facts `auto_would_judge_in_run` reads.
+    struct GateFacts {
+        judge: bool,
+    }
+
+    impl aiden_chat_orchestration::run_approval::RunApprovalPort for GateFacts {
+        fn judge_available(&self) -> bool {
+            self.judge
+        }
+        fn is_new_destination(&self, _tool_name: &str, _args: &Object) -> bool {
+            false
+        }
+        fn judge(
+            &self,
+            _tool_name: &str,
+            _tool_call_id: &str,
+            _args: &Object,
+            _summary: &str,
+        ) -> aiden_approvals::gate::JudgeVerdict {
+            aiden_approvals::gate::JudgeVerdict::Defer
+        }
+    }
+
+    fn ask_policy(
+        stores: Arc<PortableConfigStores>,
+        workspaces: &[(&str, &Path)],
+    ) -> crate::turns::generation::AskPolicy {
+        let mut map = HashMap::new();
+        for (chat_id, folder) in workspaces {
+            map.insert((*chat_id).to_owned(), ("w1".to_owned(), (*folder).to_path_buf()));
+        }
+        crate::turns::generation::AskPolicy {
+            stores,
+            workspaces: Arc::new(Mutex::new(map)),
+            home: PathBuf::from("/home/e2e"),
+        }
+    }
+
+    #[test]
+    fn the_ask_card_reads_a_command_in_plain_words_with_the_chats_workspace() {
+        use aiden_chat_orchestration::ApprovalPolicy;
+        let temp = TempDir::new().unwrap();
+        let stores = test_stores(temp.path());
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let policy = ask_policy(stores, &[("chat-1", &workspace)]);
+        let command = json!({
+            "command": "rm -rf build",
+            "description": "Delete the build folder",
+        });
+        let reading = policy
+            .command_reading("chat-1", "run_command", command.as_object().unwrap())
+            .expect("run_command has a reading");
+        assert_eq!(reading.explanation.as_deref(), Some("Delete the build folder"));
+        assert!(!reading.tags.is_empty(), "rm -rf carries risk tags");
+        assert!(policy.command_reading("chat-1", "read_file", command.as_object().unwrap()).is_none());
+    }
+
+    #[test]
+    fn an_ask_mode_card_says_when_auto_would_judge_it_only_with_a_usable_judge() {
+        use aiden_chat_orchestration::ApprovalPolicy;
+        let temp = TempDir::new().unwrap();
+        let stores = test_stores(temp.path());
+        stores
+            .settings
+            .mutate(|settings| {
+                *settings = json!({ "settings": { "approvalMode": "ask" } });
+                Ok(())
+            })
+            .unwrap();
+        // `workspace-tool-approval.test.ts`: Auto would judge a browser action in the chat's
+        // workspace, but a command still asks for the shell grant under Auto, so its Ask card
+        // never offers Auto.
+        let folder = temp.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let policy = ask_policy(Arc::clone(&stores), &[("chat-1", folder.as_path())]);
+        let click = json!({ "ref": "e1" });
+        let click = click.as_object().unwrap();
+        assert!(policy.auto_would_judge("chat-1", "browser_click", click, &GateFacts { judge: true }));
+        assert!(
+            !policy.auto_would_judge("chat-1", "browser_click", click, &GateFacts { judge: false }),
+            "no judge, so Auto would not judge it"
+        );
+        let command = json!({ "command": "ls" });
+        assert!(
+            !policy.auto_would_judge("chat-1", "run_command", command.as_object().unwrap(), &GateFacts { judge: true }),
+            "Auto asks for the shell grant too"
+        );
+        // A tool-detail card is not a plain Ask-mode command card.
+        let read = json!({ "path": "README.md" });
+        assert!(!policy.auto_would_judge("chat-1", "read_file", read.as_object().unwrap(), &GateFacts { judge: true }));
+        // A memory proposal asks through the memory policy (outcome "memory"), not the gate's
+        // Ask, so the card never claims Auto would judge it (`llm-client.ts` sets
+        // `autoWouldJudge` only inside `workspaceDecision.outcome === "ask"`).
+        let remember = json!({ "fact": "The build uses pnpm." });
+        assert!(!policy.auto_would_judge(
+            "chat-1",
+            "remember_fact",
+            remember.as_object().unwrap(),
+            &GateFacts { judge: true }
+        ));
     }
 }

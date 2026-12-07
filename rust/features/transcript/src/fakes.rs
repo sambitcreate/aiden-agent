@@ -55,6 +55,8 @@ pub struct FakeHost {
     pub fork_summary: Option<(String, Rc<dyn Fn() -> rune::El>)>,
     /// Optional body replacement covering the transcript and footer.
     pub body_replacement: Option<Rc<dyn Fn() -> rune::El>>,
+    /// Optional empty-chat view (`EmptyState`) shown inside the scrollport when empty.
+    pub empty_state: Option<Rc<dyn Fn() -> rune::El>>,
     /// A side panel floats over the conversation (Quick View).
     pub floating_panel: bool,
     /// An overlay opened from the transcript, built with the own-surface scope the view passes.
@@ -186,6 +188,9 @@ impl TranscriptHost for FakeHost {
     }
     fn hover_surface_slot(&self, scope: crate::hover_surfaces::HoverSurfaceScope) -> Option<rune::El> {
         self.hover_surface.as_ref().map(|f| f(scope))
+    }
+    fn empty_state_slot(&self) -> Option<rune::El> {
+        self.empty_state.as_ref().map(|f| f())
     }
 }
 

@@ -65,6 +65,26 @@ pub fn parse_web_fetch_settings(value: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// `webFetchRendererSnapshot`: the renderer-safe snapshot plus whether extract mode is active.
+/// `settings` must already be a parsed document; keys never appear here.
+#[must_use]
+pub fn web_fetch_renderer_snapshot(settings: &Value, web_search_enabled: bool, key_count: usize) -> Value {
+    let extract = settings.get("extract");
+    let has_account_id = extract.and_then(|e| e.get("accountId")).is_some_and(|id| id.as_str().is_some());
+    let extract_enabled = extract.and_then(|e| e.get("enabled")).and_then(Value::as_bool).unwrap_or(false);
+    let ready = has_account_id && key_count > 0;
+    aiden_json::json!({
+        "settings": settings.clone(),
+        "webSearchEnabled": web_search_enabled,
+        "extract": {
+            "hasAccountId": has_account_id,
+            "keyCount": key_count,
+            "ready": ready,
+            "active": extract_enabled && ready,
+        },
+    })
+}
+
 fn retain_known(settings: &Object, runtime: &mut Object, key: &str, allowed: &[&str]) {
     if let Some(value) = settings.get(key)
         && !value.as_str().is_some_and(|v| allowed.contains(&v))

@@ -12,10 +12,10 @@ use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::radio_dot;
-use aiden_ui::components::overlay::info_hint_trigger;
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_trigger, menu};
 use aiden_ui::components::settings::{FieldLayout, FieldSetHead};
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, icon, row, text};
+use rune::{El, Tx, col, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
@@ -158,22 +158,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let head =
         FieldSetHead { hint: Some(info_hint_trigger("approvals-hint", copy::HINT_TOPIC, false, p)), action: None };
     page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look))
-        .child(
-            // `ApprovalRulesSettings`' lock note: privacy and authority copy stays on the page
-            // (settings.md; the rules list itself is v0.2).
-            row()
-                .key("approvals-security-note")
-                .role("note")
-                .items_start()
-                .gap(12.0)
-                .radius(RADII.card)
-                .fill(p.well)
-                .px(16.0)
-                .py(16.0)
-                .mb(28.0)
-                .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.text2).mt(2.0))
-                .child(text(copy::SECURITY_NOTE).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0)),
-        )
+        .child(crate::approval_rules::section(host, look))
         .child(advanced_group(host, look))
 }
 
@@ -194,6 +179,7 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .map(|(_, label, m)| format!("{label} · {m}"))
             .unwrap_or_else(|| format!("{model} (unavailable)")),
     };
+    let open = usable && host.settings_ui().approval_model_menu_open;
     let mut trigger = Button::new(APPROVAL_MODEL_KEY, current_label)
         .variant(Variant::Filled)
         .size(Size::Small)
@@ -201,18 +187,74 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .on_press(|s: &mut H, _tx: &mut Tx| {
             let ui = s.settings_ui_mut();
             ui.approval_model_menu_open = !ui.approval_model_menu_open;
+            ui.approval_model_menu_highlight = None;
         })
         .build(p, t)
         .role("combobox")
-        .label(copy::APPROVAL_MODEL);
+        .label(copy::APPROVAL_MODEL)
+        .expanded(open);
     if !usable {
         trigger = trigger.disabled(true);
+    }
+    let mut control = row().child(trigger);
+    if open {
+        let mut entries = vec![MenuEntry::Radio {
+            item: MenuItem::new("chat", copy::CHAT_MODEL_LABEL),
+            checked: stored_model.is_none(),
+        }];
+        for (pid, label, m) in &choices {
+            let id = format!("{pid}::{m}");
+            let checked = stored_model.as_ref().is_some_and(|(sp, sm)| sp == pid && sm == m);
+            entries.push(MenuEntry::Radio { item: MenuItem::new(&id, &format!("{label} · {m}")), checked });
+        }
+        // A stored model no provider lists any more stays selectable as `<model> (unavailable)`.
+        if let Some((sp, sm)) = &stored_model
+            && !choices.iter().any(|(pid, _, m)| pid == sp && m == sm)
+        {
+            let id = format!("{sp}::{sm}");
+            entries.push(MenuEntry::Radio { item: MenuItem::new(&id, &format!("{sm} (unavailable)")), checked: true });
+        }
+        let current_choice = stored_model.as_ref().map(|(sp, sm)| format!("{sp}::{sm}"));
+        control = control.child(menu(
+            "approvals-model-menu",
+            APPROVAL_MODEL_KEY,
+            &entries,
+            host.settings_ui().approval_model_menu_highlight,
+            MenuHandlers {
+                select: Rc::new(move |s: &mut H, id: &str, tx: &mut Tx| {
+                    let ui = s.settings_ui_mut();
+                    ui.approval_model_menu_open = false;
+                    ui.approval_model_menu_highlight = None;
+                    tx.focus(APPROVAL_MODEL_KEY, true);
+                    // `if (value === modelChoice) return;`
+                    if current_choice.as_deref().unwrap_or("chat") == id {
+                        return;
+                    }
+                    if id == "chat" {
+                        set_approval_model(s, None);
+                    } else if let Some((pid, m)) = id.split_once("::") {
+                        set_approval_model(s, Some((pid, m)));
+                    }
+                }),
+                highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
+                    s.settings_ui_mut().approval_model_menu_highlight = idx;
+                }),
+                dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
+                    let ui = s.settings_ui_mut();
+                    ui.approval_model_menu_open = false;
+                    ui.approval_model_menu_highlight = None;
+                }),
+            },
+            &look.m,
+            p,
+            t,
+        ));
     }
     let approval_model_row = crate::widgets::field(
         "approvals-model-field",
         copy::APPROVAL_MODEL,
         Some(copy::APPROVAL_MODEL_DESCRIPTION),
-        trigger,
+        control,
         FieldLayout::Split,
         look,
     );

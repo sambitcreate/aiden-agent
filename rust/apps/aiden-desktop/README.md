@@ -1,6 +1,6 @@
 # aiden-desktop
 
-The Aiden desktop app on Rune (v0.2). The library holds the app; `src/main.rs` is a thin binary.
+The Aiden desktop app on Rune (v0.2 daily driver: plan section 10). The library holds the app; `src/main.rs` is a thin binary.
 
 - `App::new(paths, env)` and `view::view` build the app. `aiden-e2e`'s `AppHarness` hosts them in-process on a plain Rune runtime, and the binary opens the window.
 - The window opens at the size saved in `main-window-state.json` (else 1280x800, with a minimum of 390x456) and restores maximized. On macOS it uses an inset, title-less bar with the traffic lights at (14, 20). On macOS the app keeps running when its last window closes, and reopening it shows the window again.
@@ -34,6 +34,11 @@ The library is split along the wave-2 ownership seams:
 | `src/hosts/{mcp_controls,web_search}.rs`, `src/limits_settings.rs` | Settings → Connectors (`McpManager`, field secrets as `mcp-fields:<id>` key-store items), Web Search / Web Pages, Context & Limits |
 | `src/remote_access.rs`, `src/remote_api.rs` | desktop-hosted Remote: `RemoteAccessService` (starts only when `aiden-remote-v1.json` says `enabled: true`), and the phone's `RemoteApi` over the desktop's own generation service |
 | `src/terminal.rs`, `src/environment_ui.rs`, `src/quick_view.rs`, `src/workspace_intake.rs`, `src/workspace_folder.rs` | terminal drawer, Environment surface (Quick View, Files, branch picker), workspace intake (inspect, create folder, explicit clone), missing-folder notice |
+| `src/dock_badge.rs`, `src/read_marks.rs` | Inbox state and triage writes (`chat-triage.json`), Dock badge (packaged builds only) and Dock icon, read markers (`chat-read-markers.json`) |
+| `src/quick_chat/` | Quick Chat: its own Rune window (`window.rs`), floating chat state and view, the global shortcut and the bridge to the main window's chat store and turn runner |
+| `src/chat_copy_export.rs`, `src/chat_application.rs` | copy, Export…, Duplicate, the `/fork` picker and Fork with summary dialog; `ChatApplicationService` over the desktop stores (delete, rename, promote) |
+| `src/hosts/approval_rules.rs`, `src/hosts/web_search_existing_auth.rs` | Settings → Approvals rules page over `approval-rules.json`; Web Search existing-provider-auth binding |
+| `src/turns/{titles,fork_summary}.rs` | chat titles (`ChatTitleService`) and fork summaries (`ForkSummaryService`, also used by the desktop-hosted Remote) |
 | `src/command_palette.rs`, `src/app_controls.rs`, `src/credential_snapshot.rs`, `src/diagnostics.rs`, `src/ui_state.rs` | `⌘K` palette, app-control tools, `PortableCredentialSnapshot` listener (skills/MCP/provider saves run through `mutate_and_sync`), local diagnostics journal, `rust-ui-state.json` |
 
 `UiEvent` is split by owner: `Turns(turns::Event)`, `Providers(providers::Event)` and
@@ -44,7 +49,7 @@ The library is split along the wave-2 ownership seams:
 | Suite | Where | What |
 | --- | --- | --- |
 | parity | `tests/parity/` | 1:1 ports of the TS unit and view tests, each with `//! port-of:` and `/// ts:` |
-| e2e | `tests/e2e/` | 1:1 ports of `tests/e2e/*.spec.ts` on `aiden-e2e`, plus rust-only acceptance flows in `desktop_flows.rs` |
+| e2e | `tests/e2e/` | 1:1 ports of `tests/e2e/*.spec.ts` on `aiden-e2e`, plus rust-only acceptance flows in `desktop_flows.rs`; the v0.2 wave D suites are listed in tests.md 3.7.1 |
 | golden | `tests/golden/` | full-screen scene goldens against the React references in `rust/parity/reference/desktop/` (tree and pixels; see Known gaps) |
 
 `tests/e2e/accessibility.rs` keeps accessibility-tree goldens in `rust/parity/reference/desktop/a11y/`. A missing golden fails the test; `AIDEN_BLESS_GOLDENS=1` writes or rewrites them, as it does for the scene goldens.
@@ -101,7 +106,11 @@ The master plan's Status and sections 8.3/8.4 list the deviations; desktop-speci
   x/y and `fullScreen` are kept but not read (no Rune window-position or full-screen query at the
   pinned revision).
 - **Approvals.** A legacy `{permission: 'full'}` workspace uses `legacyAccessOf 'full'`; other
-  workspaces with no explicit approval mode keep the legacy Ask card (stricter than TS; Auto
-  judge and Mac grants are later). Narrowing a Full workspace to Ask does not cancel its
+  workspaces with no explicit approval mode keep the legacy Ask card (stricter than TS). Auto mode
+  runs the classifier judge and the rules page applies before it. `approval-rules.json` is not yet
+  in `WriteAllowlist::desktop()` (plan Status, "Resume here"). Narrowing a Full workspace to Ask does not cancel its
   in-flight turns.
-- **Analytics.** Consent only, Noop transport (PostHog is v0.3).
+- **Analytics.** Consent only, Noop transport (PostHog is v0.3), so approval-card events are not
+  sent.
+- **Quick Chat** opens on the primary display (the pinned Rune has no pointer-position API).
+- **Shortcuts.** Recording a new shortcut does not pause global shortcuts (dev gate only in v0.2).

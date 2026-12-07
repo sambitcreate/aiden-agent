@@ -57,6 +57,8 @@ pub struct ProviderServices {
     pub key_store: Arc<ProviderKeyStore>,
     /// `pi-provider-credentials.json`: Pi's credentials for the built-in providers.
     pub pi_credentials: EncryptedPiCredentialStore,
+    /// Pi's model registry (`providerRegistry.models`), shared with the catalog refresher.
+    pub pi_models: PiModelsRegistry,
     /// Fresh grant ids for explicit sign-ins (`piCredentialWithFreshGrant`).
     pub ids: Arc<dyn IdSource>,
     /// `provider-model-cache.json` and `config.json` for the provider list.
@@ -257,6 +259,7 @@ impl ProviderServices {
             Arc::new(move |id: &str| owned.provider_store(id))
         };
         let listener_ui = ui;
+        let pi_models = registry.clone();
         let refresher = PiCatalogRefresher::new(PiCatalogRefresherDeps {
             models: registry,
             credentials: Arc::new(PiCredentials(pi_credentials.clone())),
@@ -314,6 +317,7 @@ impl ProviderServices {
         Self {
             key_store,
             pi_credentials,
+            pi_models,
             ids: env.ids.clone(),
             stores: stores.clone(),
             providers,

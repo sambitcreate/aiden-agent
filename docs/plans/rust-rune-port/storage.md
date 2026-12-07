@@ -690,7 +690,7 @@ profile data is copied.
 | 34 | `main/services/chat-image-actions.test.ts` | 7 | `aiden-chats/tests/image_actions.rs` | integration | v0.2 |
 | 35 | `main/services/empty-chat-migration.test.ts` | 11 | `aiden-chats/tests/empty_chat_migration.rs` | integration | v0.2 |
 | 36 | `main/services/pi-session-migration.test.ts` | 6 | `aiden-chats/tests/pi_session_migration.rs` | integration | v0.3 |
-| 37 | `main/services/pi-journal-fork.test.ts` | 4 | agent-runtime crate (journal owner) | integration | v0.3 |
+| 37 | `main/services/pi-journal-fork.test.ts` | 4 | agent-runtime crate (journal owner) | integration | v0.2 (fork journal copy ships with v0.2 Fork) |
 | 38 | `main/services/provider-config-migration-core.test.ts` | 6 | `aiden-config/tests/provider_migration.rs` | unit | v0.2 |
 | 39 | `main/services/provider-registry-legacy-migration-core.test.ts` | 6 | `aiden-config/tests/registry_migration.rs` | unit | v0.2 |
 | 40 | `main/services/legacy-pi-credential-migration-core.test.ts` | 4 | `aiden-secure-storage/tests/legacy_pi_migration.rs` | unit | v0.2 |

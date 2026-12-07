@@ -93,6 +93,8 @@ pub struct TranscriptSnapshot {
     pub failure_actions: Option<FailureActions>,
     /// Settled replies offer Fork from here.
     pub can_fork: bool,
+    /// Eligible settled messages also offer "Fork with summary…" / "Edit in fork with summary…".
+    pub can_fork_with_summary: bool,
     /// Why forking waits (a turn runs); `None` when it can run.
     pub fork_busy_reason: Option<String>,
     /// Work details mode (Settings → Chat).
@@ -199,6 +201,12 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// rendered outside the covered subtree, in the uncovered [`crate::hover_surfaces::HoverSurfaceScope::own_surface`]
     /// the view hands it, so their own hover surfaces still show.
     fn hover_surface_slot(&self, _scope: crate::hover_surfaces::HoverSurfaceScope) -> Option<rune::El> {
+        None
+    }
+    /// Optional empty-chat view shown inside the transcript scrollport when a chat has no rows
+    /// or draft worktree send (`EmptyState` / load error in `chat-pane.tsx`). Find in chat
+    /// searches it inside `[data-scroll-content]`.
+    fn empty_state_slot(&self) -> Option<rune::El> {
         None
     }
 }

@@ -9,8 +9,8 @@ itself does not change repository protection settings.
 
 PRs compare the merge base and PR head using complete, NUL-delimited Git output.
 Rename detection is disabled so both the removed and added paths select work.
-`scripts/ci-changes.mjs` maps each path to seven areas: `desktop`, `apple`, `ios`,
-`android`, `cli`, `linux` and `catalog`. Only explicit prose documentation paths
+`scripts/ci-changes.mjs` maps each path to eight areas: `desktop`, `apple`, `ios`,
+`android`, `cli`, `linux`, `catalog` and `rust`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
 policy job—and pull request templates) select nothing; contributor-instruction files
@@ -28,6 +28,14 @@ root `package.json` change confined to `scripts` selects `desktop`, `cli` and
 either cannot be read or the change touches what the Apple and iOS jobs execute:
 `test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
 script they reach through `npm run` or `npm run-script`. Policy checks always run.
+
+`rust/**` selects the `rust` area alone; `rust/tools/**` also selects `desktop`
+because the reference-shot tooling runs Node against `renderer/`, and a
+`protocol/` change selects `rust` beside every protocol consumer. TS test files
+the parity checker reads (`main/`, `renderer/`, `scripts/`, `tests/`,
+`packages/cli/tests/`) also set the `rust-parity` plan decision: only the cheap
+`cargo xtask parity check --strict` job runs for them, so a renamed or new test
+file is reported without building the Rust workspace.
 
 Every main push and merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
@@ -94,8 +102,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `electron-builder` caches on all packaging jobs,
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
   still running `npx playwright install-deps chromium` on Linux cache hits),
-  Cargo registries, git checkouts, and crate target directories across all 9 Rust
-  job instances (isolating `fedora:44` keys from Ubuntu), `packages/cli/package-lock.json`
+  Cargo registries, git checkouts, and crate target directories across all 9 native
+  Rust job instances (isolating `fedora:44` keys from Ubuntu) plus the Rust
+  workspace jobs' registry and git caches keyed on `rust/Cargo.lock` and
+  `rust/rust-toolchain.toml`, `packages/cli/package-lock.json`
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
   `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
@@ -179,6 +189,34 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
 - Browser containment, terminal coverage thresholds, Ruby policy, Rust
   formatting/tests/clippy and native helper production/test builds retain their
   execution modes. Registry validation checks both files and these prerequisites.
+- The Rust/Rune workspace has its own required jobs (master plan 7.3,
+  `docs/plans/rust-rune-port/tests.md` 3.8), selected only by `rust/**` except
+  for the cheap parity job:
+  - `rust-parity` (`ubuntu-24.04`, minutes) builds `aiden-xtask` and runs
+    `cargo xtask parity check --strict --milestone v0.2`. It also runs for a TS
+    test-file change through the `rust-parity` decision, so a renamed or new TS
+    test fails the PR before the port goes stale.
+  - `rust-static` runs `cargo fmt --all --check`, `cargo clippy --workspace
+    --all-targets --locked -- -D warnings`, `cargo xtask arch-check`,
+    `cargo xtask aiden-rules` and `cargo xtask catalog check`.
+  - `rust-test` runs `cargo xtask test --profile ci` and `--profile e2e`, then
+    `cargo xtask parity verify` over both JUnit reports, with `RUNE_ALLOW_NO_GPU=1`
+    because the runners have no GPU.
+  - `rust-goldens-linux` (`ubuntu-24.04-arm`) builds `rust/tools/linux/Dockerfile`
+    and runs the golden profile inside it against the checked-in Linux Chromium
+    references (`linux-<variant>/`). The references are captured in the same
+    image with `rust/tools/reference-shots` and the pinned Liberation faces in
+    `rust/parity/fonts/liberation`, on arm64, so the job runs on an arm64 runner.
+  - `rust-macos` runs the macOS pixel and rect goldens (`--profile golden`) on
+    every Rust PR; on `main` it runs the whole `cargo xtask ci`, which includes
+    the golden profile.
+  Both golden jobs are report-only for now: the golden profile has known failures
+  (most stories still differ in pixels on both platforms, plus the tree and rect
+  gaps listed in `tests.md` 3.6.2), so they show their exact diffs without gating
+  **CI required**.
+  Cargo registry and git caches are keyed on `rust/Cargo.lock` and
+  `rust/rust-toolchain.toml`; `~/.cargo/git` is cached because Rune is a git
+  dependency.
 - On `main`, merge-group runs and `workflow_dispatch`, Electron files run across
   five isolated macOS runners with one worker each and
   `--fail-on-flaky-tests`, retaining the 20-minute job limit. File-duration weights

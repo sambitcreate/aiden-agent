@@ -14,6 +14,7 @@ pub mod onboarding;
 pub mod profile;
 pub mod runtime_settings;
 pub mod settings;
+pub mod web_fetch_commands;
 
 pub use appearance::{AppearanceChangePublisher, AppearancePreviewSnapshot, AppearancePreviewState};
 pub use config_store::{

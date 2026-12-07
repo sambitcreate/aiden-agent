@@ -69,6 +69,7 @@ pub use views::picker::{
 pub use views::question::{
     CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, focus_answers, option_key, present_question,
 };
+pub use views::shell::slash_palette_view;
 pub use views::shell::{
     COMPOSER_INPUT_KEY, COMPOSER_KEY, STAGED_TEXT_NOTICE, accept_attachments, attachment_intake_blocked, composer,
     deliver_composer_images, deliver_draft, receive_dropped_paths, request_attach, settle_send, settle_steer_outcome,
@@ -210,6 +211,8 @@ pub struct ComposerSnapshot {
     pub workspace_busy_reason: Option<String>,
     /// Sending is blocked, and why (shown as a status line).
     pub send_blocked_reason: Option<String>,
+    /// Transient session-command status shown above the footer (`Exporting chat…`, `Cloning chat…`, `Forking chat…`).
+    pub session_command_status: Option<String>,
 }
 
 /// The active workspace's approval fields (`ApprovalWorkspaceFields`).
@@ -401,6 +404,17 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn open_spending_settings(&mut self) {}
     /// Runs a v0.1 slash command (`new`, `model`, `settings`, ...).
     fn run_slash_command(&mut self, name: &str, argument: &str);
+    /// Whether the slash palette overlay is temporarily blocked (closes the palette while keeping the draft).
+    fn slash_palette_blocked(&self) -> bool {
+        false
+    }
+    /// Availability of a slash command in the current chat/composer context.
+    fn slash_command_availability(
+        &self,
+        _command: &aiden_slash::catalog::SlashCommandDefinition,
+    ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
+        aiden_slash::actions::SlashCommandAvailabilityResult::ok()
+    }
     /// Skill catalog for the composer's active workspace (`skills:catalog`).
     /// Empty when Skills are disabled or no skills are available.
     fn skill_catalog(&self) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {

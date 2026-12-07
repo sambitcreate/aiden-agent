@@ -8,12 +8,12 @@ use aiden_ui::components::controls;
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog_footer, info_hint_trigger, menu,
+    dialog_footer, info_hint_content, info_hint_trigger, menu,
 };
 use aiden_ui::components::settings::FieldLayout;
 use rune::{El, Tx, col, row, text};
 
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, field_with_hint, settings_group};
 use crate::{Look, SettingsHost};
 
 /// The page body's key.
@@ -115,12 +115,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "settings-memory-controls",
         "Memory controls",
         None,
-        vec![field(
+        vec![field_with_hint(
             "settings-memory-global-row",
             "Use memory",
             Some(
                 "Lets Aiden recall approved facts, suggest new facts during chats, and index conversation metadata for retrieval.",
             ),
+            Some(global_memory_hint(host, look)),
             controls::switch(
                 "settings-memory-global",
                 "Use memory globally",
@@ -140,6 +141,19 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     let mut page =
         col().key(MEMORY_PAGE_KEY).w_full().child(controls_group).child(workspaces_group(host, enabled, look));
+    // Escape closes whichever Memory hint is open.
+    page = page.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, _tx: &mut Tx| {
+        if ev.key != rune::Key::Escape {
+            return false;
+        }
+        let ui = s.settings_ui_mut();
+        if ui.memory_global_hint_open || ui.memory_workspaces_hint_open {
+            ui.memory_global_hint_open = false;
+            ui.memory_workspaces_hint_open = false;
+            return true;
+        }
+        false
+    });
     // `if (workspaces.length === 0) return null;`: no facts group and no footnote.
     if selected.is_none() {
         return page;
@@ -156,6 +170,60 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .px(4.0)
             .wrap(),
         )
+}
+
+/// The Memory page's "About turning memory off" hint key.
+pub const MEMORY_GLOBAL_HINT_KEY: &str = "settings-memory-global-hint";
+/// The copy behind the global memory switch.
+pub const MEMORY_GLOBAL_HINT: &str = "Off stops memory tools, prompt context and new indexing. Approved facts stay on this device for when you turn it back on.";
+/// The Workspaces group's "About workspace memory" hint key.
+pub const MEMORY_WORKSPACES_HINT_KEY: &str = "settings-memory-workspaces-hint";
+/// The Workspaces group's hint copy.
+pub const MEMORY_WORKSPACES_HINT: &str =
+    "These switches affect regular workspace chats. Bot memory has its own scope and follows Use memory.";
+
+/// `InfoHint topic="turning memory off"` beside the "Use memory" field label.
+fn global_memory_hint<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let open = host.settings_ui().memory_global_hint_open;
+    let mut hint = row().items_center().gap(6.0).child(
+        info_hint_trigger(MEMORY_GLOBAL_HINT_KEY, "turning memory off", open, &look.p).on_press(|s: &mut H| {
+            let ui = &mut s.settings_ui_mut();
+            ui.memory_global_hint_open = !ui.memory_global_hint_open;
+        }),
+    );
+    if open {
+        hint = hint.child(info_hint_content(
+            "settings-memory-global-hint-content",
+            MEMORY_GLOBAL_HINT_KEY,
+            MEMORY_GLOBAL_HINT,
+            &look.m,
+            &look.p,
+            &look.t,
+        ));
+    }
+    hint
+}
+
+/// `InfoHint topic="workspace memory"` beside the Workspaces group title.
+fn workspaces_memory_hint<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let open = host.settings_ui().memory_workspaces_hint_open;
+    let mut hint = row().items_center().gap(6.0).child(
+        info_hint_trigger(MEMORY_WORKSPACES_HINT_KEY, "workspace memory", open, &look.p).on_press(|s: &mut H| {
+            let ui = &mut s.settings_ui_mut();
+            ui.memory_workspaces_hint_open = !ui.memory_workspaces_hint_open;
+        }),
+    );
+    if open {
+        hint = hint.child(info_hint_content(
+            "settings-memory-workspaces-hint-content",
+            MEMORY_WORKSPACES_HINT_KEY,
+            MEMORY_WORKSPACES_HINT,
+            &look.m,
+            &look.p,
+            &look.t,
+        ));
+    }
+    hint
 }
 
 /// `MemorySettings`' Workspaces group: one memory switch per workspace, disabled while the
@@ -212,13 +280,7 @@ fn workspaces_group<H: SettingsHost + 'static>(host: &H, globally_enabled: bool,
             })
             .collect()
     };
-    settings_group(
-        MEMORY_WORKSPACES_KEY,
-        "Workspaces",
-        Some(info_hint_trigger("settings-memory-workspaces-hint", "workspace memory", false, p)),
-        rows,
-        look,
-    )
+    settings_group(MEMORY_WORKSPACES_KEY, "Workspaces", Some(workspaces_memory_hint(host, look)), rows, look)
 }
 
 /// The facts group's `Select` (`aria-label="Workspace to show memories for"`).

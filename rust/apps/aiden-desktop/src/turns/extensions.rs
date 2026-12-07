@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use aiden_agent_core::{AgentMessage, CancelSignal};
 use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort, RuntimeExtension};
 use aiden_chat_orchestration::ModelCatalog as _;
+use aiden_chat_orchestration::interrupted_wait::{InterruptedWait, interrupted_wait_settled};
 use aiden_chat_orchestration::prompt::AgentsInstructionRefresher;
 use aiden_chat_orchestration::service::TurnToolRefusalFn;
 use aiden_chats::chat_artifacts::ChatImageArtifact;
@@ -36,8 +37,8 @@ use aiden_extensions::agents_instructions_notice::{
     AgentsInstructionNotice, AgentsInstructionNoticeKind, AgentsInstructionScope,
 };
 use aiden_extensions::ask_user_question::{
-    AskQuestionHandler, AskUserQuestionCoordinator, AskUserQuestionExtensionScope, QuestionRequestDescriptor,
-    create_ask_user_question_extension, resolve_ask_user_question_timeout_ms,
+    AskQuestionHandler, AskUserQuestionCoordinator, AskUserQuestionExtensionScope, AskUserQuestionSettledBy,
+    QuestionRequestDescriptor, create_ask_user_question_extension, resolve_ask_user_question_timeout_ms,
     should_enable_ask_user_question_extension,
 };
 use aiden_extensions::chat_turn_tool_policy::{
@@ -173,6 +174,7 @@ impl AdvisorResolvedRuntime for DesktopAdvisorResolved {
             messages,
             // `streamSimple` without `maxTokens`: the reviewer model's own output cap.
             max_tokens: self.model.max_tokens,
+            temperature: None,
             reasoning: options.reasoning,
             signal,
         };
@@ -328,6 +330,22 @@ pub struct DesktopExtensionsDeps {
     pub clock: Arc<dyn Clock>,
     /// The chats' journals, read for `rpiv-todo` replay.
     pub sessions: Option<Arc<Sessions>>,
+    /// `interruptedWaits`: what a reply is waiting on is saved so a restart can offer it again.
+    pub interrupted_waits: Arc<crate::app::InterruptedWaits>,
+    /// `hostRunRegistry`: a published question waits there for the Inbox until it settles.
+    pub host_runs: Arc<aiden_chat_orchestration::host_runs::HostRunRegistry>,
+}
+
+/// An image a reply presented while its turn was live, and the tool that presented it.
+#[derive(Debug, Clone)]
+pub struct PendingImage {
+    /// The staged artifact.
+    pub artifact: ChatImageArtifact,
+    /// `display_image`, `share_image` or `generate_image`.
+    pub tool: String,
+    /// The provider's raw tool-call id that presented it (`source.toolCallId`); the reply's saved
+    /// placement resolves it through the run's timeline.
+    pub tool_call_id: String,
 }
 
 /// Desktop per-turn extensions host (mirroring `aiden-server`'s `ServerExtensions`).
@@ -350,7 +368,7 @@ pub struct DesktopExtensions {
     /// `chat_id` → durable in-session `TodoState` for the chat.
     todo_states: Mutex<HashMap<String, TodoState>>,
     /// `chat_id` → images presented during the active turn (drained when persisting the reply).
-    pending_images: Arc<Mutex<HashMap<String, Vec<ChatImageArtifact>>>>,
+    pending_images: Arc<Mutex<HashMap<String, Vec<PendingImage>>>>,
     /// The chats' journals (`rpiv-todo` replays its state from them); `None` in unit tests.
     sessions: Option<Arc<Sessions>>,
     /// A paired phone's turns (`aiden serve`'s `RemoteTurnExtensions`): while a phone's turn runs
@@ -404,6 +422,11 @@ impl DesktopExtensions {
             usage: deps.usage,
         });
         let advisor = Arc::new(AdvisorRuntime::new(advisor_deps));
+        let waits_for_prompts = Arc::clone(&deps.interrupted_waits);
+        let waits_for_settles = Arc::clone(&deps.interrupted_waits);
+        let clock_for_prompts = Arc::clone(&deps.clock);
+        let runs_for_prompts = Arc::clone(&deps.host_runs);
+        let runs_for_settles = Arc::clone(&deps.host_runs);
 
         Arc::new_cyclic(|this: &Weak<Self>| {
             let publisher = this.clone();
@@ -414,10 +437,53 @@ impl DesktopExtensions {
                         .get(&prompt.stream_id)
                         .cloned()
                         .ok_or_else(|| "The questionnaire's chat stream is gone.".to_owned())?;
-                    this.ui.send(UiEvent::Turns(Event::QuestionAsked { chat_id, prompt: Box::new(prompt.clone()) }));
+                    this.ui.send(UiEvent::Turns(Event::QuestionAsked {
+                        chat_id: chat_id.clone(),
+                        prompt: Box::new(prompt.clone()),
+                    }));
+                    // `rememberInterruptedWait`: a quit or crash offers the question again.
+                    waits_for_prompts.remember(
+                        &chat_id,
+                        InterruptedWait::Question {
+                            wait_id: prompt.prompt_id.clone(),
+                            asked_at: clock_for_prompts.now_ms() as f64,
+                            questions: prompt.questions.clone(),
+                        },
+                    );
+                    // `hostRunRegistry.publish("chat:questionnaire")`: the Inbox's live question.
+                    let mut payload = Object::new();
+                    payload.insert("promptId", prompt.prompt_id.as_str().into());
+                    payload.insert("toolCallId", prompt.tool_call_id.as_str().into());
+                    payload.insert(
+                        "questions",
+                        Value::Array(
+                            prompt.questions.iter().map(aiden_chat_orchestration::host_runs::question_value).collect(),
+                        ),
+                    );
+                    if let Some(expires_at) = &prompt.expires_at {
+                        payload.insert("expiresAt", expires_at.as_str().into());
+                    }
+                    runs_for_prompts.publish(&prompt.stream_id, "chat:questionnaire", &Value::Object(payload));
                     Ok(())
                 }),
-                None,
+                Some(Arc::new(move |prompt_id: &str, response: &AskUserQuestionResponse, by| {
+                    // `interruptedWaitSettled`: an answered or expired card is settled; a quit
+                    // leaves it saved for the next launch.
+                    if interrupted_wait_settled(by == AskUserQuestionSettledBy::Owner, response.timed_out, false) {
+                        waits_for_settles.forget(prompt_id, None);
+                    }
+                    let outcome = if response.timed_out {
+                        "expired"
+                    } else if response.cancelled {
+                        "cancelled"
+                    } else {
+                        "answered"
+                    };
+                    runs_for_settles.resolve_attention(
+                        prompt_id,
+                        Some(aiden_chat_orchestration::host_runs::HostRunPromptResolution::Question { outcome }),
+                    );
+                })),
                 None,
             );
             Self {
@@ -498,7 +564,7 @@ impl DesktopExtensions {
     }
 
     /// Drains any images presented via `display_image` during the latest turn for `chat_id`.
-    pub fn take_pending_images(&self, chat_id: &str) -> Vec<ChatImageArtifact> {
+    pub fn take_pending_images(&self, chat_id: &str) -> Vec<PendingImage> {
         lock(&self.pending_images).remove(chat_id).unwrap_or_default()
     }
 
@@ -769,7 +835,7 @@ impl DesktopExtensions {
         let model_for_img = (!model_id.is_empty()).then(|| model_id.to_owned());
         let ui_for_img = self.ui.clone();
         let on_artifact =
-            Arc::new(move |artifact: ChatImageArtifact, dims: ImageDimensions, _source: ImageArtifactSource| {
+            Arc::new(move |artifact: ChatImageArtifact, dims: ImageDimensions, source: ImageArtifactSource| {
                 let store = Arc::clone(&artifacts_store);
                 let pending_images = Arc::clone(&pending_images);
                 let chat_id = chat_for_img.clone();
@@ -781,16 +847,16 @@ impl DesktopExtensions {
                         let images = lock(&pending_images);
                         let existing = images.get(&chat_id).map(Vec::as_slice).unwrap_or_default();
                         if existing.iter().any(|item| {
-                            item.attachment.id == artifact.attachment.id
-                                || item.attachment.data == artifact.attachment.data
+                            item.artifact.attachment.id == artifact.attachment.id
+                                || item.artifact.attachment.data == artifact.attachment.data
                         }) {
                             return Ok(false);
                         }
                         if existing.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
                             return Err("This response already contains the maximum number of images.".to_owned());
                         }
-                        let next_bytes: u64 =
-                            existing.iter().map(|item| item.attachment.size).sum::<u64>() + artifact.attachment.size;
+                        let next_bytes: u64 = existing.iter().map(|item| item.artifact.attachment.size).sum::<u64>()
+                            + artifact.attachment.size;
                         if next_bytes > MAX_ATTACHMENT_INLINE_BYTES {
                             return Err("The images shared in this response exceed the 16 MB limit.".to_owned());
                         }
@@ -798,7 +864,11 @@ impl DesktopExtensions {
                     store
                         .stage(&chat_id, &stream_id, model.as_deref(), &artifact, dims.width * dims.height)
                         .map_err(|error| error.to_string())?;
-                    lock(&pending_images).entry(chat_id.clone()).or_default().push(artifact.clone());
+                    lock(&pending_images).entry(chat_id.clone()).or_default().push(PendingImage {
+                        artifact: artifact.clone(),
+                        tool: source.tool.to_owned(),
+                        tool_call_id: source.tool_call_id.clone(),
+                    });
                     ui.send(UiEvent::Turns(Event::ImageArtifactPresented { chat_id, artifact: Box::new(artifact) }));
                     Ok(true)
                 }) as std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>

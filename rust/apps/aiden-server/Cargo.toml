@@ -43,6 +43,7 @@ aiden-shared.workspace = true
 aiden-settings-service.workspace = true
 aiden-compaction.workspace = true
 aiden-memory.workspace = true
+aiden-git = { path = "../../crates/aiden-git" }
 futures-util.workspace = true
 sha2.workspace = true
 base64.workspace = true

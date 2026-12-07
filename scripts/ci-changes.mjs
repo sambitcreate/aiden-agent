@@ -15,7 +15,24 @@ import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs"
 // - catalog: model catalog contracts plus the desktop unit lanes (the runtime
 //   reads model limits from the catalog). Implied by desktop, and the only area
 //   a bundled models.dev catalog refresh selects.
-export const AREA_NAMES = Object.freeze(["desktop", "apple", "ios", "android", "cli", "linux", "catalog"]);
+// - rust: the Rust/Rune port workspace (master plan 7.3, tests.md 3.8). A TS
+//   test-file change only re-runs the cheap parity check through the
+//   `rust-parity` decision; the rest of the Rust jobs stay on rust/**.
+export const AREA_NAMES = Object.freeze(["desktop", "apple", "ios", "android", "cli", "linux", "catalog", "rust"]);
+
+// Directories `cargo xtask parity` reads TS titles from (tests.md 3.6 step 1).
+const PARITY_TS_ROOTS = Object.freeze(["main", "renderer", "scripts", "tests", "packages/cli/tests"]);
+// A new or renamed TS test file is only visible to the parity checker, so the
+// cheap rust-parity job runs for these paths without building the Rust crates.
+export function isParityTestPath(path) {
+  if (typeof path !== "string" || path.split("/").includes("node_modules")) {
+    return false;
+  }
+  if (!/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path)) {
+    return false;
+  }
+  return PARITY_TS_ROOTS.some((root) => path.startsWith(`${root}/`));
+}
 
 export const MODEL_CATALOG_PATHS = Object.freeze(["resources/model-capabilities.json"]);
 
@@ -239,13 +256,23 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
     return scoped("ios", ["ios"], path);
   }
   // Protocol fixtures are pinned by the desktop server, the CLI Remote code,
-  // and both native clients' contract tests.
+  // and both native clients' contract tests (and by the Rust server port).
   if (path.startsWith("protocol/")) {
-    return scoped("protocol", ["desktop", "cli", "ios", "android"], path);
+    return scoped("protocol", ["desktop", "cli", "ios", "android", "rust"], path);
   }
-  // The desktop unit lanes also run the CLI package tests on macOS.
+  // The headless CLI is a self-contained package; the Rust CLI port spins it.
   if (path.startsWith("packages/cli/")) {
     return scoped("cli", ["desktop", "cli"], path);
+  }
+  // The reference-shot tooling runs Node against renderer/, so it selects the
+  // desktop checks beside the Rust ones.
+  if (path.startsWith("rust/tools/")) {
+    return scoped("rust", ["rust", "desktop"], path);
+  }
+  // Everything else under rust/ (crates, features, apps, parity ledger,
+  // reference shots, fixtures) only selects the Rust jobs.
+  if (path.startsWith("rust/")) {
+    return { areas: selectAreas(["rust"]), kind: "rust" };
   }
   if (path.startsWith("main/")) {
     const selected = ["desktop", "cli", "linux"];
@@ -318,6 +345,14 @@ function decision(areas, changedCount, safeDocsOnly, reason) {
   return { ...areas, areas: copyAreas(areas), changedCount, safeDocsOnly, reason };
 }
 
+// The `rust-parity` decision (a plan decision beside `mac-e2e`): run the cheap
+// `cargo xtask parity check --strict` job for a Rust change and for any TS test
+// file the checker reads, so a renamed or new TS test is reported without
+// building the Rust workspace. It never selects the heavier Rust jobs.
+function withRustParity(result, paths) {
+  return { ...result, "rust-parity": Boolean(result.rust) || paths.some(isParityTestPath) };
+}
+
 export function analyzeChangedPaths(paths, options = {}) {
   const changedCount = Array.isArray(paths) ? paths.length : 0;
   if (forceFullRequested(options)) {
@@ -340,7 +375,7 @@ export function analyzeChangedPaths(paths, options = {}) {
         : classifications.every(({ kind }) => kind === "documentation" || kind === "marketing")
           ? "marketing-only"
           : "changed-paths";
-  return decision(areas, changedCount, safeDocsOnly, reason);
+  return withRustParity(decision(areas, changedCount, safeDocsOnly, reason), paths);
 }
 
 export function parseChangedPaths(output) {
@@ -409,7 +444,7 @@ function commitExists(spawn, ref, cwd) {
 }
 
 function fullDetection(reason, changedCount = 0, changedPaths = []) {
-  return { ...decision(fullAreas(), changedCount, false, reason), changedPaths };
+  return { ...decision(fullAreas(), changedCount, false, reason), "rust-parity": true, changedPaths };
 }
 
 function readManifest(spawn, ref, cwd) {
@@ -530,6 +565,7 @@ function outputLines(result) {
       : `CI changed-area decision: ${AREA_NAMES.every((area) => result[area]) ? "full checks" : result.reason === "catalog-only" ? "model catalog only" : "selected checks"} (${result.changedCount} changed paths).`;
   return [
     ...AREA_NAMES.map((area) => `${area}=${result[area] ? "true" : "false"}`),
+    `rust-parity=${result["rust-parity"] ? "true" : "false"}`,
     `changed_count=${result.changedCount}`,
     `safe_docs_only=${result.safeDocsOnly ? "true" : "false"}`,
     `decision_reason=${result.reason}`,

@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 
 pub mod activity;
+pub mod chat_copy_view;
+pub mod chat_find;
 pub mod claim_check;
 pub mod effects;
 pub mod fold;

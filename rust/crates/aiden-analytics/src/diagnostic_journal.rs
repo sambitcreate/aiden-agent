@@ -308,6 +308,8 @@ struct State {
     next_rotation_expiry_ms: i64,
     observer: Option<Arc<Observer>>,
     observing: bool,
+    /// `recordDiagnosticHealth`'s store: fed from the write path, not the observer.
+    health: Option<crate::diagnostic_health::DiagnosticHealth>,
 }
 
 impl Default for State {
@@ -332,6 +334,7 @@ impl Default for State {
             next_rotation_expiry_ms: 0,
             observer: None,
             observing: false,
+            health: None,
         }
     }
 }
@@ -1280,6 +1283,14 @@ impl JournalCore {
         lock(&self.shared.state).observer = observer;
     }
 
+    /// The health counters this journal feeds. TS calls `recordDiagnosticHealth` in
+    /// `writeDiagnosticEvent` / `writeFatalLine`: only events the write mode admits are counted
+    /// (a fatal-only journal counts fatal events only), whether or not a file is open, and the
+    /// single observer stays free for analytics.
+    pub fn record_health(&self, health: Option<crate::diagnostic_health::DiagnosticHealth>) {
+        lock(&self.shared.state).health = health;
+    }
+
     /// `writeDiagnosticEvent`.
     pub fn write_event(&self, input: EventInput) -> Event {
         self.write_event_with_detail(input, None)
@@ -1290,9 +1301,16 @@ impl JournalCore {
         let event = self.event_for_runtime(input);
         {
             let state = lock(&self.shared.state);
-            if state.target.is_some() && (state.write_mode != WriteMode::FatalOnly || event.level == Level::Fatal) {
+            if state.write_mode != WriteMode::FatalOnly || event.level == Level::Fatal {
+                let health = state.health.clone();
+                let target = state.target.is_some();
                 drop(state);
-                self.enqueue_line(event.line());
+                if let Some(health) = health {
+                    health.record_event(&event);
+                }
+                if target {
+                    self.enqueue_line(event.line());
+                }
             }
         }
         self.notify(&event, detail.as_ref());
@@ -1310,7 +1328,11 @@ impl JournalCore {
         {
             let state = lock(&self.shared.state);
             if state.write_mode != WriteMode::FatalOnly || event.level == Level::Fatal {
+                let health = state.health.clone();
                 drop(state);
+                if let Some(health) = health {
+                    health.record_event(&event);
+                }
                 write_fatal_line(&self.shared, &event);
             }
         }

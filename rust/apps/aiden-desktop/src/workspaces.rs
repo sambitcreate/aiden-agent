@@ -234,7 +234,7 @@ fn release_no_workspace(s: &App, workspace: &Value) {
     }
 }
 
-fn release_no_workspace_by_id(s: &App, workspace_id: &str) {
+pub(crate) fn release_no_workspace_by_id(s: &App, workspace_id: &str) {
     if workspace_id == DEFAULT_WORKSPACE_ID {
         return;
     }

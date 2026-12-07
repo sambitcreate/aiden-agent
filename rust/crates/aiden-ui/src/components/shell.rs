@@ -17,8 +17,9 @@ use crate::shape::ShapeExt;
 /// Below this window width the sidebar overlays the page.
 pub const COMPACT_BREAKPOINT: f32 = aiden_shell_core::split::COMPACT_VIEWPORT_WIDTH;
 /// The scrollbar gutter `ScrollArea` always reserves (`scrollbar-gutter: stable` with
-/// `scrollbar-width: thin`): Chromium on macOS reserves 11 CSS px for it.
-pub const SCROLLBAR_GUTTER: f32 = 11.0;
+/// `scrollbar-width: thin`): Chromium reserves 11 CSS px for it on macOS (classic scrollbars) and
+/// 10 on Linux (measured in the Linux golden container's Chromium, `rust/tools/linux`).
+pub const SCROLLBAR_GUTTER: f32 = if cfg!(target_os = "macos") { 11.0 } else { 10.0 };
 /// The divider's hit width (`w-[7px]`); `-mx-[3px]` leaves it 1 pt of layout.
 pub const DIVIDER_HIT_WIDTH: f32 = 7.0;
 

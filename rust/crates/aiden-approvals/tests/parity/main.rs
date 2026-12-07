@@ -4,12 +4,19 @@
 
 mod support;
 
+mod approval_analytics;
 mod approval_card_model;
+mod approval_judge;
+mod approval_judge_replay;
+mod approval_judge_spend;
 mod approval_mode;
+mod approval_rules_host;
+mod approval_rules_page;
 mod decision_table;
 mod gate;
 mod gate_modes;
 mod run_approval;
+mod run_taint;
 mod tool_approval;
 mod tool_approval_rules;
 mod tool_classes;

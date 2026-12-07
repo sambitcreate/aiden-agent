@@ -599,3 +599,64 @@ fn a_phone_turn_that_fails_after_handoff_saves_the_failed_assistant_once() {
         !state.turns.live.contains_key(&chat_id) && !state.services.admission.is_admitted(&chat_id)
     });
 }
+
+/// rust-only (`host-runs.ts` `recordRunBegin` with a remote owner): a phone's run on the
+/// desktop-hosted Remote is journaled in the host-run registry the Inbox and Dock badge read, with
+/// `origin: "remote"`, and it ends as done when the stream does.
+#[test]
+fn a_phones_run_is_journaled_as_a_remote_host_run() {
+    use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunState};
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(true);
+    let chat_id = create_chat(port, &credential);
+    let _scenario = script_question(&app, "Journal this run", "Which format should we use?", "Journaled.");
+    let (status, start) = post(
+        port,
+        &format!("/chats/{chat_id}/turns"),
+        &credential,
+        "turn-start-key-0000009",
+        &json!({"text": "Journal this run"}),
+    );
+    assert_eq!(status, 202, "turn start: {start:?}");
+    let stream = text(&start, "streamId").to_owned();
+    let question = pending_question(&mut app, port, &stream, &credential);
+    let prompt_id = text(&question, "promptId").to_owned();
+
+    let run = app.state().services.host_runs.current_run_for_chat(&chat_id).expect("the phone's run is journaled");
+    assert_eq!(run.run_id, stream, "the run is keyed by the phone's stream");
+    assert_eq!(run.origin, HostRunOrigin::Remote, "a paired phone's run is a remote run");
+    assert!(!run.state.is_terminal(), "the run is live while the phone answers: {:?}", run.state);
+    assert!(
+        app.state().live_run_attention(&chat_id).is_some(),
+        "liveRunAttention reports the phone's live run for paired devices"
+    );
+    // The phone's chat list reads the same registry (`activitySnapshot` + `runTimes`): the row is
+    // active and carries when the run started.
+    fn row_for(value: &Value, id: &str) -> Option<Value> {
+        match value {
+            Value::Object(object) if object.get("id").and_then(Value::as_str) == Some(id) => Some(value.clone()),
+            Value::Object(object) => object.iter().find_map(|(_, v)| row_for(v, id)),
+            Value::Array(items) => items.iter().find_map(|v| row_for(v, id)),
+            _ => None,
+        }
+    }
+    let (status, summaries) = get(port, "/chat-summaries?limit=100", &credential);
+    assert_eq!(status, 200, "chat summaries: {summaries:?}");
+    let row = row_for(&summaries, &chat_id).expect("the phone's chat is listed");
+    assert_eq!(row.get("activity").and_then(Value::as_str), Some("active"), "the live run shows: {row:?}");
+    assert!(row.get("runStartedAt").and_then(Value::as_str).is_some(), "the row says when the run started: {row:?}");
+
+    let (status, _) = post(
+        port,
+        &format!("/questions/{prompt_id}/respond"),
+        &credential,
+        "question-answer-key-0009",
+        &json!({"cancelled": false, "answers": [{"questionIndex": 0, "kind": "option", "answer": "JSON"}]}),
+    );
+    assert_eq!(status, 200);
+    let events = stream_until_end(port, &stream, &credential);
+    assert!(events.contains("\"type\":\"done\""), "the stream ends with done: {events}");
+    app.wait_until("the phone's run is done in the registry", |app| {
+        app.state().services.host_runs.summary(&stream).is_some_and(|run| run.state == HostRunState::Done)
+    });
+}

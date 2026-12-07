@@ -11,6 +11,7 @@ mod support;
 
 mod agent_activity;
 mod agent_steps;
+mod chat_copy_view;
 mod claim_check;
 mod generation_stream;
 mod reasoning_disclosure;

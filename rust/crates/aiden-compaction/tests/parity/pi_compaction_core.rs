@@ -1886,6 +1886,7 @@ async fn compaction_transport_awaits_exactly_one_usage_record_for_success_errors
             system_prompt: String::new(),
             messages: Vec::new(),
             max_tokens: 100.0,
+            temperature: None,
             reasoning: None,
             signal: CancelSignal::new(),
         };

@@ -3,6 +3,8 @@
 use aiden_json::Value;
 use aiden_transcript_core::effects::ForkPosition;
 
+use aiden_chats::fork::{ChatForkError, ChatForkErrorCode, WorkspaceAssignment, WorkspaceHold};
+
 use crate::app::App;
 
 /// Forks or duplicates `source_chat_id`.
@@ -16,6 +18,32 @@ pub fn fork_or_duplicate(
     app: &mut App,
     source_chat_id: &str,
     fork_at: Option<(&str, ForkPosition)>,
+) -> Result<Option<String>, String> {
+    fork_chat(app, source_chat_id, fork_at, None)
+}
+
+/// "Fork with summary…" (`ForkPosition::At`, after a settled reply) or "Edit in fork with
+/// summary…" (`ForkPosition::Before`, before a later prompt, which is pre-filled for editing):
+/// the fork starts with a pending summary of what the source did after the fork point
+/// (`forkSummary: { instructions? }`), holding its sends until the summary is ready, retried, or
+/// skipped. The first prompt has nothing before it, so it can't fork with a summary
+/// (`chat-pane.tsx` `forkFromMessage`).
+pub fn fork_with_summary(
+    app: &mut App,
+    source_chat_id: &str,
+    message_id: &str,
+    position: ForkPosition,
+    instructions: Option<&str>,
+) -> Result<Option<String>, String> {
+    let instructions = instructions.map(str::trim).filter(|text| !text.is_empty());
+    fork_chat(app, source_chat_id, Some((message_id, position)), Some(instructions))
+}
+
+fn fork_chat(
+    app: &mut App,
+    source_chat_id: &str,
+    fork_at: Option<(&str, ForkPosition)>,
+    summary: Option<Option<&str>>,
 ) -> Result<Option<String>, String> {
     if crate::turns::recovery::is_append_reconciliation_required(app, source_chat_id) {
         return Err(crate::turns::recovery::APPEND_RECONCILIATION_COPY.to_owned());
@@ -46,8 +74,15 @@ pub fn fork_or_duplicate(
             .iter()
             .position(|m| m.get("id").and_then(Value::as_str) == Some(message_id))
             .ok_or_else(|| "The fork point is no longer available.".to_owned())?;
+        if messages[pos].get("role").and_then(Value::as_str) != Some("user") {
+            return Err("That message is no longer in this chat.".to_owned());
+        }
         let prompt_text = messages[pos].get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
-        if pos == 0 {
+        let earlier_prompt = messages[..pos].iter().any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+        if !earlier_prompt && summary.is_some() {
+            return Err("The first prompt has nothing before it to fork with a summary.".to_owned());
+        }
+        if !earlier_prompt {
             let draft_ws = crate::workspaces::sidebar_group_id(app, &source_workspace_id);
             app.new_chat(Some(&draft_ws));
             app.composer.edit = rune::TextEdit::new(prompt_text);
@@ -57,27 +92,12 @@ pub fn fork_or_duplicate(
         prefill_prompt = Some(prompt_text);
     }
 
-    // Private noWorkspace chats always get a fresh isolated folder with default `"ask"` permission.
-    let is_no_workspace = app
-        .services
-        .stores
-        .get_workspace(&source_workspace_id)
-        .ok()
-        .flatten()
-        .is_some_and(|w| w.get("noWorkspace").and_then(Value::as_bool) == Some(true));
-    let target_workspace_id = if is_no_workspace {
-        let created = crate::workspaces::create_no_workspace(app)?;
-        let id = created
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| "The workspace has no id.".to_owned())?;
-        app.reload_workspaces();
-        id
-    } else {
-        source_workspace_id
+    let deps = DesktopForkDeps {
+        app,
+        journal: app.services.sessions.pi_store().map(aiden_chat_orchestration::fork_journal::StoreForkJournal::new),
     };
-
+    let caller = DesktopForkCaller;
+    let service = aiden_chats::fork::ChatForkService::new(&deps);
     let store_fork_at = fork_at.map(|(msg_id, pos)| {
         let label = match pos {
             ForkPosition::At => "after",
@@ -85,11 +105,15 @@ pub fn fork_or_duplicate(
         };
         (msg_id, label)
     });
-    let copied = app
-        .services
-        .chats
-        .copy_visible_history(source_chat_id, &target_workspace_id, store_fork_at)
-        .map_err(|e| e.to_string())?;
+    let request = aiden_chats::fork::ChatForkRequest {
+        chat_id: source_chat_id,
+        fork_at: store_fork_at,
+        summary: summary.map(|instructions| aiden_chats::fork::ForkSummaryRequest { instructions }),
+        continue_in: None,
+    };
+    let copied = service.fork(&request, &caller).map_err(|error| error.to_string())?;
+    // A No workspace copy landed in a fresh hidden home.
+    app.reload_workspaces();
     let new_id = copied
         .get("id")
         .and_then(Value::as_str)
@@ -111,12 +135,124 @@ pub fn fork_or_duplicate(
     Ok(Some(new_id))
 }
 
+/// `chat-fork-service-main.ts` dependencies for this window.
+struct DesktopForkDeps<'a> {
+    app: &'a App,
+    /// `piCompactionSessionStore`: the fork keeps the source's model context and frozen head.
+    journal: Option<aiden_chat_orchestration::fork_journal::StoreForkJournal>,
+}
+
+impl aiden_chats::fork::ChatForkDeps for DesktopForkDeps<'_> {
+    fn store(&self) -> &aiden_chats::store::ChatStore {
+        &self.app.services.chats
+    }
+
+    /// `llmClient.beginChatCopy`: a chat with a live reply, or one being deleted, is not copied.
+    fn begin_chat_copy(&self, chat_id: &str) -> Option<Box<dyn Fn() + '_>> {
+        if self.app.turns.live.contains_key(chat_id) || self.app.services.deleting_chats.is_deleting(chat_id) {
+            return None;
+        }
+        Some(Box::new(|| {}))
+    }
+
+    fn workspace_exists(&self, workspace_id: &str) -> Result<bool, ChatForkError> {
+        if workspace_id == crate::workspaces::DEFAULT_WORKSPACE_ID {
+            return Ok(true);
+        }
+        self.app
+            .services
+            .stores
+            .get_workspace(workspace_id)
+            .map(|workspace| workspace.is_some())
+            .map_err(|error| ChatForkError::new(ChatForkErrorCode::Unavailable, error.to_string()))
+    }
+
+    /// `reserveNoWorkspaceChat`: a private No workspace chat's copy gets its own fresh hidden
+    /// folder with the default `"ask"` permission; named workspaces keep their id.
+    fn prepare_workspace(&self, source_workspace_id: &str) -> Result<Option<WorkspaceAssignment>, ChatForkError> {
+        let is_no_workspace = self
+            .app
+            .services
+            .stores
+            .get_workspace(source_workspace_id)
+            .ok()
+            .flatten()
+            .is_some_and(|w| w.get("noWorkspace").and_then(Value::as_bool) == Some(true));
+        if !is_no_workspace {
+            return Ok(None);
+        }
+        let unavailable = |message: String| ChatForkError::new(ChatForkErrorCode::Unavailable, message);
+        let created = crate::workspaces::create_no_workspace(self.app).map_err(unavailable)?;
+        let workspace_id = created
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| unavailable("The workspace has no id.".to_owned()))?;
+        Ok(Some(WorkspaceAssignment { workspace_id, release: None }))
+    }
+
+    /// `releaseNoWorkspaceAfterChat`: drop a fresh hidden home whose copy never landed.
+    fn release_unused_workspace(&self, workspace_id: &str) -> Result<(), ChatForkError> {
+        crate::workspaces::release_no_workspace_by_id(self.app, workspace_id);
+        Ok(())
+    }
+
+    /// `unresolvedGuiArtifactMessage`: an unrecovered image blocks the copy.
+    fn blocked_reason(&self, chat_id: &str) -> Result<Option<String>, ChatForkError> {
+        Ok(crate::turns::recovery::guard_image_recovery_copy(self.app, chat_id).err())
+    }
+
+    fn supports_summaries(&self) -> bool {
+        self.app.services.fork_summaries.get().is_some()
+    }
+
+    /// `forkSummaryService.run(chatId)`: summarize in the background; each state change
+    /// refreshes the window.
+    fn start_summary(&self, chat_id: &str) {
+        if let Some(summaries) = self.app.services.fork_summaries.get() {
+            drop(summaries.run(chat_id));
+        }
+    }
+
+    fn new_chat_id(&self) -> Option<String> {
+        Some(self.app.env.ids.uuid())
+    }
+
+    /// `journal: piCompactionSessionStore` (`chat-fork-service-main.ts`): the fork carries the
+    /// source's journal through the cut, so its first turn reuses the frozen chat head and the
+    /// prompt cache. A source with no provable boundary (or an in-memory host) degrades to a
+    /// visible-history rebuild.
+    fn journal(&self) -> Option<&dyn aiden_chats::fork::ChatForkJournal> {
+        self.journal.as_ref().map(|journal| journal as &dyn aiden_chats::fork::ChatForkJournal)
+    }
+}
+
+/// The window as a fork caller. The desktop has no workspace mutation gate, so its hold never
+/// aborts.
+struct DesktopForkCaller;
+
+struct NoHold;
+
+impl WorkspaceHold for NoHold {
+    fn is_aborted(&self) -> bool {
+        false
+    }
+
+    fn release(&self) {}
+}
+
+impl aiden_chats::fork::ChatForkCaller for DesktopForkCaller {
+    fn admit_workspace(&self, _workspace_id: &str) -> Result<Box<dyn WorkspaceHold + '_>, ChatForkError> {
+        Ok(Box::new(NoHold))
+    }
+}
+
 /// Settles a finished `copyVisibleHistory`: the copy is listed, and it opens only while the person
 /// is still where they started it (`if (!mountedRef.current || chatIdRef.current !== sourceChatId)
 /// return;` in `chat-pane.tsx` `copyChat`), so a late copy never overrides newer navigation.
 pub(crate) fn finish_copy(app: &mut App, copy: crate::turns::recovery::PendingCopy) {
     app.reload_chats();
-    if *app.route() != copy.route_at_start {
+    if *app.route() != copy.route_at_start || app.is_chat_deleted(&copy.new_chat_id) {
         app.sync();
         return;
     }

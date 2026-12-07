@@ -469,6 +469,12 @@ pub fn create_mcp_tool_call_guard(
 }
 
 impl McpToolCallGuard {
+    /// This listing's object identity (`Object.is(inventory, other)`): clones of one guard share
+    /// it, a re-listing never does. Memo dependencies compare it by pointer.
+    pub fn identity(&self) -> Arc<dyn std::any::Any + Send + Sync> {
+        self.inner.clone()
+    }
+
     /// Inventory revision only; no validator compilation or RPC.
     pub fn assert_current(&self) -> Result<(), McpError> {
         match &self.inner.assert_current {

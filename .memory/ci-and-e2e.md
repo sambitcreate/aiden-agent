@@ -20,6 +20,8 @@
 ## Rust workspace builds
 
 - Parallel cargo lanes (`CARGO_TARGET_DIR=target/<lane>`) eat disk fast: stale incremental sessions, split-debuginfo `*.o` in `debug/deps` and `build/*/out/*.rcgu.o` grow past 20 GB in hours. Prune those (never a lane mid-build) and re-run a build that then reports a missing incremental session.
+- Rust e2e (`aiden_e2e::Options`) generates chat titles by default, like TS e2e: chats get model titles and a `chat-title` usage bucket, so assert the title or usage list with that in mind rather than turning titles off.
+- Process probes on a handshake path (`ps`/`lsof` around MCP stdio) must be time-bounded (`aiden_mcp::transport::probe_output`, 2 s like TS `spawnSync` timeouts); an unbounded probe on a loaded machine looks like a 10 s connect flake.
 - The shared `.git/info/exclude` lists `/rust/` and `.orch/`, which hides new Rust files from `git status`; add them with `git add -f`. Linux-only crates (`mdns-sd`) need `--offline` for a `--locked` check on macOS.
 
 ## CI telemetry

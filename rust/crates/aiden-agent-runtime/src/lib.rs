@@ -45,11 +45,13 @@ pub mod effects;
 pub mod harness;
 pub mod harness_context;
 pub mod harness_contributions;
+pub mod interrupted;
 pub mod journal;
 pub mod ports;
 pub mod retry;
 pub mod session;
 pub mod side_by_side;
+pub mod tool_loop_guard;
 
 pub use harness::{
     Accounting, AppendEach, AppendMessages, BeforeDurableTurn, BeforeQueuedUser, CompactionTriggerEvent,

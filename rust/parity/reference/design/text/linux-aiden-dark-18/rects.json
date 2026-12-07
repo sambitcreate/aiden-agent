@@ -1,0 +1,26 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 560,
+    "height": 423
+  },
+  "case-title": {
+    "x": 16,
+    "y": 16,
+    "width": 528,
+    "height": 20
+  },
+  "kbd-cmd": {
+    "x": 16,
+    "y": 385,
+    "width": 24,
+    "height": 22
+  },
+  "kbd-k": {
+    "x": 48,
+    "y": 385,
+    "width": 19.203125,
+    "height": 22
+  }
+}

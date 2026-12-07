@@ -12,6 +12,7 @@ import {
   classifyChangedPath,
   decideChangedAreas,
   detectChangedAreas,
+  isParityTestPath,
   isSafeDocumentationPath,
   parseChangedPaths,
   writeChangedAreaOutputs,
@@ -25,6 +26,7 @@ const allFalse = {
   desktop: false,
   ios: false,
   linux: false,
+  rust: false,
 };
 const allTrue = Object.fromEntries(Object.keys(allFalse).map((name) => [name, true]));
 
@@ -76,11 +78,17 @@ test("changed-area classification is conservative and table-driven", () => {
     ["native/cua-s1-forms/Package.swift", select("desktop", "catalog", "apple")],
     ["native/cua-s1-forms/Sources/AidenCuaS1FormsCore/Planner.swift", select("desktop", "catalog", "apple")],
     ["native/worktree-file-io/main.c", select("desktop", "catalog", "cli", "linux")],
-    ["protocol/aiden-remote/v1/fixtures/contract.json", select("desktop", "catalog", "cli", "ios", "android")],
-    ["protocol/aiden-appearance-v1.json", select("desktop", "catalog", "cli", "ios", "android")],
+    ["protocol/aiden-remote/v1/fixtures/contract.json", select("desktop", "catalog", "cli", "ios", "android", "rust")],
+    ["protocol/aiden-appearance-v1.json", select("desktop", "catalog", "cli", "ios", "android", "rust")],
     ["packages/cli/src/commands.ts", select("desktop", "catalog", "cli")],
     ["packages/cli/package.json", select("desktop", "catalog", "cli")],
     ["resources/model-capabilities.json", select("catalog")],
+    ["rust/crates/aiden-core/src/lib.rs", select("rust")],
+    ["rust/parity/entries/desktop.json", select("rust")],
+    ["rust/parity/reference/desktop/a11y/aiden-light-14/reference.png", select("rust")],
+    ["rust/tools/reference-shots/run.mjs", select("rust", "desktop", "catalog")],
+    ["rust/tools/linux/run.sh", select("rust", "desktop", "catalog", "linux")],
+    ["rust/Cargo.lock", select("rust")],
     ["resources/generative-ui/runtime.js", allTrue],
     ["scripts/ci-changes.mjs", allTrue],
     [".githooks/pre-commit", allTrue],
@@ -104,6 +112,53 @@ test("changed-area classification is conservative and table-driven", () => {
   }
 });
 
+test("the rust-parity decision covers TS test files without building the Rust workspace", () => {
+  for (const path of [
+    "main/services/chat.test.ts",
+    "renderer/components/chat.test.tsx",
+    "renderer/lib/chat-copy-view.test.ts",
+    "tests/e2e/chat.spec.ts",
+    "packages/cli/tests/bundle.test.mjs",
+  ]) {
+    const result = analyzeChangedPaths([path]);
+    assert.equal(result["rust-parity"], true, path);
+    assert.equal(result.rust, false, `a TS test change must not run the Rust build: ${path}`);
+    assert.equal(isParityTestPath(path), true, path);
+  }
+  // A script change is infrastructure: it already selects every job, Rust included.
+  assert.equal(analyzeChangedPaths(["scripts/check-ci-policy.test.mjs"])["rust-parity"], true);
+  assert.equal(analyzeChangedPaths(["scripts/check-ci-policy.test.mjs"]).rust, true);
+  assert.equal(isParityTestPath("scripts/check-ci-policy.test.mjs"), true);
+  for (const path of [
+    "docs/guide.md",
+    "renderer/components/chat.tsx",
+    "main/services/chat.ts",
+    "tests/e2e/chat.ts",
+    "rust/crates/aiden-core/src/lib.rs",
+    "node_modules/pkg/index.test.ts",
+  ]) {
+    assert.equal(isParityTestPath(path), false, path);
+  }
+  assert.equal(analyzeChangedPaths(["docs/guide.md"])["rust-parity"], false);
+  assert.equal(analyzeChangedPaths(["renderer/components/chat.tsx"])["rust-parity"], false);
+  // A Rust change selects every Rust job, the parity check included.
+  assert.equal(analyzeChangedPaths(["rust/parity/entries/desktop.json"])["rust-parity"], true);
+  assert.equal(analyzeChangedPaths(["rust/crates/aiden-core/src/lib.rs"]).rust, true);
+  assert.equal(analyzeChangedPaths(["unknown/new-file.bin"])["rust-parity"], true);
+
+  const directory = mkdtempSync(join(tmpdir(), "ci-changes-rust-"));
+  try {
+    const outputPath = join(directory, "output");
+    writeChangedAreaOutputs(analyzeChangedPaths(["main/services/chat.test.ts"]), outputPath);
+    const output = readFileSync(outputPath, "utf8");
+    assert.match(output, /^rust=false$/mu);
+    assert.match(output, /^rust-parity=true$/mu);
+    assert.match(output, /^desktop=true$/mu);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("scoped paths never select mobile or Apple jobs for desktop-only server changes", () => {
   const desktopServer = decideChangedAreas(["main/services/chat.ts", "renderer/components/chat.tsx"]);
   assert.equal(desktopServer.ios, false);
@@ -114,7 +169,7 @@ test("scoped paths never select mobile or Apple jobs for desktop-only server cha
   // contract consumer.
   assert.deepEqual(
     decideChangedAreas(["protocol/aiden-remote/v1/fixtures/contract.json", "main/services/aiden-remote-router.ts"]),
-    select("desktop", "catalog", "cli", "linux", "ios", "android"),
+    select("desktop", "catalog", "cli", "linux", "ios", "android", "rust"),
   );
   // A CLI-only change keeps the desktop lanes, which run the CLI package tests.
   assert.deepEqual(decideChangedAreas(["packages/cli/src/commands.ts", ".memory/cli.md"]), select("desktop", "catalog", "cli"));
@@ -221,6 +276,7 @@ test("documentation-only decisions are restricted to the explicit safe paths", (
     {
       ...allFalse,
       areas: allFalse,
+      "rust-parity": false,
       changedCount: 7,
       safeDocsOnly: true,
       reason: "documentation-only",
@@ -229,6 +285,7 @@ test("documentation-only decisions are restricted to the explicit safe paths", (
   assert.deepEqual(analyzeChangedPaths(["CLAUDE.md", "renderer/components/chat.tsx"]), {
     ...desktopOnly,
     areas: desktopOnly,
+    "rust-parity": false,
     changedCount: 2,
     safeDocsOnly: false,
     reason: "changed-paths",
@@ -239,6 +296,7 @@ test("marketing assets skip every check only when nothing else changed", () => {
   assert.deepEqual(analyzeChangedPaths(["marketing/rive/exports/aiden.riv", "marketing/rive/README.md", "docs/guide.md"]), {
     ...allFalse,
     areas: allFalse,
+    "rust-parity": false,
     changedCount: 3,
     safeDocsOnly: false,
     reason: "marketing-only",
@@ -246,6 +304,7 @@ test("marketing assets skip every check only when nothing else changed", () => {
   assert.deepEqual(analyzeChangedPaths(["marketing/rive/aiden/scene.rml", "renderer/components/chat.tsx"]), {
     ...desktopOnly,
     areas: desktopOnly,
+    "rust-parity": false,
     changedCount: 2,
     safeDocsOnly: false,
     reason: "changed-paths",

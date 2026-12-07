@@ -1,18 +1,23 @@
-//! Settings → About diagnostics support (`main/services/diagnostic-support.ts`), the v0.2 part:
-//! the bounded local status, the privacy-safe JSON.gz export built from the journal snapshot, and
-//! deleting only diagnostic files.
+//! Settings → About diagnostics support (`main/services/diagnostic-support.ts`): the bounded local
+//! status, the privacy-safe JSON.gz export built from the journal snapshot plus the diagnostic
+//! health counters and (when the person opts in) local crash dumps, and deleting only diagnostic
+//! files.
 //!
-//! The subagent journal, diagnostic-health database and Crashpad dumps are later milestones; the
-//! bundle keeps their empty shapes so a reader sees the same manifest. The export never contains
-//! prompts, responses, paths, URLs or credentials: it is built from the journal's already
-//! normalized records, every record is re-validated, and a final scan refuses a bundle that still
-//! carries URL/path/credential shapes.
+//! The subagent runtime journal is a later milestone (subagents are v0.4); the bundle keeps its
+//! empty shape so a reader sees the same manifest. The export never contains prompts, responses,
+//! paths, URLs or credentials: it is built from the journal's already normalized records, every
+//! record is re-validated, and a final scan refuses a bundle that still carries
+//! URL/path/credential shapes.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use aiden_core::{IdSource, RandomIds};
+use aiden_core::{Clock as _, IdSource, RandomIds};
 use aiden_json::{Object, Value};
+use base64::Engine as _;
+use fancy_regex::Regex as FancyRegex;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -20,25 +25,66 @@ use flate2::write::GzEncoder;
 use crate::diagnostic_contract::{
     self as contract, Area, Level, exportable_fields, is_diagnostic_code, is_diagnostic_event_name, normalize_fields,
 };
+use crate::diagnostic_health::DiagnosticHealth;
 use crate::diagnostic_journal::{Journal, JournalError, JournalProfile, MAX_DIAGNOSTIC_LOG_FILES};
+use crate::diagnostic_ref_salt::{DIAGNOSTIC_REF_SALT_FILE, forget_diagnostic_ref_salt};
 
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const EXPORT_VERSION: i64 = 1;
-/// `DIAGNOSTIC_REF_SALT_FILE` (`diagnostic-ref-salt.ts`); deleting diagnostics removes it too.
-const DIAGNOSTIC_REF_SALT_FILE: &str = "diagnostic-ref-salt";
+/// `MAX_CRASH_DUMPS`.
+pub const MAX_CRASH_DUMPS: usize = 3;
+/// `MAX_CRASH_DUMP_BYTES`.
+pub const MAX_CRASH_DUMP_BYTES: u64 = 16 * 1024 * 1024;
+/// `CRASH_DUMP_MAX_AGE_MS`.
+pub const CRASH_DUMP_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
+/// `SAFE_DIAGNOSTIC_NAMES`: what status counts besides the journal candidates.
 const SAFE_NAMES: [&str; 8] = [
+    "aiden.log",
+    "aiden-dev.log",
     "aiden-fatal.log",
     "aiden-dev.legacy.log",
     "aiden-dev.legacy.prev.log",
-    "aiden-dev.prev.log",
     "subagent-runtime.log",
     "subagent-runtime.prev.log",
     "diagnostic-health.json",
-    "aiden-dev.log",
 ];
 
-/// `DiagnosticSupportStatus` as Settings → About reads it (crash dumps are a later milestone).
+/// The extra names `deleteAllDiagnosticData` sweeps after the journal candidates.
+const DELETE_NAMES: [&str; 7] = [
+    "aiden-dev.prev.log",
+    "aiden-dev.legacy.log",
+    "aiden-dev.legacy.prev.log",
+    "subagent-runtime.log",
+    "subagent-runtime.prev.log",
+    "diagnostic-health.json",
+    DIAGNOSTIC_REF_SALT_FILE,
+];
+
+/// The two private roots the support surface reads (`DiagnosticSupportRoots`).
+pub struct SupportRoots<'a> {
+    /// `<userData>/logs`.
+    pub logs_path: &'a Path,
+    /// Crashpad's dumps directory.
+    pub crash_dumps_path: &'a Path,
+}
+
+/// `DiagnosticModeStatus`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticMode {
+    /// Capture is on for this run.
+    pub enabled: bool,
+    /// Always null: local capture ends with the process.
+    pub expires_at: Option<String>,
+    /// Always true.
+    pub disables_on_restart: bool,
+    /// `status().diagnosticMode.crashDumpCount`.
+    pub crash_dump_count: usize,
+}
+
+static DIAGNOSTIC_MODE: AtomicBool = AtomicBool::new(false);
+
+/// `DiagnosticSupportStatus` as Settings → About reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportStatus {
     pub retained_bytes: u64,
@@ -47,6 +93,8 @@ pub struct SupportStatus {
     pub newest_at: Option<String>,
     pub sink_failed: bool,
     pub dropped_writes: u64,
+    /// Explicit local crash capture, off until the person turns it on.
+    pub diagnostic_mode: DiagnosticMode,
 }
 
 /// `createDiagnosticExport` options.
@@ -56,8 +104,13 @@ pub struct ExportOptions<'a> {
     pub app_version: &'a str,
     pub runtime_profile: JournalProfile,
     pub now_ms: i64,
+    /// Crashpad's dumps directory (`diagnosticSupportStatus(roots)`'s `crashDumpsPath`).
+    pub crash_dumps_path: Option<&'a Path>,
+    /// `includeCrashDumps`: only an explicit "include" reads dump contents.
+    pub include_crash_dumps: bool,
 }
 
+/// `journalCandidateNames()`.
 fn journal_candidates() -> Vec<String> {
     let mut names = vec!["aiden-fatal.log".to_owned()];
     for base in ["aiden.log", "aiden-dev.log"] {
@@ -66,6 +119,12 @@ fn journal_candidates() -> Vec<String> {
             names.push(format!("{base}.{index}"));
         }
     }
+    names
+}
+
+/// `[...journalCandidateNames(), ...SAFE_DIAGNOSTIC_NAMES]` (status).
+fn status_candidates() -> Vec<String> {
+    let mut names = journal_candidates();
     names.extend(SAFE_NAMES.iter().map(|name| (*name).to_owned()));
     names
 }
@@ -107,13 +166,149 @@ fn records_from(text: &str) -> Result<Vec<Value>, JournalError> {
     Ok(records)
 }
 
-/// `diagnosticSupportStatus`.
-pub fn diagnostic_support_status(journal: &Journal, logs_path: &Path) -> Result<SupportStatus, JournalError> {
-    create_private_directory(logs_path)?;
+/// One Crashpad dump the support surface may read.
+struct CrashDump {
+    path: PathBuf,
+    name: String,
+    bytes: u64,
+    mtime_ms: i64,
+}
+
+fn modified_ms(metadata: &std::fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn set_private_file_mode(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        drop(std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)));
+    }
+}
+
+/// `crashDumpCandidates`: only regular single-link `.dmp` files under the dumps root; expired or
+/// oversized dumps are removed, the newest three stay (each chmod 0600). Never reads a dump.
+fn crash_dump_candidates(dumps_path: &Path, now_ms: i64) -> Result<Vec<CrashDump>, JournalError> {
+    create_private_directory(dumps_path)?;
+    let entries = std::fs::read_dir(dumps_path)?;
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".dmp") {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if !file_type.is_file() || file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(JournalError::Io(error)),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() || link_count(&metadata) != 1 {
+            continue;
+        }
+        let mtime_ms = modified_ms(&metadata);
+        if mtime_ms < now_ms.saturating_sub(CRASH_DUMP_MAX_AGE_MS) || metadata.len() > MAX_CRASH_DUMP_BYTES {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(JournalError::Io(error)),
+            }
+            continue;
+        }
+        set_private_file_mode(&path);
+        candidates.push(CrashDump { path, name, bytes: metadata.len(), mtime_ms });
+    }
+    candidates.sort_by_key(|left| std::cmp::Reverse(left.mtime_ms));
+    for stale in candidates.iter().skip(MAX_CRASH_DUMPS) {
+        match std::fs::remove_file(&stale.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(JournalError::Io(error)),
+        }
+    }
+    candidates.truncate(MAX_CRASH_DUMPS);
+    Ok(candidates)
+}
+
+/// Read a dump the way TS opens it (`O_RDONLY | O_NOFOLLOW`): a link swapped in after the
+/// candidate scan fails, and a file that is no longer single-link or changed size is refused.
+fn read_dump_no_follow(path: &Path, expected: u64) -> Result<Vec<u8>, JournalError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(NO_FOLLOW);
+    }
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || link_count(&metadata) != 1 || metadata.len() != expected {
+        return Err(JournalError::UnusablePath("A crash dump changed during export.".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != expected {
+        return Err(JournalError::UnusablePath("A crash dump changed during export.".to_owned()));
+    }
+    Ok(bytes)
+}
+
+/// `O_NOFOLLOW` (`<fcntl.h>`): 0x100 on macOS and the BSDs, 0o400000 on Linux.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd"))]
+const NO_FOLLOW: i32 = 0x0100;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd"))))]
+const NO_FOLLOW: i32 = 0o400_000;
+
+/// `pruneExpiredDiagnosticCrashDumps`.
+pub fn prune_expired_diagnostic_crash_dumps(dumps_path: &Path) -> Result<(), JournalError> {
+    drop(crash_dump_candidates(dumps_path, now_ms())?);
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    aiden_core::SystemClock::new().now_ms()
+}
+
+/// `diagnosticModeStatus`.
+pub fn diagnostic_mode_status() -> DiagnosticMode {
+    DiagnosticMode {
+        enabled: DIAGNOSTIC_MODE.load(Ordering::SeqCst),
+        expires_at: None,
+        disables_on_restart: true,
+        crash_dump_count: 0,
+    }
+}
+
+/// `enableLocalCrashCapture(start)`: the first call starts local capture, later calls are
+/// idempotent. Nothing is sent anywhere.
+pub fn enable_local_crash_capture(start: impl FnOnce()) -> DiagnosticMode {
+    if !DIAGNOSTIC_MODE.swap(true, Ordering::SeqCst) {
+        start();
+    }
+    diagnostic_mode_status()
+}
+
+/// `diagnosticSupportStatus`: the bounded local evidence, never a path.
+pub fn diagnostic_support_status(
+    journal: &Journal,
+    health: &DiagnosticHealth,
+    roots: &SupportRoots<'_>,
+) -> Result<SupportStatus, JournalError> {
+    create_private_directory(roots.logs_path)?;
     let journal_status = journal.status();
     let mut files = Vec::new();
-    for name in journal_candidates() {
-        let candidate = logs_path.join(name);
+    for name in status_candidates() {
+        let candidate = roots.logs_path.join(name);
         if read_private(&candidate)?.is_some() {
             files.push(candidate);
         }
@@ -148,14 +343,19 @@ pub fn diagnostic_support_status(journal: &Journal, logs_path: &Path) -> Result<
             Err(_) => corrupt = true,
         }
     }
+    let dumps = crash_dump_candidates(roots.crash_dumps_path, now_ms())?;
+    retained_bytes = retained_bytes.saturating_add(dumps.iter().map(|dump| dump.bytes).sum::<u64>());
     times.sort();
+    let mut mode = diagnostic_mode_status();
+    mode.crash_dump_count = dumps.len();
     Ok(SupportStatus {
         retained_bytes,
-        file_count: files.len(),
+        file_count: files.len() + dumps.len(),
         oldest_at: times.first().cloned(),
         newest_at: times.last().cloned(),
-        sink_failed: journal_status.write_failed || corrupt,
+        sink_failed: journal_status.write_failed || corrupt || health.persistence_failed(),
         dropped_writes: journal_status.dropped_writes,
+        diagnostic_mode: mode,
     })
 }
 
@@ -333,6 +533,8 @@ fn arch_name() -> &'static str {
 fn manifest(
     options: &ExportOptions<'_>,
     general_records: usize,
+    health_days: usize,
+    crash_dumps: usize,
     oldest_at: Option<&str>,
     newest_at: Option<&str>,
 ) -> Value {
@@ -351,8 +553,8 @@ fn manifest(
     let mut included = Object::new();
     included.insert("generalRecords", Value::from(general_records));
     included.insert("subagentRecords", Value::from(0));
-    included.insert("healthDays", Value::from(0));
-    included.insert("crashDumps", Value::from(0));
+    included.insert("healthDays", Value::from(health_days));
+    included.insert("crashDumps", Value::from(crash_dumps));
     let omitted = Value::Array(
         [
             "prompts and responses",
@@ -377,23 +579,17 @@ fn manifest(
     Value::Object(manifest)
 }
 
+/// `PROHIBITED_TEXT` (case-insensitive, as the TS `/iu` regex): credentials, tokens, URLs, local
+/// paths and drive letters. A pattern that cannot compile fails closed.
+static PROHIBITED_TEXT: LazyLock<Option<FancyRegex>> = LazyLock::new(|| {
+    FancyRegex::new(
+        r#"(?i)(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+|(?:AKIA|AIza|gh[pousr]_|github_pat_|npm_|sk-)[A-Za-z0-9_-]+|(?:https?|wss?|file)://|(?:^|[\s"'])/(?:Users|home|workspace|private|tmp)/|[A-Za-z]:[\\/]"#,
+    )
+    .ok()
+});
+
 fn prohibited_text(text: &str) -> bool {
-    const MARKERS: [&str; 12] = [
-        "http://",
-        "https://",
-        "wss://",
-        "ws://",
-        "file://",
-        "/Users/",
-        "/home/",
-        "/workspace/",
-        "/private/",
-        "/tmp/",
-        "C:\\",
-        "Bearer ",
-    ];
-    let lower = text.to_ascii_lowercase();
-    MARKERS.iter().any(|marker| lower.contains(&marker.to_ascii_lowercase()))
+    PROHIBITED_TEXT.as_ref().is_none_or(|pattern| pattern.is_match(text).unwrap_or(true))
 }
 
 fn write_export(destination: &Path, bytes: &[u8]) -> Result<(), JournalError> {
@@ -434,10 +630,12 @@ fn write_export(destination: &Path, bytes: &[u8]) -> Result<(), JournalError> {
     Ok(())
 }
 
-/// `createDiagnosticExport`: snapshot the journal, project every record, validate, gzip and write
-/// the destination atomically (0600). Returns the manifest.
+/// `createDiagnosticExport`: flush the health counters, snapshot the journal, project every
+/// record, include the health days (and, only when asked, local crash dumps), validate, gzip and
+/// write the destination atomically (0600). Returns the manifest.
 pub fn create_diagnostic_export(
     journal: &Journal,
+    health: &DiagnosticHealth,
     logs_path: &Path,
     options: &ExportOptions<'_>,
 ) -> Result<Value, JournalError> {
@@ -452,6 +650,8 @@ pub fn create_diagnostic_export(
     }
     builder.create(&staging)?;
     let result = (|| -> Result<Value, JournalError> {
+        // `flushDiagnosticHealth()` rides with the snapshot: an exported count is a published one.
+        health.flush(None);
         let snapshot = journal.snapshot_files(&staging.join("general"), options.now_ms).wait()?;
         let mut general = Vec::new();
         let mut times = Vec::new();
@@ -467,22 +667,48 @@ pub fn create_diagnostic_export(
                 general.push(projected);
             }
         }
+        let health_value = health.snapshot();
+        let health_days = health_value.get("days").and_then(Value::as_array).map_or(0, Vec::len);
+        let dumps = match (options.include_crash_dumps, options.crash_dumps_path) {
+            (true, Some(dumps_path)) => crash_dump_candidates(dumps_path, options.now_ms)?,
+            _ => Vec::new(),
+        };
+        let mut crash_dumps = Vec::new();
+        for dump in &dumps {
+            if dump.bytes > MAX_CRASH_DUMP_BYTES {
+                return Err(JournalError::UnusablePath("A crash dump exceeds the export budget.".to_owned()));
+            }
+            let bytes = read_dump_no_follow(&dump.path, dump.bytes)?;
+            let mut encoded = Object::new();
+            encoded.insert("name", Value::from(dump.name.as_str()));
+            encoded.insert("bytes", Value::from(dump.bytes as f64));
+            encoded.insert("base64", Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)));
+            crash_dumps.push(Value::Object(encoded));
+        }
         times.sort();
-        let manifest =
-            manifest(options, general.len(), times.first().map(String::as_str), times.last().map(String::as_str));
-        let mut health = Object::new();
-        health.insert("version", Value::from(1));
-        health.insert("days", Value::Array(Vec::new()));
+        let manifest = manifest(
+            options,
+            general.len(),
+            health_days,
+            crash_dumps.len(),
+            times.first().map(String::as_str),
+            times.last().map(String::as_str),
+        );
         let mut bundle = Object::new();
         bundle.insert("manifest", manifest.clone());
         bundle.insert("general", Value::Array(general));
         bundle.insert("subagents", Value::Array(Vec::new()));
-        bundle.insert("health", Value::Object(health));
-        let bundle = Value::Object(bundle);
-        let scan = aiden_json::to_string(&bundle);
+        bundle.insert("health", health_value);
+        // `JSON.stringify({ manifest, general, subagents, health })`: the scan covers every
+        // projected record but never the opaque crash-dump bytes the person chose to include.
+        let scan = aiden_json::to_string(&Value::Object(bundle.clone()));
         if prohibited_text(&scan) {
             return Err(JournalError::UnusablePath("Diagnostic export privacy validation failed.".to_owned()));
         }
+        if !crash_dumps.is_empty() {
+            bundle.insert("crashDumps", Value::Array(crash_dumps));
+        }
+        let bundle = Value::Object(bundle);
         let serialized = aiden_json::to_string_pretty(&bundle);
         if serialized.len() > MAX_EXPORT_BYTES {
             return Err(JournalError::UnusablePath("Diagnostic export exceeds its total budget.".to_owned()));
@@ -512,10 +738,39 @@ pub fn read_diagnostic_export(path: &Path) -> Result<Value, JournalError> {
     Ok(bundle)
 }
 
-/// `deleteAllDiagnosticData`: the journal owns its files and their ordering; known side files are
-/// removed beside it, and nothing else (settings, chats, credentials) is touched.
-pub fn delete_all_diagnostic_data(journal: &Journal, logs_path: &Path) -> Result<(), JournalError> {
-    create_private_directory(logs_path)?;
+/// The TS delete case's `context.mock.method(fs.rm)` on the inactive journal's sweep.
+pub trait SupportFaults: Send + Sync {
+    /// Before a side file is removed; an error fails the deletion and is reported.
+    fn before_remove(&self, _path: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// No injected faults.
+#[derive(Debug, Default)]
+pub struct NoSupportFaults;
+
+impl SupportFaults for NoSupportFaults {}
+
+/// `deleteAllDiagnosticData`: the journal owns its files and their ordering; the health database,
+/// the reference salt and Crashpad's dumps go with it, and nothing else (settings, chats,
+/// credentials) is touched.
+pub fn delete_all_diagnostic_data(
+    journal: &Journal,
+    health: &DiagnosticHealth,
+    roots: &SupportRoots<'_>,
+) -> Result<(), JournalError> {
+    delete_all_diagnostic_data_with_faults(journal, health, roots, &NoSupportFaults)
+}
+
+/// [`delete_all_diagnostic_data`] with an injectable side-file removal (tests).
+pub fn delete_all_diagnostic_data_with_faults(
+    journal: &Journal,
+    health: &DiagnosticHealth,
+    roots: &SupportRoots<'_>,
+    faults: &dyn SupportFaults,
+) -> Result<(), JournalError> {
+    create_private_directory(roots.logs_path)?;
     // The live journal owns deletion ordering: its files may already hold records admitted after
     // the request (including rotations), so the fallback sweep leaves them alone.
     let owned: Vec<PathBuf> = journal.status().path.map_or_else(Vec::new, |target| {
@@ -524,18 +779,46 @@ pub fn delete_all_diagnostic_data(journal: &Journal, logs_path: &Path) -> Result
         owned
     });
     journal.delete_files().wait()?;
-    for name in journal_candidates().into_iter().chain(std::iter::once(DIAGNOSTIC_REF_SALT_FILE.to_owned())) {
-        let candidate = logs_path.join(name);
+    health.delete().map_err(|error| JournalError::Io(error.0))?;
+    for name in journal_candidates().into_iter().chain(DELETE_NAMES.iter().map(|name| (*name).to_owned())) {
+        let candidate = roots.logs_path.join(name);
         if owned.contains(&candidate) {
             continue;
         }
         match std::fs::symlink_metadata(&candidate) {
             Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
+                faults.before_remove(&candidate)?;
                 std::fs::remove_file(&candidate)?;
             }
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // TS calls `fs.rm(..., { force: true })` for every allowlist name, present or not;
+            // the fault seam sees that call too (and a real ENOENT is still a success).
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                faults.before_remove(&candidate)?;
+            }
             Err(error) => return Err(JournalError::Io(error)),
+        }
+    }
+    // New references must not link to ones in earlier exports.
+    forget_diagnostic_ref_salt();
+    create_private_directory(roots.crash_dumps_path)?;
+    delete_crash_dumps_under(roots.crash_dumps_path)?;
+    Ok(())
+}
+
+/// Crashpad files dumps in subfolders; a link is neither a file nor a folder here, so none is
+/// followed.
+fn delete_crash_dumps_under(directory: &Path) -> Result<(), JournalError> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            delete_crash_dumps_under(&entry.path())?;
+        } else if file_type.is_file() && entry.file_name().to_string_lossy().ends_with(".dmp") {
+            std::fs::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -560,5 +843,32 @@ mod tests {
         assert!(prohibited_text("at /Users/jane/x"));
         assert!(prohibited_text("https://example.com"));
         assert!(!prohibited_text("a local diagnostic record"));
+    }
+
+    /// The TS `PROHIBITED_TEXT` shapes, including the ones a substring list would miss.
+    #[test]
+    fn prohibited_text_matches_the_ts_pattern() {
+        for text in [
+            "Authorization: basic dXNlcjpwYXNz",
+            "BEARER abc.def",
+            "key AKIAABCDEFGH",
+            "AIzaSyExample",
+            "ghp_example1234",
+            "github_pat_ABC",
+            "npm_token123",
+            "sk-proj-123",
+            "wss://host",
+            "FILE://x",
+            "\"/home/jane/",
+            "D:/work",
+            "e:\\work",
+            &aiden_json::to_string(&Value::from("https://example.com/a")),
+        ] {
+            assert!(prohibited_text(text), "{text}");
+        }
+        // TS only flags a path segment at the start or after whitespace or a quote.
+        for text in ["relative/Users/jane/", "a local record", "2026-08-27T12:00:00.000Z"] {
+            assert!(!prohibited_text(text), "{text}");
+        }
     }
 }

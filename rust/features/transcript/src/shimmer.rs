@@ -29,7 +29,21 @@ pub fn estimate_width(label: &str, font: &TextStyle) -> f32 {
 
 /// A label that shimmers while `active`. Keyed `{key}-shimmer` while the sweep is mounted.
 pub fn shimmer_label(key: &str, label: &str, active: bool, paused: bool, font: TextStyle, p: &Pal) -> El {
-    let base = text(label.to_owned()).font(font).color(p.text2).nowrap();
+    shimmer_label_with_find(key, label, active, paused, font, p, None)
+}
+
+/// [`shimmer_label`] with Find-in-chat painting: the visible copy is painted, the sweep's
+/// `a11y_hidden` duplicate never is, so a search counts the label once.
+pub fn shimmer_label_with_find(
+    key: &str,
+    label: &str,
+    active: bool,
+    paused: bool,
+    font: TextStyle,
+    p: &Pal,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
+    let base = crate::chat_find_bar::painted(find, text(label.to_owned()).font(font).color(p.text2).nowrap());
     if !active {
         return base.key(key.to_owned());
     }

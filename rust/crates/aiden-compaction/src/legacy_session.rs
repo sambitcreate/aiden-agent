@@ -63,9 +63,26 @@ pub struct LegacyPiMigrationProjection {
     pub target_context: LegacyPiContext,
 }
 
+/// The counts of what the in-memory conversion would change (`changes` of the TS receipt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyPiMigrationChanges {
+    /// Compaction entries whose retained tail is materialized.
+    pub materialized_retained_tail_checkpoints: usize,
+    /// `custom` entries preserved as-is.
+    pub preserved_custom_entries: usize,
+    /// `model_change` entries preserved as-is.
+    pub preserved_model_changes: usize,
+    /// Entries off the active branch preserved as-is.
+    pub preserved_abandoned_entries: usize,
+}
+
 /// `LegacyPiMigrationVerification`: counts and hashes only (no journal content).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LegacyPiMigrationVerification {
+    /// Always `pi-session-v3`.
+    pub format: &'static str,
+    /// Always `pi-session-v4`.
+    pub target_format: &'static str,
     /// Source sha256.
     pub source_sha256: String,
     /// Session id.
@@ -84,6 +101,12 @@ pub struct LegacyPiMigrationVerification {
     pub abandoned_entry_count: usize,
     /// The final record was torn.
     pub torn_final_line: bool,
+    /// The conversion always rewrites the journal (`wouldChange`).
+    pub would_change: bool,
+    /// What the conversion changes.
+    pub changes: LegacyPiMigrationChanges,
+    /// Always `context_parity`.
+    pub validation: &'static str,
 }
 
 const LEGACY_SESSION_VERSION: f64 = 3.0;
@@ -641,6 +664,8 @@ pub fn verify_legacy_pi_migration(contents: &str) -> Result<LegacyPiMigrationVer
     let count =
         |entry_type_name: &str| session.entries.iter().filter(|entry| entry_type(entry) == entry_type_name).count();
     Ok(LegacyPiMigrationVerification {
+        format: "pi-session-v3",
+        target_format: "pi-session-v4",
         source_sha256: crate::session_migration::sha256_hex(contents.as_bytes()),
         session_id: session.header.id.clone(),
         entry_count: session.entries.len(),
@@ -650,5 +675,13 @@ pub fn verify_legacy_pi_migration(contents: &str) -> Result<LegacyPiMigrationVer
         compaction_count: count("compaction"),
         abandoned_entry_count,
         torn_final_line: session.torn_final_line,
+        would_change: true,
+        changes: LegacyPiMigrationChanges {
+            materialized_retained_tail_checkpoints: count("compaction"),
+            preserved_custom_entries: count("custom"),
+            preserved_model_changes: count("model_change"),
+            preserved_abandoned_entries: abandoned_entry_count,
+        },
+        validation: "context_parity",
     })
 }

@@ -80,13 +80,29 @@ pub fn switch_key(id: CommandId) -> String {
     format!("shortcut-{}-switch", id.as_str())
 }
 
+/// Updates the active recorder command and notifies the host (`shortcut:setRecording`).
+fn set_recording<H: SettingsHost>(host: &mut H, next: Option<CommandId>) {
+    let was = host.settings_ui().shortcut_editor.recording.is_some();
+    host.settings_ui_mut().shortcut_editor.recording = next;
+    let is = next.is_some();
+    if was != is {
+        host.set_shortcut_recording(is);
+    }
+}
+
+/// Releases shortcut-recorder suspension when leaving/unmounting the Keyboard shortcuts page.
+pub fn release_recording<H: SettingsHost>(host: &mut H) {
+    host.settings_ui_mut().shortcut_editor.recording = None;
+    host.set_shortcut_recording(false);
+}
+
 /// Finishes an in-flight shortcut save (`shortcut:set` resolved or rejected): the toast, and on
 /// a refusal the "Shortcut not changed" callout, offering the replacement for a conflict.
 pub fn finish_mutation<H: SettingsHost>(host: &mut H, result: Result<(), String>) {
     let kp = keyboard_platform(host.platform());
+    set_recording(host, None);
     let editor = &mut host.settings_ui_mut().shortcut_editor;
     editor.saving = false;
-    editor.recording = None;
     let mutation = editor.in_flight.take();
     let wanted = match &mutation {
         Some(ShortcutMutation::SetBinding { command_id, binding: Some(binding) })
@@ -118,11 +134,11 @@ fn dispatch_mutation<H: SettingsHost>(host: &mut H, mutation: ShortcutMutation) 
     if host.settings_ui().shortcut_editor.saving {
         return;
     }
+    set_recording(host, None);
     let editor = &mut host.settings_ui_mut().shortcut_editor;
     editor.saving = true;
     editor.error = None;
     editor.pending_replacement = None;
-    editor.recording = None;
     editor.in_flight = Some(mutation.clone());
     if let Some(res) = host.start_shortcut_mutation(mutation) {
         finish_mutation(host, res);
@@ -409,19 +425,24 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
                 return;
             }
             let cur = s.settings_ui().shortcut_editor.recording;
-            s.settings_ui_mut().shortcut_editor.recording = if cur == Some(id) { None } else { Some(id) };
+            set_recording(s, if cur == Some(id) { None } else { Some(id) });
+        })
+        .on_focus_change(move |s: &mut H, focused: bool, _tx: &mut Tx| {
+            if !focused && s.settings_ui().shortcut_editor.recording == Some(id) {
+                set_recording(s, None);
+            }
         })
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
             if s.settings_ui().shortcut_editor.recording != Some(id) {
                 return false;
             }
             if ev.key == Key::Escape {
-                s.settings_ui_mut().shortcut_editor.recording = None;
+                set_recording(s, None);
                 return true;
             }
             // Tab cancels and lets focus move on.
             if ev.key == Key::Tab {
-                s.settings_ui_mut().shortcut_editor.recording = None;
+                set_recording(s, None);
                 return false;
             }
             if let Some(accel) = recorded_accelerator(ev, tx, s.platform()) {

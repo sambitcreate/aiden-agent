@@ -28,6 +28,7 @@ use aiden_remote_server::access::{
     AccessStatus, BonjourFailure, BonjourInput, BonjourPublisher, NoTailscale, RemoteAccessOptions,
     RemoteAccessService, ServedIdentity, SetupReview, SystemBonjour,
 };
+use aiden_remote_server::router::RequestLog;
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::SseTiming;
 use aiden_remote_tls::{TlsIdentityOptions, load_or_create_tls_identity};
@@ -58,6 +59,105 @@ pub struct DesktopRemoteConfig {
     /// When `true` (e.g. `AIDEN_REMOTE_LOOPBACK_ONLY=1` in tests), binds `127.0.0.1` only and
     /// skips system Bonjour (`dns-sd`).
     pub loopback_only: bool,
+    /// Where request outcomes go (`writeRemoteLog`): the health aggregate and, in production,
+    /// the journal's failed/slow request events. `None` records nothing.
+    pub diagnostics: Option<RemoteDiagnostics>,
+}
+
+/// The desktop's diagnostics sinks for Remote requests.
+#[derive(Clone)]
+pub struct RemoteDiagnostics {
+    /// The diagnostics journal.
+    pub journal: Arc<aiden_analytics::diagnostic_journal::Journal>,
+    /// The 90-day health counters.
+    pub health: Arc<aiden_analytics::diagnostic_health::DiagnosticHealth>,
+    /// `currentRuntimeProfile().id === "production"`.
+    pub production: bool,
+}
+
+/// `remoteRouteCategory`: the coarse, content-free bucket a route label falls in.
+fn remote_route_category(route: &str) -> &'static str {
+    let lower = route.to_lowercase();
+    if route == "health" {
+        "health"
+    } else if route.starts_with("pairing") {
+        "pairing"
+    } else if route.starts_with("bot") {
+        if route == "botFiles" { "files" } else { "bots" }
+    } else if lower.contains("workspace") {
+        "workspaces"
+    } else if lower.contains("file") || lower.contains("attachment") {
+        "files"
+    } else if lower.contains("git") {
+        "git"
+    } else if lower.contains("schedule") {
+        "schedules"
+    } else if lower.contains("usage") {
+        "usage"
+    } else if lower.contains("speech") {
+        "speech"
+    } else if ["chat", "turn", "stream", "approval", "model"].iter().any(|needle| lower.contains(needle)) {
+        "chats"
+    } else {
+        "unknown"
+    }
+}
+
+/// `writeRemoteLog`'s request branch: every request counts in the health aggregate; in
+/// production a failed (4xx/5xx) or slow (>= 2 s) request also writes one content-free journal
+/// event. Nothing here names a chat, a path or a device.
+pub fn record_remote_request(diagnostics: &RemoteDiagnostics, entry: &RequestLog, now_ms: i64) {
+    use aiden_analytics::diagnostic_contract::{Area, EventInput, Level, Outcome};
+    let status = i64::from(entry.status);
+    let latency_ms = entry.latency_ms.max(0);
+    diagnostics.health.record_remote_request_health(status as f64, latency_ms as f64, now_ms);
+    if !diagnostics.production || !(status >= 400 || latency_ms >= 2_000) {
+        return;
+    }
+    let level = if status >= 500 {
+        Level::Error
+    } else if status >= 400 {
+        Level::Warn
+    } else {
+        Level::Info
+    };
+    let event = if status >= 400 { "remote-request-failed" } else { "remote-request-slow" };
+    let mut input = EventInput::new(level, Area::Remote, event).outcome(if status >= 500 {
+        Outcome::Failed
+    } else {
+        Outcome::Degraded
+    });
+    if status >= 500 {
+        input.code = Some("internal-error");
+    }
+    let mut fields = aiden_json::Object::new();
+    fields.insert("routeCategory", aiden_json::Value::from(remote_route_category(entry.route)));
+    fields.insert("method", aiden_json::Value::from(entry.method.as_str()));
+    if let Some(route_path) = &entry.route_path {
+        fields.insert("route", aiden_json::Value::from(route_path.as_str()));
+    }
+    fields.insert(
+        "statusClass",
+        aiden_json::Value::from(if status >= 500 {
+            "5xx"
+        } else if status >= 400 {
+            "4xx"
+        } else {
+            "2xx"
+        }),
+    );
+    fields.insert(
+        "latencyBucket",
+        aiden_json::Value::from(if latency_ms >= 10_000 {
+            "10s-plus"
+        } else if latency_ms >= 5_000 {
+            "5s-plus"
+        } else {
+            "2s-plus"
+        }),
+    );
+    fields.insert("remoteCode", entry.error_code.as_deref().map_or(aiden_json::Value::Null, aiden_json::Value::from));
+    diagnostics.journal.write_event(input.fields(fields));
 }
 
 /// Lazily initialized desktop Remote Access host.
@@ -100,6 +200,20 @@ impl DesktopRemoteHost {
     pub fn cancel_phone_stream(&self, stream_id: &str) -> bool {
         let runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
         runtime.is_some_and(|runtime| runtime.cancel_phone_stream(stream_id))
+    }
+
+    /// Answers a paired phone's pending approval from the desktop window through
+    /// `StreamService::respond_approval_from_host` (enforcing TS's chat-id match, expiry check,
+    /// and scope narrowing).
+    pub fn respond_approval_from_host(
+        &self,
+        chat_id: &str,
+        approval_id: &str,
+        decision: aiden_remote_proto::dto::ApprovalDecision,
+        scope: Option<aiden_remote_proto::dto::ApprovalScope>,
+    ) -> bool {
+        let runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        runtime.is_some_and(|runtime| runtime.respond_approval_from_host(chat_id, approval_id, decision, scope))
     }
 
     /// Starts the Remote Access service ONLY when `<userData>/aiden-remote-v1.json` already
@@ -391,7 +505,13 @@ impl DesktopRemoteHost {
             lan_bind: if self.config.loopback_only { BindMode::Loopback } else { BindMode::Wildcard },
             now: Arc::new(move || clock.now_ms()),
             random,
-            log: Arc::new(|_| {}),
+            log: match self.config.diagnostics.clone() {
+                Some(diagnostics) => {
+                    let clock = Arc::clone(&self.config.clock);
+                    Arc::new(move |entry: &RequestLog| record_remote_request(&diagnostics, entry, clock.now_ms()))
+                }
+                None => Arc::new(|_: &RequestLog| {}),
+            },
             sse: SseTiming::default(),
         }));
         let init = InitializedRemote { registry: Arc::clone(&registry), service: Arc::clone(&service) };
@@ -538,4 +658,110 @@ pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
         tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(now_ms).clamp(1, 1_000)));
     }
     fetched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_analytics::diagnostic_health::{DiagnosticHealth, HealthOptions};
+    use aiden_analytics::diagnostic_journal::{Journal, JournalOptions, JournalProfile};
+    use aiden_core::FakeClock;
+
+    fn entry(route: &'static str, status: u16, latency_ms: i64) -> RequestLog {
+        RequestLog {
+            request_id: "req_1".to_owned(),
+            route,
+            method: "GET".to_owned(),
+            route_path: Some("/chats/:chatId".to_owned()),
+            status,
+            latency_ms,
+            device_id_suffix: Some("abcdefgh".to_owned()),
+            error_code: None,
+        }
+    }
+
+    #[test]
+    fn remote_requests_feed_the_health_aggregate_and_production_failures_reach_the_journal() {
+        let root = aiden_testkit::TempRoot::new();
+        let now = aiden_analytics::diagnostic_contract::ms_from_iso("2026-08-27T12:00:00.000Z").unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now));
+        let journal = Arc::new(Journal::open(JournalOptions::new(
+            root.path().join("logs/aiden.log"),
+            JournalProfile::Production,
+            Arc::clone(&clock),
+        )));
+        let health = Arc::new(DiagnosticHealth::open(HealthOptions::new(
+            root.path().join("logs/diagnostic-health.json"),
+            clock,
+        )));
+        let diagnostics =
+            RemoteDiagnostics { journal: Arc::clone(&journal), health: Arc::clone(&health), production: true };
+        record_remote_request(&diagnostics, &entry("chatsList", 200, 12), now);
+        record_remote_request(&diagnostics, &entry("chatsList", 503, 40), now);
+        record_remote_request(&diagnostics, &entry("botFiles", 200, 2_500), now);
+
+        let remote = health.snapshot().get("days").and_then(aiden_json::Value::as_array).and_then(|days| {
+            days[0].get("counts").and_then(aiden_json::Value::as_array).and_then(|counts| counts.first().cloned())
+        });
+        let remote = remote.expect("a remote count");
+        assert_eq!(remote.get("success2xx"), Some(&aiden_json::Value::from(2)));
+        assert_eq!(remote.get("serverError5xx"), Some(&aiden_json::Value::from(1)));
+        assert_eq!(remote.get("slow"), Some(&aiden_json::Value::from(1)));
+
+        assert!(journal.flush(None));
+        let log = std::fs::read_to_string(root.path().join("logs/aiden.log")).unwrap();
+        let lines: Vec<&str> = log.lines().filter(|line| line.contains("\"area\":\"remote\"")).collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines[0].contains("\"remote-request-failed\"") && lines[0].contains("\"statusClass\":\"5xx\""));
+        assert!(lines[0].contains("\"routeCategory\":\"chats\""), "{}", lines[0]);
+        assert!(lines[1].contains("\"remote-request-slow\"") && lines[1].contains("\"routeCategory\":\"files\""));
+        assert!(!log.contains("abcdefgh"), "no device suffix reaches the journal");
+    }
+
+    #[test]
+    fn development_remote_requests_count_without_journal_events() {
+        let root = aiden_testkit::TempRoot::new();
+        let now = aiden_analytics::diagnostic_contract::ms_from_iso("2026-08-27T12:00:00.000Z").unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now));
+        let journal = Arc::new(Journal::open(JournalOptions::new(
+            root.path().join("logs/aiden-dev.log"),
+            JournalProfile::Development,
+            Arc::clone(&clock),
+        )));
+        let health = Arc::new(DiagnosticHealth::open(HealthOptions::new(
+            root.path().join("logs/diagnostic-health.json"),
+            clock,
+        )));
+        let diagnostics =
+            RemoteDiagnostics { journal: Arc::clone(&journal), health: Arc::clone(&health), production: false };
+        record_remote_request(&diagnostics, &entry("chatsList", 404, 3_000), now);
+        assert!(journal.flush(None));
+        assert!(
+            !std::fs::read_to_string(root.path().join("logs/aiden-dev.log"))
+                .unwrap_or_default()
+                .contains("\"area\":\"remote\""),
+            "development writes no remote request events"
+        );
+        assert_eq!(health.snapshot().get("days").and_then(aiden_json::Value::as_array).map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn route_categories_match_the_ts_buckets() {
+        for (route, category) in [
+            ("health", "health"),
+            ("pairingStart", "pairing"),
+            ("botFiles", "files"),
+            ("botsList", "bots"),
+            ("workspaceFiles", "workspaces"),
+            ("attachmentUpload", "files"),
+            ("gitStatus", "git"),
+            ("schedulesList", "schedules"),
+            ("usageSummary", "usage"),
+            ("speechTranscribe", "speech"),
+            ("approvalRespond", "chats"),
+            ("unknown", "unknown"),
+        ] {
+            assert_eq!(remote_route_category(route), category, "{route}");
+        }
+    }
 }

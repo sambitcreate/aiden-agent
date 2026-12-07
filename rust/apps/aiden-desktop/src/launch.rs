@@ -11,12 +11,13 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 9] = [
+pub const ENV_NAMES: [&str; 10] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
     "AIDEN_RUNTIME_PROFILE",
     "AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS",
+    "AIDEN_DISABLE_RENDERER_DIAGNOSTICS",
     "PATH",
     "LANG",
     "SHELL",
@@ -55,6 +56,15 @@ pub fn test_profile(dir: &Path) -> AppPaths {
     AppPaths { user_data: dir.join("userData"), config_dir: dir.join("aiden"), home: dir.join("home") }
 }
 
+/// Electron's `app.isPackaged`, the value `configureRuntimeProfile` hands `resolveRuntimeProfile`,
+/// from the same `aiden-profile` check the Dock badge narrows (`isPackagedRuntime`): a release
+/// build, and on macOS one inside a `.app` bundle. A release binary run outside a macOS `.app`
+/// therefore gets the development profile (and no badge), never the production profile.
+fn is_packaged_build(platform: Platform) -> bool {
+    let exe = std::env::current_exe().ok();
+    aiden_profile::is_packaged_build_for(platform, exe.as_deref(), cfg!(debug_assertions))
+}
+
 /// Resolves the real profile from the environment.
 pub fn resolve_paths(env: &EnvSnapshot, platform: Platform) -> Result<AppPaths, String> {
     let home = aiden_profile::home_dir(env).ok_or("HOME is not set.")?;
@@ -63,7 +73,9 @@ pub fn resolve_paths(env: &EnvSnapshot, platform: Platform) -> Result<AppPaths, 
         app_data_path: &app_data,
         explicit_user_data_path: None,
         home_path: &home,
-        is_packaged: !cfg!(debug_assertions),
+        // Electron's `app.isPackaged`, shared with the Dock badge: a release build, and on macOS
+        // one inside a `.app` bundle (`aiden-profile`'s `runtime_mode`).
+        is_packaged: is_packaged_build(platform),
         environment: env,
     })
     .map_err(|e| e.to_string())?;

@@ -65,12 +65,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod branch_summary;
 pub mod chat_sync;
 pub mod classify;
 pub mod coordinator;
 pub mod diagnostics;
 pub mod engine;
 pub mod facts;
+pub mod fork_summary_journal;
 pub mod legacy_session;
 pub mod migration;
 pub mod pi_sessions;
@@ -101,9 +103,9 @@ pub use facts::{
     without_stated_memory_facts,
 };
 pub use legacy_session::{
-    LegacyPiContext, LegacyPiMigrationProjection, LegacyPiMigrationVerification, LegacyPiSession, LegacySessionHeader,
-    build_legacy_pi_context_state, build_projected_pi_v4_context, decode_legacy_pi_session, legacy_pi_active_branch,
-    project_legacy_pi_migration, verify_legacy_pi_migration,
+    LegacyPiContext, LegacyPiMigrationChanges, LegacyPiMigrationProjection, LegacyPiMigrationVerification,
+    LegacyPiSession, LegacySessionHeader, build_legacy_pi_context_state, build_projected_pi_v4_context,
+    decode_legacy_pi_session, legacy_pi_active_branch, project_legacy_pi_migration, verify_legacy_pi_migration,
 };
 pub use migration::{INVALID_RECEIPT, PI_SESSION_MIGRATION_RECEIPT_VERSION, parse_pi_session_migration_receipt};
 pub use session_migration::{

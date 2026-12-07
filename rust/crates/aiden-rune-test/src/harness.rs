@@ -111,6 +111,7 @@ impl<S: 'static> Harness<S> {
         let scale = contract.device_scale_factor;
         assert_eq!(scale, RENDER_SCALE, "the render contract's deviceScaleFactor is the harness scale");
         let mut harness = Self::mount_scaled(state, view, viewport, dark, scale);
+        harness.install_pinned_golden_fonts();
         if contract.reduced_motion {
             harness.rt.set_system_reduced_motion(true);
             harness.rt.frame(0.0);
@@ -122,6 +123,49 @@ impl<S: 'static> Harness<S> {
             );
         }
         harness
+    }
+
+    /// Registers the pinned test font (`AIDEN_GOLDEN_FONT`, `AIDEN_GOLDEN_FONT_MONO`, every face in
+    /// `AIDEN_GOLDEN_FONT_FACES`; see [`crate::golden::platform::pinned_fonts`]), puts it behind the
+    /// sans and mono families and pins the sans face's metrics for the views
+    /// ([`aiden_theme::font_metrics`]), so a Linux golden lays out and renders text with the same
+    /// face the Linux Chromium reference was captured with. Without the variables the host's
+    /// system fonts stay in place (macOS references).
+    pub fn install_pinned_golden_fonts(&mut self) {
+        let fonts = crate::golden::platform::pinned_fonts(&aiden_core::EnvSnapshot::capture([
+            "AIDEN_GOLDEN_FONT",
+            "AIDEN_GOLDEN_FONT_MONO",
+            "AIDEN_GOLDEN_FONT_FACES",
+        ]));
+        let Some(sans_path) = fonts.sans.clone() else {
+            aiden_theme::font_metrics::pin_ui_font(None);
+            return;
+        };
+        let read = |name: &str, path: &std::path::Path| {
+            std::fs::read(path).unwrap_or_else(|error| panic!("{name} {}: {error}", path.display()))
+        };
+        let sans_bytes = read("AIDEN_GOLDEN_FONT", &sans_path);
+        let metrics = aiden_theme::font_metrics::FontMetrics::from_font_bytes(&sans_bytes)
+            .unwrap_or_else(|| panic!("AIDEN_GOLDEN_FONT {} has no sfnt metrics", sans_path.display()));
+        let sans = self.rt.add_font(sans_bytes).into_iter().next().unwrap_or_else(|| {
+            panic!("AIDEN_GOLDEN_FONT {} holds no font face", sans_path.display());
+        });
+        let mono = match &fonts.mono {
+            Some(path) if Some(path) != fonts.sans.as_ref() => {
+                self.rt.add_font(read("AIDEN_GOLDEN_FONT_MONO", path)).into_iter().next().unwrap_or_else(|| {
+                    panic!("AIDEN_GOLDEN_FONT_MONO {} holds no font face", path.display());
+                })
+            }
+            _ => sans.clone(),
+        };
+        for face in &fonts.faces {
+            if self.rt.add_font(read("AIDEN_GOLDEN_FONT_FACES", face)).is_empty() {
+                panic!("AIDEN_GOLDEN_FONT_FACES {} holds no font face", face.display());
+            }
+        }
+        aiden_theme::font_metrics::pin_ui_font(Some(metrics));
+        self.rt.set_font_families(&sans, &mono);
+        self.rt.frame(0.0);
     }
 
     /// The mounted viewport, in points.

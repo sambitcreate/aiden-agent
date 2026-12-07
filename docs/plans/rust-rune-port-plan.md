@@ -2,24 +2,26 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** **v0.2 parity milestone gate met** (2026-12-06, macOS): `cargo xtask parity check
---milestone v0.2` and `--milestone v0.1` both report `0 errors, 0 warnings`. The gate is cumulative
-(tests.md §3.6): no v0.1 row may still defer a case to v0.2.
+**Status:** **v0.2 daily-driver row complete** (wave D, 2026-12-07, macOS): every item in the
+section 10 v0.2 row ships (owner decision 2026-12-06). `cargo xtask parity check --milestone v0.2`
+reports `0 errors, 0 warnings`; the gate is cumulative (tests.md §3.6), and `cargo xtask ci` now
+gates on `--milestone v0.2` (`GATE_MILESTONE` in `rust/xtask/src/main.rs`).
 
-- Ledger (2,025 entries): `418` ported, `3` partial, `1570` pending, `34` not-applicable;
-  v0.1 `286` ported + `1` n/a, v0.2 `129` ported + `1` n/a, `0` pending or partial at v0.1/v0.2.
-  The 3 partial rows are v0.3/later (`assistant/mcp-tool`, `mcp-dependents`, `skills-settings`).
-  TS cases ported: `4487/23775`. `cargo xtask ci` still gates on `--milestone v0.1`
-  (`GATE_MILESTONE` in `rust/xtask/src/main.rs`).
-- v0.1 (met earlier the same day): desktop shell, sidebar, chat top bar, transcript, composer
+- Ledger (2,025 entries): `500` ported, `4` partial, `1485` pending, `36` not-applicable;
+  `0` pending or partial at v0.1/v0.2. The 4 partial rows are v0.3/later
+  (`assistant/mcp-tool`, `mcp-dependents`, `skills-settings`, `chat-metadata-update`).
+  TS cases ported: `5142/23777`. `parity check --strict --milestone v0.2` (the CI
+  `rust-parity` job) reports 2 `stale-port` errors on `diagnostic-health` and
+  `diagnostic-support` (TS file changed since `33efd057c`); see "Resume here".
+- v0.1 (2026-12-06): desktop shell, sidebar, chat top bar, transcript, composer
   (Queue/Steer, approvals, mentions, history, context meter), `No workspace` chats, Settings
   (Appearance, Approvals, Shortcuts, Providers with OS key stores and manual catalogs, usage-data
   consent), turn admission + `rust-runs/` journals, limits persistence, and `aiden-server`
   (`serve`, `pair`, `status`, `revoke`, phone core loop).
-- Landed in v0.2:
-  - **Chat ops and stores:** fork (+ fork summaries off: no summarizer), triage timers and snooze
-    wake, image sweep, per-chat write lanes, chat-transition recovery, prompt-time Pi journal sync
-    (`PiCompactionSessionStore`, v3→v4 migration) shared by desktop, server and Remote.
+- v0.2 first pass (2026-12-06):
+  - **Chat ops and stores:** fork, triage timers and snooze wake, image sweep, per-chat write
+    lanes, chat-transition recovery, prompt-time Pi journal sync (`PiCompactionSessionStore`,
+    v3→v4 migration) shared by desktop, server and Remote.
   - **MCP client** (`aiden-mcp`, `aiden-mcp-oauth`): stdio (own process group, `aiden-imcp-launcher`),
     Streamable HTTP behind `McpFetchPolicy`, OAuth (PKCE, DCR, loopback `127.0.0.1:41390`,
     refresh), lazy start through `McpManager`, durable credential-cleanup journal, provider-key
@@ -34,22 +36,68 @@ Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API r
     prompt marks, resize handle, capped `terminal-history/` replay.
   - **Desktop-hosted Remote:** opt-in LAN host with Bonjour (`dns-sd` on macOS, `mdns-sd` on
     Linux), Settings → Control this device, QR pairing, pairing requests, phone turns on the desktop
-    `GenerationService` (approvals, `ask_user_question`, steer/follow-up, forks, revocation that
-    stops live runs, window Stop on a phone run). `aiden-server` adds attachments content, chat
+    `GenerationService`. `aiden-server` adds attachments content, chat
     rename/delete/read/triage/move/fork, stream inputs, questions and skills routes.
-  - **Providers:** Google Gemini wire (TS-generated goldens), Google model discovery, provider
-    artwork, provider-config migration, portable credential snapshot.
+  - **Providers:** Google Gemini wire, Google model discovery, provider artwork, provider-config
+    migration, portable credential snapshot.
   - **Shell:** Aiden-drawn Linux window controls (`linux-window-controls` 4/4), app controls,
     environment focus, onboarding "What's sent" sheet.
-- Goldens on macOS (`R-C-goldens2`, 2026-12-06), tree / rects / pixels: desktop 7/7, 7/7, 0/7;
-  composer 14/14, 13/14 (`composer-approvals-menu` 4 px), 0/14; settings 8/8, 8/8, 0/8; onboarding
-  5/5, 5/5, 0/5; transcript long-chat and long-markdown still fail on tree, the rest on pixels only;
-  desktop accessibility e2e 1/1; `aiden-feature-providers` goldens fail on a 1 px height drift.
-  Pixel residual classes are in section 8.3.
+- v0.2 wave D (2026-12-07), all reachable in the real desktop app with an e2e through the app path:
+  - **Inbox and Dock badge:** Appearance → Sidebar `Inbox (Beta)`, Needs you / Working shelf,
+    triage writes to `chat-triage.json`, Snooze submenu, Undo toast, `⇧⌘[`/`⇧⌘]` stepping,
+    `⌘1`–`⌘9`, Dock badge count from `chat-read-markers.json` and live attention
+    (`HostRunRegistry` + `pending_attention`); the badge is written only by a packaged build.
+  - **`⌘K` command palette and `⌘/` shortcuts dialog** (v0.2 command surface, recent commands,
+    match highlights, result-count live region), slash palette ranking, and the keybinding
+    editor's recording state.
+  - **Quick Chat** in its own Rune window (`quick_chat/window.rs`) on the global shortcut, sharing
+    the chat store and turn runner; Appearance → Quick Chat settings.
+  - **Approvals:** the approval rules page (`approval-rules.json`) and Auto mode with the
+    classifier judge (temperature 0, one request, no retry), run taint, judge spend on the usage
+    list; Settings → Approvals → Controls in chat; the shared command reading on approval cards.
+  - **On-demand tools** and web fetch: deferred tool loading, `web_fetch` handler and settings,
+    Web Search rollout policy, compaction command admission.
+  - **Chat ops:** copy message / copy title / copy latest response, Export…, Duplicate chat,
+    Fork… with the `/fork` turn picker and "Fork with summary…" (real summaries through
+    `ForkSummaryService` on the desktop and desktop-hosted Remote), delete and clear through
+    `ChatApplicationService`; a fork copies the source's Pi journal through the cut (desktop and
+    Remote). **Find in chat** (`⌘F`) with highlights and step.
+  - **Workspace settings** dialog (General / Skills / Connectors, `⇧⌘,`), **limits editing** in
+    Context & Limits, **memory writes** (Settings → Memory) with the frozen chat head state on
+    desktop and server, `imagePlacements` saved with the reply, interrupted-reply Resume card
+    (`interrupted-waits.json`), sticky activity headers.
+  - **Diagnostics:** `diagnostic-health` store, diagnostic support (status, export, delete,
+    Crashpad dump pruning), `diagnostic-ref-salt`, the full diagnostics contract.
+  - **Infra:** Linux pixel and rect goldens in the `rust/tools/linux` container with the pinned
+    Liberation font, `cargo xtask aiden-rules`, `parity check --strict` on PRs, Rust CI jobs
+    (`docs/ci.md`).
+- Goldens: the macOS and Linux golden profiles are not green (most stories differ in pixels; see
+  tests.md 3.6.2), so both golden CI jobs are report-only. Settings goldens pass tree and rects for
+  all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
 - Known gaps: see section 8.4.
 
-Next: v0.3 (section 10); the section 10 v0.2 items whose ledger rows are still `later` (see the
-note under the table); upstream Rune snap-to-points for 2x pixel goldens; Linux container CI.
+**Resume here (next: v0.3).** Start the section 10 v0.3 row. Open items carried from wave D
+(`.orch/wave-d-open.md`, reports named):
+- Linux: `transcript-view/streaming-mid-reveal` pixel diff (ΔE 3.3, 14 px) and four Linux-only
+  parity failures (composer compaction status; settings add-rule, Composio watch, all pages fit)
+  (`R-D-infra`); one-pixel line-metric drift keeps the golden jobs report-only.
+- Fork summaries: Rust journals cannot write a branch summary under a custom id, so "already
+  placed" is detected by id prefix or identical text; file lists from earlier branch summaries do
+  not carry into new ones (`R-D-chatops`).
+- Linux twins of the settings `appearance`, `approvals`, `approvals-what-changed` and
+  `appearance-page` references predate their macOS recapture; recapture them in the container
+  (tests.md 3.6.2).
+- MCP: idle-connection sweep and reconnect-after-idle-close are not ported; the desktop context
+  meter counts no static workspace tools (`R-D-tools`).
+- Phone path lacks TS `decideOwedTurnApproval` for resumed-turn approvals; no `/runs` control
+  route on the Rust remote; owed-card expiry is checked on answers, not as an auto-deny timer
+  (`R-G-inbox3`, `S-fork`). Phone-origin runs on the desktop-hosted Remote are not in
+  `HostRunRegistry` (`S-chatcore`).
+- Low: crash between detach and run end can leave an approval on the Resume card; sticky
+  restore is one frame late for non-poll collapses (`R-G-sticky`); Find in chat fingerprint is not
+  O(1) (`R-G-polish`); models list thinking-level rows hidden at opacity 0 keep 28 pt (check
+  Electron first).
+- The goal reminder is not passed to the frozen head's state request (goals are v0.3).
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -329,13 +377,17 @@ place. Nothing is imported into a new database and nothing is deleted.
    | `usage.json`, `spending.json` | yes | yes | providers loader |
    | `tool-approval-rules.json` | yes | yes | approvals loader |
    | v0.2: `aiden-remote-v1.json`, `aiden-remote-operations-v1.json`, stream journal files, TLS identity/leaf (`aiden-remote-identity/`, `aiden-remote-tls/`) | yes (only when enabled) | yes | remote-host and remote-foundation loaders |
-   | `aiden-rust.lock`, `rust-ui-state.json` (D12), `rust-runs/` (D11; incl. `pi-compaction-sessions/`) | yes (`rust-ui-state.json` desktop only) | yes | Rust-owned; Electron ignores them |
+   | `aiden-rust.lock`, `rust-ui-state.json` (D12), `rust-runs/` (D11; incl. `pi-compaction-sessions/`, where a fork's copied journal lands) | yes (`rust-ui-state.json` desktop only) | yes | Rust-owned; Electron ignores them |
    | v0.2: `logs/<name>.log` + rotations `.log.<n>` (incl. `background-job-<id>.log`), `tool-output-spills.json`, `background-jobs/running.json`, `prompt-section-key` (+ spares `.1`–`.7`), `~/.aiden/memory/memory-v1.sqlite` (+ `-wal`, `-shm`) | yes | yes | diagnostics, tool-output-store, follow-through, prompt-section-secret and memory-store loaders |
    | v0.2: `empty-workspace-chats-migration-v1.json` | yes | no | empty-chat-migration loader |
    | v0.2: `terminal-history/<sha256(workspaceId)>.log` (sanitized, capped to 5,000 lines / 200,000 chars) | yes | no | terminal-history loader |
    | v0.2: `pending-mcp-credential-cleanup.json` (owner-only 0600, two-space JSON; written before a connector save/removal publishes and reconciled at launch) | yes | no | `mcp-credential-cleanup` journal parser (`parsePendingMcpCredentialCleanup`) |
    | v0.2: `mcp-oauth.json` (encrypted MCP OAuth sessions, owner-only 0600, base64 ciphertext through `aiden-secrets`) | yes | no | `mcp-oauth-store` loader |
+   | v0.2: `web-search-existing-auth-bindings.json` (Web Search existing-provider-auth binding, owner-only 0600, at most 128 KiB, identity fingerprints only and no secret) | yes | no | `web-search-auth-reuse` document normalizer |
+   | v0.2: `logs/diagnostic-health.json` (+ `diagnostic-health.json.<uuid>.tmp` publish temporaries; 90-day counts only, owner-only 0600), `logs/diagnostic-ref-salt` (64-hex, 0600), `Crashpad/**/*.dmp` (chmod 0600, prune and delete only) | yes | no | `diagnostic-health` normalizer, `diagnostic-ref-salt` reader, `diagnostic-support` crash-dump candidates |
    | v0.2: `chats/images/.sweep-needed` (image-sweep marker), `chat-triage.json` (triage writes) | yes | yes | storage `chat-store` and `chat-triage` loaders |
+   | v0.2: `interrupted-waits.json` (compact JSON; at most 100 waits, 10 per chat, 7 days) | yes | no | `interrupted-reply` normalizer (`normalizeInterruptedWaits`) |
+   | v0.2: `approval-rules.json` and its `.unreadable-<stamp>` set-aside (rules page rules, device-local) | yes | no | `approval-rules` store loader |
    | Workspace files changed by approved tools | per approval | per approval | n/a (user data, outside userData) |
 
    The table lives in `aiden-profile` as data (`WriteAllowlist::desktop()` / `::server()`) so both
@@ -416,7 +468,11 @@ place. Nothing is imported into a new database and nothing is deleted.
    only (Linux has no SF fonts, so every text-bearing box differs). Linux runs tree goldens plus
    `Harness` behaviour tests. Linux verification is `cargo xtask ci` inside an OrbStack/docker
    Linux container with `RUNE_ALLOW_NO_GPU=1`. Linux references from Linux Chromium with a pinned
-   test font registered through `Runtime::add_font` are v0.2.
+   test font registered through `Runtime::add_font` are v0.2; they landed as the
+   `rust/tools/linux` container (tests.md 3.6.2): Linux references and the Rune render share one
+   image, the comparator is active on Linux, and the remaining Linux Chromium/Rune one-pixel
+   line-metric drift is tracked there; the Linux and macOS golden jobs report diffs without
+   gating until it is fixed.
 8. **Behaviour tests** use `Harness` (mount, `by_role`, `click`, `press("mod+shift+k")`,
    `type_text`, `focused`) so focus order, keyboard paths and copy are asserted, not only
    pixels.
@@ -708,13 +764,15 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
 - **Background jobs:** logs live at `logs/background-job-<id>.log`, not `background-jobs/<id>.log`
   (allowlist); nothing calls `on_ended`/`stop_settled` yet, so the end message and 20-minute quiet
   stop in the tool description do not happen. (`R-B-tools2`, `R-C-websearch`)
-- **Extensions:** btw replies are not streamed; on a phone turn `advisor` gets no questionnaire;
-  `imagePlacements` is not persisted. (`R-C-extensions-desktop`, `R-C-remote-desktop-api`, `R-C-ext-finish`)
+- **Extensions:** btw replies are not streamed; on a phone turn `advisor` gets no questionnaire.
+  (`imagePlacements` is now saved with the reply: `D-memory`, `R-D-memory`.)
+  (`R-C-extensions-desktop`, `R-C-remote-desktop-api`, `R-C-ext-finish`)
 - **Config:** no portable-config watcher; external edits reconcile at the next app-made change.
   (`R-C-ext-finish`)
 - **Chat sync:** a prompt-time Pi sync failure fails the turn as a host fault (TS writes an
   initialization-terminal message). (`C-sync`)
-- **Remote:** fork summaries are off on both hosts (no summarizer); a phone-created fork reaches
+- **Remote:** `aiden serve` writes no fork summaries (TS `createCliChatForks` has no
+  `startSummary`; the desktop and the desktop-hosted Remote summarize, `R-D-chatops`); a phone-created fork reaches
   the desktop sidebar on the next remote event; `SystemBonjour` misses an unexpected `dns-sd`
   exit and the manager does not refresh TLS; no host has a workspace mutation gate.
   (`R-C-remote-desktop-api`, `R-B-remote2`)
@@ -723,8 +781,27 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
 - **Transcript:** display math renders inline through a small Unicode typesetter, not KaTeX;
   desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
 - **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`); the MCP
-  preset key save does no prewarm; the shortcut editor has no recording state, global-shortcut
-  badge or live region. (`R-C-polish`, `R-B-views`)
+  preset key save does no prewarm. The shortcut editor has a recording state, but recording does
+  not pause global shortcuts (they are behind the dev gate in v0.2). (`R-C-polish`, `R-B-views`,
+  `R-G-palette`)
+- **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,
+  section 10), so approval-card events (`approval_shown`, `approval_answered`,
+  `approval_mode_changed`) are not sent; consent is stored with a Noop transport. (`R-D-approvals`)
+- **`aiden serve`:** no Auto approval mode or judge (the v0.1 minimal `AskPolicy`; it asks once
+  for a tainted run's new destination), and remote chat ops do not go through
+  `ChatApplicationService` (`aiden-remote-server` keeps its own store paths). Both wait for serve
+  parity (v0.6). Phone turns on the desktop-hosted Remote run on desktop services and get Auto.
+  (`R-D-approvals`, `S-chatcore`)
+- **Quick Chat:** opens on the primary display, not the one nearest the cursor: the pinned Rune
+  has no global pointer-position API. On macOS Rune's `Display::work_area()` is the full display,
+  menu bar and Dock included. (`R-G-quickchat2`)
+- **Menus:** a submenu (Inbox Snooze) is a sibling anchored menu, so Rune makes the parent row
+  menu inert while it is open: the parent has no `aria-expanded`, and hover does not open the
+  submenu (click, Enter, Space and ArrowRight do). (`R-G-inbox3`)
+- **Dock badge:** written only by a packaged build (TS `app.isPackaged && !isDevelopmentRuntime`):
+  on macOS a release build running from `*.app/Contents/MacOS/`, elsewhere a release build; one
+  shared packaged-runtime answer in `aiden-profile` serves launch and the badge. (`G-inbox3`,
+  `S-fork`)
 - **Diagnostics:** the journal and `AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS=1` fatal-only mode are
   ported, but no Rune error boundary calls `report_ui_error` yet (only its e2e). (`R-V2-diagnostics`)
 - **Google wire:** generated tool-call ids differ from pi's; an unterminated trailing `data:` line
@@ -843,17 +920,17 @@ verify --junit` on both platforms; these are not package criteria.
 | Milestone | Scope |
 | --- | --- |
 | v0.1 | Section 8. |
-| v0.2 daily driver | Chat delete/clear/fork/copy/export, triage writes, Inbox and Dock badge, command palette and ⌘/ dialog, Quick Chat, keybinding editor, approval rules page and Auto judge, `ask_user_question`, todo, btw, advisor, display image, on-demand tools, tool output store, skills, full web search registry and key pools, MCP client (stdio, HTTP, OAuth; direct and auto exposure), terminal drawer, memory writes and migrations, legacy migrations, diagnostics journal, desktop-hosted Remote (LAN + Bonjour, Remote Access settings, pairing dialog), limits editing, Linux pixel and rect goldens (Linux Chromium references, pinned test font), Aiden-drawn Linux title bar and `linux-window-controls` e2e, `aiden-remote-platform-contract` (Bonjour part), `check-aiden-rules` port, `parity check --strict` on PRs, CI wiring. |
+| v0.2 daily driver (**done** 2026-12-07) | Chat delete/clear/fork/copy/export, triage writes, Inbox and Dock badge, command palette and ⌘/ dialog, Quick Chat, keybinding editor, approval rules page and Auto judge, `ask_user_question`, todo, btw, advisor, display image, on-demand tools, tool output store, skills, full web search registry and key pools, MCP client (stdio, HTTP, OAuth; direct and auto exposure), terminal drawer, memory writes and migrations (with the frozen chat head state that keeps a memory write from rewriting the prompt head), legacy migrations, diagnostics journal, desktop-hosted Remote (LAN + Bonjour, Remote Access settings, pairing dialog), limits editing, Linux pixel and rect goldens (Linux Chromium references, pinned test font), Aiden-drawn Linux title bar and `linux-window-controls` e2e, `aiden-remote-platform-contract` (Bonjour part), `check-aiden-rules` port, `parity check --strict` on PRs, CI wiring. |
 | v0.3 capabilities | Settings → Storage, scheduled tasks, git mutations, managed worktrees, GitHub, hooks, goals, check-backs, generative UI, voice and dictation, Composio, updater engines, PostHog in distribution builds, full desktop Remote host parity (Tailscale, pairing requests, workspaces, files, git, schedules, progress, host feed), Apps using Aiden. |
 | v0.4 peers and delegation | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
 | v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |
 | v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
 
-v0.2's ledger gate is met, but these v0.2 scope items still have `later` ledger rows and are
-carried forward: Inbox and Dock badge, command palette, Quick Chat, approval rules page and Auto
-judge, on-demand tools, chat copy/export, the limits editing page, Linux pixel and rect goldens,
-`parity check --strict` on PRs and CI wiring.
+The v0.2 row is done (2026-12-07): every item above ships, with its ledger rows at `v0.2` and
+`ported` (wave D). Rows the plan places later stay `later` with a plan quote (for example
+`chat-sidebar-scope` v0.6, `pi-tool-discovery` and `context-pressure-tools` v0.4, the global
+shortcuts portal v0.3).
 
 ## 11. Risks
 

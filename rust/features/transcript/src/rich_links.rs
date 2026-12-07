@@ -7,7 +7,7 @@
 use aiden_transcript_core::rich_link::{
     MAX_RICH_LINKS_PER_MESSAGE, RichLinkDescriptor, WebLinkSegment, describe_rich_link, tokenize_web_links,
 };
-use rune::{El, el};
+use rune::{El, el, text};
 
 use crate::host::TranscriptHost;
 
@@ -208,17 +208,56 @@ pub fn rich_link_triggers<H: TranscriptHost + 'static>(host: &H, doc_key: &str, 
         return None;
     }
     let suppressed = host.body_replacement_slot().is_some();
-    let mut container = el().key(format!("{doc_key}-rich-links")).w(0.0).h(0.0);
+    let mut container = el().key(format!("{doc_key}-rich-links")).w(0.0).h(0.0).clip_rounded(0.0);
     for (i, desc) in descriptors.into_iter().enumerate() {
         let label = format!("{} {}", desc.provider_label, desc.resource_label);
         let meta =
             format!("rich-link:{}:{}:{}", desc.provider.as_str(), desc.resource_kind.as_str(), desc.safe_display_url);
         let key = format!("{doc_key}-rich-link-{i}");
+        // React's `RichLink` renders `<span className="sr-only"> ({accessibleContext})</span>`,
+        // which is not `aria-hidden` so `findChatMatches` searches it. Mirror that with a clipped
+        // 1x1 `a11y_hidden` text node (the `note`'s label remains the single a11y name).
+        let sr_copy = text(format!(" ({label})"))
+            .key(format!("{doc_key}-rl-sr-{i}"))
+            .absolute(0.0, 0.0)
+            .w(1.0)
+            .h(1.0)
+            .clip_rounded(0.0)
+            .a11y_hidden();
         // A rich link's preview is a native hover card (`help`): it shows on hover while the
         // transcript is uncovered and stays off behind a covering replacement.
         let visible = !suppressed;
-        let note = el().key(key.clone()).role("note").label(label).w(0.0).h(0.0);
+        let note = el().key(key.clone()).role("note").label(label).w(0.0).h(0.0).clip_rounded(0.0).child(sr_copy);
         container = container.child(crate::bubble::hover_tip::<H>(note, &key, meta, suppressed, visible));
+    }
+    Some(container)
+}
+
+/// Invisible clipped `sr-only` `" (provider resource)"` text for rich links in a user message
+/// (`renderer/components/message-bubble.tsx` + `rich-link.tsx`), searched by Find in chat
+/// without altering layout or the accessibility tree.
+pub fn user_rich_link_sr_context(doc_key: &str, content: &str) -> Option<El> {
+    let descriptors: Vec<RichLinkDescriptor> = tokenize_web_links(content)
+        .into_iter()
+        .filter_map(|seg| match seg {
+            WebLinkSegment::Link { href, .. } => describe_rich_link(&href),
+            WebLinkSegment::Text { .. } => None,
+        })
+        .take(MAX_RICH_LINKS_PER_MESSAGE)
+        .collect();
+    if descriptors.is_empty() {
+        return None;
+    }
+    let mut container = el().key(format!("{doc_key}-rl-sr")).w(0.0).h(0.0).clip_rounded(0.0).a11y_hidden();
+    for (i, desc) in descriptors.into_iter().enumerate() {
+        let sr_copy = text(format!(" ({} {})", desc.provider_label, desc.resource_label))
+            .key(format!("{doc_key}-rl-sr-{i}"))
+            .absolute(0.0, 0.0)
+            .w(1.0)
+            .h(1.0)
+            .clip_rounded(0.0)
+            .a11y_hidden();
+        container = container.child(sr_copy);
     }
     Some(container)
 }

@@ -31,6 +31,8 @@ pub struct ForkOffer {
     pub position: ForkPosition,
     /// Why it waits (a turn runs); the button stays but does nothing.
     pub busy_reason: Option<String>,
+    /// True when the fork leaves later messages in the source chat to summarize (`forkSummaryRows`).
+    pub can_summarize: bool,
 }
 
 /// A trigger's hover card or tooltip under the transcript's hover-surface scope: hovering or
@@ -108,6 +110,9 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
     let message_id = offer.message_id.clone();
     let position = offer.position;
     let busy = offer.busy_reason.is_some();
+    let can_summarize = offer.can_summarize;
+    let menu_message_id = offer.message_id.clone();
+    let menu_anchor = key.to_owned();
     let mut button = aiden_markdown::code_block::inline_action_button::<H>(
         key.to_owned(),
         label,
@@ -122,18 +127,59 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
             h.transcript_effect(TranscriptEffect::Fork { chat_id, message_id: message_id.clone(), position }, tx);
         },
         theme,
-    );
+    )
+    .on_key(move |h: &mut H, ev, tx| {
+        if ((ev.key == rune::Key::Function(10) && ev.mods.shift) || ev.key == rune::Key::ContextMenu)
+            && !ev.mods.cmd
+            && !ev.mods.ctrl
+            && !ev.mods.alt
+        {
+            // From the keyboard the menu opens under the action itself.
+            h.transcript_ui_mut().fork_context_menu = Some(crate::ui::ForkContextMenu {
+                message_id: menu_message_id.clone(),
+                position,
+                can_summarize,
+                anchor_key: menu_anchor.clone(),
+                x: 0.0,
+                y: 0.0,
+                highlighted: Some(0),
+            });
+            tx.focus(crate::list::FORK_CONTEXT_MENU_KEY, false);
+            return true;
+        }
+        false
+    });
     if busy {
         // TS `aria-disabled`: still a tab stop whose tooltip says why, with no hover fill
         // (`aria-disabled:hover:bg-transparent`) and the icon at `opacity-45`.
         button =
             button.aria_disabled(true).hover_fill(aiden_ui::pal::CLEAR).opacity(aiden_ui::components::DISABLED_OPACITY);
     }
-    button.help(offer.busy_reason.clone().unwrap_or_else(|| label.to_owned()))
+    let tip = offer
+        .busy_reason
+        .clone()
+        .unwrap_or_else(|| if can_summarize { format!("{label} (⇧F10 for more)") } else { label.to_owned() });
+    button.help(tip)
 }
 
 /// `TurnFooter`: the settled reply's facts; `None` when nothing is known.
 pub fn turn_footer(key: &str, message: &ChatMessage, theme: &MarkdownTheme) -> Option<El> {
+    turn_footer_with_find(key, message, theme, None)
+}
+
+/// [`turn_footer`] with Find-in-chat painting over the text React's `findChatMatches` walks.
+///
+/// React's `TurnFooter` holds an `sr-only` "Response details: …" span, which is *not*
+/// `aria-hidden` and so is searched (and counted) by Find in chat, then one `aria-hidden` span
+/// per item, which is not. The port keeps the line's accessible name on the note itself, so the
+/// visually hidden copy here is `a11y_hidden` (never read twice) but painted, and the items'
+/// words are attached unpainted.
+pub fn turn_footer_with_find(
+    key: &str,
+    message: &ChatMessage,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> Option<El> {
     let stats = message.turn_stats.as_ref().and_then(parse_assistant_turn_stats_v1);
     let items = turn_footer_items(stats.as_ref(), message.timeline.as_ref(), message.model.as_deref());
     if items.is_empty() {
@@ -142,14 +188,26 @@ pub fn turn_footer(key: &str, message: &ChatMessage, theme: &MarkdownTheme) -> O
     let p = &theme.pal;
     let t = &theme.ty;
     let description = items.iter().map(|i| i.description.as_str()).collect::<Vec<_>>().join(", ");
+    let details = response_details(&description);
+    // `sr-only`: absolutely placed, 1px, clipped; searched but never seen.
+    let sr_copy = text(details.clone())
+        .key(format!("{key}-sr"))
+        .font(t.mini)
+        .color(p.text3)
+        .absolute(0.0, 0.0)
+        .w(1.0)
+        .h(1.0)
+        .clip_rounded(0.0)
+        .a11y_hidden();
     let mut line = row()
         .key(key.to_owned())
         .role("note")
-        .label(response_details(&description))
+        .label(details)
         .help(description.clone())
         .items_center()
         .gap(6.0)
-        .min_w(0.0);
+        .min_w(0.0)
+        .child(crate::chat_find_bar::painted(find, sr_copy));
     for (i, item) in items.iter().enumerate() {
         let mut part = row().gap(6.0).items_center().a11y_hidden();
         if i > 0 {
@@ -168,16 +226,21 @@ pub fn turn_footer(key: &str, message: &ChatMessage, theme: &MarkdownTheme) -> O
 
 /// `MessageActions`: copy, fork and the footer on one row after the reply's last row. A
 /// streaming reply keeps it laid out but invisible, so a new paragraph never moves it.
+///
+/// The footer is built after the actions are painted, so its searchable `sr-only` copy takes
+/// the next match index in reading order; its visible words are `aria-hidden` in React and are
+/// never painted ([`turn_footer_with_find`]).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn message_actions<H: TranscriptHost + 'static>(
     host: &H,
     key: &str,
     copy_text: &str,
     hidden: bool,
-    footer: Option<El>,
+    footer: Option<(&str, &ChatMessage)>,
     fork: Option<&ForkOffer>,
     copied: bool,
     theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
 ) -> El {
     let mut actions = row().key(key.to_owned()).w_full().items_center().gap(2.0);
     if !copy_text.is_empty() {
@@ -189,7 +252,8 @@ pub fn message_actions<H: TranscriptHost + 'static>(
     if let Some(offer) = fork {
         actions = actions.child(fork_button::<H>(&format!("{key}-fork"), offer, theme).group_opacity(0.0, 1.0));
     }
-    if let Some(footer) = footer {
+    actions = crate::chat_find_bar::painted(find, actions);
+    if let Some(footer) = footer.and_then(|(footer_key, m)| turn_footer_with_find(footer_key, m, theme, find)) {
         actions = actions.child(row().grow(1.0).min_w(0.0).justify_end().pl(12.0).child(footer));
     }
     if hidden {
@@ -233,6 +297,23 @@ pub fn user_message<H: TranscriptHost + 'static>(
     show_copy: bool,
     theme: &MarkdownTheme,
 ) -> El {
+    user_message_with_find::<H>(host, key, message, fork, show_copy, theme, None)
+}
+
+/// [`user_message`] with Find-in-chat painting over the visible pieces. The skill chip's name
+/// and source are painted too: React's chip spans are not `aria-hidden` (only the chip carries
+/// an `aria-label`), so `findChatMatches` searches them. The port keeps their words
+/// `a11y_hidden` under the chip's label so a reader hears the chip once.
+pub fn user_message_with_find<H: TranscriptHost + 'static>(
+    host: &H,
+    key: &str,
+    message: &ChatMessage,
+    fork: Option<&ForkOffer>,
+    show_copy: bool,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
+    let painted = |el: El| crate::chat_find_bar::painted(find, el);
     let p = &theme.pal;
     let t = &theme.ty;
     let ui = host.transcript_ui();
@@ -246,7 +327,7 @@ pub fn user_message<H: TranscriptHost + 'static>(
         .gap(8.0)
         .hover_group();
     if let Some(skill) = message.skill.as_ref().and_then(parse_skill_provenance_v1) {
-        stack = stack.child(
+        stack = stack.child(painted(
             row()
                 .key(format!("{key}-skill"))
                 .label(skill_chip(&skill.name, skill.source))
@@ -265,12 +346,12 @@ pub fn user_message<H: TranscriptHost + 'static>(
                         .a11y_hidden(),
                 )
                 .child(text(capitalize(skill.source)).font(t.mini).color(p.text3).a11y_hidden()),
-        );
+        ));
     }
     if let Some(attachments) = &message.attachments
         && let Some(view) = crate::attachments::view(host, key, attachments, true, None, theme)
     {
-        stack = stack.child(view);
+        stack = stack.child(painted(view));
     }
     if !content.is_empty() {
         let foldable = user_message_may_fold(content);
@@ -281,6 +362,7 @@ pub fn user_message<H: TranscriptHost + 'static>(
         if folded {
             body = body.max_lines(FOLD_LINES);
         }
+        body = painted(body);
         let mut bubble = col()
             .key(format!("{key}-bubble"))
             .max_w(USER_BUBBLE_MAX_W)
@@ -292,6 +374,9 @@ pub fn user_message<H: TranscriptHost + 'static>(
             .py(10.0)
             .hover_group()
             .child(body);
+        if let Some(sr) = crate::rich_links::user_rich_link_sr_context(&body_key, content) {
+            bubble = bubble.child(painted(sr));
+        }
         if foldable {
             let toggle_key = key.to_owned();
             let label = if unfolded { SHOW_LESS } else { SHOW_FULL_MESSAGE };
@@ -330,12 +415,12 @@ pub fn user_message<H: TranscriptHost + 'static>(
         stack = stack.child(bubble);
     }
     if message.extra.get("inputSource").and_then(|v| v.as_str()) == Some("voice") {
-        stack = stack.child(mark(&format!("{key}-voice"), &aiden_icons::lucide::MIC, BY_VOICE, theme));
+        stack = stack.child(painted(mark(&format!("{key}-voice"), &aiden_icons::lucide::MIC, BY_VOICE, theme)));
     }
     if message.extra.get("fromLeadChat").and_then(|v| v.as_bool()) == Some(true)
         && let Some(label) = &host.transcript().lead_chat_label
     {
-        stack = stack.child(mark(&format!("{key}-lead"), &aiden_icons::lucide::MESSAGES_SQUARE, label, theme));
+        stack = stack.child(painted(mark(&format!("{key}-lead"), &aiden_icons::lucide::MESSAGES_SQUARE, label, theme)));
     }
     if let Some(offer) = fork {
         stack = stack.child(

@@ -34,9 +34,9 @@ use crate::host::{
     LoadState, OpenMenu, ShellDialog, ShellUi, ShellUiAccess, SidebarChat, SidebarHost, started_by_chat_label,
 };
 use crate::look::{HEADER_BAND, Look, sidebar_surface};
-use crate::menus::{MenuSelect, open_menu, shell_menu, sidebar_placement};
+use crate::menus::{MenuSelect, SubmenuWiring, open_menu, shell_menu, shell_menu_nested, sidebar_placement};
 use crate::organize_menu::{OrganizeChoice, organize_entries};
-use crate::parts::{GroupDrag, inline_state, section_header, selection_bar};
+use crate::parts::{GroupDrag, inline_state, section_header, section_header_with_accessory, selection_bar};
 use crate::primary_nav::PrimaryNav;
 use crate::roving::{Arrival, RovingAction, RovingItem};
 
@@ -74,7 +74,9 @@ pub fn group_key(workspace_id: &str) -> String {
 
 /// The chat a row key names.
 pub fn chat_of(key: &str) -> Option<&str> {
-    key.strip_prefix("chat-").or_else(|| key.strip_prefix("draft-"))
+    key.strip_prefix("chat-")
+        .or_else(|| key.strip_prefix("draft-"))
+        .or_else(|| key.strip_prefix("inbox-row-btn-local:"))
 }
 
 /// One workspace group as the outline draws it.
@@ -117,6 +119,8 @@ pub struct SidebarModel {
     pub searching: bool,
     pub groups: Vec<GroupModel>,
     pub sections: Vec<SectionModel>,
+    /// Computed Inbox view when `view == SidebarView::Inbox`.
+    pub inbox: Option<crate::inbox_view::ComputedInboxView>,
     pub state: Option<ListState>,
     /// Every roving row, in order.
     pub rows: Vec<RovingItem>,
@@ -125,6 +129,161 @@ pub struct SidebarModel {
     /// ⌘-number hints by chat id.
     pub hints: BTreeMap<String, String>,
     pub project_order: Vec<String>,
+}
+
+/// Convert `SidebarData`'s local chats into `InboxEntry` items for `aiden_shell::inbox_view`.
+fn inbox_entries_for_sidebar(
+    data: &crate::host::SidebarData,
+    host: aiden_ui::platform::Host,
+) -> Vec<aiden_shell_core::inbox::InboxEntry> {
+    use aiden_shared::chat_row_state::ChatRowState;
+    use aiden_shell_core::inbox::{
+        ChatPendingAttention, InboxEntry, InboxEntrySource, InboxSignals, InboxWorkspace, apply_triage_signals,
+        index_workspaces_by_id, local_machine_label,
+    };
+    use aiden_shell_core::sidebar::organize::{LOCAL_SIDEBAR_HOST_ID, project_order_key};
+
+    let workspaces: Vec<InboxWorkspace> = data
+        .workspaces
+        .iter()
+        .map(|w| InboxWorkspace { id: w.id.clone(), name: w.name.clone(), no_workspace: w.no_workspace })
+        .collect();
+    let by_id = index_workspaces_by_id(&workspaces);
+    let platform = (host == aiden_ui::platform::Host::MacOs).then_some("darwin");
+    let host_label = local_machine_label(platform).to_owned();
+
+    data.chats
+        .iter()
+        .filter(|c| !c.draft)
+        .map(|c| {
+            let project = by_id
+                .get(c.workspace_id.as_str())
+                .map(|ws| if ws.no_workspace { NO_WORKSPACE_GROUP_LABEL.to_owned() } else { ws.name.clone() })
+                .unwrap_or_else(|| NO_WORKSPACE_GROUP_LABEL.to_owned());
+            let pending = match c.state {
+                ChatRowState::NeedsApproval => Some(ChatPendingAttention {
+                    chat_id: c.id.clone(),
+                    kind: "approval".to_owned(),
+                    summary: c.attention_summary.clone().unwrap_or_default(),
+                    since: c.attention_since,
+                    run_started_at: c.run_started_at,
+                    count: 1,
+                }),
+                ChatRowState::NeedsInput => Some(ChatPendingAttention {
+                    chat_id: c.id.clone(),
+                    kind: "question".to_owned(),
+                    summary: c.attention_summary.clone().unwrap_or_default(),
+                    since: c.attention_since,
+                    run_started_at: c.run_started_at,
+                    count: 1,
+                }),
+                _ => c.attention.map(|att| ChatPendingAttention {
+                    chat_id: c.id.clone(),
+                    kind: att.as_str().to_owned(),
+                    summary: c.attention_summary.clone().unwrap_or_default(),
+                    since: c.attention_since,
+                    run_started_at: c.run_started_at,
+                    count: 1,
+                }),
+            };
+            let mut signals = InboxSignals {
+                row_state: c.state,
+                unread: c.unread,
+                failed: c.failed,
+                attention: c.attention,
+                is_open: data.open_chat.as_deref() == Some(c.id.as_str()),
+                host_online: true,
+                updated_at: c.last_activity_at,
+                last_assistant_at: c.last_assistant_at,
+                last_assistant_message_id: None,
+                attention_since: c.attention_since,
+                run_started_at: c.run_started_at,
+                pinned_at: None,
+                done_at: None,
+                snoozed_until: None,
+            };
+            apply_triage_signals(&mut signals, c.triage.as_ref());
+            InboxEntry {
+                key: project_order_key(LOCAL_SIDEBAR_HOST_ID, &c.id),
+                title: c.title.clone(),
+                project,
+                host_id: LOCAL_SIDEBAR_HOST_ID.to_owned(),
+                host_label: host_label.clone(),
+                pending,
+                source: InboxEntrySource::Local { chat_id: c.id.clone() },
+                signals,
+            }
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_inbox_for_sidebar(
+    state: &mut crate::inbox_view::InboxViewState,
+    data: &crate::host::SidebarData,
+    search: &str,
+    host: aiden_ui::platform::Host,
+    overlay_open: bool,
+    show_all_earlier: bool,
+    working_collapsed: bool,
+    reduce_motion: bool,
+) -> crate::inbox_view::ComputedInboxView {
+    use std::collections::{HashMap, HashSet};
+
+    use aiden_shell_core::inbox::filter_inbox_entries;
+    use aiden_shell_core::sidebar::organize::{LOCAL_SIDEBAR_HOST_ID, project_order_key};
+
+    let searching = !search.trim().is_empty();
+    state.overlay_open = overlay_open;
+    state.show_all_earlier = show_all_earlier;
+    state.working_collapsed = working_collapsed;
+    let all_entries = inbox_entries_for_sidebar(data, host);
+    let present: HashSet<String> = all_entries.iter().map(|e| e.key.clone()).collect();
+    let filtered = if searching { filter_inbox_entries(&all_entries, search, "all") } else { all_entries };
+    let active_key = data.open_chat.as_deref().map(|id| project_order_key(LOCAL_SIDEBAR_HOST_ID, id));
+    state.compute(
+        &filtered,
+        &HashMap::new(),
+        Some(&present),
+        searching,
+        "local",
+        active_key.as_deref(),
+        data.now,
+        data.utc_offset_ms,
+        data.clock_format,
+        false,
+        reduce_motion,
+    )
+}
+
+/// Commit one frame of `InboxViewState` (freeze, 400 ms Needs-you leave debounce, shortcut order).
+/// Returns the next debounce check timestamp (ms), if any, so the app can schedule a wakeup.
+pub fn sync_inbox_view<H: SidebarHost>(h: &mut H) -> Option<f64> {
+    if h.ui().view != SidebarView::Inbox {
+        return None;
+    }
+    let data = h.sidebar().clone();
+    let search = h.ui().search.text.clone();
+    let host = h.ui().host;
+    let overlay_open = h.ui().overlay_open();
+    let show_all_earlier = h.ui().inbox_show_all_earlier;
+    let working_collapsed = h.ui().inbox_working_collapsed;
+    let reduce_motion = h.ui().appearance.as_ref().is_some_and(|a| a.reduce_motion);
+    let ui = h.ui_mut();
+    let computed = compute_inbox_for_sidebar(
+        &mut ui.inbox_state,
+        &data,
+        &search,
+        host,
+        overlay_open,
+        show_all_earlier,
+        working_collapsed,
+        reduce_motion,
+    );
+    ui.inbox_frozen = computed.frozen;
+    ui.inbox_last_active_order =
+        ui.inbox_state.last_active_order.iter().filter_map(|k| k.strip_prefix("local:").map(str::to_owned)).collect();
+    computed.next_check_at
 }
 
 impl SidebarModel {
@@ -173,6 +332,7 @@ impl SidebarModel {
         let mut selectable = Vec::new();
         let mut groups = Vec::new();
         let mut sections = Vec::new();
+        let mut inbox = None;
         let manual = ui.project_sort == SidebarProjectSort::Manual;
         if ui.view == SidebarView::Projects {
             for g in &organized.project_groups {
@@ -232,93 +392,52 @@ impl SidebarModel {
                 });
             }
         } else if ui.view == SidebarView::Inbox {
-            let query = search.trim().to_ascii_lowercase();
-            let matching: Vec<&SidebarChat> = saved
-                .iter()
-                .copied()
-                .filter(|c| query.is_empty() || c.title.to_ascii_lowercase().contains(&query))
-                .collect();
-            let by_id: BTreeMap<&str, &SidebarChat> = matching.iter().map(|c| (c.id.as_str(), *c)).collect();
-            let live_sections = || {
-                let mut needs_you: Vec<SidebarChat> = matching
+            use crate::inbox_view::inbox_row_button_key;
+            use aiden_shell_core::inbox::{INBOX_SECTIONS, InboxEntrySource};
+
+            let by_id: BTreeMap<&str, &SidebarChat> = saved.iter().map(|c| (c.id.as_str(), *c)).collect();
+            let reduce_motion = ui.appearance.as_ref().is_some_and(|a| a.reduce_motion);
+            let mut state_clone = ui.inbox_state.clone();
+            let computed = compute_inbox_for_sidebar(
+                &mut state_clone,
+                data,
+                &search,
+                ui.host,
+                ui.overlay_open(),
+                ui.inbox_show_all_earlier,
+                ui.inbox_working_collapsed,
+                reduce_motion,
+            );
+            for sec in INBOX_SECTIONS {
+                let sec_rows = computed.section(sec);
+                if sec_rows.is_empty() {
+                    continue;
+                }
+                let chats: Vec<SidebarChat> = sec_rows
                     .iter()
-                    .copied()
-                    .filter(|c| {
-                        matches!(
-                            c.state,
-                            aiden_shared::chat_row_state::ChatRowState::NeedsApproval
-                                | aiden_shared::chat_row_state::ChatRowState::NeedsInput
-                        )
+                    .filter_map(|r| match &r.entry.source {
+                        InboxEntrySource::Local { chat_id } => by_id.get(chat_id.as_str()).map(|c| (*c).clone()),
+                        _ => None,
                     })
-                    .cloned()
                     .collect();
-                needs_you.sort_by(|a, b| {
-                    let rank = |s: aiden_shared::chat_row_state::ChatRowState| match s {
-                        aiden_shared::chat_row_state::ChatRowState::NeedsApproval => 0u8,
-                        aiden_shared::chat_row_state::ChatRowState::NeedsInput => 1u8,
-                        _ => 2u8,
-                    };
-                    rank(a.state).cmp(&rank(b.state)).then_with(|| b.last_activity_at.total_cmp(&a.last_activity_at))
-                });
-                let mut earlier: Vec<SidebarChat> = matching
-                    .iter()
-                    .copied()
-                    .filter(|c| {
-                        !matches!(
-                            c.state,
-                            aiden_shared::chat_row_state::ChatRowState::NeedsApproval
-                                | aiden_shared::chat_row_state::ChatRowState::NeedsInput
-                                | aiden_shared::chat_row_state::ChatRowState::Working
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                earlier.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
-                let mut working: Vec<SidebarChat> = matching
-                    .iter()
-                    .copied()
-                    .filter(|c| c.state == aiden_shared::chat_row_state::ChatRowState::Working)
-                    .cloned()
-                    .collect();
-                working.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
-                let mut out = Vec::new();
-                if !needs_you.is_empty() {
-                    out.push(SectionModel {
-                        id: "needs-you".to_owned(),
-                        label: "Needs you".to_owned(),
-                        chats: needs_you,
-                    });
+                if !chats.is_empty() {
+                    sections.push(SectionModel { id: sec.as_str().to_owned(), label: sec.label().to_owned(), chats });
                 }
-                if !earlier.is_empty() {
-                    out.push(SectionModel { id: "earlier".to_owned(), label: "Earlier".to_owned(), chats: earlier });
-                }
-                if !working.is_empty() {
-                    out.push(SectionModel { id: "working".to_owned(), label: "Working".to_owned(), chats: working });
-                }
-                out
-            };
-            let built = if ui.inbox_frozen
-                && let Some(frozen) = &ui.inbox_frozen_sections
-            {
-                let mut out = Vec::new();
-                for (id, label, chat_ids) in frozen {
-                    let chats: Vec<SidebarChat> =
-                        chat_ids.iter().filter_map(|cid| by_id.get(cid.as_str()).map(|c| (*c).clone())).collect();
-                    if !chats.is_empty() {
-                        out.push(SectionModel { id: id.clone(), label: label.clone(), chats });
+                if sec != aiden_shell_core::inbox::InboxSection::Working || !ui.inbox_working_collapsed {
+                    for r in sec_rows {
+                        let is_open = match &r.entry.source {
+                            InboxEntrySource::Local { chat_id } => open == Some(chat_id.as_str()),
+                            _ => false,
+                        };
+                        rows.push(
+                            RovingItem::new(inbox_row_button_key(&r.key), r.entry.title.clone()).current(is_open),
+                        );
                     }
                 }
-                out
-            } else {
-                live_sections()
-            };
-            for s in built {
-                for c in &s.chats {
-                    rows.push(RovingItem::new(chat_key(&c.id), c.title.clone()).current(open == Some(c.id.as_str())));
-                    selectable.push(c.id.clone());
-                }
-                sections.push(s);
             }
+            selectable =
+                computed.shortcut_keys.iter().filter_map(|k| k.strip_prefix("local:").map(str::to_owned)).collect();
+            inbox = Some(computed);
         } else {
             for s in &organized.chat_sections {
                 let chats: Vec<SidebarChat> = s.chats.iter().map(|c| c.data.clone()).collect();
@@ -333,6 +452,8 @@ impl SidebarModel {
         let state = match data.load {
             LoadState::Loading => Some(ListState::Loading),
             LoadState::Error => Some(ListState::Error),
+            // Inbox renders its own empty / no-matches states inside `[data-inbox-view]`.
+            LoadState::Ready if ui.view == SidebarView::Inbox => None,
             LoadState::Ready if empty && searching => Some(ListState::NoMatches),
             LoadState::Ready if empty => Some(ListState::Empty),
             LoadState::Ready => None,
@@ -342,6 +463,7 @@ impl SidebarModel {
             selectable.clear();
             groups.clear();
             sections.clear();
+            inbox = None;
         }
         let hints = selectable
             .iter()
@@ -363,6 +485,7 @@ impl SidebarModel {
             searching,
             groups,
             sections,
+            inbox,
             state,
             rows,
             selectable,
@@ -485,10 +608,12 @@ pub fn open_delete<H: SidebarHost>(s: &mut H, ids: &[String], opener: Option<&st
 
 fn chat_menu_entries(title: &str) -> Vec<MenuEntry> {
     let _ = title;
+    // React's `DropdownMenuItem` / `ContextMenuItem` discard their `icon` prop, so chat-row menu
+    // items (`chat-sidebar.tsx`, `inbox-triage-menu.tsx`) draw no leading icon.
     vec![
-        MenuEntry::Item(MenuItem::new("rename", "Rename").icon(&lucide::PENCIL)),
+        MenuEntry::Item(MenuItem::new("rename", "Rename")),
         MenuEntry::Separator,
-        MenuEntry::Item(MenuItem::new("delete", "Delete").icon(&lucide::TRASH_2).tone(MenuTone::Red)),
+        MenuEntry::Item(MenuItem::new("delete", "Delete").tone(MenuTone::Red)),
     ]
 }
 
@@ -556,9 +681,7 @@ pub fn group_menu_entries(g: &GroupModel, workspaces: usize, manual: bool) -> Ve
     if !g.chats_group && workspaces > 1 {
         out.push(MenuEntry::Separator);
         out.push(MenuEntry::Item(
-            MenuItem::new("remove", &format!("Remove “{}”", g.workspace.name))
-                .icon(&lucide::TRASH_2)
-                .tone(MenuTone::Red),
+            MenuItem::new("remove", &format!("Remove “{}”", g.workspace.name)).tone(MenuTone::Red),
         ));
     }
     out
@@ -695,7 +818,7 @@ fn chat_row_el<H: SidebarHost>(
     r.on_focus_within = Some(row_hot::<H>(&key, |ui| &mut ui.focused_row));
     if !chat.draft {
         r.menu = Some(row_menu::<H>(&chat.id));
-        r.menu_open = matches!(&ui.menu, Some(OpenMenu::Row { chat: c, .. }) if *c == chat.id);
+        r.menu_open = matches!(&ui.menu, Some(OpenMenu::Row { chat: c, .. } | OpenMenu::InboxSnooze { chat: c, .. }) if *c == chat.id);
     }
     r.build(look)
 }
@@ -1153,6 +1276,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         }
         c
     };
+    let mut inbox_working_shelf: Option<El> = None;
     if model.view == SidebarView::Projects {
         let head = list_title(section_header::<H>(
             "workspaces-header",
@@ -1187,13 +1311,129 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                 }
             }
         }
+    } else if model.view == SidebarView::Inbox {
+        match model.state {
+            Some(state) => {
+                let head = list_title(section_header_with_accessory::<H>(
+                    "inbox-header",
+                    "Inbox",
+                    None,
+                    Some(crate::inbox_view::inbox_beta_badge(look)),
+                    None,
+                    Some(header_actions(false)),
+                    look,
+                ));
+                blocks.push((
+                    "inbox-state".to_owned(),
+                    col().key(INBOX_VIEW_KEY).w_full().px(10.0).child(head).child(state_block(state, false)),
+                ));
+            }
+            None => {
+                if let Some(computed) = &model.inbox {
+                    use crate::inbox_view::{
+                        ComputedInboxRow, inbox_row_button_key, inbox_row_el_timed, inbox_view_el_with_shelf_max_height,
+                    };
+                    use aiden_shell_core::inbox::InboxEntrySource;
+
+                    let visible_keys = Rc::new(computed.visible_row_keys(ui.inbox_working_collapsed));
+                    let mark_time = ui.mark_time;
+                    let render_row = |item: &ComputedInboxRow| -> El {
+                        let chat_id = match &item.entry.source {
+                            InboxEntrySource::Local { chat_id } => chat_id.clone(),
+                            InboxEntrySource::Remote { chat_id, .. } => chat_id.clone(),
+                            InboxEntrySource::Bot { bot_id, .. } | InboxEntrySource::RemoteBot { bot_id, .. } => {
+                                bot_id.clone()
+                            }
+                        };
+                        let selected = data.open_chat.as_deref() == Some(chat_id.as_str());
+                        let btn_key = inbox_row_button_key(&item.key);
+                        let is_tab_stop = tab_stop.as_deref() == Some(btn_key.as_str());
+                        let hint = model.hints.get(&chat_id).map(String::as_str);
+                        let open_key = item.key.clone();
+                        let open_id = chat_id.clone();
+                        let on_open: RowAction<H> = Rc::new(move |s: &mut H, tx: &mut Tx| {
+                            s.ui_mut().inbox_state.touch_one(&open_key);
+                            s.open_chat(&open_id, tx);
+                        });
+                        let on_action: Option<RowAction<H>> = item.action.map(|_| {
+                            let act_key = item.key.clone();
+                            let act_id = chat_id.clone();
+                            Rc::new(move |s: &mut H, tx: &mut Tx| {
+                                s.ui_mut().inbox_state.touch_one(&act_key);
+                                s.mark_chat_read(&act_id, tx);
+                            }) as RowAction<H>
+                        });
+                        let on_menu: RowMenu<H> = row_menu::<H>(&chat_id);
+                        let focus_row_key = item.key.clone();
+                        let focus_btn_key = btn_key.clone();
+                        let focus_all_keys = shared.keys.clone();
+                        let focus_visible = visible_keys.clone();
+                        let on_focus: RowFocus<H> = Rc::new(move |s: &mut H, on: bool, tx: &mut Tx| {
+                            if on {
+                                let modality = tx.focus_visible().then_some(Arrival::Keyboard);
+                                let idx = focus_visible.iter().position(|k| k == &focus_row_key).unwrap_or(0);
+                                let searching = !s.ui().search.text.trim().is_empty();
+                                let ui = s.ui_mut();
+                                ui.roving.focus_in(&focus_btn_key, modality);
+                                ui.recovery.focus_in(&focus_btn_key, &focus_all_keys);
+                                ui.inbox_state.set_row_focused(Some((&focus_row_key, idx)));
+                                // `checkFocus`: only keyboard (`:focus-visible`) focus holds the
+                                // Inbox in place; a row a pointer clicked does not.
+                                ui.inbox_state.focus_inside = modality.is_some();
+                                ui.inbox_frozen = ui.inbox_state.is_frozen(searching);
+                            }
+                        });
+                        inbox_row_el_timed::<H>(
+                            item,
+                            selected,
+                            is_tab_stop,
+                            hint,
+                            ui.shortcuts_revealed,
+                            mark_time,
+                            on_open,
+                            on_action,
+                            Some(on_menu),
+                            Some(on_focus),
+                            look,
+                        )
+                    };
+                    let on_show_more: RowAction<H> = Rc::new(|s: &mut H, _tx: &mut Tx| {
+                        let ui = s.ui_mut();
+                        ui.inbox_show_all_earlier = true;
+                        ui.inbox_state.show_all_earlier = true;
+                    });
+                    let on_toggle_working: RowAction<H> = Rc::new(|s: &mut H, _tx: &mut Tx| {
+                        let ui = s.ui_mut();
+                        ui.inbox_working_collapsed = !ui.inbox_working_collapsed;
+                        ui.inbox_state.working_collapsed = ui.inbox_working_collapsed;
+                    });
+                    // `useSidebarHeight`: `Math.round(sidebarHeight * 0.4)` or `40vh`.
+                    let sidebar_h =
+                        cx.window_layout(SIDEBAR_KEY).map(|r| r[3]).filter(|&h| h > 0.0).unwrap_or(ui.viewport.1);
+                    let shelf_max_h = (sidebar_h > 0.0).then(|| (sidebar_h * 0.4).round());
+                    let (main_el, shelf) = inbox_view_el_with_shelf_max_height::<H>(
+                        computed,
+                        model.searching,
+                        ui.inbox_working_collapsed,
+                        true,
+                        shelf_max_h,
+                        Some(header_actions(false)),
+                        on_show_more,
+                        on_toggle_working,
+                        &render_row,
+                        look,
+                    );
+                    blocks.push(("inbox-view".to_owned(), col().w_full().px(10.0).child(main_el)));
+                    inbox_working_shelf = shelf.map(|s| col().w_full().min_h(0.0).px(10.0).pb(6.0).child(s));
+                }
+            }
+        }
     } else {
         match model.state {
             Some(state) => {
-                let label = if model.view == SidebarView::Recent { "Recent" } else { "Inbox" };
                 let head = list_title(section_header::<H>(
                     "recent-header",
-                    label,
+                    "Recent",
                     None,
                     None,
                     Some(header_actions(false)),
@@ -1222,9 +1462,6 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         .pt(if i == 0 { 0.0 } else { 20.0 })
                         .px(10.0)
                         .child(head);
-                    if model.view == SidebarView::Inbox {
-                        c = c.role("group").label(s.label.clone());
-                    }
                     let mut rows_col = col().w_full().gap(2.0);
                     for chat in &s.chats {
                         rows_col =
@@ -1242,7 +1479,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let build_blocks = blocks.clone();
     let rows = Rc::new(model.rows.clone());
     let mut list = col()
-        .key(if model.view == SidebarView::Inbox { INBOX_VIEW_KEY } else { LIST_KEY })
+        .key(LIST_KEY)
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -1250,22 +1487,14 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         .tab_index(-1)
         .no_focus_ring();
     if model.view == SidebarView::Inbox {
-        let snapshot: Vec<(String, String, Vec<String>)> = model
-            .sections
-            .iter()
-            .map(|s| (s.id.clone(), s.label.clone(), s.chats.iter().map(|c| c.id.clone()).collect()))
-            .collect();
         list = list.on_hover_change(move |s: &mut H, entered: bool, _tx: &mut Tx| {
-            let ui = s.ui_mut();
-            if entered {
-                if !ui.inbox_frozen {
-                    ui.inbox_frozen = true;
-                    ui.inbox_frozen_sections = Some(snapshot.clone());
-                }
-            } else {
-                ui.inbox_frozen = false;
-                ui.inbox_frozen_sections = None;
+            if entered && s.ui().inbox_state.held.is_none() {
+                sync_inbox_view(s);
             }
+            let searching = !s.ui().search.text.trim().is_empty();
+            let ui = s.ui_mut();
+            ui.inbox_state.set_pointer_inside(entered);
+            ui.inbox_frozen = ui.inbox_state.is_frozen(searching);
         });
     }
     list = list
@@ -1274,9 +1503,12 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
             let keys = shared.keys.clone();
             move |s: &mut H, inside: bool, _tx: &mut Tx| {
                 if !inside {
+                    let searching = !s.ui().search.text.trim().is_empty();
                     let ui = s.ui_mut();
                     ui.roving.focus_out();
                     ui.recovery.focus_left(&keys);
+                    ui.inbox_state.set_row_focused(None);
+                    ui.inbox_frozen = ui.inbox_state.is_frozen(searching);
                 }
             }
         })
@@ -1305,6 +1537,9 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         ),
                 ),
         );
+    if let Some(shelf) = inbox_working_shelf {
+        list = list.child(shelf);
+    }
     if ui.selection.len() >= 2 {
         let ids: Vec<String> = ui.selection.ids.clone();
         list = list.child(selection_bar::<H>(
@@ -1455,30 +1690,156 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 .w(256.0),
             )
         }
-        OpenMenu::Row { chat, at } => {
+        OpenMenu::Row { chat, at } | OpenMenu::InboxSnooze { chat, at, .. } => {
+            let snooze_open = matches!(ui.menu, Some(OpenMenu::InboxSnooze { .. }));
             let model = SidebarModel::of(h);
             let c = model.chat(&chat)?.clone();
-            let trigger = ChatRow::<H>::more_key(&chat_key(&chat));
-            let entries = chat_menu_entries(&c.title);
-            let id = c.id.clone();
-            let select: MenuSelect<H> = Rc::new(move |s: &mut H, item: &str, tx: &mut Tx| match chat_menu_item(item) {
-                Some(ChatMenuItem::Rename) => {
-                    let title =
-                        s.sidebar().chats.iter().find(|x| x.id == id).map(|x| x.title.clone()).unwrap_or_default();
-                    crate::dialogs::open_rename(s, &id, &title, false, Some(&chat_key(&id)), tx);
+            let in_inbox = h.ui().view == SidebarView::Inbox;
+            let row_key = aiden_shell_core::sidebar::organize::project_order_key(
+                aiden_shell_core::sidebar::organize::LOCAL_SIDEBAR_HOST_ID,
+                &chat,
+            );
+            let trigger =
+                if in_inbox { format!("inbox-more-{row_key}") } else { ChatRow::<H>::more_key(&chat_key(&chat)) };
+            let entries = if in_inbox {
+                use aiden_shell_core::inbox::{InboxSignals, apply_triage_signals, inbox_triage_offer};
+                let mut sig = InboxSignals {
+                    row_state: c.state,
+                    unread: c.unread,
+                    failed: c.failed,
+                    attention: c.attention,
+                    is_open: h.sidebar().open_chat.as_deref() == Some(c.id.as_str()),
+                    host_online: true,
+                    updated_at: c.last_activity_at,
+                    last_assistant_at: c.last_assistant_at,
+                    ..InboxSignals::default()
+                };
+                apply_triage_signals(&mut sig, c.triage.as_ref());
+                let offer = inbox_triage_offer(&sig, h.sidebar().now);
+                let pinned = c.triage.as_ref().and_then(|t| t.pinned_at).is_some();
+                let mut items = Vec::new();
+                // `CHAT_ROW_INBOX_ACTIONS[action.kind]`: the row's action leads its menu, unless
+                // the row is dimmed (`inboxRowParts` offers no action then).
+                let row_action = model.inbox.as_ref().and_then(|computed| {
+                    aiden_shell_core::inbox::INBOX_SECTIONS
+                        .iter()
+                        .flat_map(|sec| computed.section(*sec))
+                        .find(|r| r.key == row_key)
+                        .filter(|r| !r.dimmed)
+                        .and_then(|r| r.action)
+                });
+                if let Some(kind) = row_action {
+                    items.push(MenuEntry::Item(match kind {
+                        aiden_shell_core::inbox::InboxRowActionKind::MarkRead => {
+                            MenuItem::new("inbox-action", "Mark read")
+                        }
+                        aiden_shell_core::inbox::InboxRowActionKind::Acknowledge => {
+                            MenuItem::new("inbox-action", "Acknowledge")
+                        }
+                    }));
                 }
-                Some(ChatMenuItem::Delete) => {
-                    let ids = if s.ui().selection.contains(&id) && s.ui().selection.len() >= 2 {
-                        s.ui().selection.ids.clone()
+                items.push(if pinned {
+                    MenuEntry::Item(MenuItem::new("inbox-unpin", "Unpin"))
+                } else {
+                    MenuEntry::Item(MenuItem::new("inbox-pin", "Pin"))
+                });
+                if offer.done_and_snooze {
+                    items.push(if offer.done {
+                        MenuEntry::Item(MenuItem::new("inbox-undone", "Mark not done"))
                     } else {
-                        vec![id.clone()]
-                    };
-                    open_delete(s, &ids, Some(&chat_key(&id)), tx);
+                        MenuEntry::Item(MenuItem::new("inbox-done", "Mark done"))
+                    });
+                    items.push(if offer.snoozed {
+                        MenuEntry::Item(MenuItem::new("inbox-unsnooze", "Unsnooze"))
+                    } else {
+                        MenuEntry::Sub { item: MenuItem::new("inbox-snooze", "Snooze"), open: snooze_open }
+                    });
+                } else if offer.snoozed {
+                    items.push(MenuEntry::Item(MenuItem::new("inbox-unsnooze", "Unsnooze")));
                 }
-                None => {}
+                items.push(MenuEntry::Separator);
+                items.extend(chat_menu_entries(&c.title));
+                items
+            } else {
+                chat_menu_entries(&c.title)
+            };
+            let anchor = if at.is_some() {
+                if in_inbox { crate::inbox_view::inbox_row_button_key(&row_key) } else { chat_key(&chat) }
+            } else {
+                trigger.clone()
+            };
+            let trigger_row = entries.iter().position(|e| matches!(e, MenuEntry::Sub { .. }));
+            let id = c.id.clone();
+            let touch_key = row_key.clone();
+            let parent_return = anchor.clone();
+            let select: MenuSelect<H> = Rc::new(move |s: &mut H, item: &str, tx: &mut Tx| match item {
+                "inbox-action" => {
+                    s.ui_mut().inbox_state.touch_one(&touch_key);
+                    s.mark_chat_read(&id, tx);
+                }
+                "inbox-pin" => {
+                    s.ui_mut().inbox_state.touch_one(&touch_key);
+                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Pin, None, tx);
+                }
+                "inbox-unpin" => {
+                    s.ui_mut().inbox_state.touch_one(&touch_key);
+                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Unpin, None, tx);
+                }
+                "inbox-done" => {
+                    s.ui_mut().inbox_state.touch_one(&touch_key);
+                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Done, None, tx);
+                }
+                "inbox-undone" => {
+                    s.ui_mut().inbox_state.touch_one(&touch_key);
+                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Undone, None, tx);
+                }
+                "inbox-unsnooze" => {
+                    s.ui_mut().inbox_state.touch_one(&touch_key);
+                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Unsnooze, None, tx);
+                }
+                "inbox-snooze" => {
+                    open_menu(
+                        s,
+                        OpenMenu::InboxSnooze { chat: id.clone(), at, trigger_row: trigger_row.unwrap_or_default() },
+                        SNOOZE_SUBMENU,
+                        Some("snooze-hour"),
+                        tx.focus_visible(),
+                        tx,
+                    );
+                    // Escape or an outside press in the submenu closes the whole menu (Radix) and
+                    // returns focus to the row menu's trigger, not the vanished Snooze row.
+                    s.ui_mut().menu_return = Some(parent_return.clone());
+                }
+                _ => match chat_menu_item(item) {
+                    Some(ChatMenuItem::Rename) => {
+                        let title =
+                            s.sidebar().chats.iter().find(|x| x.id == id).map(|x| x.title.clone()).unwrap_or_default();
+                        crate::dialogs::open_rename(s, &id, &title, false, Some(&chat_key(&id)), tx);
+                    }
+                    Some(ChatMenuItem::Delete) => {
+                        let ids = if s.ui().selection.contains(&id) && s.ui().selection.len() >= 2 {
+                            s.ui().selection.ids.clone()
+                        } else {
+                            vec![id.clone()]
+                        };
+                        open_delete(s, &ids, Some(&chat_key(&id)), tx);
+                    }
+                    None => {}
+                },
             });
-            let anchor = if at.is_some() { chat_key(&chat) } else { trigger.clone() };
-            let mut m = shell_menu(
+            // While Snooze is open its trigger stays lit and the submenu owns the shared
+            // highlight, so the row menu shows no other highlight and pointer moves over it
+            // leave the submenu's highlight alone.
+            let wiring = if snooze_open {
+                SubmenuWiring {
+                    highlighted: Some(None),
+                    hover: Some(Rc::new(|_: &mut H, _: Option<usize>| {})),
+                    back: None,
+                }
+            } else {
+                SubmenuWiring::default()
+            };
+            let mut m = shell_menu_nested(
                 h,
                 ROW_MENU,
                 &anchor,
@@ -1486,6 +1847,7 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 entries,
                 sidebar_placement(cx.window_layout(&anchor), sidebar_right, vh),
                 select,
+                wiring,
                 look,
             );
             match at {
@@ -1498,6 +1860,56 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
         }
         OpenMenu::Title | OpenMenu::WorkspaceChip | OpenMenu::WorkspaceTools => None,
     }
+}
+
+/// Element key for the Inbox Snooze submenu (`<SubMenu.Content className="min-w-56">`).
+pub const SNOOZE_SUBMENU: &str = "sidebar-snooze-submenu";
+
+/// The open sidebar submenu (Snooze presets anchored beside the Snooze trigger in the row menu).
+pub fn sidebar_submenu<H: SidebarHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Option<El> {
+    let OpenMenu::InboxSnooze { chat, at, trigger_row } = h.ui().menu.clone()? else {
+        return None;
+    };
+    use aiden_shell_core::inbox::{InboxTriageKind, format_snooze_menu_time, snooze_options};
+    let now = h.sidebar().now;
+    let utc_offset_ms = h.sidebar().utc_offset_ms;
+    let clock = h.sidebar().clock_format;
+    let options = snooze_options(now, utc_offset_ms);
+    let entries: Vec<MenuEntry> = options
+        .iter()
+        .map(|opt| {
+            let time = format_snooze_menu_time(opt.until, now, utc_offset_ms, clock);
+            MenuEntry::Item(MenuItem::new(&format!("snooze-{}", opt.preset.as_str()), opt.label).detail(time))
+        })
+        .collect();
+    let id = chat.clone();
+    let row_key = aiden_shell_core::sidebar::organize::project_order_key(
+        aiden_shell_core::sidebar::organize::LOCAL_SIDEBAR_HOST_ID,
+        &chat,
+    );
+    let touch_key = row_key.clone();
+    let select: MenuSelect<H> = Rc::new(move |s: &mut H, item: &str, tx: &mut Tx| {
+        if let Some(opt) = options.iter().find(|o| format!("snooze-{}", o.preset.as_str()) == item) {
+            s.ui_mut().inbox_state.touch_one(&touch_key);
+            s.triage_chat(&id, InboxTriageKind::Snooze, Some(opt.until), tx);
+        }
+    });
+    let anchor = format!("{ROW_MENU}-inbox-snooze");
+    // ArrowLeft: the submenu closes and its trigger takes focus and the highlight again.
+    let back_chat = chat.clone();
+    let wiring = SubmenuWiring {
+        back: Some(Rc::new(move |s: &mut H, tx: &mut Tx| {
+            open_menu(s, OpenMenu::Row { chat: back_chat.clone(), at }, ROW_MENU, Some("inbox-snooze"), true, tx);
+            s.ui_mut().menu_state.highlighted = Some(trigger_row);
+        })),
+        ..SubmenuWiring::default()
+    };
+    Some(
+        // `SubContent sideOffset={4}`, `min-w-56`.
+        shell_menu_nested(h, SNOOZE_SUBMENU, &anchor, "Snooze", entries, None, select, wiring, look)
+            .anchored(anchor, rune::Side::Right, rune::Align::Start, 4.0)
+            .min_w(224.0),
+    )
 }
 
 /// Default character budget for workspace path sublabels (`DEFAULT_PATH_TRUNCATE_LENGTH`).

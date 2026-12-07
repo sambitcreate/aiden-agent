@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunRegistry, HostRunState};
 use aiden_chat_orchestration::owner::RemoteGenerationOwnerController;
 use aiden_chat_orchestration::{ChatTurnAdmission, CommandSender, GenerationService, GenerationSink};
 use aiden_chats::store::{AppendMeta, ChatStore};
@@ -68,6 +69,14 @@ pub struct DesktopRemoteDeps {
     pub usage: Arc<UsageStore>,
     /// The desktop's persistent Pi journals.
     pub sessions: Arc<Sessions>,
+    /// The desktop's tool-effect records.
+    pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
+    /// The window's `chatDeletionGate`: a phone's delete closes turn admission like the window's.
+    pub deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    /// The window's fork-summary service (set once the background runtime starts).
+    pub fork_summaries: Arc<std::sync::OnceLock<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
+    /// `chatTitleService`: a phone's first turn gets a model-generated title (set in `start`).
+    pub titles: Arc<std::sync::OnceLock<aiden_chat_orchestration::title::ChatTitleService>>,
     /// Chat → bound workspace folder for the coding tools.
     pub tool_folders: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// Chat → (workspace, folder) for the prompt.
@@ -90,6 +99,11 @@ pub struct DesktopRemoteDeps {
     /// `RemoteTurnExtensions` `aiden serve` runs every turn with). The window's
     /// `DesktopExtensions` delegates to it for the chats a phone's turn is running on.
     pub extensions: Arc<RemoteTurnExtensions>,
+    /// `hostRunRegistry`: a phone's run is journaled like the window's (`origin: "remote"`), so
+    /// the Inbox, the Dock badge and `liveRunAttention` see it.
+    pub host_runs: Arc<HostRunRegistry>,
+    /// The window's owed-turn runs: the only cards `decideOwedTurnApproval` answers.
+    pub owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns,
 }
 
 /// The started generation service a phone turn registers with.
@@ -169,9 +183,25 @@ impl DesktopRemoteMirror {
             };
         }
         if let Some((channel, payload)) = notification_of(&event) {
+            // `recordRunNotification(registry, streamId, channel, payload)`; a cancelled run ends
+            // as cancelled, not done (`outcomeFor`).
+            let run_channel = match &event.body {
+                GenerationEventBody::Done(end) if end.cancelled => "chat:cancelled",
+                _ => channel,
+            };
+            self.deps.host_runs.publish(&event.stream_id, run_channel, &Value::Object(payload.clone()));
+            if matches!(event.body, GenerationEventBody::Approval(_)) {
+                self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
+            }
             route.controller.owner.send(channel, &Value::Object(payload)).ok();
         }
+        if let GenerationEventBody::ApprovalWithdrawn { approval_id, .. } = &event.body {
+            self.deps.host_runs.resolve_attention(approval_id, None);
+            self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
+        }
         if terminal {
+            // `recordRunSettled`: whatever the run still held is moot.
+            self.deps.host_runs.settle(&event.stream_id);
             self.remove_route(&event.stream_id);
             self.deps.extensions.end_turn(&route.chat_id, &event.stream_id);
             route.controller.invalidate();
@@ -283,6 +313,72 @@ impl DesktopRemoteRuntime {
         })
     }
 
+    /// `remote:respondApprovalFromHost(chatId, approvalId, decision, scope?)`: answers a
+    /// paired-phone stream's pending approval through [`StreamService::respond_approval_from_host`],
+    /// enforcing TS's chat-id match, expiry check, and scope narrowing. When the stream service has
+    /// no such approval, `llmClient.decideOwedTurnApproval` answers a card of a turn the desktop
+    /// started for this chat (an owed/resumed turn has no stream of its own).
+    pub fn respond_approval_from_host(
+        &self,
+        chat_id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        scope: Option<ApprovalScope>,
+    ) -> bool {
+        let served = lock(&self.served).clone();
+        if let Some(streams) = served.as_ref().and_then(|api| api.streams.clone())
+            && streams.respond_approval_from_host(chat_id, approval_id, decision, scope)
+        {
+            return true;
+        }
+        self.decide_owed_turn_approval(chat_id, approval_id, decision, scope)
+    }
+
+    /// `llmClient.decideOwedTurnApproval`: the host-authority answer for the card of an owed turn
+    /// (no window or stream of its own). TS's checks first: the card must be an owed turn's, still
+    /// waiting in this chat, inside the card's lifetime, and Allow is refused for the tools only
+    /// the owning window may allow. Rust's owed turn runs its gate under the window's owner
+    /// (`DesktopGenerationStart` sends `owner()`), so the decision is sent under that owner.
+    fn decide_owed_turn_approval(
+        &self,
+        chat_id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        scope: Option<ApprovalScope>,
+    ) -> bool {
+        let Some(engine) = self.engine() else { return false };
+        let allow = decision == ApprovalDecision::Allow;
+        if !aiden_chat_orchestration::owed_turn_approvals::can_decide_owed_turn_approval(
+            &self.deps.host_runs,
+            &self.deps.owed_runs,
+            self.deps.clock.now_ms() as f64,
+            chat_id,
+            approval_id,
+            allow,
+        ) {
+            return false;
+        }
+        let decision = match decision {
+            ApprovalDecision::Allow => RunDecision::Allow { scope: run_scope(scope) },
+            ApprovalDecision::Deny => RunDecision::Deny,
+        };
+        let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&settled);
+        engine.service.handle(AgentCommand::Approve {
+            approval_id: approval_id.to_owned(),
+            owner: crate::app::owner(),
+            decision,
+            reply: Box::new(move |outcome| flag.store(outcome, std::sync::atomic::Ordering::SeqCst)),
+        });
+        let settled = settled.load(std::sync::atomic::Ordering::SeqCst);
+        if settled {
+            // `recordRunAttentionResolved`: the card is answered; the Inbox row goes.
+            self.deps.host_runs.resolve_attention(approval_id, None);
+            self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
+        }
+        settled
+    }
+
     /// Connects the started generation service (the one the window sends through).
     pub fn attach(&self, commands: CommandSender, service: GenerationService, admission: ChatTurnAdmission) {
         self.mirror.set_service(service.clone());
@@ -359,8 +455,28 @@ impl DesktopRemoteRuntime {
             let ids = Arc::clone(&self.deps.ids);
             Arc::new(move || ids.uuid()) as Arc<dyn Fn() -> String + Send + Sync>
         };
+        // `DELETE /chats/{id}` runs the shared deletion: the gate closes admission, the chat's
+        // journal and tool effects go, and the window drops its state for the chat.
+        let on_deleted: aiden_remote_server::chat_deletion::OnChatDeleted = {
+            let sessions = Arc::clone(&self.deps.sessions);
+            let effects = Arc::clone(&self.deps.effects);
+            let ui = self.deps.ui.clone();
+            Arc::new(move |chat_id: &str| {
+                if let Err(error) = effects.delete_chat(chat_id) {
+                    eprintln!("aiden: could not delete the chat's tool effects: {error}");
+                }
+                if let Err(error) = sessions.delete_chat(chat_id) {
+                    eprintln!("aiden: could not delete the chat's journal: {error}");
+                }
+                ui.try_send(UiEvent::App(AppEvent::RemoteChatDeleted { chat_id: chat_id.to_owned() }));
+            })
+        };
         let mut service = ChatService::new(ChatServiceDeps {
-            store: self.deps.chats.clone(),
+            store: Arc::new(aiden_remote_server::chat_deletion::GatedChats::new(
+                self.deps.chats.clone(),
+                Arc::clone(&self.deps.deletion),
+                on_deleted,
+            )),
             streams: streams.clone(),
             models: models.clone(),
             turns: turns.clone(),
@@ -370,11 +486,28 @@ impl DesktopRemoteRuntime {
         })
         .map_err(|error| error.to_string())?;
         service = service.with_summary_sources(SummarySources {
-            title_pending: Arc::new(|_: &str| false),
-            active: Arc::new(std::collections::HashSet::new),
-            approvals: Arc::new(std::collections::HashSet::new),
-            inputs: Arc::new(std::collections::HashSet::new),
-            run_times: Arc::new(|_: &str| None),
+            // `chatTitleService.isFirstTurnPending`: the phone shows the title as still coming.
+            title_pending: {
+                let titles = Arc::clone(&self.deps.titles);
+                Arc::new(move |chat_id: &str| titles.get().is_some_and(|t| t.is_first_turn_pending(chat_id)))
+            },
+            // `chatActivityRegistry.snapshot()`: every live run on this host (window, phone or
+            // headless), with the chats waiting on an approval or an answer.
+            active: run_chats(&self.deps.host_runs, |state| !state.is_terminal()),
+            approvals: run_chats(&self.deps.host_runs, |state| state == HostRunState::NeedsApproval),
+            inputs: run_chats(&self.deps.host_runs, |state| state == HostRunState::NeedsInput),
+            // Revision 52: `runTimes: (chatId) => liveRunAttention(chatId, hostRunRegistry)`.
+            run_times: {
+                let runs = Arc::clone(&self.deps.host_runs);
+                Arc::new(move |chat_id: &str| {
+                    aiden_chat_orchestration::pending_attention::live_run_attention(chat_id, &runs).map(|attention| {
+                        aiden_remote_host::chats::RunTimes {
+                            attention_since: attention.attention_since,
+                            run_started_at: attention.run_started_at,
+                        }
+                    })
+                })
+            },
             markers: Some(Arc::new(aiden_chats::ChatReadMarkerStore::new(
                 self.deps.user_data.clone(),
                 Some(Arc::clone(&self.deps.clock)),
@@ -391,9 +524,15 @@ impl DesktopRemoteRuntime {
         }
         // `deviceSupportsQuestionPrompts`: a live device that negotiated `questions:respond`
         // gets the turn's `ask_user_question` prompts; any other has the call refused.
-        service = service
-            .with_question_prompts(device_question_prompts(Arc::clone(registry)))
-            .with_forks(desktop_forks(self.deps.chats.clone(), Arc::clone(&turns), workspaces.clone()));
+        service =
+            service.with_question_prompts(device_question_prompts(Arc::clone(registry))).with_forks(desktop_forks(
+                self.deps.chats.clone(),
+                Arc::clone(&turns),
+                workspaces.clone(),
+                Arc::clone(&self.deps.deletion),
+                self.deps.fork_summaries.get().cloned(),
+                Arc::clone(&self.deps.sessions),
+            ));
         let chats = Arc::new(service);
         let usage: Arc<dyn UsageSource> = Arc::new(DesktopUsage { usage: Arc::clone(&self.deps.usage) });
         let api = RemoteApi {
@@ -431,6 +570,12 @@ impl GenerationSink for DesktopGenerationSink {
 
 /// `GET /models`: the same projection `aiden serve` serves, over the desktop's providers and
 /// `settings.json` (`settings.json` keeps the settings object under `settings`).
+/// The chats whose live host run is in a state `keep` accepts.
+fn run_chats(runs: &Arc<HostRunRegistry>, keep: fn(HostRunState) -> bool) -> aiden_remote_server::chats::ChatIdSet {
+    let runs = Arc::clone(runs);
+    Arc::new(move || runs.list().into_iter().filter(|run| keep(run.state)).map(|run| run.chat_id).collect())
+}
+
 fn remote_models(deps: &DesktopRemoteDeps) -> RemoteModels {
     let providers = deps.providers.clone();
     let stores = Arc::clone(&deps.stores);
@@ -478,25 +623,37 @@ fn device_question_prompts(registry: Arc<StateRegistry>) -> aiden_remote_server:
 
 /// `chat-fork-v1` over the desktop's chat store (as `aiden serve`'s `server_forks`): the store
 /// copies the visible history through the cut, a chat with an admitted or running turn is busy,
-/// and the source's workspace must still be in the catalog. A forked chat has no Pi journal yet,
-/// so its first turn seeds one from the copied history.
+/// and the source's workspace must still be in the catalog. The fork keeps the source's Pi
+/// journal through the cut, so its first turn reuses the frozen chat head and the prompt cache.
 fn desktop_forks(
     store: Arc<ChatStore>,
     turns: Arc<dyn TurnRunner>,
     workspaces: Arc<Workspaces>,
+    deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    fork_summaries: Option<aiden_chat_orchestration::fork_summary::ForkSummaryService>,
+    sessions: Arc<Sessions>,
 ) -> aiden_remote_server::chats::ForkDeps {
     use aiden_remote_host::ports::WorkspacesPort as _;
+    let mut forks = aiden_remote_server::chats::StoreForks::new(
+        store,
+        Arc::new(move |chat_id: &str| !deletion.is_deleting(chat_id) && !turns.is_busy(chat_id)),
+        Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_)))),
+    );
+    // A host without persistent journals (tests) keeps the visible-history rebuild.
+    if let Some(store) = sessions.pi_store() {
+        forks = forks.with_journal(Arc::new(aiden_chat_orchestration::fork_journal::StoreForkJournal::new(store)));
+    }
+    if let Some(summaries) = fork_summaries.clone() {
+        forks = forks.with_summaries(Arc::new(move |chat_id: &str| drop(summaries.run(chat_id))));
+    }
     aiden_remote_server::chats::ForkDeps {
-        service: Arc::new(aiden_remote_server::chats::StoreForks::new(
-            store,
-            Arc::new(move |chat_id: &str| !turns.is_busy(chat_id)),
-            Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_)))),
-        )),
+        service: Arc::new(forks),
         admit_workspace: Arc::new(|_: &str| aiden_remote_server::chats::WorkspaceAdmission {
             is_aborted: Box::new(|| false),
             release: Box::new(|| {}),
         }),
-        summaries: None,
+        summaries: fork_summaries
+            .map(|summaries| Arc::new(summaries) as Arc<dyn aiden_remote_server::chats::ForkSummaryActions>),
     }
 }
 
@@ -566,6 +723,8 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
     }
 
     fn register(&self, start: &TurnStart, controller: Arc<RemoteGenerationOwnerController>) {
+        // `recordRunBegin(registry, streamId, chatId, owner)` with a remote owner.
+        self.deps.host_runs.begin(&start.stream_id, &start.chat_id, HostRunOrigin::Remote);
         self.mirror.insert_route(
             start.stream_id.clone(),
             Route {
@@ -585,6 +744,7 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
     }
 
     fn forget(&self, stream_id: &str) {
+        self.deps.host_runs.settle(stream_id);
         self.mirror.remove_route(stream_id);
     }
 
@@ -618,6 +778,7 @@ impl TurnRunner for DesktopRemoteTurns {
                 clock: &deps.clock,
                 extensions: Some(&deps.extensions),
                 log: Arc::new(|_error| {}),
+                titles: deps.titles.get().cloned(),
             };
             start_remote_turn(engine, self, start).await
         })
@@ -651,11 +812,17 @@ impl TurnRunner for DesktopRemoteTurns {
             ApprovalDecision::Allow => RunDecision::Allow { scope: run_scope(scope) },
             ApprovalDecision::Deny => RunDecision::Deny,
         };
-        engine.commands.send(AgentCommand::Approve {
+        let sent = engine.commands.send(AgentCommand::Approve {
             approval_id: approval_id.to_owned(),
             owner: GenerationOwner { kind: GenerationOwnerKind::Remote, id: owner_document_id.to_owned() },
             decision,
             reply: Box::new(|_| {}),
-        })
+        });
+        if sent {
+            // `recordRunAttentionResolved`: the phone answered; the Inbox row goes.
+            self.deps.host_runs.resolve_attention(approval_id, None);
+            self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
+        }
+        sent
     }
 }

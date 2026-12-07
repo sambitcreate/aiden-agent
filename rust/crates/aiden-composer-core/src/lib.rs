@@ -10,6 +10,7 @@
 pub mod agent_slider;
 pub mod ask_user_question;
 pub mod attach;
+pub mod compaction_command;
 pub mod context_pressure;
 pub mod context_pressure_feed;
 pub mod draft_store;

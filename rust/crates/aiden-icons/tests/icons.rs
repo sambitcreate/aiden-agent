@@ -17,6 +17,9 @@ fn lucide_tables_are_sorted_and_resolve_component_aliases() {
     assert!(lucide::BY_COMPONENT.windows(2).all(|w| w[0].0 < w[1].0));
     assert_eq!(by_component("Check").map(|i| i.name), Some("check"));
     assert_eq!(by_name("chevron-down").map(|i| i.name), Some("chevron-down"));
+    assert_eq!(by_component("MessageCircleQuestion").map(|i| i.name), Some("message-circle-question-mark"));
+    assert_eq!(by_name("circle-dashed").map(|i| i.name), Some("circle-dashed"));
+    assert_eq!(by_name("alarm-clock-off").map(|i| i.name), Some("alarm-clock-off"));
     assert!(by_component("LucideIcon").is_none());
     assert_eq!(lucide::LUCIDE_VERSION, "0.542.0");
 }

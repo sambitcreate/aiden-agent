@@ -46,10 +46,14 @@ fn check_reference_status(scene: &str, dir: &std::path::Path) {
 }
 
 /// The scene's readiness predicate: Settings → Appearance has its config (the page is busy,
-/// inert and at 0.72 opacity until then).
+/// inert and at 0.72 opacity until then), and a chat scene has resolved its selected model (the
+/// provider's `/models` fetch is asynchronous; capturing earlier shows "Selected model is
+/// unavailable" instead of the model the scene is about).
 fn ready(scene: &str, app: &AppHarness) -> bool {
     match scene {
         "settings-appearance" => aiden_feature_settings::host::SettingsHost::appearance_config(app.state()).is_some(),
+        // The workspace picker's reference has no model button (the picker dialog covers it).
+        "chat-history" | "streaming" | "approval-pending" => app.starting_with("button", "Selected model:").is_some(),
         _ => true,
     }
 }
@@ -85,7 +89,9 @@ fn render(scene: &str) {
         .unwrap_or_else(|| panic!("no scene {scene}"));
     let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
     for dark in [false, true] {
-        let mut opts = Options { dark, ..Options::default() }.golden();
+        // The React stories run with the stub's `platform: "darwin"` on every capture host, so the
+        // app renders the macOS window chrome on Linux too (no Aiden-drawn Linux controls).
+        let mut opts = Options { dark, ..Options::default() }.golden().with_platform(aiden_core::Platform::MacOs);
         if matches!(scene, "chat-history" | "streaming" | "approval-pending" | "workspace-picker") {
             opts = opts.with_workspace("Aiden E2E workspace").with_workspace_permission("ask");
         }
@@ -133,8 +139,15 @@ fn render(scene: &str) {
                 let theme = if dark { "dark" } else { "light" };
                 snap.write_png(&std::path::Path::new(out).join(format!("w3-desktop-{scene}-{theme}.png"))).unwrap();
             }
-            check_reference_status(scene, &dir);
-            assert_pixels(&snap, &dir, None);
+            // Pixel references are per platform: `linux-<variant>` holds the Linux Chromium capture.
+            let platform = aiden_rune_test::golden::platform::platform();
+            let pixels = reference_dir(
+                SHARD,
+                scene,
+                &aiden_rune_test::golden::platform::reference_variant(platform, variant(dark)),
+            );
+            check_reference_status(scene, &pixels);
+            assert_pixels(&snap, &pixels, None);
         }
     }
 }

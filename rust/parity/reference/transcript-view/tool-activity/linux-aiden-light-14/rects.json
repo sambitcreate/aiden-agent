@@ -1,0 +1,26 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 900,
+    "height": 900
+  },
+  "stack": {
+    "x": 34,
+    "y": 0,
+    "width": 832,
+    "height": 289.390625
+  },
+  "reply": {
+    "x": 130,
+    "y": 84,
+    "width": 640,
+    "height": 137.390625
+  },
+  "activity-first": {
+    "x": 130,
+    "y": 84,
+    "width": 640,
+    "height": 28
+  }
+}

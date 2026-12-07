@@ -419,8 +419,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/limits_settings.rs"
+    ],
+    "reason": "Desktop Settings -> Context & Limits renders aiden_feature_settings::limits::page (hosts/settings.rs limits_page; the old desktop limits_settings.rs page is gone, its keys re-exported) over real providers, settings:set and ConfigStore::set_compaction_model_budget; all 21 TS cases ported 1:1.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "04eb65d4397619989bed4965bc3c456bb3e4ed9f39cab8d6e3f7164036200596"
+    }
   },
   {
     "ts": "renderer/components/settings/model-manager-view.test.tsx",

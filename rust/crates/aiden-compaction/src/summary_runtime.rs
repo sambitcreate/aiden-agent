@@ -226,6 +226,7 @@ mod tests {
             system_prompt: String::new(),
             messages: Vec::new(),
             max_tokens: 100.0,
+            temperature: None,
             reasoning: None,
             signal: CancelSignal::new(),
         };

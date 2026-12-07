@@ -40,7 +40,12 @@ impl SidebarHost for App {
         App::navigate(self, Route::parse(path));
     }
     fn rename_chat(&mut self, id: &str, title: &str) -> Result<(), String> {
-        self.services.chats.rename(id, title, None).map_err(|e| e.to_string())?;
+        // `chatApplicationService.rename(id, title, { rejectFeatureOwned: true })`.
+        self.chat_application().rename(
+            id,
+            title,
+            &aiden_chats::application::ChatMutationOptions { reject_feature_owned: true, ..Default::default() },
+        )?;
         self.reload_chats();
         self.sync();
         Ok(())
@@ -68,12 +73,19 @@ impl SidebarHost for App {
         }
     }
     fn workspace_action(&mut self, workspace_id: &str, item: GroupMenuItem, _tx: &mut Tx) {
-        if item == GroupMenuItem::ShowInFileManager
-            && let Some(folder) =
-                self.workspaces.iter().find(|w| w.id == workspace_id).and_then(|w| w.folder_path.as_deref())
-            && let Err(err) = self.env.opener.open(OpenRequest::Reveal(PathBuf::from(folder)))
-        {
-            self.toast_error_now("Could not reveal workspace folder.", Some(&err));
+        match item {
+            GroupMenuItem::ShowInFileManager => {
+                if let Some(folder) =
+                    self.workspaces.iter().find(|w| w.id == workspace_id).and_then(|w| w.folder_path.as_deref())
+                    && let Err(err) = self.env.opener.open(OpenRequest::Reveal(PathBuf::from(folder)))
+                {
+                    self.toast_error_now("Could not reveal workspace folder.", Some(&err));
+                }
+            }
+            GroupMenuItem::WorkspaceSettings => {
+                self.open_workspace_settings_for(workspace_id, None);
+            }
+            _ => {}
         }
     }
     fn retry_load(&mut self, _tx: &mut Tx) {
@@ -125,6 +137,18 @@ impl SidebarHost for App {
     fn open_main_menu(&mut self, tx: &mut Tx) {
         crate::menu::open_popup(self, (12.0, 52.0), tx);
     }
+    fn triage_chat(
+        &mut self,
+        id: &str,
+        kind: aiden_shell_core::inbox::InboxTriageKind,
+        until: Option<f64>,
+        _tx: &mut Tx,
+    ) {
+        crate::dock_badge::apply_triage(self, id, kind, until);
+    }
+    fn mark_chat_read(&mut self, id: &str, _tx: &mut Tx) {
+        crate::dock_badge::mark_chat_read(self, id);
+    }
 }
 
 impl ChatTopBarHost for App {
@@ -171,11 +195,19 @@ impl ChatTopBarHost for App {
     fn can_duplicate_chat(&self) -> bool {
         self.open_chat_id().is_some()
     }
+    fn duplicate_disabled_reason(&self) -> Option<String> {
+        self.transcript.fork_busy_reason.clone()
+    }
     fn duplicate_chat(&mut self, _tx: &mut Tx) {
         let Some(id) = self.open_chat_id().map(str::to_owned) else { return };
         if let Err(err) = crate::turns::fork::fork_or_duplicate(self, &id, None) {
             self.toast_error_now(&err, None);
         }
+    }
+    /// `copyToClipboard(title, "Chat title")`: the title, then `Chat title copied`.
+    fn copy_title(&mut self, tx: &mut Tx) {
+        tx.copy(self.top_bar().title.clone());
+        self.toast_now(aiden_ui::toast::ToastKind::Success, crate::chat_copy_export::COPY_TITLE_TOAST, None);
     }
     fn forked_from(&self) -> Option<(String, String)> {
         let id = self.open_chat_id()?;
@@ -188,7 +220,8 @@ impl ChatTopBarHost for App {
             .ok()
             .flatten()
             .and_then(|m| m.get("title").and_then(aiden_json::Value::as_str).map(str::to_owned))
-            .unwrap_or_else(|| "Deleted chat".to_owned());
+            // A deleted source reads "Forked from a deleted chat" (`forkedFromLabel(undefined)`).
+            .unwrap_or_default();
         Some((source_id, source_title))
     }
     fn open_fork_source(&mut self, source_chat_id: &str, _tx: &mut Tx) {

@@ -8,9 +8,11 @@
 pub mod adapters;
 pub mod core;
 pub mod exa;
+pub mod existing_auth;
 pub mod key_pool;
 pub mod kit;
 pub mod registry;
+pub mod rollout;
 
 use std::io::Read as _;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use self::registry::{
     migrate_web_search_settings, parse_web_search_settings, web_search_provider_definition,
     web_search_route_entry_ready,
 };
+use self::rollout::web_search_settings_for_rollout;
 use crate::bounded::{Bounded, run_bounded};
 use crate::transport::CancelProbe;
 
@@ -419,6 +422,8 @@ pub struct WebSearchService {
     /// Hosts pass [`KeyPoolTracker::shared`] so cooldowns outlive one turn's service; the
     /// default lives as long as this service.
     tracker: Arc<KeyPoolTracker>,
+    /// Startup-bound provider-zoo rollout; pinned when the service is built.
+    rollout: rollout::WebSearchRolloutPolicy,
 }
 
 impl std::fmt::Debug for WebSearchService {
@@ -441,6 +446,7 @@ impl WebSearchService {
             timeout: WEB_SEARCH_ATTEMPT_TIMEOUT,
             credentials: None,
             tracker: Arc::new(KeyPoolTracker::new(Arc::new(|| 0))),
+            rollout: rollout::WebSearchRolloutPolicy::default(),
         }
     }
 
@@ -459,6 +465,13 @@ impl WebSearchService {
     /// Set the per-attempt time limit.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Pin the startup-bound Web Search rollout policy (`dependencies.rollout`). A rollback
+    /// projects every prepared route onto fixed Exa without changing the durable document.
+    pub fn with_rollout(mut self, policy: rollout::WebSearchRolloutPolicy) -> Self {
+        self.rollout = rollout::pin_web_search_rollout_policy(policy);
         self
     }
 
@@ -533,6 +546,7 @@ impl WebSearchService {
         readiness: &dyn Fn(&str) -> ProviderReadiness,
         prefetched_exa: Option<&Option<String>>,
     ) -> Result<PreparedGeneration, String> {
+        let settings = &web_search_settings_for_rollout(settings, self.rollout);
         let route = snapshot_web_search_route(settings)?;
         let mut read: Vec<(String, Option<String>, Option<KeyPool>)> = Vec::new();
         if let Some(exa_key) = prefetched_exa {

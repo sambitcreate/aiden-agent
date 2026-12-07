@@ -246,6 +246,9 @@ impl SessionPort for ProjectedSession {
     async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError> {
         self.inner.move_to(id).await
     }
+    fn branch_blocking(&self) -> Option<Vec<SessionEntry>> {
+        self.inner.branch_blocking()
+    }
 }
 
 /// `PiSessionPort`.
@@ -271,6 +274,15 @@ pub trait SessionPort: Send + Sync {
     async fn leaf_id(&self) -> Result<Option<String>, SessionError>;
     /// `moveTo(id)`: `None` moves before the first entry.
     async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError>;
+
+    /// [`SessionPort::branch`] when this journal can answer without I/O (its branch is already in
+    /// memory). A turn plans its frozen chat head (`planChatTurnState`) before its prompt is
+    /// assembled, on the caller's thread; `None` (the default) keeps a host's prompt from the live
+    /// state, because the head needs the branch that turn reads and a journal that cannot answer
+    /// here must not state a head it cannot read back.
+    fn branch_blocking(&self) -> Option<Vec<SessionEntry>> {
+        None
+    }
 }
 
 /// `buildSessionContext`: the latest compaction on the branch, then what follows it. The
@@ -452,6 +464,9 @@ impl SessionPort for MemorySession {
     }
     async fn branch(&self) -> Result<Vec<SessionEntry>, SessionError> {
         Ok(lock(&self.journal).branch())
+    }
+    fn branch_blocking(&self) -> Option<Vec<SessionEntry>> {
+        Some(lock(&self.journal).branch())
     }
     async fn entries(&self) -> Result<Vec<SessionEntry>, SessionError> {
         Ok(lock(&self.journal).entries.clone())

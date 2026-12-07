@@ -181,11 +181,14 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
       if (all("[role=tab]", tablist).some((tab) => text(tab) === "Controls in chat")) mark(tablist);
     }
     if (isPage("Approvals")) {
-      // v0.2 adds Advanced with its Approval model row only (aiden-settings `approvals.rs`
-      // `advanced_group`); Bot messaging and legacy routines are v0.5, child chats v0.4 (plan §10).
-      const hiddenGroups = ["Also decides what runs", "Always allow", "Always ask", "Blocked"];
-      for (const title of isV01 ? [...hiddenGroups, "Advanced"] : hiddenGroups) {
-        for (const group of groupTitled(title)) if (group) mark(group);
+      // v0.2 adds the approval rules page (plan §10 v0.2 row; aiden-settings `approval_rules.rs`:
+      // Always allow, Always ask, Blocked, Also decides what runs) and Advanced with its Approval
+      // model row only (`approvals.rs` `advanced_group`); Bot messaging and legacy routines are
+      // v0.5, child chats v0.4 (plan §10).
+      if (isV01) {
+        for (const title of ["Also decides what runs", "Always allow", "Always ask", "Blocked", "Advanced"]) {
+          for (const group of groupTitled(title)) if (group) mark(group);
+        }
       }
       if (!isV01) {
         for (const name of ["Bot messaging", "Chats can start other chats", "Routines go ahead without asking"]) {
@@ -213,14 +216,17 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
       }
     }
     // Appearance: Links, Inline visuals, Quick Chat, the Window group (D23) and the Inbox view
-    // are not in v0.1 (aiden-settings `appearance.rs`).
+    // are not in v0.1 (aiden-settings `appearance.rs`). Quick Chat and the Inbox (Beta) sidebar
+    // view radio ship in v0.2.
     // (The appearance-page story mounts the page alone, without the Settings nav.)
     const appearanceAlone =
       !document.querySelector("nav[aria-label='Settings']") && document.querySelector("[role=radiogroup][aria-label='Theme mode']");
     if (isPage("Appearance") || appearanceAlone) {
-      for (const title of ["Quick Chat", "Window", "Links"]) for (const group of groupTitled(title)) if (group) mark(group);
+      for (const title of [...(isV01 ? ["Quick Chat"] : []), "Window", "Links"]) {
+        for (const group of groupTitled(title)) if (group) mark(group);
+      }
       for (const name of ["Inline visuals", "Open chat links in"]) for (const row of fieldLabelled(name)) mark(row);
-      for (const radio of all("[role=radio][aria-label='Inbox (Beta)']")) mark(radio);
+      if (isV01) for (const radio of all("[role=radio][aria-label='Inbox (Beta)']")) mark(radio);
       // A group whose every row went is gone as well.
       for (const group of all("section.settings-group")) {
         const rows = all(".settings-field", group);

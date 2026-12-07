@@ -456,6 +456,344 @@
                       ]
                     },
                     {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Always allow",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Always allow",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "button",
+                              "name": "Add a rule to Always allow",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Add rule",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Nothing yet. Choose Always on a card, or add a rule, to stop a question you keep answering.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Always ask",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Always ask",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "button",
+                              "name": "Add a rule to Always ask",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Add rule",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Add a rule to be asked before something that would otherwise run.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Blocked",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Blocked",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "button",
+                              "name": "Add a rule to Blocked",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Add rule",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Add a rule to stop something in every mode.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Also decides what runs",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Also decides what runs",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Hooks",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Hooks",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Commands you approved that can allow, ask or block before a tool runs.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Open Hooks",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Open",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Approved folders",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Approved folders",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Folders paired phones and Macs may start work in.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Open Approved folders",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Open",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Paired devices",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Paired devices",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Phones and Macs that can answer approvals from afar.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Open Paired devices",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Open",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
                       "role": "note",
                       "name": "",
                       "states": [],

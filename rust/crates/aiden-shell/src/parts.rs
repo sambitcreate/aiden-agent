@@ -126,12 +126,26 @@ pub fn row_group_draggable<S: 'static>(
     group
 }
 
-/// TS `SectionHeader`: the label (a disclosure button when `collapse` is given), its count, an
-/// accessory, then trailing actions.
+/// TS `SectionHeader`: the label (a disclosure button when `collapse` is given), its count, then
+/// trailing actions.
 pub fn section_header<S: 'static>(
     key: &str,
     label: &str,
     count: Option<usize>,
+    collapse: Option<(bool, RowAction<S>)>,
+    actions: Option<El>,
+    look: &Look,
+) -> El {
+    section_header_with_accessory(key, label, count, None, collapse, actions, look)
+}
+
+/// TS `SectionHeader` with an optional `accessory` beside the label (e.g. the Inbox Beta badge
+/// and machine-filter chip).
+pub fn section_header_with_accessory<S: 'static>(
+    key: &str,
+    label: &str,
+    count: Option<usize>,
+    accessory: Option<El>,
     collapse: Option<(bool, RowAction<S>)>,
     actions: Option<El>,
     look: &Look,
@@ -173,7 +187,11 @@ pub fn section_header<S: 'static>(
             r
         }
     };
-    let mut h = row().key(key.to_owned()).w_full().items_center().justify_between().gap(8.0).child(heading);
+    let leading = match accessory {
+        Some(acc) => row().items_center().gap(6.0).min_w(0.0).child(heading).child(acc),
+        None => heading,
+    };
+    let mut h = row().key(key.to_owned()).w_full().items_center().justify_between().gap(8.0).child(leading);
     if let Some(a) = actions {
         h = h.child(a);
     }

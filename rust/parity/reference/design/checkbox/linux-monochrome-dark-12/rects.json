@@ -1,0 +1,38 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 560,
+    "height": 74
+  },
+  "case-title": {
+    "x": 16,
+    "y": 16,
+    "width": 528,
+    "height": 14
+  },
+  "check-off": {
+    "x": 16,
+    "y": 42,
+    "width": 74.03125,
+    "height": 16
+  },
+  "check-off-box": {
+    "x": 16,
+    "y": 42,
+    "width": 16,
+    "height": 16
+  },
+  "check-disabled": {
+    "x": 184.171875,
+    "y": 42,
+    "width": 62.921875,
+    "height": 16
+  },
+  "check-disabled-box": {
+    "x": 184.171875,
+    "y": 42,
+    "width": 16,
+    "height": 16
+  }
+}

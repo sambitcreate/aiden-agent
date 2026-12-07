@@ -53,6 +53,8 @@ pub struct DiagnosticsStatusView {
     pub oldest_at: Option<String>,
     pub sink_failed: bool,
     pub dropped_writes: u64,
+    /// Damaged chat files set aside unchanged (`quarantinedChats`).
+    pub quarantined_chats: u64,
 }
 
 /// Which diagnostics action is running.
@@ -154,6 +156,7 @@ pub enum OpenSelect {
     WorkDetails,
     CollapseTiming,
     BusySend,
+    QuickChatDefaultPersistence,
 }
 
 /// The About page's local state.
@@ -251,8 +254,20 @@ pub struct SettingsUi {
     pub memory_pending_delete: Option<MemoryDeleteTarget>,
     /// The Memory page's workspace `Select` is open.
     pub memory_workspace_menu_open: bool,
+    /// The Memory page's "About turning memory off" hint is open.
+    pub memory_global_hint_open: bool,
+    /// The Memory page's "About workspace memory" hint is open.
+    pub memory_workspaces_hint_open: bool,
     /// The Approvals page's Approval model `Select` is open.
     pub approval_model_menu_open: bool,
+    /// Highlighted item in the Approval model `Select` menu.
+    pub approval_model_menu_highlight: Option<usize>,
+    /// Settings → Approvals rules page UI state.
+    pub approval_rules: crate::approval_rules::ApprovalRulesUi,
+    /// Settings → Approvals → Controls in chat UI state.
+    pub app_controls: crate::app_controls::AppControlSettingsUi,
+    /// Settings → Context & Limits UI state.
+    pub limits: crate::limits::LimitsUi,
     /// Settings → Connections → Remote Access UI state.
     pub remote: crate::remote_access::RemoteAccessUi,
     /// Settings → Skills UI state.
@@ -288,7 +303,13 @@ impl SettingsUi {
             memory_workspace: None,
             memory_pending_delete: None,
             memory_workspace_menu_open: false,
+            memory_global_hint_open: false,
+            memory_workspaces_hint_open: false,
             approval_model_menu_open: false,
+            approval_model_menu_highlight: None,
+            approval_rules: crate::approval_rules::ApprovalRulesUi::default(),
+            app_controls: crate::app_controls::AppControlSettingsUi::default(),
+            limits: crate::limits::LimitsUi::default(),
             remote: crate::remote_access::RemoteAccessUi::default(),
             skills: crate::skills::SkillsUi::default(),
             mcp: crate::mcp::McpSettingsUi::default(),
@@ -387,6 +408,17 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     /// The sidebar's stored view.
     fn sidebar_view(&self) -> SidebarView;
     fn set_sidebar_view(&mut self, view: SidebarView);
+    /// Whether the Inbox (Beta) sidebar view radio is offered in Appearance -> Sidebar (v0.2).
+    fn sidebar_inbox_enabled(&self) -> bool {
+        false
+    }
+    /// Whether the app icon shows the Inbox's Needs you count (`useInboxDockBadge().enabled`,
+    /// stored `dockBadge`, on by default).
+    fn inbox_dock_badge(&self) -> bool {
+        true
+    }
+    /// `useInboxDockBadge().setEnabled`.
+    fn set_inbox_dock_badge(&mut self, _enabled: bool) {}
 
     // Approvals.
     /// Some connected model can chat (`providers.filter(isUsable)`); `None` while providers load.
@@ -423,6 +455,9 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn start_shortcut_mutation(&mut self, _mutation: ShortcutMutation) -> Option<Result<(), String>> {
         Some(Ok(()))
     }
+    /// Tells the host whether the shortcut recorder is actively capturing keys (`shortcut:setRecording`).
+    /// While `true`, global shortcuts are suspended so the user can record them.
+    fn set_shortcut_recording(&mut self, _recording: bool) {}
 
     // About.
     fn app_info(&self) -> AppInfoState;
@@ -859,6 +894,96 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn web_search_navigate_grants(&mut self, _target: &str, _tx: &mut rune::Tx) {}
     /// Opens an external policy or documentation URL.
     fn web_search_open_url(&mut self, _url: &str) {}
+
+    // -------------------------------------------------------------------------
+    // Approval rules page (`approval-rules-settings.tsx`)
+
+    /// Rows currently loaded (`None` while loading).
+    fn approval_rules_rows(&self) -> Option<&[aiden_approvals::rules_page::ApprovalRuleRow]> {
+        Some(&[])
+    }
+    /// Read or write error banner text.
+    fn approval_rules_error(&self) -> Option<&str> {
+        None
+    }
+    /// Whether `approval-rules.json` couldn't be read back exactly.
+    fn approval_rules_unreadable(&self) -> bool {
+        false
+    }
+    /// Row key currently saving (`approval_rule_row_key(&row.row_ref)`).
+    fn approval_rules_pending(&self) -> Option<&str> {
+        None
+    }
+    /// Picker options for the Add rule dialog (`None` while loading).
+    fn approval_rules_picker_options(&self) -> Option<&[aiden_approvals::rules_page::ApprovalRulePickerOption]> {
+        Some(&[])
+    }
+    /// Whether this host exposes Computer Use (`capabilities.computerUse`).
+    fn approval_rules_computer_use(&self) -> bool {
+        self.platform() == Platform::MacOs
+    }
+    /// Called when the user clicks "Add rule" in a group (the dialog opens automatically).
+    fn approval_rules_open_add(&mut self, _decision: aiden_approvals::approval_rules::ApprovalRuleDecision) {}
+    /// `chat:approvalRules:change` (decision).
+    fn approval_rules_decide(
+        &mut self,
+        _row: &aiden_approvals::rules_page::ApprovalRuleRow,
+        _decision: aiden_approvals::approval_rules::ApprovalRuleDecision,
+    ) {
+    }
+    /// `chat:approvalRules:change` (handOff).
+    fn approval_rules_hand_off(&mut self, _row: &aiden_approvals::rules_page::ApprovalRuleRow, _on: bool) {}
+    /// `chat:approvalRules:remove`.
+    fn approval_rules_remove(&mut self, _row: &aiden_approvals::rules_page::ApprovalRuleRow) {}
+    /// `chat:approvalRules:add`.
+    fn approval_rules_add(
+        &mut self,
+        _input: aiden_approvals::approval_rules::ApprovalRuleAddInput,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Retry after a failed initial list read.
+    fn approval_rules_retry(&mut self) {}
+    /// `chat:approvalRules:refresh` (re-read an unreadable file).
+    fn approval_rules_refresh(&mut self) {}
+    /// `chat:approvalRules:setAside` (keep unreadable file beside it and start over).
+    fn approval_rules_set_aside(&mut self) {}
+    /// Open a trust-link destination (`Hooks`, `Approved folders`, `Paired devices`).
+    fn approval_rules_open_section(&mut self, section: SettingsSection, tx: &mut rune::Tx)
+    where
+        Self: Sized,
+    {
+        crate::shell::open_section(self, section, tx);
+    }
+
+    // -------------------------------------------------------------------------
+    // Context & Limits (`limits-settings.tsx`, `compaction-budget-settings.tsx`)
+
+    /// Providers for spending/hour-cache checks (`None` while loading).
+    fn limits_providers(&self) -> Option<Vec<crate::limits::LimitsProviderView>> {
+        Some(Vec::new())
+    }
+    /// Whether the settings read failed (keeps limits visible & locked with an alert).
+    fn limits_settings_error(&self) -> bool {
+        false
+    }
+    /// Whether the providers read failed (keeps spending limits visible rather than hiding them).
+    fn limits_providers_error(&self) -> bool {
+        false
+    }
+    /// Starts a Context & Limits settings save on `lane`. Returns `Some(result)` when the host
+    /// answers synchronously, or `None` when the save is held open (settle with `limits::finish_save`).
+    fn start_limits_save(&mut self, patch: &Value, _lane: crate::limits::LimitsSaveLane) -> Option<Result<(), String>> {
+        Some(self.save_settings(patch))
+    }
+    /// `settings:setCompactionModelBudget(modelKey, budget)`.
+    fn set_compaction_model_budget(
+        &mut self,
+        _model_key: &str,
+        _budget: Option<&aiden_json::Object>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The local computer's noun for this host (`localComputerNoun`).

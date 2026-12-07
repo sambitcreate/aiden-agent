@@ -106,7 +106,8 @@ fn usage_env_disabled(host: &mut FakeSettingsHost) {
 
 #[test]
 fn appearance() {
-    each("appearance", SettingsSection::Appearance, |_| {});
+    // The v0.2 reference offers Inbox (Beta), as the desktop does.
+    each("appearance", SettingsSection::Appearance, |host| host.sidebar_inbox = true);
 }
 
 #[test]
@@ -126,6 +127,7 @@ fn appearance_page() {
     for window in StoryManifest::load(SHARD, "appearance-page").windows() {
         for dark in [false, true] {
             let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+            host.sidebar_inbox = true;
             host.dark = dark;
             host.system_dark = dark;
             host.appearance = Some(AppearanceConfig {

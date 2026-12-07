@@ -12,12 +12,16 @@
 #![forbid(unsafe_code)]
 
 pub mod about;
+pub mod app_controls;
 pub mod appearance;
+pub mod approval_rules;
 pub mod approvals;
 pub mod fake;
 pub mod host;
+pub mod limits;
 pub mod mcp;
 pub mod memory;
+pub mod quick_chat;
 pub mod registry;
 pub mod remote_access;
 pub mod shell;
@@ -25,6 +29,7 @@ pub mod shortcuts;
 pub mod skills;
 pub mod web_search;
 mod widgets;
+pub mod workspace_settings;
 
 pub use host::{
     AboutUi, AppInfo, AppInfoState, DiagnosticsAction, DiagnosticsStatusView, GlobalShortcutState, MemoryDeleteTarget,

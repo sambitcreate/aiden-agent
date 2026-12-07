@@ -43,6 +43,15 @@ pub enum TranscriptEffect {
         /// Where the fork starts.
         position: ForkPosition,
     },
+    /// Open "Fork with summary…" for a message (`onForkWithSummary`).
+    ForkWithSummary {
+        /// Chat id.
+        chat_id: String,
+        /// Message id.
+        message_id: String,
+        /// Where the fork starts.
+        position: ForkPosition,
+    },
     /// Copy or save an image stored in a chat (`chats:copyImage`, `chats:saveImageToDownloads`).
     Image {
         /// Chat id.

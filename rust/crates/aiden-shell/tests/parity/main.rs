@@ -15,6 +15,7 @@ mod chat_top_bar_presence;
 mod command_system;
 mod focus_recovery;
 mod focus_regions;
+mod inbox_view;
 mod roving_rows;
 mod sidebar_organize_menu;
 mod sidebar_overflow_menu;

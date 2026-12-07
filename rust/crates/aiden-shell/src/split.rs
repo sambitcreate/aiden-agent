@@ -15,7 +15,7 @@ use crate::dialogs::shell_dialog;
 use crate::focus_regions::{AreaGuards, RegionSpec, area_focus_key};
 use crate::host::ShellHost;
 use crate::look::{HEADER_BAND, Look, collapsed_header_inset_for, leading_cluster_offset_for};
-use crate::sidebar::{SEARCH_KEY, SIDEBAR_KEY, SidebarModel, chat_key, sidebar, sidebar_menu};
+use crate::sidebar::{SEARCH_KEY, SIDEBAR_KEY, SidebarModel, chat_key, sidebar, sidebar_menu, sidebar_submenu};
 use crate::top_bar::{chat_top_bar, title_menu, workspace_chip_menu, workspace_tools_menu};
 
 /// The split view's key: `shell-sidebar`, `shell-divider`, `shell-main`, `shell-scrim`.
@@ -181,6 +181,9 @@ fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
         .child(split)
         .child(leading_cluster(h, look));
     if let Some(m) = sidebar_menu(h, cx, look) {
+        root = root.child(m);
+    }
+    if let Some(m) = sidebar_submenu(h, cx, look) {
         root = root.child(m);
     }
     if let Some(m) = title_menu(h, cx, look) {

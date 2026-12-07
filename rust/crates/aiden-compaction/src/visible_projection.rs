@@ -7,9 +7,10 @@
 //! messages (including normal tool pairs) land in the real journal and are seen by the next turn.
 //!
 //! The design-canvas notes (`withJournaledCanvasStatusNote`, `withDesignInspectNote`), workspace
-//! attached notes and fork summaries that the TS projection also replays are later milestones
-//! (design mode v0.6, workspace moves v0.3, fork summaries v0.4); this port carries visible
-//! messages and the on-demand declaration record, which is what the v0.2 skills cases need.
+//! attached notes that the TS projection also replays are later milestones (design mode v0.6,
+//! workspace moves v0.3); this port carries visible messages, a fork's ready summary
+//! ([`project_visible_history_without_skills_with_fork_summary`]) and the on-demand declaration
+//! record.
 
 use std::sync::Arc;
 
@@ -124,6 +125,19 @@ pub async fn project_visible_history_without_skills(
     visible_messages: &[ChatMessage],
     model: &PiModelRef,
 ) -> Result<ProjectedSession, SessionError> {
+    project_visible_history_without_skills_with_fork_summary(session, visible_messages, model, None).await
+}
+
+/// `projectVisibleHistoryWithoutSkills(session, visible, model, forkSummary)`: a fork's ready
+/// summary (`chat.forkedFrom.summary`) follows its last copied message here too; the durable
+/// journal's copy is hidden with the rest of the skill-era entries.
+pub async fn project_visible_history_without_skills_with_fork_summary(
+    session: Arc<dyn SessionPort>,
+    visible_messages: &[ChatMessage],
+    model: &PiModelRef,
+    fork_summary: Option<&Value>,
+) -> Result<ProjectedSession, SessionError> {
+    let fork_summary = crate::fork_summary_journal::ready_fork_summary(fork_summary);
     let original_leaf = session.leaf_id().await?;
     let durable_branch = session.branch().await?;
     let messages: Vec<&ChatMessage> =
@@ -148,7 +162,27 @@ pub async fn project_visible_history_without_skills(
             timestamp: message.created_at,
             kind: EntryKind::Message { message: desired },
         });
+        let timestamp = marker.timestamp;
         visible.push(marker);
+        if let Some((after, text)) = &fork_summary
+            && *after == message.id
+        {
+            visible.push(SessionEntry {
+                id: format!(
+                    "{VISIBLE_MESSAGE_PREFIX}{}{after}",
+                    crate::fork_summary_journal::FORK_SUMMARY_ENTRY_PREFIX
+                ),
+                parent_id: None,
+                timestamp,
+                kind: EntryKind::Message {
+                    message: aiden_agent_core::AgentMessage::BranchSummary(aiden_agent_core::BranchSummaryMessage {
+                        summary: text.clone(),
+                        from_id: String::new(),
+                        timestamp,
+                    }),
+                },
+            });
+        }
     }
     // A run's declaration holds only tool names. Carried forward, the next run declares them in
     // the same place, so its cached tool prefix holds; a newer record appended later wins.

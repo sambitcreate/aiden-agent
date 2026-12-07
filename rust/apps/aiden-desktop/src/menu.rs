@@ -26,7 +26,7 @@ use aiden_keymap::overrides::{
     KeybindingMutation, KeybindingOverrides, LegacyAssistantHotkey, LegacyGlobalKeybindings, Undefined,
     apply_keybinding_mutation, effective_bindings, migrate_legacy_keybindings, should_persist_canonical_keybindings,
 };
-use aiden_keymap::{COMMANDS, CommandId, CommandSurface, V0_1_COMMANDS, normalize_accelerator};
+use aiden_keymap::{COMMANDS, CommandId, CommandSurface, V0_2_COMMANDS, normalize_accelerator};
 use rune::{MenuItem, PopupAnchor, PopupItem, PopupMenu, Shortcut, Tx};
 
 use crate::app::App;
@@ -39,19 +39,19 @@ use crate::core::shortcut_transaction::ShortcutTransactionQueue;
 /// The app menu label (Electron's `app.getName()`).
 pub const APP_NAME: &str = "Aiden";
 
-/// The menu model: the TS `applicationMenuTemplate` with v0.1's surface.
+/// The menu model: the TS `applicationMenuTemplate` with v0.2's surface.
 ///
-/// Commands without a v0.1 surface are removed (`requiresCapability` filtering per D10), and the
+/// Commands without a v0.2 surface are removed (`requiresCapability` filtering per D10), and the
 /// updater item is dropped because this build never checks for updates.
 #[must_use]
 pub fn template(s: &App) -> Vec<MenuNode> {
     let platform = s.env.platform;
     let bindings = |id: CommandId| s.bindings().get(id).map(str::to_owned);
     let available: Vec<CommandId> =
-        V0_1_COMMANDS.iter().copied().filter(|&id| s.kernel.commands.can_run(id, s)).collect();
+        V0_2_COMMANDS.iter().copied().filter(|&id| s.kernel.commands.can_run(id, s)).collect();
     let input = MenuTemplateInput { platform, app_name: APP_NAME, bindings: &bindings, available: Some(&available) };
     let nodes = application_menu_template(&input);
-    CommandSurface::v0_1().filter_menu(drop_unavailable_actions(nodes))
+    CommandSurface::v0_2().filter_menu(drop_unavailable_actions(nodes))
 }
 
 /// Drop menu actions v0.1 cannot run: the updater (zero update traffic in v0.1).
@@ -473,6 +473,9 @@ pub struct Menu {
     pub transactions: Arc<ShortcutTransactionQueue>,
     /// The last startup or override persistence error (logged, never a dialog: TS logs it).
     pub last_error: Option<String>,
+    /// `recordingSuspended`: the shortcut recorder is capturing a chord, so every global
+    /// accelerator is released until it ends (`setShortcutRecordingSuspended`).
+    recording_suspended: bool,
 }
 
 impl Menu {
@@ -501,6 +504,23 @@ impl Menu {
     pub fn shortcut_status(&self) -> &BTreeMap<CommandId, bool> {
         &self.shortcut_status
     }
+
+    /// Whether the shortcut recorder holds global shortcuts released.
+    #[must_use]
+    pub fn recording_suspended(&self) -> bool {
+        self.recording_suspended
+    }
+}
+
+/// `setShortcutRecordingSuspended(suspended)` (`main/services/shortcut.ts`): while the Keyboard
+/// shortcuts recorder captures a chord the OS gets every global accelerator back (so pressing
+/// ⇧⌘Space records it instead of toggling Quick Chat); ending the recording re-applies them.
+pub fn set_shortcut_recording(s: &mut App, suspended: bool) {
+    if s.menu.recording_suspended == suspended && suspended {
+        return;
+    }
+    s.menu.recording_suspended = suspended;
+    apply_shortcuts(s);
 }
 
 impl std::fmt::Debug for Menu {
@@ -573,15 +593,21 @@ fn apply_overrides(s: &mut App, overrides: &KeybindingOverrides) {
 /// `reconcileGlobalShortcuts` over the app's Rune registrations.
 fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutReconcileResult<()> {
     let bindings = effective_bindings(overrides, None);
+    // `RuntimeProfile.globalShortcutsEnabled`: production, or development with
+    // `AIDEN_DEV_GLOBAL_SHORTCUTS=1` (`main/runtime-profile-core.ts`).
+    let globals_enabled = (!aiden_profile::is_development_runtime(&s.env.env_snapshot, !cfg!(debug_assertions))
+        || s.env.env_snapshot.get("AIDEN_DEV_GLOBAL_SHORTCUTS").map(str::trim) == Some("1"))
+        && !s.menu.recording_suspended;
     let desired: Vec<DesiredGlobalShortcut<()>> = COMMANDS
         .iter()
         .filter(|definition| definition.global)
-        .map(|definition| DesiredGlobalShortcut {
-            command_id: definition.id,
-            // v0.1 has no handler for any global command (8.2 hides Quick Chat, dictation and
-            // the assistant), so nothing is claimed.
-            accelerator: None,
-            handler: (),
+        .map(|definition| {
+            let accelerator = if globals_enabled && definition.id == CommandId::QuickChatToggle {
+                bindings.get(definition.id).and_then(normalize_accelerator)
+            } else {
+                None
+            };
+            DesiredGlobalShortcut { command_id: definition.id, accelerator, handler: () }
         })
         .collect();
     let current: BTreeMap<CommandId, RegisteredGlobalShortcut<()>> = s
@@ -621,7 +647,11 @@ impl ShortcutRegistrationPort<()> for RuneShortcutPort<'_> {
             return true;
         };
         let Ok(shortcut) = accelerator.parse::<Shortcut>() else { return false };
-        match handle.register_shortcut(shortcut, |_s: &mut App, _tx: &mut Tx| {}) {
+        match handle.register_shortcut(shortcut, |s: &mut App, _tx: &mut Tx| {
+            // Quick Chat runs in its own `launcher_panel()` secondary window: toggling it
+            // opens/hides that panel without activating or raising the main window.
+            crate::quick_chat::toggle(s, aiden_shell_core::quick_chat::QuickChatOpenSource::Hotkey);
+        }) {
             Ok(id) => {
                 self.registered.insert(accelerator.to_owned(), id);
                 true

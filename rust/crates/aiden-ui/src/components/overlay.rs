@@ -761,14 +761,30 @@ pub enum MenuTone {
 pub struct MenuItem {
     pub id: String,
     pub label: String,
+    /// Optional trailing detail span (`ml-4 shrink-0 text-small text-tertiary`), e.g. Snooze times.
+    pub detail: Option<String>,
     pub icon: Option<&'static Icon>,
     pub tone: MenuTone,
     pub disabled: bool,
+    pub help: Option<String>,
 }
 
 impl MenuItem {
     pub fn new(id: &str, label: &str) -> Self {
-        Self { id: id.to_owned(), label: label.to_owned(), icon: None, tone: MenuTone::Default, disabled: false }
+        Self {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            detail: None,
+            icon: None,
+            tone: MenuTone::Default,
+            disabled: false,
+            help: None,
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -783,6 +799,11 @@ impl MenuItem {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
         self
     }
 }
@@ -965,6 +986,9 @@ pub fn menu<S: 'static>(
         if let Some(on) = checked {
             row_el = row_el.checked(on);
         }
+        if let Some(help) = &item.help {
+            row_el = row_el.help(help.clone()).description(help.clone());
+        }
         if indicator && checked == Some(true) {
             row_el = row_el.child(
                 el().absolute(8.0, 0.0)
@@ -984,6 +1008,16 @@ pub fn menu<S: 'static>(
                     .child(label)
                     .child(text(sub.clone()).font(t.small).color(if lit { ink } else { p.text3 }).max_w(288.0).wrap()),
             ),
+            _ if item.detail.is_some() => {
+                let detail = item.detail.as_deref().unwrap_or_default();
+                row_el.child(label.truncate().grow(1.0).min_w(0.0)).child(
+                    text(detail.to_owned())
+                        .key(format!("{key}-{}-detail", item.id))
+                        .font(t.small)
+                        .color(if lit { ink } else { p.text3 })
+                        .ml(16.0),
+                )
+            }
             _ => row_el.child(label),
         };
         if let MenuEntry::Sub { open, .. } = entry {

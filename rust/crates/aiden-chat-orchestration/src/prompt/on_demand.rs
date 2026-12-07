@@ -235,6 +235,34 @@ fn utf16_slice(s: &str, max_units: usize) -> &str {
     s
 }
 
+/// `declareOnDemandSummary`: give a held-back tool its own one-line catalog entry (what it does and
+/// when to use it) instead of its description's cut first sentence.
+pub fn declare_on_demand_summary(mut tool: AdmittedTool, summary: &str) -> Result<AdmittedTool, String> {
+    let line = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line_len = aiden_core::utf16_len(&line);
+    if line.is_empty() || line_len > MAX_ON_DEMAND_ROUTING_CHARACTERS {
+        return Err(format!(
+            "{}'s catalog line must be 1 to {} characters.",
+            tool.name(),
+            MAX_ON_DEMAND_ROUTING_CHARACTERS
+        ));
+    }
+    tool.on_demand_summary = Some(line);
+    Ok(tool)
+}
+
+/// `declareOnDemandLoadNotes`: notes sent back in the same `load_tools` answer that loads the tool.
+pub fn declare_on_demand_load_notes(mut tool: AdmittedTool, notes: Vec<OnDemandLoadNote>) -> AdmittedTool {
+    tool.on_demand_load_notes.extend(notes);
+    tool
+}
+
+/// `onDemandDeclaredNames`: the on-demand names in `tools`, in declared order.
+pub fn on_demand_declared_names(tools: &[AdmittedTool], on_demand: &[AdmittedTool]) -> Vec<String> {
+    let names: HashSet<&str> = on_demand.iter().map(AdmittedTool::name).collect();
+    tools.iter().map(AdmittedTool::name).filter(|name| names.contains(name)).map(str::to_owned).collect()
+}
+
 /// `onDemandToolSummary(description)`.
 pub fn on_demand_tool_summary(description: &str) -> String {
     let flat = collapse_ws_trim(description);

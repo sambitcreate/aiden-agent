@@ -2002,7 +2002,7 @@ pub type CompactionListener = Arc<dyn Fn(&GenerationContextCompaction) + Send + 
 /// the latest emergency projection.
 #[derive(Clone)]
 pub struct GenerationContextTransform {
-    options: GenerationContextOptions,
+    options: Arc<Mutex<GenerationContextOptions>>,
     on_compacted: Option<CompactionListener>,
     last_emergency_projection: Arc<Mutex<GenerationEmergencyProjection>>,
 }
@@ -2010,6 +2010,14 @@ pub struct GenerationContextTransform {
 impl GenerationContextTransform {
     /// Creates a new transform over `options` and optional `on_compacted`.
     pub fn new(options: GenerationContextOptions, on_compacted: Option<CompactionListener>) -> Self {
+        Self::shared(Arc::new(Mutex::new(options)), on_compacted)
+    }
+
+    /// A transform over options the generation shares with its turn preparation. TS passes one
+    /// mutable options object to both `createGenerationContextTransform` and
+    /// `createPiTurnContextPreparation`, so a published system prompt or tool set (including the
+    /// attended tool-loop guard's text-only recovery) is what the next emergency fit measures.
+    pub fn shared(options: Arc<Mutex<GenerationContextOptions>>, on_compacted: Option<CompactionListener>) -> Self {
         Self {
             options,
             on_compacted,
@@ -2017,14 +2025,19 @@ impl GenerationContextTransform {
         }
     }
 
+    /// The options this transform measures against (shared with [`Self::shared`] callers).
+    pub fn options_handle(&self) -> Arc<Mutex<GenerationContextOptions>> {
+        Arc::clone(&self.options)
+    }
+
     /// Runs the transform, catching any panic in `prepare_messages` or `on_compacted`.
     pub fn transform(&self, given: &[AgentMessage]) -> Vec<AgentMessage> {
-        let messages = if let Some(prepare) = &self.options.prepare_messages {
+        let options = self.options.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let messages = if let Some(prepare) = &options.prepare_messages {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(given))).unwrap_or_else(|_| given.to_vec())
         } else {
             given.to_vec()
         };
-        let options = self.options.clone();
         let Ok(result) =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compact_generation_context(&messages, &options)))
         else {

@@ -27,10 +27,17 @@ const lucideVersion = JSON.parse(
 ).version;
 
 // Component name -> icon file stem, from the ESM barrel's re-exports.
+const pascalName = (stem) => stem.replace(/(?:^|-)([a-z0-9])/gu, (_, c) => c.toUpperCase());
 const exportMap = new Map();
+const stemComponents = new Map();
 const barrel = readFileSync(path.join(lucideEsm, "lucide-react.js"), "utf8");
 for (const match of barrel.matchAll(/export \{([^}]*)\} from '\.\/icons\/([a-z0-9-]+)\.js';/gu)) {
-  for (const alias of match[1].matchAll(/default as (\w+)/gu)) exportMap.set(alias[1], match[2]);
+  const stem = match[2];
+  const preferred = pascalName(stem);
+  for (const alias of match[1].matchAll(/default as (\w+)/gu)) {
+    exportMap.set(alias[1], stem);
+    if (alias[1] === preferred || !stemComponents.has(stem)) stemComponents.set(stem, alias[1]);
+  }
 }
 
 function walk(dir, out) {
@@ -58,6 +65,14 @@ for (const file of walk(path.join(root, "renderer"), [])) {
       if (!used.has(stem)) used.set(stem, new Set());
       used.get(stem).add(name);
     }
+  }
+  // Menu items also reference Lucide glyphs by kebab-case name (`icon="circle-dashed"`, `icon="alarm-clock-off"`).
+  for (const match of source.matchAll(/\bicon=["']([a-z0-9-]+)["']/gu)) {
+    const stem = match[1];
+    const component = stemComponents.get(stem);
+    if (!component) continue;
+    if (!used.has(stem)) used.set(stem, new Set());
+    used.get(stem).add(component);
   }
 }
 

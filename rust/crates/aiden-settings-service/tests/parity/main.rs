@@ -6,3 +6,5 @@
 mod appearance_preview_core;
 mod config_store_core;
 mod portable_config_core;
+mod web_fetch_handlers;
+mod web_fetch_settings;

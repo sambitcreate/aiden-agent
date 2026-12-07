@@ -38,7 +38,7 @@ import { createServer } from "vite";
 import { installApiStub, readFixture, stubOptions } from "./api-stub.mjs";
 import { hiddenOptionsForMilestone, installV01Hidden } from "./v01-hidden.mjs";
 import { axTreeOf } from "./ax-tree.mjs";
-import { appearanceSeed, chromiumLaunchOptions, readContract, repoRoot, variants } from "./contract.mjs";
+import { appearanceSeed, chromiumLaunchOptions, pinnedTestFont, readContract, referencePlatform, referenceVariantName, repoRoot, variants } from "./contract.mjs";
 import { referenceShotsConfig } from "../vite.config.mjs";
 
 /** The story variants: Aiden light and dark at UI size 14. */
@@ -234,6 +234,16 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     // server transforms the whole renderer graph on the first story, so the budget is generous
     // and the wait ends on a fact, never on a quiet-network guess.
     await page.goto(url.href, { waitUntil: "load", timeout: 180_000 });
+    // A Linux capture pins the same test font the Rust golden registers
+    // (`AIDEN_GOLDEN_FONT`), so both sides shape text with one face.
+    const font = pinnedTestFont();
+    if (font) {
+      await page.addStyleTag({
+        content:
+          `html { --font-ui-family: ${JSON.stringify(font.sans)}, system-ui, sans-serif !important;` +
+          ` --font-code-family: ${JSON.stringify(font.mono)}, ui-monospace, monospace !important; }`,
+      });
+    }
     await page.waitForFunction(() => window.__aidenStub?.mounted === true || (window.__aidenStub?.errors?.length ?? 0) > 0, null, {
       timeout: 120_000,
     });
@@ -268,7 +278,8 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     });
     const grown = !fixedViewport && Math.ceil(caseBox.height) > viewport.height;
     if (grown) await page.setViewportSize({ width: viewport.width, height: Math.ceil(caseBox.height) });
-    const dir = path.join(repoRoot, "rust/parity/reference", shard, manifest.story, name);
+    const platform = referencePlatform();
+    const dir = path.join(repoRoot, "rust/parity/reference", shard, manifest.story, referenceVariantName(name, platform));
     mkdirSync(dir, { recursive: true });
     await box.screenshot({ path: path.join(dir, contract.files.png), animations: "disabled", caret: "hide" });
     if (grown) await page.setViewportSize(viewport);
@@ -286,8 +297,12 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     const missing = Object.keys(manifest.rects ?? {}).filter((key) => !(key in rects));
     if (missing.length) throw new Error(`${manifest.story} ${name}: rect selectors match nothing: ${missing.join(", ")}`);
     writeFileSync(path.join(dir, contract.files.rects), `${JSON.stringify(rects, null, 2)}\n`);
-    const tree = await axTreeOf(page, treeSelector && treeSelector !== caseSelector ? "[data-reference-tree]" : "[data-reference-shot]");
-    writeFileSync(path.join(dir, contract.files.tree), `${JSON.stringify(tree, null, 2)}\n`);
+    // The accessibility tree is platform-independent: Linux captures keep the macOS `tree.json`
+    // as the single oracle and add only the platform's rects and pixels beside it.
+    if (platform === "macos") {
+      const tree = await axTreeOf(page, treeSelector && treeSelector !== caseSelector ? "[data-reference-tree]" : "[data-reference-shot]");
+      writeFileSync(path.join(dir, contract.files.tree), `${JSON.stringify(tree, null, 2)}\n`);
+    }
     return name;
   } catch (error) {
     const detail = page ? await failureDetail(page) : null;

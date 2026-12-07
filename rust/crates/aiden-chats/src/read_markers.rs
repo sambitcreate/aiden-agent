@@ -259,6 +259,28 @@ fn is_visible(message: &Value) -> bool {
     matches!(message.get("role").and_then(Value::as_str), Some("user" | "assistant"))
 }
 
+/// `latestReadableMessageId(messages)`: the newest persisted user/assistant message id, which is
+/// exactly what the viewer has rendered. Streaming output is not persisted yet, so the marker can
+/// only ever cover output the person could actually see.
+pub fn latest_readable_message_id(messages: Option<&[Value]>) -> Option<String> {
+    latest_readable_message_id_by(
+        messages?,
+        |message| message.get("role").and_then(Value::as_str),
+        |message| message.get("id").and_then(Value::as_str),
+    )
+}
+
+/// [`latest_readable_message_id`] over any message type, given how to read a message's role and
+/// id (the window's typed transcript uses this, so it never re-reads the chat to decide).
+pub fn latest_readable_message_id_by<T>(
+    messages: &[T],
+    role: impl Fn(&T) -> Option<&str>,
+    id: impl Fn(&T) -> Option<&str>,
+) -> Option<String> {
+    let newest = messages.iter().rev().find(|message| matches!(role(message), Some("user" | "assistant")))?;
+    id(newest).map(str::to_owned)
+}
+
 /// `chatReadThroughAt(chat, throughMessageId?)`: the viewed message's time, or the newest visible
 /// message's; unknown ids resolve to `None` so a client never advances past unseen output.
 pub fn chat_read_through_at(messages: &[Value], through_message_id: Option<&str>) -> Option<f64> {

@@ -22,6 +22,7 @@ aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
 aiden-compaction.workspace = true
 aiden-chats.workspace = true
+aiden-composer-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
@@ -30,9 +31,10 @@ tokio-util.workspace = true
 futures-util.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
+# The title request's first image (chat-title-request.ts).
+base64.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 aiden-agent-testkit.workspace = true
 aiden-extensions.workspace = true
 aiden-memory.workspace = true

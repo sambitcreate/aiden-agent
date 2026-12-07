@@ -66,6 +66,18 @@ pub mod copy {
         "Chooses how the sidebar lists chats. The sidebar\u{2019}s Organize menu switches the same setting.";
     pub const BY_WORKSPACE: &str = "By workspace";
     pub const RECENT_ONLY: &str = "Recent only";
+    pub const INBOX_BETA: &str = "Inbox (Beta)";
+    /// The Inbox card's visible label; the Beta chip follows it (`SIDEBAR_VIEW_OPTIONS`).
+    pub const INBOX: &str = "Inbox";
+    pub const BETA: &str = "Beta";
+    pub const DOCK_BADGE_DARWIN: &str = "Show Needs you count on the Dock icon";
+    pub const DOCK_BADGE_OTHER: &str = "Show Needs you count on the app icon";
+    /// `InboxDockBadgeSetting`'s description, with the local computer's noun.
+    pub fn dock_badge_description(computer: &str) -> String {
+        format!(
+            "Counts what\u{2019}s in Needs you: chats and Bots waiting on you, on this {computer} and on paired computers that are online."
+        )
+    }
     pub const WINDOW: &str = "Window";
     pub const USE_SYSTEM_TITLE_BAR: &str = "Use system title bar";
     pub const USE_SYSTEM_TITLE_BAR_DESCRIPTION: &str =
@@ -322,7 +334,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if let Some(error) = &host.settings_ui().appearance.save_error {
         page = page.child(banner::<H>(error, look));
     }
-    page = page.child(theme_section(host, &config, look)).child(chat_group(host, &config, look));
+    // `<QuickChatSettings />` sits between the chat group and the Linux Window group.
+    page = page
+        .child(theme_section(host, &config, look))
+        .child(chat_group(host, &config, look))
+        .child(crate::quick_chat::section(host, look));
     if host.platform() == aiden_core::Platform::Linux {
         page = page.child(window_group(host, &config, look));
     }
@@ -771,6 +787,7 @@ fn select_options(which: OpenSelect) -> Vec<(&'static str, &'static str)> {
         OpenSelect::WorkDetails => WorkDetails::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
         OpenSelect::CollapseTiming => CollapseTiming::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
         OpenSelect::BusySend => BusySend::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
+        OpenSelect::QuickChatDefaultPersistence => crate::quick_chat::persistence_options(),
     }
 }
 
@@ -779,6 +796,7 @@ fn select_key(which: OpenSelect) -> &'static str {
         OpenSelect::WorkDetails => WORK_DETAILS_KEY,
         OpenSelect::CollapseTiming => COLLAPSE_KEY,
         OpenSelect::BusySend => BUSY_SEND_KEY,
+        OpenSelect::QuickChatDefaultPersistence => crate::quick_chat::MODE_KEY,
     }
 }
 
@@ -801,6 +819,9 @@ pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
             if let Some(v) = BusySend::parse(value) {
                 update(host, |c| c.busy_send_behavior = v);
             }
+        }
+        OpenSelect::QuickChatDefaultPersistence => {
+            crate::quick_chat::save_default_persistence(host, value);
         }
     }
 }
@@ -932,6 +953,7 @@ fn choice_card<H: SettingsHost + 'static>(
     group: &str,
     value: &str,
     label: &str,
+    chip: Option<&str>,
     checked: bool,
     preview: El,
     index: usize,
@@ -942,10 +964,24 @@ fn choice_card<H: SettingsHost + 'static>(
     let (p, t) = (&look.p, &look.t);
     let sel = select.clone();
     let v = value.to_owned();
+    // `aria-label={`${label} (Beta)`}` on a Beta card; the visible label stays the plain one.
+    let name = chip.map_or_else(|| label.to_owned(), |chip| format!("{label} ({chip})"));
+    let mut caption = rune::row()
+        .items_center()
+        .gap(5.0)
+        .px(9.0)
+        .py(3.0)
+        .radius(RADII.control)
+        .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
+        .child(text(label.to_owned()).font(t.small_strong.lh(18.0)).color(choice_ink(p, checked)));
+    if let Some(chip) = chip {
+        // `.appearance-sidebar-beta`: `padding: 0 5px; border-radius: 99px; surface-control; text-tertiary; text-mini`.
+        caption = caption.child(text(chip.to_owned()).font(t.mini).color(p.text3).px(5.0).radius(99.0).fill(p.control));
+    }
     col()
         .key(option_key(group, value))
         .role("radio")
-        .label(label.to_owned())
+        .label(name)
         .checked(checked)
         .focus_selected(checked)
         .focusable(true)
@@ -955,15 +991,7 @@ fn choice_card<H: SettingsHost + 'static>(
         .radius(13.0)
         .focus_offset(p, 3.0)
         .child(preview.a11y_hidden())
-        .child(
-            text(label.to_owned())
-                .font(t.small_strong.lh(18.0))
-                .color(choice_ink(p, checked))
-                .px(9.0)
-                .py(3.0)
-                .radius(RADII.control)
-                .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR }),
-        )
+        .child(caption)
         .on_press_tx(move |s: &mut H, tx| sel(s, &v, tx))
         .on_key(roving(group, values, index, select))
 }
@@ -995,6 +1023,7 @@ fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceCo
             WIDTH_GROUP_KEY,
             width.as_str(),
             width.label(),
+            None,
             config.chat_width == *width,
             preview,
             i,
@@ -1045,13 +1074,21 @@ fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceCo
 /// The v0.1 sidebar views (Inbox is not in v0.1).
 pub const SIDEBAR_VIEWS: [(SidebarView, &str); 2] =
     [(SidebarView::Projects, copy::BY_WORKSPACE), (SidebarView::Recent, copy::RECENT_ONLY)];
+/// The v0.2 sidebar views (adds Inbox (Beta)).
+pub const SIDEBAR_VIEWS_V02: [(SidebarView, &str); 3] = [
+    (SidebarView::Projects, copy::BY_WORKSPACE),
+    (SidebarView::Recent, copy::RECENT_ONLY),
+    (SidebarView::Inbox, copy::INBOX_BETA),
+];
 
 fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let current = host.sidebar_view();
-    let values: Rc<[String]> = SIDEBAR_VIEWS.iter().map(|(v, _)| v.as_str().to_owned()).collect();
+    let offered: &[(SidebarView, &str)] =
+        if host.sidebar_inbox_enabled() { &SIDEBAR_VIEWS_V02 } else { &SIDEBAR_VIEWS };
+    let values: Rc<[String]> = offered.iter().map(|(v, _)| v.as_str().to_owned()).collect();
     let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
-        if let Some((view, _)) = SIDEBAR_VIEWS.iter().find(|(v, _)| v.as_str() == value) {
+        if let Some((view, _)) = SIDEBAR_VIEWS_V02.iter().find(|(v, _)| v.as_str() == value) {
             s.set_sidebar_view(*view);
         }
     });
@@ -1068,7 +1105,7 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .equal_columns(3)
         .gap(10.0)
         .focus_group();
-    for (i, (view, label)) in SIDEBAR_VIEWS.iter().enumerate() {
+    for (i, (view, label)) in offered.iter().enumerate() {
         // `.appearance-sidebar-preview`: `padding: 10% 0 0 10%`, column 46 % of the content box.
         // Projects rows are all `data-indent` (12 % in, 76 % wide, which outranks the even-row
         // 72 %); Recent rows alternate 88 % and 72 %.
@@ -1077,14 +1114,28 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             SidebarView::Projects => {
                 vec![group_label(true), indented(), indented(), group_label(false), indented()]
             }
-            _ => vec![item(0.88), item(0.72), item(0.88), item(0.72), item(0.88)],
+            // `<b/> <i data-waiting/> <b/> <i/> <i/>`: a section led by the waiting row, tinted
+            // amber (`--support-warning` at 80 %, 7 tall, 112 % wide from -6 %), then a quieter one.
+            // `i:nth-of-type(even)` counts the waiting bar, so the last plain row is the even one.
+            SidebarView::Inbox => vec![
+                group_label(true),
+                row()
+                    .w_full()
+                    .justify_center()
+                    .child(el().h(7.0).w_frac(1.12).radius(99.0).fill(p.support[2].fill.alpha(0.8))),
+                group_label(false),
+                item(0.88),
+                item(0.72),
+            ],
+            SidebarView::Recent => vec![item(0.88), item(0.72), item(0.88), item(0.72), item(0.88)],
         };
         let geometry = PreviewGeometry { card_pad: [0.10, 0.10], leading_only: true, column: 0.46 };
         let preview = preview_frame(p, look, geometry.frame(p.list_selection, 5.0, items));
         group = group.child(choice_card::<H>(
             SIDEBAR_GROUP_KEY,
             view.as_str(),
-            label,
+            if *view == SidebarView::Inbox { copy::INBOX } else { label },
+            (*view == SidebarView::Inbox).then_some(copy::BETA),
             current == *view,
             preview,
             i,
@@ -1105,4 +1156,31 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             text(copy::SIDEBAR_DESCRIPTION).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mx(4.0).mb(12.0).wrap(),
         )
         .child(group)
+        .children(dock_badge_setting(host, current, look))
+}
+
+/// Key of the Inbox Dock badge switch (`InboxDockBadgeSetting`).
+pub const DOCK_BADGE_KEY: &str = "appearance-sidebar-badge-switch";
+
+/// `InboxDockBadgeSetting`: under the view cards while Inbox is the view, on platforms whose app
+/// icon takes a count (`badgeCount`: macOS and Linux).
+fn dock_badge_setting<H: SettingsHost + 'static>(host: &H, view: SidebarView, look: &Look) -> Option<El> {
+    let platform = crate::host::platform(host);
+    let badge_count = matches!(platform, aiden_core::Platform::MacOs | aiden_core::Platform::Linux);
+    if view != SidebarView::Inbox || !badge_count {
+        return None;
+    }
+    let label = if platform == aiden_core::Platform::MacOs { copy::DOCK_BADGE_DARWIN } else { copy::DOCK_BADGE_OTHER };
+    let enabled = host.inbox_dock_badge();
+    let description = copy::dock_badge_description(crate::host::computer_noun(host));
+    let row = crate::widgets::field(
+        "appearance-sidebar-badge-row",
+        label,
+        Some(&description),
+        controls::switch(DOCK_BADGE_KEY, label, enabled, move |s: &mut H| s.set_inbox_dock_badge(!enabled), &look.p),
+        FieldLayout::Trailing,
+        look,
+    );
+    // `FieldSet className="appearance-sidebar-badge mt-3 mb-0"`.
+    Some(crate::widgets::settings_group("appearance-sidebar-badge", "", None, vec![row], look).mt(12.0).mb(0.0))
 }

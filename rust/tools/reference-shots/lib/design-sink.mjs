@@ -11,7 +11,7 @@ import { createServer } from "vite";
 
 import { installSinkStub, readFixture } from "./api-stub.mjs";
 import { axTreeOf } from "./ax-tree.mjs";
-import { appearanceSeed, chromiumLaunchOptions, readContract, repoRoot, variants } from "./contract.mjs";
+import { appearanceSeed, chromiumLaunchOptions, pinnedTestFont, readContract, referencePlatform, referenceVariantName, repoRoot, variants } from "./contract.mjs";
 import { referenceShotsConfig } from "../vite.config.mjs";
 
 export async function runDesignShard(args) {
@@ -61,7 +61,8 @@ export async function runDesignShard(args) {
     const grown = Math.ceil(caseHeight) + 2 * margin > contract.viewport.height;
     if (grown) await page.setViewportSize({ width: contract.viewport.width, height: Math.ceil(caseHeight) + 2 * margin });
     await box.scrollIntoViewIfNeeded();
-    const dir = path.join(repoRoot, "rust/parity/reference", args.shard, manifest.story, variant.name);
+    const platform = referencePlatform();
+    const dir = path.join(repoRoot, "rust/parity/reference", args.shard, manifest.story, referenceVariantName(variant.name, platform));
     mkdirSync(dir, { recursive: true });
     await box.screenshot({ path: path.join(dir, contract.files.png), animations: "disabled", caret: "hide" });
     if (grown) await page.setViewportSize(contract.viewport);
@@ -77,8 +78,12 @@ export async function runDesignShard(args) {
       return out;
     }, Object.entries(manifest.rects));
     writeFileSync(path.join(dir, contract.files.rects), `${JSON.stringify(rects, null, 2)}\n`);
-    const tree = await axTreeOf(page);
-    writeFileSync(path.join(dir, contract.files.tree), `${JSON.stringify(tree, null, 2)}\n`);
+    // The accessibility tree is platform-independent: a Linux capture (`linux-<variant>/`) adds
+    // only its rects and pixels beside the macOS `tree.json` (lib/stories.mjs does the same).
+    if (platform === "macos") {
+      const tree = await axTreeOf(page);
+      writeFileSync(path.join(dir, contract.files.tree), `${JSON.stringify(tree, null, 2)}\n`);
+    }
     await box.evaluate((el) => {
       el.removeAttribute("data-reference-shot");
       el.style.width = "";
@@ -127,6 +132,15 @@ export async function runDesignShard(args) {
       await page.addStyleTag({
         content: `html, body { background: ${variant.base} !important; } header.sticky { position: static !important; }`,
       });
+      // A Linux capture pins the test font the Rust golden registers (as lib/stories.mjs does).
+      const font = pinnedTestFont();
+      if (font) {
+        await page.addStyleTag({
+          content:
+            `html { --font-ui-family: ${JSON.stringify(font.sans)}, system-ui, sans-serif !important;` +
+            ` --font-code-family: ${JSON.stringify(font.mono)}, ui-monospace, monospace !important; }`,
+        });
+      }
       await assertMounted(page, variant);
       await page.evaluate(() => document.fonts.ready);
       for (const manifest of manifests) {

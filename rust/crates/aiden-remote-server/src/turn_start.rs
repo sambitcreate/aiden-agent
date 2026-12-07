@@ -8,6 +8,7 @@ use std::sync::Arc;
 use aiden_chat_orchestration::generation::remote_start::{RemoteGenerationStart, persist_remote_start_failure};
 use aiden_chat_orchestration::generation::start::{ChatGenerationStartParams, start_generation_and_maybe_title};
 use aiden_chat_orchestration::owner::{RemoteGenerationOwnerController, create_remote_chat_generation_owner};
+use aiden_chat_orchestration::title::ChatTitleService;
 use aiden_chat_orchestration::{ChatTurnAdmission, CommandSender, GenerationService};
 use aiden_generation_core::contracts::{AgentCommandError, StartTurnParams};
 use aiden_json::{JsString, Object, Value};
@@ -45,6 +46,9 @@ pub struct RemoteTurnEngine<'a> {
     pub extensions: Option<&'a Arc<RemoteTurnExtensions>>,
     /// Reports an unknown terminal-persistence outcome.
     pub log: Arc<dyn Fn(String) + Send + Sync>,
+    /// `chatTitleService`: a started turn's model-generated first-turn title (`None` keeps the
+    /// seed title).
+    pub titles: Option<ChatTitleService>,
 }
 
 fn failed() -> TurnRefusal {
@@ -158,7 +162,8 @@ pub async fn start_remote_turn(
         start.chat_id.clone(),
         start.turn_id.clone(),
         owner_document_id,
-    );
+    )
+    .with_titles(engine.titles.clone());
     let start_params = ChatGenerationStartParams {
         chat_id: start.chat_id.clone(),
         workspace_id,

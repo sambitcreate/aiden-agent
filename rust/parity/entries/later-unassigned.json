@@ -52,8 +52,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "13/13 cases pass against aiden-chat-orchestration::host_runs (the attention half of HostRunRegistry: begin/publish/resolveAttention, summaries, pending prompts, resolutions, listeners, retention, max runs) and aiden_chat_orchestration::pending_attention (clipPendingAttentionSummary, DetachedPromptLog, PendingAttentionRecorder, readInterruptedRunWaits, pendingAttentionForChat, liveRunAttention, request validation and dismissal). App path: Services.host_runs/detached_prompts; every window turn begins a run, approvals and questions publish and settle, finish_turn ends it, leaving a chat records detached prompts, and App::{pending_attention, dismiss_detached_attention, live_run_attention, goal_needs_you} + AppEvent::PendingAttentionChanged are the Inbox/Dock API.",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_pending_attention.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "54f44ff974da7b800263492be53c7fa5cc71113c23f1eeb708eb2b13fadc342b"
+    }
   },
   {
     "ts": "main/handlers/chat-renderer-mutations.test.ts",
@@ -151,32 +159,172 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_append_commit.rs"
+    ],
+    "reason": "2/2 cases (aiden_chats::append_commit::append_chat_message_with_reconciliation): a post-install directory failure reconciles through the transaction-aware read to one committed send, and definitely-absent vs indeterminate recoveries stay distinct (the latter carries AIDEN_APPEND_RECONCILIATION_REQUIRED). Production caller: apps/aiden-desktop/src/turns/mod.rs send path and its reconciliation fence.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "e35eba8bc7b0263320e069e31bb98ff443333245a4aefc902469290891c35658"
+    }
   },
   {
     "ts": "main/services/chat-application-service.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "deleting a chat from any surface stops its idle cache warmer, and a failed delete leaves it running",
+        "milestone": "later",
+        "reason": "Idle prompt-cache warmers are not ported yet: agent.md schedules them later (\"core in v0.1; codemode, classifier, cache warming, image output later\"); the service keeps a defaulted release_chat_cache_warmer hook for them."
+      },
+      {
+        "title": "deleting a chat keeps its workspace's canvas, dropping only the chat's comments and view; a cleanup that fails keeps the chat",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "a chat's design grant ends when design mode turns off, the chat moves or the chat is deleted",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "turning design mode off clears the chat's style watches",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "deleting a chat and moving it to another workspace clear its style watches, and no other chat's",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "moving an empty chat clears its view and comments on the old workspace's canvas, and a failure there does not stop the move",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "after a Not now, Aiden may ask about design mode again only once the person has opened it themselves",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "turning design mode on hands the chat and its folder to the canvas once, and a failure there never fails the switch",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "entering design mode from Aiden's card answers only once entry has claimed the chat's page, and a failed entry is logged",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "a canvas save or grant that lands while the chat is being deleted does not bring back its comments or outlive it",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "deleting a chat whose workspace has no canvas writes no canvas file",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "deleting a chat drops its claim, its named-for mark and its artifact frames, and keeps the page, its notes and other chats' frames and claims",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "a delete that fails after the first cleanup keeps the chat's claim and artifact frames",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "a chat delete recovered at startup prunes the claim and artifact frames after the remove",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "a chat delete cut short after the remove committed is pruned at startup from every canvas that holds it",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "moving an empty chat drops its claim and deletes the empty page made for it; a page with frames stays, no longer following",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "workspaceFolderChanged revokes design grants and clears styles watches for every chat in the workspace",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "moving a chat between two project workspaces forgets the old canvas claim without carrying the shared canvas",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "cross-window authority: Quick Chat cannot attach a No-workspace chat while the main window holds refused Design edits",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "deferred invalid save interleaving with attach commit barrier returns moved without leaving a stale refusal",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      },
+      {
+        "title": "deferred invalid save whose sender resets or is destroyed in flight never marks a stale workspace refusal",
+        "milestone": "v0.6",
+        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_application_service.rs",
+      "rust/crates/aiden-remote-host/tests/parity/chat_application_attachments.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "3d46fe1eaa0aa8dd2de523b8fcf9d401a9327f2c2f180910154b9f66d5d712dc"
+    },
+    "reason": "20/20 non-excluded cases pass. App path: apps/aiden-desktop/src/chat_application.rs implements ChatApplicationDeps over the real ChatStore, ChatDeletionGate (DesktopGenerationControl), display-image store (StagedArtifactStore impl), Pi effect/compaction stores, memory, tool outputs, interrupted waits and Inbox stores, with no-op subagent/generative-UI/follow-through defaults (later features). App::chat_application() builds the service and the window uses it: delete (App::delete_chat_entry), rename (hosts/shell.rs) and ephemeral Save/promote (view.rs). Not routed: create (the desktop drafts until the first message) and aiden serve remote chat ops (packages/cli/src/remote-chats.ts; aiden-remote-server keeps its own store paths) — plan section 10 puts serve at v0.6 (\"v0.6 design and serve | ... `aiden serve` parity with `packages/cli`\")."
   },
   {
     "ts": "main/services/chat-fork-service.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_fork_service.rs"
+    ],
+    "reason": "21/21 cases (aiden_chats::fork::ChatForkService with ChatForkDeps/ChatForkCaller). Production: desktop Fork/Edit in fork/Duplicate (apps/aiden-desktop/src/turns/fork.rs DesktopForkDeps: busy/deleting source, No-workspace reserve+release, unrecovered-image block, fork summaries) and Remote chat-fork-v1 on aiden-server and the desktop-hosted Remote (aiden_remote_server::chats::StoreForks delegates to ChatForkService; caller refusals keep their HostError).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "0f9be9ea884ff0115afe318ec467b36b6016aba3cf0f2352e1f5a0e6720a34df"
+    }
   },
   {
     "ts": "main/services/chat-frozen-state.test.ts",
-    "area": "unassigned",
-    "spec": "docs/plans/rust-rune-port-plan.md",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_frozen_state.rs"
+    ],
+    "reason": "18/18 TS cases pass against aiden_chat_orchestration::prompt::frozen_state. Production reaches it every turn: GenerationService::start_turn plans the head with PromptSource::plan_chat_turn_head (desktop apps/aiden-desktop/src/turns/generation.rs and aiden-server apps/aiden-server/src/runtime.rs both call prompt::head::plan_workspace_prompt_head = journaled_chat_state + with_approved_memory_facts + plan_chat_turn_state + with_head_chat_state), journals a rebuilt head in the prompt's own transaction (AppendMessages::append_with_entries via RunExtras::preceding_entries), sends the chatStatePlan update as the prompt's following message (<state_update>, HarnessExtras/RunInput following slot), wraps the run's journal in WithoutForgottenFactsSession, and applies chat_state_request_messages on every request (GenerationContextOptions::prepare_messages). Proof: crates/aiden-chat-orchestration/tests/generation_service.rs a_memory_write_mid_chat_leaves_the_head_bytes_and_arrives_as_a_state_update (service), apps/aiden-desktop/tests/e2e/chat_frozen_head.rs (real app + fake provider capture), apps/aiden-server/tests/server/prompt.rs a_memory_write_between_turns_keeps_the_head_and_sends_a_state_update. aiden_compaction::facts::without_memory_facts/without_stated_memory_facts remain the compaction side.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "5ccdcc1e6db50b15aa06b6cb99d889749da885a237e87c4c23a9ee51324a4211"
+    }
   },
   {
     "ts": "main/services/chat-pull-request-service.test.ts",
@@ -191,24 +339,66 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_session_copy.rs"
+    ],
+    "reason": "8/8 non-excluded cases (aiden_chats::ChatStore::copy_visible_history_with): clone/fork fresh identities, app-panel content folding, providerFailure/skill/attachments carry, expected-workspace and assistant-cut refusals, fork lineage/title numbering/before-cut, pending summary holds sends until update_fork_summary settles, corrupt lineage dropped, 10k collision-resistant ids, before_install failure leaves no target, malformed timestamp/provider-id refusals. Production caller: apps/aiden-desktop/src/turns/fork.rs and aiden-remote-server chats go through copy_visible_history (positional wrapper over the new method). Artifact-selection, artifact-placement remap and native-visual cases are excluded to their later milestones.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "d535f11416bd8ab3ef3bb6aaef037241195fe537782eca6a5ce05db77f939655"
+    },
+    "excludedCases": [
+      {
+        "title": "artifact selection stops at a fork boundary in one pass",
+        "milestone": "v0.4",
+        "reason": "HTML artifact generation and its media store are v0.4 (plan section 10: artifacts under \"v0.4 peers and delegation\")."
+      },
+      {
+        "title": "copies remap placement mediaIds together with their artifacts",
+        "milestone": "v0.4",
+        "reason": "HTML artifact generation and its media store are v0.4 (plan section 10: artifacts under \"v0.4 peers and delegation\")."
+      },
+      {
+        "title": "native visuals persist across restart, drop malformed entries, and survive a copy",
+        "milestone": "v0.3",
+        "reason": "Generative UI visuals are v0.3 (plan section 10: \"generative UI\" under v0.3 capabilities)."
+      }
+    ]
   },
   {
     "ts": "main/services/chat-title-policy.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_title_policy.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_title_policy.rs"
+    ],
+    "reason": "9/9 cases ported and passing. The agent area spec (agent.md section 5, M2 \"everyday tools\" = v0.2) lists \"chat titles and triage\", and chats already get seed titles in v0.1. Pure policy (seed, replaceability, sanitize, prompts, rename refusal) is aiden_chats::title/contracts; requestChatTitle and createChatTitleService are aiden_chat_orchestration::title::{request_chat_title, ChatTitleService}, with the Apple Foundation Models connection as a port (UnavailableFoundationModels; plan D27 hides the Apple row). Production callers: the desktop send path and owed turns (apps/aiden-desktop/src/turns/mod.rs DesktopGenerationStart::start_title -> Services.titles built by turns/titles.rs desktop_chat_titles over PiRuntime::title_runtime, usage source chat-title, ChatTitleChanged reload) and the desktop-hosted Remote (RemoteGenerationStart::with_titles via aiden_remote_server::turn_start RemoteTurnEngine.titles from remote_api.rs, plus title_pending = isFirstTurnPending). aiden serve keeps seed titles like TS packages/cli, which has no title service. End to end: apps/aiden-desktop/tests/e2e/chat_titles.rs.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "a8c9c97d29ff9117c8817fa83a88846ed6fa8c031ac9efebfee4ad1d50fdad1c"
+    }
   },
   {
     "ts": "main/services/chat-title-routing.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_title_routing.rs"
+    ],
+    "reason": "3/3 cases ported and passing against aiden_chats::title::resolve_chat_title_route. Production caller: aiden_chat_orchestration::title::ChatTitleService (first-turn titles), started by the desktop send path (apps/aiden-desktop/src/turns/mod.rs start_title -> turns/titles.rs, setting chatTitleProviderId read from settings.json) and the desktop-hosted Remote (remote_api.rs -> RemoteGenerationStart::with_titles); e2e apps/aiden-desktop/tests/e2e/chat_titles.rs. The Apple route is reachable only through the FoundationModelsConnection port, which the desktop fills with UnavailableFoundationModels (plan D27 hides the Apple Foundation Models row).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "54caab135182ce3b05c8ea73041a75b6f28f21c5d0580085587d14d46b8d41cb"
+    }
   },
   {
     "ts": "main/services/check-report.test.ts",
@@ -271,16 +461,54 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "aiden_analytics::diagnostic_health (90-day closed-outcome counters, owner-only atomic snapshots, deletion barriers, symlink refusal) passes 8/8. The desktop builds it in Services with the journal observer feeding every admitted event, flushes it with the journal, and Settings -> About reads it through diagnostic_support_status/create_diagnostic_export/delete_all_diagnostic_data.",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/diagnostic_health.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "c5cde17aab00879fc2b454bbfcebe516d29d44f31bf8f6dc3db86ccb922ce268"
+    }
   },
   {
     "ts": "main/services/diagnostic-support.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "18/18 non-excluded cases pass (incl. both profile deletion sweeps and the idle-export general/fatal retention sweep). The desktop reaches status/export/delete from Settings -> About and prunes <userData>/Crashpad at launch. 4 cases excluded to v0.4: they assert the subagent runtime journal (its projection, open-string refusal, accepted-write barrier and delete ordering); plan section 10: \"v0.4 peers and delegation | ... subagents\".",
+    "excludedCases": [
+      {
+        "title": "export is manifest-first, projects subagent identifiers, and validates its round trip",
+        "milestone": "v0.4",
+        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
+      },
+      {
+        "title": "export snapshots every subagent record accepted before its queue barrier",
+        "milestone": "v0.4",
+        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
+      },
+      {
+        "title": "subagent export rejects open-string categorical fields",
+        "milestone": "v0.4",
+        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
+      },
+      {
+        "title": "delete is ordered after already accepted subagent writes",
+        "milestone": "v0.4",
+        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/diagnostic_support.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "65945b6fe0ab92ff9494e151b630f43fd532dfb7f542c1fc0dae11713298b0b1"
+    }
   },
   {
     "ts": "main/services/external-editors.test.ts",
@@ -295,16 +523,32 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/fork_summary_service.rs"
+    ],
+    "reason": "4/4 cases (aiden_chat_orchestration::fork_summary::ForkSummaryService over aiden_compaction::branch_summary, pi generateBranchSummary ported verbatim). Production: desktop Services.fork_summaries (apps/aiden-desktop/src/turns/fork_summary.rs, started in App::start with initializeForkSummaries); desktop forks start it (turns/fork.rs DesktopForkDeps::start_summary, fork_with_summary), the desktop-hosted Remote offers chat-fork-summary-v1 + retry/skip/cancel (remote_api.rs desktop_forks), and every turn places a ready summary (service.rs ensure_prompt_fork_summary; Skills-off projection in turns/generation.rs). aiden serve does not summarize forks, as TS createCliChatForks has no startSummary.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "2d8ccc587b4751b091bee4af0c5d2dff2cdeaf86916234cd828fd9e1ac381e23"
+    }
   },
   {
     "ts": "main/services/interrupted-reply.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/interrupted_reply.rs"
+    ],
+    "reason": "8/8 cases pass. App callers: aiden_chat_orchestration::interrupted_wait::InterruptedWaitFile (compact interrupted-waits.json DataStore) is Services.interrupted_waits; the questionnaire coordinator remembers a published question (aiden-desktop/src/turns/extensions.rs) and forgets it on an owner/expired/host settlement, and the generation event path remembers an approval, forgets it on Approved/ApprovalWithdrawn; App::after_chat_removed forgets a deleted chat and App::start prunes old waits. turns/interrupted.rs::saved_waits_for_chat + EffectRunSource expose the chat\\u0027s saved waits for the Resume card and the Inbox Interrupted row.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "08c9399f5dec121404a40937ae5fdd5349156aac4e1119b5eb2d602f11a180d8"
+    }
   },
   {
     "ts": "main/services/loopback-ports.test.ts",
@@ -359,24 +603,48 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/recent_chat_cache.rs"
+    ],
+    "reason": "4/4 cases pass. App path: App.ambient_profiles is aiden_chats::recent_cache::RecentChatCache<AmbientContextProfile> (16, the TS RECENT_CHAT_PROFILE_LIMIT); hosts/transcript.rs caches the composer context meter\\u0027s per-chat ambient GenerationContextOptions under a key over model/images/workspace/folder/permission/connector set, attaches the process-built MCP tools after the cache read (withRuntimeTools) and drops a deleted chat\\u0027s entry, so an unchanged chat reuses its profile and a changed one rebuilds it.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "52656d42bf68201d0c061d4ffc5f613cee68842c170dc3f6748cde0feb6e0537"
+    }
   },
   {
     "ts": "main/services/renderer-diagnostic-rate.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "aiden-analytics RendererDiagnosticRateLimiter(60_000, 3, 60) is the desktop main-owned limiter in App::report_ui_event (apps/aiden-desktop/src/diagnostics.rs), reached by the UI error boundary diagnostics::guarded_view (the Rune spec view) and the UI error reporters; e2e tests/e2e/diagnostics_settings.rs proves per-key, aggregate and policy-off behaviour.",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/renderer_diagnostic_rate.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "60e8b6b6cde59e9aa24b4688f5f583e439eeb80027f7cd910082d162c4fdd9b7"
+    }
   },
   {
     "ts": "main/services/renderer-diagnostic-report.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "parse_renderer_report validates every UI error report in App::report_ui_event (apps/aiden-desktop/src/diagnostics.rs) before the limiter and journal, as diagnostics:renderer-event does; raw error details ride only in the journal EventDetail for the observer. e2e tests/e2e/diagnostics_settings.rs covers refused reports and categorical records.",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/renderer_diagnostic_report.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "e4bd37f2ed3c01a4449251353270063866f820261cdecd12aff3fb6324555f03"
+    }
   },
   {
     "ts": "main/services/renderer-document-owner.test.ts",
@@ -546,8 +814,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/startup_chat_reconciliation.rs"
+    ],
+    "reason": "1/1 case (aiden_chats::startup::reconcile_chat_scoped_stores). Production: desktop App::reconcile_runtime_chats at launch and aiden-server host open, both over [EffectStore, Pi journals] like main/index.ts. (TS aiden serve keeps a deletion tombstone file instead; the Rust server prunes orphaned journals with the same helper.)",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "5047b8929d36e8a3951356f73d489a45885bfba826f1d2db4bb2f055f55f391e"
+    }
   },
   {
     "ts": "main/services/superseding-task-core.test.ts",
@@ -685,8 +961,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "7/7 cases match TS, including the aria-hidden case: rows paint Find matches piecewise (FindPaint) over exactly the text React's findChatMatches walks, so aria-hidden text is neither counted nor highlighted (turn-footer items, the rolling reasoning line, the shimmer sheen copy) while non-hidden text is (the skill chip's name and source, the footer's sr-only Response details copy, and the interrupted-reply, agent-activity and generation-failure slots after the last row). Reached by desktop CommandId::ChatFind (Cmd+F and Chat -> Find in Chat), the ChatFindBar overlay, El::highlight_texts highlights and Tx::scroll_center_in stepping.",
+    "rust": [
+      "rust/features/transcript/tests/parity/chat_find_bar.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "584a552042feb1fa21a41fffdabf8321dd612aeb5d69b0d36e51ddddebb592cc"
+    }
   },
   {
     "ts": "renderer/components/chat-task-chips.test.ts",
@@ -725,8 +1009,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/fork_summary_card.rs"
+    ],
+    "reason": "5/5 cases (aiden_feature_transcript::fork_summary::view). Reached by aiden-desktop hosts/transcript.rs fork_summary_slot -> chat_copy_export::fork_summary_slot; Cancel/Retry/Continue without summary call services.fork_summaries (aiden_chat_orchestration::fork_summary::ForkSummaryService cancel/retry/skip), e2e tests/e2e/chat_copy_export.rs. The pending aria-busy assertion is set via El::busy but Rune 15041b2 a11y dump does not expose busy, so it is not read back.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "7b3afcc7f95fdb142006b11c99c0a1be8b97bf6c0f5533e0710369bc7535e196"
+    }
   },
   {
     "ts": "renderer/components/link-open-dialog.test.tsx",
@@ -1157,8 +1449,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "apps/aiden-desktop/src/read_marks.rs is useMarkChatRead + chats:markRead: poll calls read_marks::tick(s, tx.window_visible()), which picks the newest saved user/assistant message with aiden_chats::latest_readable_message_id_by and writes chat-read-markers.json through mark_chat_read_through; e2e tests/e2e/read_marks_and_ui_errors.rs covers the visible and hidden-window paths.",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/use_mark_chat_read.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "6e0cb03aac2f5b08d8d8cee891ef3bc0e500d378d7de82c1e99c940243d35492"
+    }
   },
   {
     "ts": "renderer/lib/wav-audio.test.ts",
@@ -1214,7 +1514,15 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "later",
-    "status": "pending"
+    "status": "partial",
+    "reason": "Reducer ported and tested in aiden-chats::chat_metadata_update. The main window keeps no renderer chat cache (it re-reads the store), so applyChatMetaListUpdate has no Rust consumer by design; Quick Chat (apps/aiden-desktop/src/quick_chat/state.rs) has its own typed apply_chat_metadata_update with the same transitions. R-D-memory asked R-G-quickchat to delegate to the shared reducer so this row can be ported.",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_metadata_update.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "d0794d9ac37695c2e0543ed75287e6e62b1fe20ee31433d3fd8f8c25377800a0"
+    }
   },
   {
     "ts": "renderer/shared/chat-pull-requests.test.ts",
@@ -1229,8 +1537,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_visibility.rs"
+    ],
+    "reason": "aiden_chats::contracts::chat_surface gates Remote listing (aiden-remote-host/src/chats.rs:143,402), empty-chat migration, fork, title policy, triage and store listings; chat_run_refusal is the shared run guard's refusal message.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "9144479710a412ae7fd2df0aec29f60386a1bf936ba6280ab524a8a6c645c452"
+    }
   },
   {
     "ts": "renderer/shared/computer-noun.test.ts",
@@ -1277,8 +1593,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/image_placements.rs"
+    ],
+    "reason": "aiden-remote-host/src/chats.rs uses aiden_chats::with_inferred_image_placements for the Remote projection; the desktop finish_turn saves each shown image at the call that produced it: ImageArtifactSource.toolCallId is kept on PendingImage, GenerationTimelineProjector::public_tool_call_ids puts raw->call-N in GenerationEnd.public_tool_call_ids, and aiden_chats::present_image_placements resolves the public id (no n-th image / n-th call pairing); message_fields parses imagePlacements on append and read.",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "fbbd8806cc573ba0919d38b668d2cf29f65cdae520b729540719a3e3b9223adc"
+    }
   },
   {
     "ts": "tests/e2e/assistant-scheduled-profile.spec.ts",

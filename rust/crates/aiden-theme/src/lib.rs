@@ -10,6 +10,7 @@
 pub mod apply;
 pub mod color;
 pub mod config;
+pub mod font_metrics;
 #[rustfmt::skip]
 pub mod generated;
 pub mod intent;

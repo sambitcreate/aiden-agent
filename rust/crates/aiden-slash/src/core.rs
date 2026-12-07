@@ -519,6 +519,9 @@ pub fn consume_slash_token(draft: &str, session: &SlashSession) -> String {
 }
 
 fn normalized(value: &str) -> String {
+    if value.is_ascii() {
+        return value.trim().to_ascii_lowercase();
+    }
     let nfkc = ComposingNormalizerBorrowed::new_nfkc().normalize(value);
     trim(&nfkc).to_lowercase()
 }
@@ -529,17 +532,22 @@ fn compare_stable(left: &str, right: &str) -> Ordering {
 }
 
 fn fuzzy_subsequence(haystack: &str, needle: &str) -> bool {
-    let needle: Vec<char> = needle.chars().collect();
     if needle.is_empty() {
         return true;
     }
-    let mut index = 0;
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let mut needle_chars = needle.chars();
+    let Some(mut want) = needle_chars.next() else {
+        return true;
+    };
     for character in haystack.chars() {
-        if needle.get(index) == Some(&character) {
-            index += 1;
-        }
-        if index == needle.len() {
-            return true;
+        if character == want {
+            match needle_chars.next() {
+                Some(next) => want = next,
+                None => return true,
+            }
         }
     }
     false

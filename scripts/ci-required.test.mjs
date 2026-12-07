@@ -8,7 +8,7 @@ import {
   parseChangedAreaDecisions,
 } from "./ci-required.mjs";
 
-const allTrue = { android: true, apple: true, catalog: true, cli: true, desktop: true, ios: true, linux: true, "mac-e2e": true };
+const allTrue = { android: true, apple: true, catalog: true, cli: true, desktop: true, ios: true, linux: true, rust: true, "mac-e2e": true, "rust-parity": true };
 
 function needsFor(decisions = allTrue, overrides = {}) {
   const needs = {
@@ -23,6 +23,11 @@ function needsFor(decisions = allTrue, overrides = {}) {
     "linux-build": { result: "success" },
     "linux-e2e": { result: "success" },
     policy: { result: "success" },
+    "rust-goldens-linux": { result: "success" },
+    "rust-macos": { result: "success" },
+    "rust-parity": { result: "success" },
+    "rust-static": { result: "success" },
+    "rust-test": { result: "success" },
     static: { result: "success" },
     unit: { result: "success" },
     verify: { result: "success" },
@@ -170,13 +175,18 @@ test("malformed needs entries fail closed instead of authorizing a skip", () => 
 test("changes decisions reject malformed or incomplete values", () => {
   assert.deepEqual(
     parseChangedAreaDecisions({
-      outputs: { desktop: "true", apple: "false", ios: true, android: false, cli: "true", linux: "false", catalog: "true", "mac-e2e": "false" },
+      outputs: { desktop: "true", apple: "false", ios: true, android: false, cli: "true", linux: "false", catalog: "true", rust: "false", "mac-e2e": "false", "rust-parity": "false" },
     }),
-    { desktop: true, apple: false, ios: true, android: false, cli: true, linux: false, catalog: true, "mac-e2e": false },
+    { desktop: true, apple: false, ios: true, android: false, cli: true, linux: false, catalog: true, rust: false, "mac-e2e": false, "rust-parity": false },
   );
   // A detector that does not report the macOS E2E plan cannot authorize its skip.
   assert.throws(
-    () => parseChangedAreaDecisions({ desktop: true, apple: true, ios: true, android: true, cli: true, linux: true, catalog: true }),
+    () => parseChangedAreaDecisions({ desktop: true, apple: true, ios: true, android: true, cli: true, linux: true, catalog: true, rust: true }),
+    /changes-invalid/u,
+  );
+  // A detector that does not report the Rust parity plan cannot authorize its skip either.
+  assert.throws(
+    () => parseChangedAreaDecisions({ desktop: true, apple: true, ios: true, android: true, cli: true, linux: true, catalog: true, rust: true, "mac-e2e": false }),
     /changes-invalid/u,
   );
   assert.throws(() => parseChangedAreaDecisions({ desktop: "maybe" }), /changes-invalid/u);

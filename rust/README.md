@@ -59,7 +59,7 @@ apps/aiden-desktop/scripts/smoke.sh   # builds, then renders every scene in ligh
 The scenes are `first-launch`, `chat-history`, `streaming`, `approval-pending`,
 `workspace-picker`, `settings-appearance` and `onboarding` (`apps/aiden-desktop/src/scenes.rs`).
 A scene sets in-memory UI state over the profile (a fixture chat and an in-memory LM Studio
-model) and writes nothing to it; no provider is called. What v0.1 hides
+model) and writes nothing to it; no provider is called. What the app hides
 or lacks is listed in [apps/aiden-desktop/README.md](apps/aiden-desktop/README.md).
 
 ### Server
@@ -85,7 +85,7 @@ cargo xtask arch-check            # tiers, foundation order, one Rune rev, forbi
 cargo tree -i aws-lc-rs           # must find nothing: ring is the only rustls provider
 cargo xtask aiden-rules [--staged]  # AGENTS.md/DESIGN.md source rules (port of check-aiden-rules)
 cargo xtask catalog [check|update]  # validate resources/model-capabilities.json offline; `update` is manual only
-cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.1 milestone gate last (no bypass)
+cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.2 milestone gate last (no bypass)
 ```
 
 ## Tests
@@ -124,7 +124,14 @@ docker run --rm -v "$PWD":/src -w /src/rust -e RUNE_ALLOW_NO_GPU=1 rust:1.99.1 \
     && CARGO_TARGET_DIR=target/linux cargo xtask test --profile ci'
 ```
 
-Pixel and rect goldens are macOS-only (Linux references are carried past v0.2); Linux runs tree goldens and behaviour tests.
+Pixel and rect goldens on Linux use Linux Chromium references and the same pinned test font in one
+container (plan 5.7, tests.md 3.6.2); without that recipe Linux runs tree goldens and behaviour tests
+only. The recipe lives in `tools/linux` (`Dockerfile` + `run.sh`, modes `capture`, `goldens`, `all`);
+the pinned test font is the Liberation 2.1.5 set checked in at `parity/fonts/liberation` (OFL 1.1,
+`SHA256SUMS` beside it).
+
+CI runs these checks in the `rust-*` jobs of `.github/workflows/ci.yml`; which are required and
+which only report is in [docs/ci.md](../docs/ci.md).
 
 ## Parity ledger
 

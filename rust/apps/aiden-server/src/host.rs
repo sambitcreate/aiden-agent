@@ -308,6 +308,27 @@ impl Host {
         let host_skills_for_chats = host_skills.clone();
         let folders = Arc::new(Mutex::default());
         let sessions = Arc::new(Sessions::new(options.user_data.clone(), clock.clone(), ids.clone()));
+        // `reconcileChatScopedStores(chatStore, [piRuntimeEffectStore, piCompactionSessionStore])`:
+        // journals and tool effects of chats the index no longer holds go before any turn runs.
+        // The journal store drives its own runtime, so this runs off any caller's runtime.
+        let reconciled = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    aiden_chats::startup::reconcile_chat_scoped_stores(
+                        &store,
+                        &[&ScopedEffects(&effects), &ScopedSessions(&sessions)],
+                    )
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+                })
+                .join()
+                .unwrap_or_else(|_| Err("the reconciliation panicked".to_owned()))
+        });
+        if let Err(error) = reconciled {
+            eprintln!("aiden-server: startup chat reconciliation did not finish: {error}");
+        }
+        // `chatDeletionGate`: closes turn admission and forks while a chat is deleted.
+        let deletion = Arc::new(aiden_chats::deletion::ChatDeletionGate::new());
         let book = TurnBook::new(store.clone(), clock.clone(), ids.clone());
         let turns = Arc::new(Turns::new(book.clone(), sessions.clone(), Arc::clone(&folders), workspaces.clone()));
         // `ask_user_question` over the Remote stream and the remote turn's tool refusal.
@@ -389,6 +410,7 @@ impl Host {
                 stores: Arc::clone(&stores),
                 mcp: Some(Arc::clone(&mcp)),
             });
+        let skills_settings = Arc::clone(&config_store);
         let prompt = Prompt {
             folders: Arc::clone(&folders),
             tools: Arc::clone(&tools),
@@ -400,6 +422,12 @@ impl Host {
             user_data: options.user_data.clone(),
             config_dir: options.config_dir.clone(),
             clock: clock.clone(),
+            skills_enabled: Some(Arc::new(move || {
+                let document =
+                    skills_settings.get_settings().ok().map(|settings| aiden_json::json!({ "settings": settings }));
+                aiden_skills::skills_enabled_from_settings(document.as_ref())
+            })),
+            git_branch: Some(crate::runtime::git_branch_lookup(options.child_env.clone(), clock.clone())),
         };
         let service = GenerationService::new(ServiceDeps {
             runtime: Arc::new(runtime),
@@ -423,7 +451,11 @@ impl Host {
             providers: providers.clone(),
         }))
         .with_effect_store(effects.clone())
-        .with_chat_store(store.clone());
+        .with_chat_store(store.clone())
+        .with_is_chat_deleting({
+            let deletion = Arc::clone(&deletion);
+            Arc::new(move |chat_id: &str| deletion.is_deleting(chat_id))
+        });
         let commands = service.start();
         turns.attach(service, commands);
 
@@ -458,7 +490,22 @@ impl Host {
         );
         let chats = Arc::new(
             ChatService::new(ChatServiceDeps {
-                store: store.clone(),
+                store: Arc::new(aiden_remote_server::chat_deletion::GatedChats::new(
+                    store.clone(),
+                    Arc::clone(&deletion),
+                    {
+                        let sessions = Arc::clone(&sessions);
+                        let effects = Arc::clone(&effects);
+                        Arc::new(move |chat_id: &str| {
+                            if let Err(error) = sessions.delete_chat(chat_id) {
+                                eprintln!("aiden-server: could not delete the chat's journal: {error}");
+                            }
+                            if let Err(error) = effects.delete_chat(chat_id) {
+                                eprintln!("aiden-server: could not delete the chat's tool effects: {error}");
+                            }
+                        })
+                    },
+                )),
                 streams: streams.clone(),
                 models: Arc::new(models(&providers)),
                 turns: turns.clone() as Arc<dyn TurnRunner>,
@@ -476,7 +523,13 @@ impl Host {
                 markers: Some(read_markers),
                 triage: Some(triage),
             })
-            .with_forks(server_forks(store.clone(), turns.clone(), workspaces.clone()))
+            .with_forks(server_forks(
+                store.clone(),
+                turns.clone(),
+                workspaces.clone(),
+                Arc::clone(&deletion),
+                sessions.clone(),
+            ))
             .with_skills(server_chat_skills(host_skills_for_chats, registry.clone()))
             .with_question_prompts(device_question_prompts(registry.clone())),
         );
@@ -775,25 +828,35 @@ pub fn qr_payload(bootstrap: &aiden_json::Value, tls: &TlsIdentity) -> Result<St
 
 /// `chat-fork-v1` for this host (`createCliChatForks` in `packages/cli/src/daemon-forks.ts`):
 /// the store copies the visible history through the cut, a chat with an admitted turn is
-/// busy, and the source's workspace must still be in the catalog. A forked chat has no Pi
-/// journal yet, so its first turn seeds one from the copied history ([`Sessions`]). This host
-/// has no workspace mutation gate, so the admission holds nothing.
+/// busy, and the source's workspace must still be in the catalog. The fork keeps the source's
+/// Pi journal through the cut (`piCompactionSessionStore.forkChat`), so its first turn reuses the
+/// frozen chat head and the prompt cache; a source with no provable boundary falls back to the
+/// copied history. This host has no workspace mutation gate, so the admission holds nothing.
 fn server_forks(
     store: Arc<ChatStore>,
     turns: Arc<Turns>,
     workspaces: Arc<Workspaces>,
+    deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    sessions: Arc<Sessions>,
 ) -> aiden_remote_server::chats::ForkDeps {
     use aiden_remote_host::ports::WorkspacesPort as _;
     aiden_remote_server::chats::ForkDeps {
-        service: Arc::new(aiden_remote_server::chats::StoreForks::new(
-            store,
-            Arc::new(move |chat_id: &str| !turns.admission().is_admitted(chat_id)),
-            Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_)))),
-        )),
+        service: Arc::new(
+            aiden_remote_server::chats::StoreForks::new(
+                store,
+                // Holding the deletion gate closes turn admission while the source is copied.
+                Arc::new(move |chat_id: &str| {
+                    !deletion.is_deleting(chat_id) && !turns.admission().is_admitted(chat_id)
+                }),
+                Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_)))),
+            )
+            .with_journal(Arc::new(aiden_chat_orchestration::fork_journal::StoreForkJournal::new(sessions.pi_store()))),
+        ),
         admit_workspace: Arc::new(|_: &str| aiden_remote_server::chats::WorkspaceAdmission {
             is_aborted: Box::new(|| false),
             release: Box::new(|| {}),
         }),
+        // `createCliChatForks` has no `startSummary`: `aiden serve` does not summarize forks.
         summaries: None,
     }
 }
@@ -870,6 +933,24 @@ fn cli_mcp_servers(path: &std::path::Path) -> Vec<aiden_mcp::server::McpServer> 
         return Vec::new();
     }
     servers
+}
+
+/// `piRuntimeEffectStore` as a [`aiden_chats::startup::ChatScopedStore`].
+struct ScopedEffects<'a>(&'a aiden_agent_runtime::effects::EffectStore);
+
+impl aiden_chats::startup::ChatScopedStore for ScopedEffects<'_> {
+    fn reconcile_chats(&self, valid_chat_ids: &std::collections::BTreeSet<String>) -> Result<(), String> {
+        self.0.reconcile_chats(valid_chat_ids).map_err(|error| error.to_string())
+    }
+}
+
+/// `piCompactionSessionStore` as a [`aiden_chats::startup::ChatScopedStore`].
+struct ScopedSessions<'a>(&'a Sessions);
+
+impl aiden_chats::startup::ChatScopedStore for ScopedSessions<'_> {
+    fn reconcile_chats(&self, valid_chat_ids: &std::collections::BTreeSet<String>) -> Result<(), String> {
+        self.0.reconcile_chats(valid_chat_ids)
+    }
 }
 
 #[cfg(test)]

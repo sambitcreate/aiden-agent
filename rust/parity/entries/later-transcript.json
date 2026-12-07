@@ -244,8 +244,38 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "/design is offered only in a chat that can use design mode",
+        "milestone": "v0.6",
+        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
+      },
+      {
+        "title": "picking /design turns design mode on at once and clears the command",
+        "milestone": "v0.6",
+        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
+      },
+      {
+        "title": "sending /design off turns design mode off, and any other word after /design is refused",
+        "milestone": "v0.6",
+        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
+      },
+      {
+        "title": "the context meter shows in a chat and hides while that chat is in design mode",
+        "milestone": "v0.6",
+        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
+      }
+    ],
+    "rust": [
+      "rust/features/composer/tests/parity/composer_slash_palette.rs"
+    ],
+    "reason": "features/composer/src/views/shell.rs slash_palette implements keyboard nav (ArrowUp/Down/Home/End/Enter/Escape), IME composition guard, blocked close, unavailable command skipping, and match highlights; 4 /design cases excluded to v0.6",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "6fbf8435873a8d7dc787ab3f7d7572509f8c4b4ba4ba2c7b2290181b3d5e5b59"
+    }
   },
   {
     "ts": "renderer/components/computer-use-access-approval.test.tsx",
@@ -364,8 +394,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/chat_copy_view.rs"
+    ],
+    "reason": "6/6 cases pass (aiden_transcript_core::chat_copy_view). Reached by non-test app code: forked_from_label (aiden-shell ChatLineageLine under the title), fork_turn_eligibility & filter_fork_turn_choices (desktop /fork completed-turn picker and slash availability), and fork_summary_rows (transcript ForkOffer & /fork With summary… offers); with_fork_lineage is the React Query cache patch (desktop re-reads the store instead).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "f77c0034e44106139040e0ace66473d38600fcfbbbc123aa2089a6e0df815c35"
+    }
   },
   {
     "ts": "renderer/lib/cloud-transcription-chunks.test.ts",
@@ -412,16 +450,32 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-slash/tests/parity/slash_command_actions.rs"
+    ],
+    "reason": "aiden_slash::actions::slash_command_availability is reached by the desktop composer host (apps/aiden-desktop/src/hosts/composer.rs ComposerHost::slash_command_availability), which the slash palette uses to dim and skip unavailable commands",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "cd88c98d062b52d718b47853e52a1ac36d78ba638e68163bf3a18b9e6d70a17d"
+    }
   },
   {
     "ts": "renderer/lib/slash-command-performance.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/slash_command_performance.rs"
+    ],
+    "reason": "aiden_slash::core rank_slash_results (with ASCII fast-path + zero-alloc fuzzy_subsequence) + features/composer slash_palette_view stay well under 100ms p95 on the 500-entry skill catalog with zero side effects",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "6a5a7667345076c4adf34dfee6d95b546b312a6fe9c0bafaf6a3acc89c5254d4"
+    }
   },
   {
     "ts": "renderer/lib/svg-fence-preview.test.ts",
@@ -492,8 +546,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_copy_contract.rs"
+    ],
+    "reason": "6/6 cases (aiden_chats::contracts::{parse_chat_fork_summary_v1,parse_chat_fork_lineage_v1,fork_summary_holds_send}, aiden_chats::store::next_fork_title). Reached by ChatStore fork/copy/load (copy_visible_history_with, update_fork_summary, send hold) and aiden-desktop chat_copy_export::fork_summary_slot.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "5d622cdc6262330a23d783781cffde4d6eb60d731b2e6cd2588b99206e854e9f"
+    }
   },
   {
     "ts": "renderer/shared/follow-through.test.ts",

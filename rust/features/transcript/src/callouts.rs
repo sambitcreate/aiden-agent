@@ -10,7 +10,7 @@ use aiden_ui::pal::Tone;
 use rune::{El, LiveRegion, col, icon, row, text};
 
 use crate::host::{FailureActions, InterruptedReply, TranscriptHost};
-use crate::shimmer::shimmer_label;
+use crate::shimmer::shimmer_label_with_find;
 use crate::strings::{
     GENERATION_FAILED, HOOK_BLOCKED, INTERRUPTED_CHECK, INTERRUPTED_RESUME_HINT, INTERRUPTED_SAVED_APPROVAL,
     REPLY_INTERRUPTED, RESUME, RETRY_NOW, SAVED_APPROVAL_REQUESTS, SWITCH_MODEL,
@@ -135,12 +135,14 @@ pub fn hook_blocked(key: &str, reason: &str, theme: &MarkdownTheme) -> El {
 }
 
 /// `AgentActivityTransition`: one fixed-height slot so the bottom edge never moves as steps
-/// hand off.
+/// hand off. Find in chat paints its label once (never the shimmer's duplicate) and the
+/// Retry now button, as React's `findChatMatches` walks this slot inside the transcript.
 pub fn agent_activity<H: TranscriptHost + 'static>(
     activity: Option<&AgentActivity>,
     reserve: bool,
     paused: bool,
     theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
 ) -> Option<El> {
     if activity.is_none() && !reserve {
         return None;
@@ -163,18 +165,27 @@ pub fn agent_activity<H: TranscriptHost + 'static>(
             .min_w(0.0)
             .child(icon(&aiden_icons::marks::AIDEN, 20.0).color(p.text).a11y_hidden())
             .child(
-                shimmer_label("agent-activity-label", &a.label, shimmer, paused || theme.reduced_motion, t.small, p)
-                    .help(a.label.clone()),
+                shimmer_label_with_find(
+                    "agent-activity-label",
+                    &a.label,
+                    shimmer,
+                    paused || theme.reduced_motion,
+                    t.small,
+                    p,
+                    find,
+                )
+                .help(a.label.clone()),
             );
         if limited && a.can_retry_now == Some(true) {
-            line = line.child(
+            line = line.child(crate::chat_find_bar::painted(
+                find,
                 Button::<H>::new("agent-activity-retry", RETRY_NOW)
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .reduced(theme.reduced_motion)
                     .on_press(|h, tx| h.retry_usage_limit(tx))
                     .build(p, t),
-            );
+            ));
         }
         slot = slot.child(line);
     }

@@ -301,7 +301,15 @@ fn rule(
     decision: ApprovalRuleDecision,
     owner: ApprovalRuleOwner,
 ) -> ApprovalRule {
-    ApprovalRule { id: id.to_owned(), target, decision, owner, created_at: "2026-11-12T00:00:00.000Z".to_owned() }
+    ApprovalRule {
+        id: id.to_owned(),
+        target,
+        decision,
+        owner,
+        hand_off: false,
+        label: None,
+        created_at: "2026-11-12T00:00:00.000Z".to_owned(),
+    }
 }
 
 fn page_rule_of(decision: ApprovalRuleDecision) -> PageRule {
@@ -399,6 +407,8 @@ fn rules_page_a_write_file_block_or_ask_also_answers_for_a_generated_image_saved
         target: ApprovalRuleTarget::Tool { tool: tool.to_owned() },
         decision,
         owner: ApprovalRuleOwner::Mac,
+        hand_off: false,
+        label: None,
         created_at: "2026-11-19T00:00:00.000Z".to_owned(),
     };
     let outcome = |rules: &[ApprovalRule], args: &Value, mode: ApprovalMode| {

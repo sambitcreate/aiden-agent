@@ -568,6 +568,70 @@ Captures pin the page timezone to UTC (the Rust goldens use a fixed UTC clock) a
 Chromium through `lib/chromium-classic-scrollbars.sh` (`-AppleShowScrollBars Always`; Playwright
 rejects non-flag `args`), so scrollbar gutters do not depend on the host's settings.
 
+#### 3.6.2 Linux golden container
+
+Linux Chromium references and the Rune render they are compared with are produced in **one**
+image, `rust/tools/linux/Dockerfile`, so fonts, font rasterisation and the Chromium build are
+shared:
+
+```sh
+docker build --tag aiden-rust-linux --file rust/tools/linux/Dockerfile rust/tools/linux
+# capture the Linux references for a shard (writes linux-<variant>/ directories)
+docker run --rm --volume "$PWD:/work" --volume aiden-rust-capture:/tmp/aiden-capture \
+  aiden-rust-linux capture        # AIDEN_CAPTURE_SHARD / AIDEN_CAPTURE_STORY narrow it
+# Keep the aiden-rust-capture volume: in a fresh /tmp/aiden-capture Vite re-optimizes its deps on
+# the first story load and that load fails ("504 Outdated Optimize Dep"); rerun once warm.
+# compare Rune with those references (tree, rect and pixel goldens)
+docker run --rm --volume "$PWD:/work" --volume aiden-rust-target:/target \
+  aiden-rust-linux goldens        # AIDEN_GOLDEN_ARGS="-p <crate>" narrows it
+```
+
+The image is Playwright's pinned Chromium (`v1.62.1`, matching `@playwright/test`) plus Rust
+1.99.1, the workspace's Linux build packages and Mesa's lavapipe (`lvp_icd.json`) for a software
+Vulkan device. The pinned test font is checked in: the Liberation 2.1.5 faces (Sans and Mono,
+regular/bold/italic, OFL 1.1, `SHA256SUMS`) in `rust/parity/fonts/liberation`. `run.sh` verifies
+the checksums, makes those files the container's only Liberation faces and checks that fontconfig
+(Chromium's font source) resolves every pinned family and style to them. It sets
+`AIDEN_REFERENCE_PLATFORM=linux`, `AIDEN_GOLDEN_PLATFORM=linux`, `AIDEN_GOLDEN_FONT`/`_MONO`/
+`_FACES` (the same files) and the same families for the capture CSS (stories and the design sink);
+`Harness::mount_golden` (and the sink) register every face through `Runtime::add_font`, set the
+sans/mono families and pin the sans face's metrics in `aiden_theme::font_metrics`. Captures run in
+a throwaway copy of the tree with its own `node_modules`, so they never replace the macOS
+checkout's native modules; each captured `linux-<variant>/` replaces the repository's copy. Linux
+references live beside the macOS ones in `linux-<variant>/{rects.json,reference.png}`; the React
+`tree.json` stays the single platform-independent oracle in `<variant>/`, because every story
+renders the stub's `platform: "darwin"` app on both hosts (the desktop golden launches the Rust
+app with `Platform::MacOs` for the same reason). Only references captured with the tool are used;
+never hand-edit or re-bless one. The references are captured on arm64, so CI runs the job on an
+arm64 runner (rasterisation is only pinned per architecture).
+
+Layout values that come from the face or the Chromium platform, not a design token, are computed
+the way Chromium computes them rather than hard-coded from macOS:
+
+- the space under an inline-block (a `<textarea>` on its parent's line box) is the strut's
+  descent: ascent and descent rounded to whole pixels (a descent rounded down borrows a pixel from
+  the ascent), then the descent plus the larger half of the leading
+  (`aiden_theme::font_metrics::inline_block_descent`, checked against 12 Linux Chromium
+  measurements; the system font keeps its measured 5 pt);
+- the `scrollbar-width: thin` gutter is 11 px on macOS and 10 px on Linux
+  (`aiden_ui::components::shell::SCROLLBAR_GUTTER`).
+
+Status at v0.2 (2026-12-07): every macOS reference directory has a Linux twin (7 shards, 463
+`linux-<variant>` directories, 30 MB: `design` 279, `shell-view` 44, `composer-view` 34,
+`models-ui` 34, `settings` 26, `transcript-view` 24, `desktop` 22). Per golden test, Linux now
+fails at the same stage as macOS (tree, then rects, then pixels) in every crate except two:
+`transcript-view/streaming-mid-reveal` fails pixels on Linux only (max ΔE2000 3.3 on 14 pixels,
+SSIM 0.993). The `aiden-desktop` scenes match the macOS baseline (pixels 6, tree 1:
+`settings-appearance`).
+The golden profile itself is not green on macOS either (most stories still differ in pixels, plus
+the transcript `long-chat`/`long-markdown` table tree gaps and the `composer-approvals-menu` and
+providers dialog rects; settings now pass tree and rects for all 8 stories on macOS after
+`appearance` (`G-quickchat2`) and `approvals`, `approvals-what-changed`, `appearance-page`
+(`R-S-sweep`) were recaptured there, and their `linux-*` twins plus `desktop/settings-appearance`
+and `desktop/a11y-settings-appearance` were recaptured in the container on 2026-12-07), so `rust-goldens-linux` and `rust-macos` stay **report-only**: they print
+the exact diffs without gating **CI required**. No threshold or mask was changed, and stories
+without a Linux reference print one skip line on Linux.
+
 ### 3.7 Running tests
 
 `cargo-nextest` is the preferred runner (process per test, retries, JUnit, filtersets); it is not installed today, so `cargo xtask test` falls back to `cargo test` with the same binary selection (master plan 7.1). Selection is by test binary, never by name: ported Playwright specs live in `tests/e2e/main.rs`, goldens in `tests/golden/main.rs`. Profiles in
@@ -578,19 +642,54 @@ rejects non-flag `args`), so scrollbar gutters do not depend on the host's setti
 | `default` | everything except `binary(e2e)`, `binary(golden)` and the `manual` group | local dev |
 | `ci` | same, JUnit to `target/nextest/ci/junit.xml`, `retries = 0`, `fail-fast = false` | flaky tests are fixed, not retried (AGENTS.md "record a flake instead of weakening a check") |
 | `e2e` | `binary(e2e)` in `aiden-e2e` and `aiden-desktop` | Parallel: each `AppHarness` owns its temp root and loopback port (Playwright runs serially only because Electron owns global state). `slow-timeout = { period = "30s", terminate-after = 3 }` = 90 s, as Playwright |
-| `golden` | `binary(golden)` | pixel and rect goldens are macOS-only in v0.1 (master plan 5.7); on Linux `RUNE_ALLOW_NO_GPU=1` turns pixel goldens into skips with one printed line (`render/device.rs:290-310`) and rect goldens are skipped by profile, while tree goldens still run |
+| `golden` | `binary(golden)` | pixel and rect goldens run on macOS; on Linux they run when `AIDEN_GOLDEN_PLATFORM=linux` selects the Linux Chromium references (3.6.2), else `pixel_goldens_enabled` prints one skip line and tree goldens still run |
 | `manual` | perf budgets, live LM Studio (`AIDEN_E2E_LIVE_LMSTUDIO` analogue passed as an AppEnv flag), speech smoke | never in CI, mirrors `ci-test-registry.json` `manual` |
+
+#### 3.7.1 Suites added in v0.2 wave D (2026-12-07)
+
+Desktop e2e (`rust/apps/aiden-desktop/tests/e2e/`, each through the real app path):
+`inbox_sidebar` (Inbox, triage, Snooze submenu keys, Dock badge, paired-phone approval),
+`floating_chat` (Quick Chat window through `AppHarness::quick_chat`), `command_palette`,
+`command_palette_contract`, `keyboard_shortcuts_dialog`, `approval_rules_settings`,
+`approval_auto` (loopback fake provider and page server: Auto pass, Auto ask, Ask mode, Block
+rule), `settings_connectors`, `workspace_settings`, `chat_copy_export` (copy, export, duplicate,
+fork picker, fork with summary, Find in chat), `chat_preferences_sticky`, `chat_frozen_head` and
+`interrupted_reply_resume`. Desktop parity adds `tests/parity/floating_chat_app.rs` and
+`tests/parity/chat_preferences.rs`. Crate parity suites were added in `aiden-shell-core` (Inbox,
+Dock badge, Quick Chat, command palette), `aiden-shell`, `aiden-keymap`, `aiden-shared`,
+`aiden-slash`, `aiden-approvals` (rules page, judge, replay, spend, analytics, run taint),
+`aiden-chats` (export, session copy, fork, deletion, titles, append commit, recent cache, startup
+reconciliation, chat visibility, image placements), `aiden-chat-orchestration` (interrupted
+reply, pending attention), `aiden-analytics` (diagnostics contract, health, support, renderer
+diagnostics), `aiden-compaction` (`pi-legacy-session`), `aiden-transcript-core`,
+`aiden-feature-transcript` (chat find bar, fork summary card) and `aiden-feature-settings`.
+
+`aiden_e2e::Options.chat_titles` defaults to on, as TS e2e does (`tests/e2e/fixtures.ts`
+answers the title request with the deterministic completion), so e2e chats get model titles and a
+`chat-title` usage bucket; a test that needs the seed title must say so.
+
+Flake notes (fixed, not retried):
+
+- **MCP stdio connect (10 s).** The stdio handshake waited on `ps`/`lsof` probes with no timeout,
+  so a loaded machine could hold `initialize` past the 10 s connect deadline. Every probe now runs
+  through `aiden_mcp::transport::probe_output`, capped at `PROBE_TIMEOUT` (2 s) like TS's
+  `spawnSync(..., { timeout: 2_000 })`; a timeout counts as no answer. (`R-S-sweep`)
+- `hosts::mcp_controls::tests::approve_launch_refuses_a_fingerprint_that_was_not_shown` failed
+  once in a full `--lib` run and passes alone (`R-S-chatcore`); record it if it recurs.
 
 Platform split mirrors the TS `macos` lane rule: a test whose TS twin is in the `macos` lane (24
 files today: git, worktrees, workspace files, coding tools, devices, dictation paste, ...) gets
 `platforms: ["macos"]` in the ledger and runs in the macOS Rust job; everything else runs on
 Ubuntu.
 
-### 3.8 CI for the Rust workspace (proposal; needs edits outside `rust/`)
+### 3.8 CI for the Rust workspace
 
-These edits touch `.github/workflows/ci.yml`, `scripts/ci-changes.mjs`, `scripts/ci-required.mjs`,
-`scripts/ci-test-registry.mjs`, `eslint.config.*` and `docs/ci.md`, which this effort may not edit
-(Q2). Until they land, `rust/` is an unknown path and every port PR runs full CI.
+Landed in v0.2 (wave D). The jobs as they run are in [`docs/ci.md`](../../ci.md): required
+`rust-parity` (`parity check --strict --milestone v0.2`, also on TS test-file changes),
+`rust-static` and `rust-test` (Linux, `ci` and `e2e` profiles, then `parity verify`);
+report-only `rust-goldens-linux` (the 3.6.2 container) and `rust-macos` (golden profile on PRs,
+whole `cargo xtask ci` on `main`). The original proposal follows; where it differs, `docs/ci.md`
+and `.github/workflows/ci.yml` win.
 
 1. **Area**: add `rust` to `ci-changes.mjs`: `rust/**` selects `rust` only (plus `desktop` when
    `rust/tools/**` changes, since those run Node against `renderer/`); `protocol/**` adds `rust`

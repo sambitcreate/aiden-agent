@@ -2178,6 +2178,66 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
 });
 
+test("Rust workspace CI keeps every blocking gate on Linux and macOS", async () => {
+  const workflow = parse(await readFile(workflowUrl, "utf8"));
+  const jobs = workflow.jobs;
+  const commands = (job) => job.steps.map((step) => String(step.run ?? ""));
+
+  assert.equal(jobs.changes.outputs.rust, "${{ steps.filter.outputs.rust }}");
+  assert.equal(jobs.changes.outputs["rust-parity"], "${{ steps.filter.outputs.rust-parity }}");
+  // rust/** runs the heavy jobs; the cheap parity check also answers TS test edits.
+  assert.equal(jobs["rust-parity"].if, "${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.rust-parity == 'true' }}");
+  for (const name of ["rust-static", "rust-test"]) {
+    assert.equal(jobs[name].if, "${{ needs.changes.outputs.rust == 'true' }}", name);
+    assert.ok([jobs[name].needs].flat().includes("changes"), name);
+    assert.ok(jobs.required.needs.includes(name), `${name} must be a required result`);
+  }
+  // The golden jobs run for a Rust change but are report-only while the golden
+  // profile has known failures (Linux line metrics, tests.md 3.6): a red golden
+  // must not block a PR through the aggregate gate.
+  for (const name of ["rust-goldens-linux", "rust-macos"]) {
+    assert.equal(jobs[name].if, "${{ needs.changes.outputs.rust == 'true' }}", name);
+    assert.ok([jobs[name].needs].flat().includes("changes"), name);
+    assert.equal(jobs.required.needs.includes(name), false, `${name} stays report-only`);
+  }
+  assert.ok(jobs.required.needs.includes("rust-parity"));
+  for (const name of ["rust-parity", "rust-static", "rust-test", "rust-goldens-linux", "rust-macos"]) {
+    for (const step of jobs[name].steps) {
+      if (step.uses) assert.match(step.uses, /^[^@]+@[0-9a-f]{40}$/u, `${name}: unpinned ${step.uses}`);
+    }
+  }
+
+  const parity = commands(jobs["rust-parity"]).join("\n");
+  assert.match(parity, /cargo xtask parity check --strict --milestone v0\.2/u);
+  const staticChecks = commands(jobs["rust-static"]).join("\n");
+  for (const command of [
+    "cargo fmt --all --check",
+    "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "cargo xtask arch-check",
+    "cargo xtask aiden-rules",
+    "cargo xtask catalog check",
+  ]) {
+    assert.ok(staticChecks.includes(command), `rust-static must run ${command}`);
+  }
+  const linuxTests = commands(jobs["rust-test"]).join("\n");
+  for (const command of [
+    "cargo xtask test --profile ci",
+    "cargo xtask test --profile e2e",
+    "cargo xtask parity verify --junit target/nextest/ci/junit.xml --junit target/nextest/e2e/junit.xml",
+  ]) {
+    assert.ok(linuxTests.includes(command), `rust-test must run ${command}`);
+  }
+  assert.equal(jobs["rust-test"].env.RUNE_ALLOW_NO_GPU, "1");
+  // The golden jobs: macOS compares pixels and rects, the container does the
+  // Linux references and rendering in one image.
+  assert.match(commands(jobs["rust-macos"]).join("\n"), /cargo xtask test --profile golden/u);
+  // The Linux references are captured on arm64; rasterisation is pinned per architecture.
+  assert.equal(jobs["rust-goldens-linux"]["runs-on"], "ubuntu-24.04-arm");
+  const goldens = commands(jobs["rust-goldens-linux"]).join("\n");
+  assert.match(goldens, /docker build --tag aiden-rust-linux --file rust\/tools\/linux\/Dockerfile rust\/tools\/linux/u);
+  assert.match(goldens, /docker run --rm --volume "\$PWD:\/work" --volume aiden-rust-target:\/target aiden-rust-linux goldens/u);
+});
+
 test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
   const releaseWorkflow = parse(await readFile(releaseWorkflowUrl, "utf8"));

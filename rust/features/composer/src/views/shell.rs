@@ -12,6 +12,7 @@ use aiden_composer_core::queue::{
 use aiden_composer_core::submission::BusySendMode;
 use aiden_icons::lucide;
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
+use aiden_shared::text_match::{byte_range, match_text};
 use aiden_slash::catalog::{
     SLASH_COMMANDS, SkillCatalogEntry, SkillInvocationV1, SlashCommandDefinition, SlashCommandIcon,
 };
@@ -31,7 +32,7 @@ use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{FocusExt, Motion, Pal, Type};
-use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, col, el, icon, row, text, text_input};
 
 use super::approvals::approvals_chip;
 use super::headline::new_chat_headline;
@@ -58,7 +59,8 @@ pub const COMPOSER_INPUT_KEY: &str = "composer-input";
 pub const COMPOSER_KEY: &str = "composer";
 const SLASH_KEY: &str = "slash-palette";
 
-/// The commands v0.1 runs (the rest of the catalog is hidden, D10).
+/// The commands v0.1 runs (the rest of the catalog is hidden, D10), plus the v0.2 ones a desktop
+/// host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`).
 fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
     if !h.slash_commands_enabled() {
         return Vec::new();
@@ -66,7 +68,10 @@ fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
     let arg_cmds = h.supports_argument_slash_commands();
     SLASH_COMMANDS
         .iter()
-        .filter(|c| c.active_in_v0_1() || (arg_cmds && matches!(c.name, "visualize" | "btw")))
+        .filter(|c| {
+            c.active_in_v0_1()
+                || (arg_cmds && matches!(c.name, "visualize" | "btw" | "clone" | "copy" | "export" | "fork"))
+        })
         .copied()
         .collect()
 }
@@ -75,7 +80,8 @@ fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
 /// suppressed palettes.
 pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
     let state = h.composer();
-    if state.history.open
+    if h.slash_palette_blocked()
+        || state.history.open
         || h.composer_history_blocked()
         || state.history_palette_suppress.as_deref() == Some(state.edit.text.as_str())
     {
@@ -86,7 +92,7 @@ pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
         draft: &edit.text,
         selection_start: edit.anchor.min(edit.focus),
         selection_end: edit.anchor.max(edit.focus),
-        composing: edit.is_composing(),
+        composing: edit.is_composing() && edit.text.is_empty(),
         tracker: None,
     })?;
     if h.composer().slash.dismissed.as_deref() == Some(session.token.as_str()) {
@@ -163,6 +169,9 @@ fn pick_skill<H: ComposerHost>(h: &mut H, session: &SlashSession, skill: &SkillC
 }
 
 fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &SlashCommandDefinition, tx: &mut Tx) {
+    if !h.slash_command_availability(command).available {
+        return;
+    }
     let draft = h.composer().edit.text.clone();
     if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
         let (completed, caret) = complete_slash_command_token(&draft, session.token_start, command);
@@ -406,6 +415,10 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
 pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+    submit_with_alternate(h, tx, false);
+}
+
+fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy: bool) {
     if h.composer().history.open {
         let _ = commit_history(h, tx);
         return;
@@ -459,15 +472,32 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
         if snap.stopping {
             return;
         }
-        if snap.busy_mode == BusySendMode::Steer
-            && snap.steer_available
-            && attachments.is_empty()
-            && selected_skill.is_none()
-        {
-            SendMode::Steer
+        let text_only = attachments.is_empty() && selected_skill.is_none();
+        // `effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible)`.
+        let effective = if snap.busy_mode == BusySendMode::Steer && snap.steer_available && text_only {
+            BusySendMode::Steer
         } else {
-            SendMode::Queue
+            BusySendMode::Queue
+        };
+        // Mod+Enter while busy sends the other way (`busyMode === "queue" ? "steer" : "queue"`).
+        let mode = match (alternate_busy, effective) {
+            (true, BusySendMode::Queue) => BusySendMode::Steer,
+            (true, BusySendMode::Steer) => BusySendMode::Queue,
+            (false, mode) => mode,
+        };
+        if mode == BusySendMode::Steer && !text_only {
+            h.composer_mut().client_send_blocked_reason = Some(
+                "Steer accepts text only. Remove attachments, browser elements, and the selected skill first."
+                    .to_owned(),
+            );
+            return;
         }
+        if mode == BusySendMode::Steer && !snap.steer_available {
+            // `if (!onSteer) throw new Error(...)`: the failure toasts and the draft stays.
+            h.toast_error("Steer is unavailable for this response.", None);
+            return;
+        }
+        if mode == BusySendMode::Steer { SendMode::Steer } else { SendMode::Queue }
     } else if snap.ready {
         SendMode::Send
     } else {
@@ -586,39 +616,55 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if let Some(session) = slash_session(h) {
+    if !composing && let Some(session) = slash_session(h) {
         match session.kind {
             SlashSessionKind::Command => {
                 let rows = slash_rows(&session, &active_commands_for(h));
+                let selectable: Vec<usize> = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, cmd))| h.slash_command_availability(cmd).available)
+                    .map(|(i, _)| i)
+                    .collect();
                 if !rows.is_empty() {
-                    let current = h
+                    let current_pos = h
                         .composer()
                         .slash
                         .selected
                         .as_ref()
-                        .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                        .and_then(|id| selectable.iter().position(|&idx| rows[idx].0 == *id))
                         .unwrap_or(0);
-                    let last = rows.len() - 1;
                     match ev.key {
-                        Key::Down | Key::Up => {
-                            let next = if ev.key == Key::Down {
-                                if current >= last { 0 } else { current + 1 }
-                            } else if current == 0 {
-                                last
-                            } else {
-                                current - 1
+                        Key::Down | Key::Up | Key::Home | Key::End if !selectable.is_empty() => {
+                            let last = selectable.len() - 1;
+                            let next_pos = match ev.key {
+                                Key::Down => {
+                                    if current_pos >= last {
+                                        0
+                                    } else {
+                                        current_pos + 1
+                                    }
+                                }
+                                Key::Up => {
+                                    if current_pos == 0 {
+                                        last
+                                    } else {
+                                        current_pos - 1
+                                    }
+                                }
+                                Key::Home => 0,
+                                Key::End => last,
+                                _ => current_pos,
                             };
-                            h.composer_mut().slash.selected = rows.get(next).map(|(id, _)| id.clone());
+                            let idx = selectable[next_pos];
+                            h.composer_mut().slash.selected = Some(rows[idx].0.clone());
                             // The listbox scrolls; keep the keyboard's row in view.
-                            if let Some((_, command)) = rows.get(next) {
-                                tx.scroll_into_view_in(SLASH_KEY, slash_option_key(command));
-                            }
+                            tx.scroll_into_view_in(SLASH_KEY, slash_option_key(&rows[idx].1));
                             return true;
                         }
-                        Key::Enter | Key::Tab if !ev.mods.shift => {
-                            if let Some((_, command)) = rows.get(current) {
-                                pick_command(h, &session, command, tx);
-                            }
+                        Key::Enter | Key::Tab if !ev.mods.shift && !selectable.is_empty() => {
+                            let idx = selectable[current_pos];
+                            pick_command(h, &session, &rows[idx].1, tx);
                             return true;
                         }
                         Key::Escape => {
@@ -632,50 +678,73 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
             SlashSessionKind::Skill => {
                 let skills = h.skill_catalog();
                 let rows = skill_rows(&session, &skills);
+                let selectable: Vec<usize> =
+                    rows.iter().enumerate().filter(|(_, (_, skill))| skill.available).map(|(i, _)| i).collect();
                 match ev.key {
                     Key::Escape => {
                         h.composer_mut().slash.dismissed = Some(session.token.clone());
                         return true;
                     }
-                    Key::Down | Key::Up if !rows.is_empty() => {
-                        let current = h
+                    Key::Down | Key::Up | Key::Home | Key::End if !selectable.is_empty() => {
+                        let current_pos = h
                             .composer()
                             .slash
                             .selected
                             .as_ref()
-                            .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                            .and_then(|id| selectable.iter().position(|&idx| rows[idx].0 == *id))
                             .unwrap_or(0);
-                        let last = rows.len() - 1;
-                        let next = if ev.key == Key::Down {
-                            if current >= last { 0 } else { current + 1 }
-                        } else if current == 0 {
-                            last
-                        } else {
-                            current - 1
+                        let last = selectable.len() - 1;
+                        let next_pos = match ev.key {
+                            Key::Down => {
+                                if current_pos >= last {
+                                    0
+                                } else {
+                                    current_pos + 1
+                                }
+                            }
+                            Key::Up => {
+                                if current_pos == 0 {
+                                    last
+                                } else {
+                                    current_pos - 1
+                                }
+                            }
+                            Key::Home => 0,
+                            Key::End => last,
+                            _ => current_pos,
                         };
-                        h.composer_mut().slash.selected = rows.get(next).map(|(id, _)| id.clone());
-                        if let Some((_, skill)) = rows.get(next) {
-                            tx.scroll_into_view_in(SLASH_KEY, skill_option_key(skill));
-                        }
+                        let idx = selectable[next_pos];
+                        h.composer_mut().slash.selected = Some(rows[idx].0.clone());
+                        tx.scroll_into_view_in(SLASH_KEY, skill_option_key(&rows[idx].1));
                         return true;
                     }
-                    Key::Enter | Key::Tab if !ev.mods.shift && !rows.is_empty() => {
-                        let current = h
+                    Key::Enter | Key::Tab if !ev.mods.shift && !selectable.is_empty() => {
+                        let current_pos = h
                             .composer()
                             .slash
                             .selected
                             .as_ref()
-                            .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
+                            .and_then(|id| selectable.iter().position(|&idx| rows[idx].0 == *id))
                             .unwrap_or(0);
-                        if let Some((_, skill)) = rows.get(current) {
-                            pick_skill(h, &session, skill, tx);
-                        }
+                        let idx = selectable[current_pos];
+                        pick_skill(h, &session, &rows[idx].1, tx);
                         return true;
                     }
                     _ => {}
                 }
             }
         }
+    }
+
+    if ev.key == Key::Enter
+        && (ev.mods.cmd || ev.mods.ctrl)
+        && !ev.mods.shift
+        && !ev.mods.alt
+        && !composing
+        && h.snapshot().is_generating
+    {
+        submit_with_alternate(h, tx, true);
+        return true;
     }
 
     if ev.key == Key::Up && plain && !composing {
@@ -778,6 +847,11 @@ fn skill_option_key(skill: &SkillCatalogEntry) -> String {
     format!("slash-option-skill-{}", skill.invocation_id)
 }
 
+/// Renders the composer slash palette overlay element tree for the current draft session.
+pub fn slash_palette_view<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
+    slash_palette(host, p, t)
+}
+
 /// The slash palette: an out-of-flow overlay over the shell's top edge (`absolute inset-x-3
 /// bottom-full mb-2 rounded-dialog bg-popover/98 shadow-popover`), so it never resizes the dock.
 fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
@@ -792,20 +866,35 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     let (label, truncated, list) = match session.kind {
         SlashSessionKind::Command => {
             let commands = active_commands_for(host);
-            let truncated = rank_slash_results(&session.query, &[], SlashSessionKind::Command, &commands)
-                .map(|ranked| ranked.truncated)
-                .unwrap_or(false);
-            let rows = slash_rows(&session, &commands);
+            let (rows, truncated) = match rank_slash_results(&session.query, &[], SlashSessionKind::Command, &commands)
+            {
+                Ok(ranked) => (
+                    ranked
+                        .results
+                        .into_iter()
+                        .filter_map(|r| match r {
+                            SlashResult::Command { id, command, .. } => Some((id, *command)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                    ranked.truncated,
+                ),
+                Err(_) => (Vec::new(), false),
+            };
             if rows.is_empty() {
                 return el();
             }
+            let availabilities: Vec<aiden_slash::actions::SlashCommandAvailabilityResult> =
+                rows.iter().map(|(_, cmd)| host.slash_command_availability(cmd)).collect();
+            let first_available = availabilities.iter().position(|a| a.available);
             let selected = host
                 .composer()
                 .slash
                 .selected
                 .as_ref()
                 .and_then(|id| rows.iter().position(|(rid, _)| rid == id))
-                .unwrap_or(0);
+                .filter(|&idx| availabilities.get(idx).is_some_and(|a| a.available))
+                .or(first_available);
             let mut list = col()
                 .key(SLASH_KEY)
                 .role("listbox")
@@ -821,10 +910,17 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .clip_fade_linear(0.0, SLASH_LIST_EDGE_FADE, 0.0, SLASH_LIST_EDGE_FADE);
             for (i, (id, command)) in rows.into_iter().enumerate() {
-                let on = i == selected;
+                let avail = &availabilities[i];
+                let available = avail.available;
+                let on = available && selected == Some(i);
                 let session = session.clone();
+                let detail_text = if available {
+                    command.description.to_owned()
+                } else {
+                    avail.reason.clone().unwrap_or_else(|| command.description.to_owned())
+                };
                 let detail = show_detail.then(|| {
-                    text(command.description)
+                    text(detail_text.clone())
                         .font(t.small)
                         .color(p.text3)
                         .truncate()
@@ -832,62 +928,78 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                         .max_w(detail_max)
                         .align(Align::End)
                 });
-                list = list.child(
-                    row()
-                        .key(slash_option_key(&command))
-                        .role("option")
-                        // React's option has no aria-label: its name is the title then the description.
-                        .label(format!("{} {}", command.title, command.description))
-                        .description(command.description)
-                        .focus_selected(on)
-                        .items_center()
-                        .gap(8.0)
-                        .min_h(40.0)
-                        .px(10.0)
-                        .py(6.0)
-                        .radius(aiden_theme::generated::RADII.menu)
-                        // `bg-control` when selected, else `hover:bg-list-hover`; the hover fill draws over
-                        // the fill, so the selected row has none.
-                        .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
-                        .hover_fill(if on { aiden_ui::pal::CLEAR } else { p.list_hover })
-                        // `onPointerMove`: the pointer selects the row it moves over.
-                        .on_pointer_move_local({
-                            let id = id.clone();
-                            move |h: &mut H, _ev, _tx| {
-                                if h.composer().slash.selected.as_deref() != Some(id.as_str()) {
-                                    h.composer_mut().slash.selected = Some(id.clone());
-                                }
+                let mut title_el = text(command.title)
+                    .font(rune::TextStyle { weight: 500.0, ..t.strong })
+                    .color(p.text)
+                    .truncate()
+                    .min_w(0.0);
+                if !session.query.is_empty()
+                    && let Some(m) = match_text(command.title, &session.query)
+                {
+                    for range in &m.ranges {
+                        title_el = title_el.text_highlight(
+                            TextHighlight::new(byte_range(command.title, range), aiden_ui::pal::CLEAR)
+                                .color(p.match_text),
+                        );
+                    }
+                }
+                let mut item = row()
+                    .key(slash_option_key(&command))
+                    .role("option")
+                    // React's option has no aria-label: its name is the title then the description.
+                    .label(format!("{} {}", command.title, detail_text))
+                    .description(detail_text)
+                    .focus_selected(on)
+                    .disabled(!available)
+                    .items_center()
+                    .gap(8.0)
+                    .min_h(40.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(aiden_theme::generated::RADII.menu)
+                    // `bg-control` when selected, else `hover:bg-list-hover`; the hover fill draws over
+                    // the fill, so the selected row has none.
+                    .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
+                    .hover_fill(if on || !available { aiden_ui::pal::CLEAR } else { p.list_hover })
+                    // `onPointerMove`: the pointer selects the row it moves over.
+                    .on_pointer_move_local({
+                        let id = id.clone();
+                        move |h: &mut H, _ev, _tx| {
+                            if available && h.composer().slash.selected.as_deref() != Some(id.as_str()) {
+                                h.composer_mut().slash.selected = Some(id.clone());
                             }
-                        })
-                        .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
-                        .child(
-                            row().w(28.0).h(28.0).items_center().justify_center().child(
-                                icon(command_icon(command.icon), 18.0)
-                                    .color(if on { p.text } else { p.text2 })
-                                    .a11y_hidden(),
-                            ),
-                        )
-                        .child(
-                            row().min_w(0.0).grow(1.0).child(
-                                text(command.title)
-                                    .font(rune::TextStyle { weight: 500.0, ..t.strong })
-                                    .color(p.text)
-                                    .truncate()
-                                    .min_w(0.0),
-                            ),
-                        )
-                        .children(detail)
-                        .child(el().key(id).a11y_hidden()),
-                );
+                        }
+                    })
+                    .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
+                    .child(row().w(28.0).h(28.0).items_center().justify_center().child(
+                        icon(command_icon(command.icon), 18.0).color(if on { p.text } else { p.text2 }).a11y_hidden(),
+                    ))
+                    .child(row().min_w(0.0).grow(1.0).child(title_el))
+                    .children(detail)
+                    .child(el().key(id).a11y_hidden());
+                if !available {
+                    item = item.opacity(0.45);
+                }
+                list = list.child(item);
             }
             ("Slash commands", truncated, list)
         }
         SlashSessionKind::Skill => {
             let skills = host.skill_catalog();
-            let truncated = rank_slash_results(&session.query, &skills, SlashSessionKind::Skill, &[])
-                .map(|ranked| ranked.truncated)
-                .unwrap_or(false);
-            let rows = skill_rows(&session, &skills);
+            let (rows, truncated) = match rank_slash_results(&session.query, &skills, SlashSessionKind::Skill, &[]) {
+                Ok(ranked) => (
+                    ranked
+                        .results
+                        .into_iter()
+                        .filter_map(|r| match r {
+                            SlashResult::Skill { id, skill, .. } => Some((id, skill)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                    ranked.truncated,
+                ),
+                Err(_) => (Vec::new(), false),
+            };
             let selected = host
                 .composer()
                 .slash
@@ -945,7 +1057,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                             .align(Align::End)
                     });
                     let mut item = row()
-                        .key(skill_option_key(&skill))
+                        .key(skill_option_key(skill))
                         .role("option")
                         .label(option_label)
                         .focus_selected(on)
@@ -1049,8 +1161,13 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
 /// Key of the queued-message edit dialog and its input.
 const QUEUED_EDIT_DIALOG_KEY: &str = "queued-edit-dialog";
 const QUEUED_EDIT_INPUT_KEY: &str = "queued-edit-input";
-/// The descent an inline-block `Textarea` leaves under itself in a 21 pt line box (Chromium).
-const TEXTAREA_LINE_STRUT: f32 = 5.0;
+/// The space an inline-block `Textarea` leaves under itself in its parent's line box: the
+/// UI font size with the case's `line-height: 1.5` (21 pt at UI size 14). The strut's
+/// descent depends on the UI face (5 pt for the macOS system font, 6 pt for the Linux goldens'
+/// Liberation Sans), so it comes from [`aiden_theme::font_metrics`], as Chromium derives it.
+fn textarea_line_strut(t: &Type) -> f32 {
+    aiden_theme::font_metrics::inline_block_descent(t.ui_font_size, t.ui_font_size * 1.5)
+}
 
 /// `QueuedMessages` (`queued-messages.tsx`): a "Queued messages" section above the composer with
 /// a status line, Pause/Resume, one row per message (drag handle with Alt+Arrow reorder, text,
@@ -1275,7 +1392,7 @@ fn queued_edit_dialog<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
     let id_save = editing_id.to_owned();
 
     // `Textarea` (`ui.tsx`). It is inline-block inside `space-y-3`, so the line box holding it
-    // (the dialog's 21 pt line height) leaves the strut's descent, 5 pt, under it.
+    // (the dialog's 21 pt line height) leaves the strut's descent under it.
     let editor = textarea(
         QUEUED_EDIT_INPUT_KEY,
         "Queued message text",
@@ -1293,7 +1410,7 @@ fn queued_edit_dialog<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
     )
     .w_full()
     .max_h(192.0)
-    .mb(TEXTAREA_LINE_STRUT);
+    .mb(textarea_line_strut(t));
 
     let reorder_row = row()
         .gap(8.0)
@@ -1900,9 +2017,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .max_h(192.0)
         .px(6.0)
         .py(8.0)
-        // React's textarea is an inline-block in a block shell: its line box leaves ~5 pt
-        // below the 64 pt field before the footer's `mt-1.5`.
-        .mb(5.0)
+        // React's textarea is an inline-block in a block shell: its line box leaves the strut's
+        // descent below the 64 pt field before the footer's `mt-1.5`.
+        .mb(textarea_line_strut(t))
         .on_edit(|h: &mut H| &mut h.composer_mut().edit)
         .on_focus_change(|h: &mut H, focused: bool, _tx: &mut Tx| {
             if !focused {
@@ -2013,7 +2130,10 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                     .font(t.small)
                     .color(p.text3)
                     .wrap()
-                    .min_w(0.0),
+                    .min_w(0.0)
+                    // CSS flex children shrink by default; Rune's do not. Without this the longer
+                    // Linux face pushes Cancel past the composer's edge and it stops taking clicks.
+                    .shrink(),
             );
         if snap.can_cancel_compaction {
             line = line.child(
@@ -2025,6 +2145,21 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
             );
         }
         status = status.child(line);
+    }
+    if let Some(session_status) = &snap.session_command_status
+        && !snap.compacting
+    {
+        status = status.child(
+            text(session_status.clone())
+                .key("composer-session-command-status")
+                .role("status")
+                .live_region(LiveRegion::Polite)
+                .font(t.small)
+                .color(p.text3)
+                .px(6.0)
+                .pb(4.0)
+                .wrap(),
+        );
     }
 
     let leading = row()

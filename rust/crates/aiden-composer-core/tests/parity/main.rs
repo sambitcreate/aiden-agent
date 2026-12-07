@@ -11,6 +11,7 @@ mod agent_slider;
 mod approval_shortcuts;
 mod ask_user_question;
 mod chat_message_queue;
+mod compaction_command_admission;
 mod composer_attach;
 mod composer_attachment_operation;
 mod composer_draft_store;

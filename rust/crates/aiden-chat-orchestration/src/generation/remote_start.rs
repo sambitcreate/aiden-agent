@@ -18,6 +18,7 @@ use super::initialization_terminal::{
 use super::start::{ChatGenerationStartDependencies, ChatGenerationStartParams, ChatTitleStartInput};
 use crate::admission::{ChatTurnAdmission, ChatTurnLease, HandoffFailure};
 use crate::service::CommandSender;
+use crate::title::ChatTitleService;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -46,6 +47,8 @@ pub struct RemoteGenerationStart {
     handed_off: AtomicBool,
     /// The start's error, for the caller's refusal.
     refusal: Mutex<Option<AgentCommandError>>,
+    /// `chatTitleService`: a started turn's first-turn title (`None`: the seed title stays).
+    titles: Option<ChatTitleService>,
 }
 
 impl RemoteGenerationStart {
@@ -72,7 +75,15 @@ impl RemoteGenerationStart {
             owner_id,
             handed_off: AtomicBool::new(false),
             refusal: Mutex::default(),
+            titles: None,
         }
+    }
+
+    /// Starts a model-generated title once the turn starts (`chatTitleService.startForFirstTurn`).
+    #[must_use]
+    pub fn with_titles(mut self, titles: Option<ChatTitleService>) -> Self {
+        self.titles = titles;
+        self
     }
 
     /// Takes the held lease, if any.
@@ -171,10 +182,12 @@ impl ChatGenerationStartDependencies for RemoteGenerationStart {
         })
     }
 
-    fn start_title(&self, _input: ChatTitleStartInput) {
-        // Model-generated chat titles are not ported for remote turns: the user message's
-        // `auto_title` append seeds the title from its text, the state
-        // `chatTitleService.startForFirstTurn` starts from.
+    fn start_title(&self, input: ChatTitleStartInput) {
+        // `chatTitleService.startForFirstTurn`: the request runs on its own thread, so the
+        // phone's start never waits for it. Without a title service the seed title stays.
+        if let Some(titles) = &self.titles {
+            titles.start_for_first_turn(&input.chat_id, &input.provider_id, &input.model);
+        }
     }
 }
 

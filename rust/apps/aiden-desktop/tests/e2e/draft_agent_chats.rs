@@ -117,7 +117,11 @@ fn abandoned_drafts_never_persist_first_send_creates_exactly_one_conversation_an
 /// ts: the sidebar + starts a draft in its workspace and reuses only an empty draft
 #[test]
 fn the_sidebar_plus_starts_a_draft_in_its_workspace_and_reuses_only_an_empty_draft() {
-    let mut app = launched();
+    // Chat titles off: the fake provider answers the title request within the same pump as the
+    // reply, so the seed title the TS test sees before the model title lands would never render.
+    let mut app =
+        AppHarness::launch(Options { chat_titles: false, ..Options::default().with_workspace("Aiden E2E workspace") });
+    app.finish_lm_studio_onboarding();
     let root = app.paths().user_data.clone();
     // `addWorkspace("Second workspace")`: created through workspaces:create, then read back.
     let mut created = String::new();
@@ -225,6 +229,9 @@ fn the_sidebar_plus_starts_a_draft_in_its_workspace_and_reuses_only_an_empty_dra
     // Sending from the revived draft saves it in its workspace and drops the row.
     app.fill(COMPOSER_INPUT_KEY, "Started from the sidebar plus");
     app.press("Enter");
+    // TS `getByRole("button", { name: /^Started from the sidebar plus/u })`: the saved chat's
+    // seed title shows (the model title replaces it only after the first turn finishes).
+    app.wait_until("the seed title row", |a| a.starting_with("button", "Started from the sidebar plus").is_some());
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     let chats = regular_chats(&root);
     assert_eq!(chats.len(), 1);
@@ -232,7 +239,6 @@ fn the_sidebar_plus_starts_a_draft_in_its_workspace_and_reuses_only_an_empty_dra
     assert_eq!(chats[0].get("workspaceId").and_then(Value::as_str), Some(workspace_id.as_str()));
     assert_eq!(messages_with_role(&chats[0], "user"), vec!["Started from the sidebar plus"]);
     assert!(draft_rows(&app).is_empty(), "{:?}", draft_rows(&app));
-    assert!(app.starting_with("button", "Started from the sidebar plus").is_some());
 }
 
 /// A draft row's title from the sidebar snapshot (`data-draft-chat` row text).

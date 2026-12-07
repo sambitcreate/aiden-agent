@@ -448,6 +448,58 @@ impl JournalSession {
         })
     }
 
+    /// `importBranch(entries)`: seed an empty journal with one root-to-tip path in a single
+    /// transaction. Refuses when the path's parent chain is broken, when the entry ids are taken,
+    /// or when the journal already has a branch (TS: "A Pi branch can only be imported into an
+    /// empty journal.").
+    pub fn import_branch(&self, entries: &[SessionEntry]) -> Result<(), SessionError> {
+        let Some(tip_id) = entries.last().map(|entry| entry.id.clone()) else { return Ok(()) };
+        let mut parent: Option<&str> = None;
+        for entry in entries {
+            if entry.parent_id.as_deref() != parent {
+                return Err(SessionError("A Pi branch import must be one root-to-tip path.".into()));
+            }
+            parent = Some(entry.id.as_str());
+        }
+        let mut state = lock(&self.state);
+        let tip_key = (BRANCH_TIP_NAMESPACE.to_owned(), MAIN_LANE.to_owned());
+        // `#branch()`: the first append creates the main branch at null.
+        let mut seq = state.next_seq;
+        if !state.values.contains_key(&tip_key) {
+            append_line(&self.path, &value_write(seq, BRANCH_TIP_NAMESPACE, MAIN_LANE, Value::Null))?;
+            state.next_seq = seq + 1.0;
+            state.values.insert(tip_key.clone(), Value::Null);
+            seq = state.next_seq;
+        }
+        let occupied = state.values.get(&tip_key).is_some_and(|value| !value.is_null()) || state.leaf_id.is_some();
+        if occupied {
+            return Err(SessionError("A Pi branch can only be imported into an empty journal.".into()));
+        }
+        for entry in entries {
+            // Pi's `validateCommittedWrites`: an explicit id must be new.
+            if state.entries.iter().any(|existing| existing.id == entry.id) {
+                return Err(SessionError(format!("Duplicate entry or usage id: {}", entry.id)));
+            }
+        }
+        // Pi's `importBranch` drops each entry's `seq` and `timestamp`: storage assigns fresh ones.
+        let now = self.clock.now_ms() as f64;
+        let imported: Vec<SessionEntry> =
+            entries.iter().map(|entry| SessionEntry { timestamp: now, ..entry.clone() }).collect();
+        let mut writes = Vec::with_capacity(imported.len() + 1);
+        for entry in &imported {
+            writes.push(entry_to_value(seq, entry)?);
+            seq += 1.0;
+        }
+        let tip = Value::String(tip_id.clone().into());
+        writes.push(value_write(seq, BRANCH_TIP_NAMESPACE, MAIN_LANE, tip.clone()));
+        append_raw(&self.path, &transaction_line(writes))?;
+        state.next_seq = seq + 1.0;
+        state.entries.extend(imported);
+        state.leaf_id = Some(tip_id);
+        state.values.insert(tip_key, tip);
+        Ok(())
+    }
+
     /// Journal path.
     pub fn path(&self) -> &Path {
         &self.path
@@ -607,6 +659,9 @@ impl SessionPort for JournalSession {
     }
     async fn branch(&self) -> Result<Vec<SessionEntry>, SessionError> {
         Ok(lock(&self.state).branch())
+    }
+    fn branch_blocking(&self) -> Option<Vec<SessionEntry>> {
+        Some(lock(&self.state).branch())
     }
     async fn entries(&self) -> Result<Vec<SessionEntry>, SessionError> {
         Ok(lock(&self.state).entries.clone())

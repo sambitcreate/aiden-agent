@@ -31,6 +31,9 @@ pub struct CompletionRequest {
     pub messages: Vec<Message>,
     /// Output cap.
     pub max_tokens: f64,
+    /// Sampling temperature (`SimpleStreamOptions.temperature`); `None` sends the provider's
+    /// default. The approval judge asks for 0 so its verdict is repeatable.
+    pub temperature: Option<f64>,
     /// Thinking level, `None` for off.
     pub reasoning: Option<String>,
     /// Cancellation.

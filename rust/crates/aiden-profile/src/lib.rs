@@ -4,6 +4,8 @@
 //! - [`runtime`] covers `resolveRuntimeProfile` (`Aiden Agent` / `Aiden Agent Dev`), Electron's
 //!   appData folder, `aidenConfigDir`, and the 0700 directory bootstrap. Everything reads an
 //!   injected [`aiden_core::EnvSnapshot`]; nothing here reads the process environment.
+//! - [`runtime_mode`] covers `isPackagedRuntime` (`main/runtime-mode.ts`): the one answer the
+//!   launch profile and the Dock badge share.
 //! - [`capabilities`] covers `hostPlatformCapabilities`.
 //! - [`allowlist`] covers which profile files the desktop app and `aiden-server` may write (plan 4.7).
 //! - [`lease`] covers an exclusive `flock` on `<userData>/aiden-rust.lock` between Rust processes.
@@ -16,6 +18,7 @@ pub mod allowlist;
 pub mod capabilities;
 pub mod lease;
 pub mod runtime;
+pub mod runtime_mode;
 pub mod singleton;
 
 pub use allowlist::{AppRole, Classified, ProfileFile, WriteAllowlist, WriteGrant, classify};
@@ -26,6 +29,7 @@ pub use runtime::{
     DEVELOPMENT_APP_NAME, PRODUCTION_APP_NAME, ProfileError, RuntimeProfile, RuntimeProfileId, RuntimeProfileInput,
     aiden_config_dir, bootstrap, electron_app_data, home_dir, is_development_runtime, resolve_runtime_profile,
 };
+pub use runtime_mode::{is_packaged_build_for, is_packaged_runtime, is_packaged_runtime_for};
 pub use singleton::{
     ClaimOptions, HostProbe, LockOwner, RealHost, SecondInstance, SingletonClaim, SingletonError, SingletonLockWatch,
     activate, claim, encode_start, parse_start, probe,

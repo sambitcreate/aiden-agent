@@ -393,7 +393,10 @@ async fn stop_mid_stream_reports_only_a_cancellation_to_the_journal_and_the_visi
             h.run_managed_with_extras(
                 append("new question"),
                 RunOptions::default(),
-                RunExtras { before_durable_turn: Some(Arc::new(LeasePrep { session: s, leaf_id: leaf })) },
+                RunExtras {
+                    before_durable_turn: Some(Arc::new(LeasePrep { session: s, leaf_id: leaf })),
+                    ..RunExtras::default()
+                },
             )
             .await
         }

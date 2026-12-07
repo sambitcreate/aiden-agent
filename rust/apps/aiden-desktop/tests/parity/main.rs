@@ -3,8 +3,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
+mod chat_preferences;
 mod chat_transition;
 mod desktop_cli_core;
+mod floating_chat_app;
 mod main_window_options;
 mod native_ipc_core;
 mod shortcut_registration_core;

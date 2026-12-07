@@ -8,5 +8,6 @@
 )]
 
 mod copy_parity;
+mod slash_command_actions;
 mod slash_command_core;
 mod slash_commands;

@@ -47,9 +47,8 @@ pub const EMPTY_KEY: &str = "settings-no-match";
 const HEADER_BAND: f32 = 52.0;
 
 /// `scrollbar-gutter: stable` with `scrollbar-width: thin`: the reserved gutter Chromium leaves
-/// in a `ScrollArea` (`aiden-ui::components::shell::SCROLLBAR_GUTTER` measures 10; the reference
-/// captures the 11 a `thin` scrollbar takes).
-const SCROLL_GUTTER: f32 = 11.0;
+/// in a `ScrollArea` (11 on macOS, 10 on Linux).
+const SCROLL_GUTTER: f32 = aiden_ui::components::shell::SCROLLBAR_GUTTER;
 /// Shared split storage keys (`storageKey="aiden-agent"` in `settings-view.tsx` and `chat-layout.tsx`).
 pub const SIDEBAR_WIDTH_KEY: &str = "aiden-agent.sidebar-width";
 pub const SIDEBAR_COLLAPSED_KEY: &str = "aiden-agent.sidebar-collapsed";
@@ -129,11 +128,21 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
         // Unmounting / leaving Remote Access closes any open pairing window.
         crate::remote_access::close_open_pairing(host);
     }
+    if host.settings_ui().section == SettingsSection::Shortcut && section != SettingsSection::Shortcut {
+        // Unmounting / leaving Keyboard shortcuts releases recorder suspension.
+        crate::shortcuts::release_recording(host);
+    }
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
     ui.open_select = None;
     ui.memory_workspace_menu_open = false;
+    ui.memory_global_hint_open = false;
+    ui.memory_workspaces_hint_open = false;
+    if section == SettingsSection::Limits {
+        // `SettingsDisclosure defaultOpen`: saved model budgets open the form on mount.
+        crate::limits::sync_disclosure(host);
+    }
     host.settings_navigated(location);
     tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
 }
@@ -185,6 +194,8 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         col().key(SHELL_KEY).w_full().h_full().fill(look.p.window_base).child(split).child(leading_cluster(host, look));
     let viewport = (host.viewport_width(), host.settings_viewport_height());
     root = root.children(crate::about::diagnostics_overlays(host, look, viewport));
+    root = root.children(crate::approval_rules::overlays(host, look, viewport));
+    root = root.children(crate::app_controls::overlays(host, look));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
         root = root.child(sheet);
     }
@@ -258,7 +269,12 @@ pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .focus_default(p)
         .child(icon(&aiden_icons::lucide::CHEVRON_LEFT, 20.0).color(p.text2))
         .child(text(copy::shell::BACK_TO_APP).font(t.regular).color(p.text2))
-        .on_press_tx(|s: &mut H, tx| s.leave_settings(tx));
+        .on_press_tx(|s: &mut H, tx| {
+            if s.settings_ui().section == SettingsSection::Shortcut {
+                crate::shortcuts::release_recording(s);
+            }
+            s.leave_settings(tx);
+        });
 
     let header = row()
         .items_center()
@@ -434,7 +450,14 @@ pub fn section_body<H: SettingsHost + 'static>(
 ) -> El {
     match page.id {
         SettingsPageId::Appearance => crate::appearance::page(host, look),
-        SettingsPageId::Approvals => crate::approvals::page(host, look),
+        SettingsPageId::Approvals => match section {
+            SettingsSection::AppControls => crate::app_controls::page(host, look),
+            _ => crate::approvals::page(host, look),
+        },
+        SettingsPageId::Limits => host
+            .page_registry()
+            .and_then(|r| r.get(SettingsPageId::Limits))
+            .map_or_else(|| crate::limits::page(host, look), |view| view(host, section, look)),
         SettingsPageId::Connections => crate::remote_access::page(host, look),
         SettingsPageId::Shortcut => crate::shortcuts::page(host, look),
         SettingsPageId::Skills => crate::skills::page(host, look),

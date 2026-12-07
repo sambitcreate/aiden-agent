@@ -358,6 +358,29 @@ fn display_image_extension_stages_workspace_png_through_real_turn() {
     assert_eq!(saved_attachments.len(), 1, "expected 1 displayed image on saved reply");
     let saved_name = saved_attachments[0].get("name").and_then(Value::as_str).expect("attachment name").to_owned();
     assert_eq!(saved_attachments[0].get("mimeType").and_then(Value::as_str), Some("image/png"));
+    // The reply records which call displayed the image, at the renderer-safe public id.
+    let placements = assistant
+        .get("imagePlacements")
+        .and_then(Value::as_array)
+        .expect("the saved reply records where its image was displayed");
+    assert_eq!(placements.len(), 1);
+    assert_eq!(
+        placements[0].get("attachmentId").and_then(Value::as_str),
+        saved_attachments[0].get("id").and_then(Value::as_str)
+    );
+    let display_calls: Vec<&str> = assistant
+        .get("timeline")
+        .and_then(|t| t.get("steps"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|step| step.get("toolName").and_then(Value::as_str) == Some("display_image"))
+        .filter_map(|step| step.get("toolCallId").and_then(Value::as_str))
+        .collect();
+    assert!(
+        display_calls.contains(&placements[0].get("toolCallId").and_then(Value::as_str).unwrap_or_default()),
+        "the placement names the display_image step, got {display_calls:?}"
+    );
     assert!(
         !app.state().services.display_image_artifacts.has_pending(&chat_id).unwrap_or(true),
         "committed display-image artifacts must be removed from the staging store"
@@ -409,7 +432,11 @@ fn advisor_extension_is_declared_on_desktop_turns_with_candidates() {
 
 #[test]
 fn advisor_consultation_records_usage_in_the_desktop_usage_ledger() {
-    let mut app = launched();
+    // Without chat titles: the title request is also tool-free and carries the same prompt, so it
+    // would take the one scripted advisor completion.
+    let mut app =
+        AppHarness::launch(Options { chat_titles: false, ..Options::default().with_workspace("Aiden E2E workspace") });
+    app.finish_lm_studio_onboarding();
     let (provider_id, model_id) = {
         let p = app
             .state()

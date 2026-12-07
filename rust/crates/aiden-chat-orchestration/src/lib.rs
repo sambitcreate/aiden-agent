@@ -31,18 +31,27 @@ pub mod admission;
 pub mod background_job_tool;
 pub mod background_jobs;
 pub mod follow_through;
+pub mod fork_journal;
+pub mod fork_summary;
 pub mod generation;
 pub mod goal;
 pub mod history;
+pub mod host_runs;
+pub mod interrupted_wait;
 pub mod mcp;
+pub mod owed_turn_approvals;
 pub mod owed_turns;
 pub mod owner;
 pub mod parse;
+pub mod pending_attention;
 pub mod projection;
 pub mod prompt;
+pub mod renderer_mutations;
 pub mod reply;
 pub mod rules_file;
+pub mod run_approval;
 pub mod service;
+pub mod title;
 pub mod usage;
 
 pub use admission::{

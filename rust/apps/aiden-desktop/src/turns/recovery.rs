@@ -74,7 +74,10 @@ pub struct PendingPostAppendStart {
     pub thinking_level: Option<String>,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// The saved user message (`visibleMessageId`).
     pub message_id: String,
+    /// The turn the append was admitted under (`meta.turnId`; `desktopChatExecutionOptions`).
+    pub turn_id: String,
     pub history: Vec<aiden_json::Value>,
     pub intent: u64,
     pub lease: Option<ChatTurnLease>,
@@ -86,6 +89,7 @@ impl std::fmt::Debug for PendingPostAppendStart {
             .field("chat_id", &self.chat_id)
             .field("was_draft", &self.was_draft)
             .field("message_id", &self.message_id)
+            .field("turn_id", &self.turn_id)
             .field("intent", &self.intent)
             .finish()
     }

@@ -6,30 +6,51 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_controls;
+pub mod append_commit;
+pub mod application;
 pub mod chat_artifacts;
+pub mod chat_cache;
 pub mod chat_image_actions;
+pub mod chat_metadata_update;
 pub mod contracts;
+pub mod deletion;
 pub mod display_image_store;
 pub mod empty_chat_migration;
+pub mod export;
+pub mod fork;
+pub mod image_placements;
 pub mod images;
 pub mod message_fields;
 pub mod read_markers;
+pub mod recent_cache;
 pub mod renderer;
 pub mod staged_recovery;
+pub mod startup;
 pub mod store;
 pub mod summary_revision;
 pub mod sweeper;
+pub mod title;
 pub mod triage;
 
+pub use chat_metadata_update::{apply_chat_meta_list_update, apply_chat_metadata_update};
+pub use image_placements::{
+    MAX_IMAGE_PLACEMENTS, PresentedImage, parse_chat_image_placements, present_image_placements,
+    with_inferred_image_placements,
+};
 pub use images::{CHAT_IMAGES_DIRECTORY, ChatImageStore, ImageStoreError, image_sha256, is_image_sha256};
-pub use read_markers::{ChatReadMarkerStore, UnreadProbe, chat_read_through_at, mark_chat_read_through};
+pub use read_markers::{
+    ChatReadMarkerStore, UnreadProbe, chat_read_through_at, latest_readable_message_id, latest_readable_message_id_by,
+    mark_chat_read_through,
+};
 pub use renderer::{
     AttachmentRequest, AttachmentResponse, CHAT_ATTACHMENT_SCHEME, chat_for_renderer, chat_for_renderer_with,
     chat_image_url, handle_chat_attachment_request, parse_chat_image_url, project_aiden_chat_export,
 };
 pub use store::{
-    AppendMeta, ChatStore, ChatStoreError, ChatStoreIo, ChatStoreOptions, DEFAULT_WORKSPACE_ID, FirstMessageChat,
-    NewChat, RealChatIo, Subscription, is_safe_chat_id, is_valid_meta, meta_of,
+    AppendMeta, ChatStore, ChatStoreError, ChatStoreIo, ChatStoreOptions, CopyForkSummary, CopyVisibleHistory,
+    DEFAULT_WORKSPACE_ID, FirstMessageChat, ForkSummaryUpdate, MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS,
+    MAX_VISIBLE_COPY_MESSAGES, NewChat, RealChatIo, Subscription, is_safe_chat_id, is_valid_meta, meta_of,
 };
 pub use summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
 pub use sweeper::{IMAGE_SWEEP_GRACE_MS, IMAGE_SWEEP_MARKER, IMAGE_SWEEP_MAX_RETRY_MS, ImageSweeper, SweepOutcome};

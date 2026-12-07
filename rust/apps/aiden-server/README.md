@@ -81,7 +81,7 @@ v0.1 wired `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/excha
 v0.2 adds `GET /chats/{chatId}/attachments/{attachmentId}/content` (images, CSP sandbox, sha256
 ETag/304), `POST`/`DELETE` chat attachments, `PATCH`/`DELETE /chats/{chatId}` (`If-Match`),
 `POST /chats/{chatId}/read`, `/triage`, `/move`, `/fork` and `/fork-summary/{retry|skip|cancel}`
-(fork summaries are off: no summarizer), `POST /streams/{streamId}/inputs`, the stream question
+(`serve` writes no fork summaries, as TS `createCliChatForks`), `POST /streams/{streamId}/inputs`, the stream question
 and `POST /questions/{questionId}/respond`, and `GET /chats/{chatId}/skills`.
 
 Every other route in the table authenticates and answers 404 `not_found` ("This endpoint is
@@ -102,7 +102,9 @@ whenever `schedule:read` is negotiated) and show the unavailable error as a bann
 
 Tools: a chat whose workspace has a folder gets the v0.1 coding tools (`read_file`, `list_dir`, `glob`, `grep`,
 `write_file`, `edit_file`, `run_command`). Writes and commands ask; the phone answers through
-`POST /approvals/{approvalId}/respond`.
+`POST /approvals/{approvalId}/respond`. There is no Auto approval mode or judge (serve parity is
+v0.6); a tainted run's new web destination asks once. Remote chat operations use the server's own
+store paths, not `ChatApplicationService`. The frozen chat head state is wired as on the desktop.
 
 ## Phone core-loop audit (read-only)
 

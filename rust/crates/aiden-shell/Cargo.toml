@@ -16,6 +16,7 @@ aiden-theme.workspace = true
 aiden-kernel.workspace = true
 aiden-keymap.workspace = true
 aiden-shell-core.workspace = true
+aiden-transcript-core.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
 icu_normalizer.workspace = true

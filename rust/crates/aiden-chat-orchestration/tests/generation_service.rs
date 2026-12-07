@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::AgentTool;
-use aiden_agent_runtime::SessionPort;
 use aiden_agent_runtime::effects::EffectStore;
 use aiden_agent_runtime::session::MemorySession;
+use aiden_agent_runtime::{CompactionAppend, SessionError, SessionPort};
 use aiden_agent_testkit::{
     FakeLimits, FakeTool, FauxModel, FauxStep, TEST_EPOCH_MS, clock, error_reply, ids, llm_text, memory_session, reply,
     text_reply, tool_reply,
@@ -114,6 +114,36 @@ impl ApprovalPolicy for AskForCommands {
             scopes: Some(SCOPED_APPROVAL_OFFER.to_vec()),
             rule_target: Some(rule_target(&command)),
         }))
+    }
+
+    /// `llm-client.ts` reads a shell call's command in plain words at request time, with the
+    /// chat's workspace folder and the home directory.
+    fn command_reading(
+        &self,
+        _chat_id: &str,
+        tool_name: &str,
+        args: &Object,
+    ) -> Option<aiden_shared::command_reading::CommandReading> {
+        let args = serde_json::to_value(Value::Object(args.clone())).ok()?;
+        aiden_shared::command_reading::command_reading_for_call(
+            tool_name,
+            &args,
+            aiden_shared::command_reading::CommandReadingOptions {
+                workspace_root: Some("/workspace"),
+                home: Some("/Users/aiden"),
+            },
+        )
+    }
+
+    /// `workspaceAutoWouldJudge(...)`: the fixture's only gated tool is a judged command.
+    fn auto_would_judge(
+        &self,
+        _chat_id: &str,
+        tool_name: &str,
+        _args: &Object,
+        _run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
+    ) -> bool {
+        tool_name == "run_command"
     }
 }
 
@@ -275,6 +305,37 @@ async fn an_approved_command_runs_and_an_always_grant_skips_the_next_prompt() {
     assert!(!events.iter().any(|b| matches!(b, GenerationEventBody::Approval(_))));
     assert_eq!(content(&end), "Still green.");
     assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ask_card_carries_the_plain_words_reading_and_whether_auto_would_judge() {
+    let tool = Arc::new(FakeTool::text("run_command", "deleted"));
+    let mut rig = rig(
+        vec![
+            FauxStep::Reply(tool_reply(&[(
+                "c1",
+                "run_command",
+                json!({ "command": "rm -rf build", "description": "Delete the build folder" }),
+            )])),
+            text("Done."),
+        ],
+        vec![tool],
+    );
+
+    rig.start("s1", "chat-1", "clean the build").await.unwrap();
+    let asked = rig.until(|b| matches!(b, GenerationEventBody::Approval(_))).await;
+    let GenerationEventBody::Approval(prompt) = asked.last().unwrap() else { unreachable!() };
+    assert!(prompt.auto_would_judge, "the policy judged this run, so Auto would judge the command");
+    let reading = prompt.reading.as_ref().expect("a command reading");
+    assert_eq!(reading.get("explanation").and_then(Value::as_str), Some("Delete the build folder"));
+    assert!(
+        reading.get("tags").and_then(Value::as_array).is_some_and(|tags| !tags.is_empty()),
+        "rm -rf carries risk tags"
+    );
+
+    let id = approval_id(&asked);
+    assert!(rig.approve(&id, "doc-1", ApprovalDecision::Allow { scope: ToolApprovalScope::Once }).await);
+    rig.until_end().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1068,4 +1129,430 @@ async fn a_remote_skill_turn_refunds_its_skill_reservation_once_the_generation_s
         assert!(start_generation_and_maybe_title(&deps, stream, &params).await, "{chat} starts");
         rig.until_end().await;
     }
+}
+
+/// A tool that always fails, and a model that keeps calling it while it is declared (four times
+/// at most, then it answers).
+fn failing_tool_rig() -> (Rig, Arc<Mutex<Vec<Object>>>) {
+    let tool = Arc::new(FakeTool::new(
+        "broken",
+        Arc::new(|_| {
+            Ok(aiden_agent_core::AgentToolResult {
+                content: vec![aiden_pi_ai::Content::text("broken")],
+                is_error: Some(true),
+                ..aiden_agent_core::AgentToolResult::default()
+            })
+        }),
+    ));
+    let calls = tool.calls();
+    let step = |request: usize| {
+        FauxStep::Build(Box::new(move |messages: &[aiden_pi_ai::Message]| {
+            if request > 4 || aiden_pi_ai::transcript::current_tools(messages).is_empty() {
+                text_reply(aiden_agent_runtime::tool_loop_guard::ATTENDED_TOOL_FAILURE_RECOVERY_REPLY)
+            } else {
+                tool_reply(&[(&format!("call-{request}"), "broken", json!({}))])
+            }
+        }))
+    };
+    (rig((1..=5).map(step).collect(), vec![tool]), calls)
+}
+
+impl Rig {
+    async fn start_with_extra(&self, stream_id: &str, chat_id: &str, text: &str, extra: Object) {
+        let (tx, rx) = oneshot::channel();
+        let params = StartTurnParams {
+            chat_id: chat_id.to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from(text),
+            attachments: Vec::new(),
+            turn_id: None,
+            visible_message_id: None,
+            extra,
+        };
+        assert!(self.commands.send(AgentCommand::StartTurn {
+            stream_id: stream_id.to_owned(),
+            owner: owner("doc-1"),
+            params: Box::new(params),
+            reply: Box::new(move |result| {
+                tx.send(result).ok();
+            }),
+        }));
+        rx.await.unwrap().unwrap();
+    }
+}
+
+/// `llm-client.ts`: an attended Aiden-mode turn (`mode: "assistant"`) runs the tool-loop guard in
+/// `prepareNextTurnWithContext`; two identical failures remove every tool for one text-only reply.
+#[tokio::test(start_paused = true)]
+async fn an_attended_aiden_mode_turn_stops_repeated_tool_failures_with_one_text_only_reply() {
+    let (mut rig, calls) = failing_tool_rig();
+    let mut extra = Object::new();
+    extra.insert("mode", Value::from("assistant"));
+    rig.start_with_extra("s1", "chat-1", "Do the thing", extra).await;
+    let (_, end) = rig.until_end().await;
+    assert_eq!(content(&end), aiden_agent_runtime::tool_loop_guard::ATTENDED_TOOL_FAILURE_RECOVERY_REPLY);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    let requests = rig.model.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(aiden_pi_ai::transcript::current_tools(&requests[2]).is_empty());
+    assert!(format!("{:?}", requests[2]).contains("Tool recovery reached its failure or permission limit"));
+}
+
+/// Without the attended Aiden mode the guard stays off and the declared tools stay put.
+#[tokio::test(start_paused = true)]
+async fn a_workspace_turn_keeps_its_tools_after_repeated_tool_failures() {
+    let (mut rig, calls) = failing_tool_rig();
+    rig.start_with_extra("s1", "chat-1", "Do the thing", Object::new()).await;
+    let (_, end) = rig.until_end().await;
+    assert_eq!(content(&end), aiden_agent_runtime::tool_loop_guard::ATTENDED_TOOL_FAILURE_RECOVERY_REPLY);
+    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(rig.model.requests().len(), 5);
+    let requests = rig.model.requests();
+    assert!(!aiden_pi_ai::transcript::current_tools(&requests[2]).is_empty());
+    assert!(!format!("{:?}", requests[2]).contains("Tool recovery reached its failure or permission limit"));
+}
+
+/// `main/services/chat-frozen-state.ts` through the real service: a memory write mid-chat must not
+/// rewrite the head. The second turn's system prompt is byte-identical to the first's, the fact
+/// arrives as an `aiden-state-update` message right after the next prompt, and the journal holds
+/// one head (journaled with the first prompt) and one update.
+struct MutableFacts(Arc<Mutex<Vec<MemoryFact>>>);
+impl MemoryFactsPort for MutableFacts {
+    fn facts(&self, _scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+struct HeadPrompt(Arc<dyn MemoryFactsPort>);
+impl PromptSource for HeadPrompt {
+    fn system_prompt(&self, _chat_id: &str, _model: &Model) -> String {
+        "Base prompt.".to_owned()
+    }
+
+    /// The live-state prompt (`assembleChatPrompt`), for a journal that cannot plan a head.
+    fn assemble_prompt_with_memory(
+        &self,
+        _chat_id: &str,
+        _model: &Model,
+        memory: Option<&dyn MemoryFactsPort>,
+    ) -> (String, Option<Object>) {
+        let scope = MemoryScope::Workspace("ws-frozen".to_owned());
+        let facts = memory.and_then(|port| port.facts(&scope).ok()).unwrap_or_default();
+        let block = aiden_chat_orchestration::prompt::format_always_on_memory(&scope, &facts);
+        (format!("Base prompt.\n\n{block}").trim_end().to_owned(), None)
+    }
+
+    fn plan_chat_turn_head(
+        &self,
+        _chat_id: &str,
+        _model: &Model,
+        _memory: Option<&dyn MemoryFactsPort>,
+        branch: &[aiden_agent_runtime::SessionEntry],
+        prompt: bool,
+    ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
+        aiden_chat_orchestration::prompt::plan_workspace_prompt_head(
+            aiden_chat_orchestration::prompt::WorkspaceHeadTurn {
+                folder_path: Some("/workspace".to_owned()),
+                branch: None,
+                permission: aiden_chat_orchestration::prompt::ChatSystemPromptPermission::Ask,
+                skill_snapshot: None,
+                no_workspace: false,
+                tools: Vec::new(),
+                memory: Some((Arc::clone(&self.0), MemoryScope::Workspace("ws-frozen".to_owned()))),
+                extra_extensions: Vec::new(),
+                model_options: None,
+                allow_on_demand_tools: false,
+                journal: branch,
+                journaled: true,
+                prompt,
+            },
+        )
+        .ok()
+    }
+}
+
+struct OneSession(Arc<MemorySession>);
+impl SessionFactory for OneSession {
+    fn open(&self, _chat_id: &str) -> Result<Arc<dyn SessionPort>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+fn system_text(message: &aiden_pi_ai::Message) -> String {
+    match message {
+        aiden_pi_ai::Message::System(system) => system.content.text(""),
+        other => panic!("expected the head SystemMessage, got {other:?}"),
+    }
+}
+
+fn message_text(message: &aiden_pi_ai::Message) -> String {
+    match message {
+        aiden_pi_ai::Message::User(user) => user.content.text(""),
+        other => format!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_memory_write_mid_chat_leaves_the_head_bytes_and_arrives_as_a_state_update() {
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let memory: Arc<dyn MemoryFactsPort> = Arc::new(MutableFacts(Arc::clone(&facts)));
+    let session = memory_session("frozen-head");
+    let model = FauxModel::new(vec![text("Noted."), text("Done.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(HeadPrompt(Arc::clone(&memory))),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(OneSession(Arc::clone(&session))),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_memory_facts(Arc::clone(&memory));
+    let commands = service.start();
+
+    async fn start_turn(commands: &CommandSender, stream_id: &str, text: &str) {
+        let (rtx, rrx) = oneshot::channel();
+        assert!(commands.send(AgentCommand::StartTurn {
+            stream_id: stream_id.to_owned(),
+            owner: owner("doc-1"),
+            params: Box::new(StartTurnParams {
+                chat_id: "chat-frozen".to_owned(),
+                provider_id: "faux".to_owned(),
+                model: "faux".to_owned(),
+                thinking_level: None,
+                content: JsString::from(text),
+                attachments: Vec::new(),
+                turn_id: None,
+                visible_message_id: None,
+                extra: Object::new(),
+            }),
+            reply: Box::new(move |res| {
+                rtx.send(res).ok();
+            }),
+        }));
+        rrx.await.unwrap().unwrap();
+    }
+
+    start_turn(&commands, "s-frozen-1", "remember the release branch").await;
+    // The first turn's completion before any memory fact exists.
+    while let Some(event) = events.recv().await {
+        if event.is_terminal() {
+            break;
+        }
+    }
+    // The desktop host saves the visible assistant and commits the turn's envelope.
+    assert!(service.commit_visible_turn("s-frozen-1", "visible-frozen-1", false));
+    // The person approves a fact mid-chat (the tool's write reaches the store the prompt reads).
+    facts.lock().unwrap().push(MemoryFact {
+        id: "f1".to_owned(),
+        text: JsString::from("The release branch is stable."),
+        updated_at: 1.0,
+    });
+
+    start_turn(&commands, "s-frozen-2", "now continue").await;
+    while let Some(event) = events.recv().await {
+        if event.is_terminal() {
+            break;
+        }
+    }
+    assert!(service.commit_visible_turn("s-frozen-2", "visible-frozen-2", false));
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2, "one request per turn");
+    let head = system_text(&requests[0][0]);
+    assert_eq!(head, system_text(&requests[1][0]), "a memory write must not rewrite the head");
+    assert!(!head.contains("The release branch is stable."), "the first head never stated the fact");
+    assert!(
+        !aiden_json::to_string(&aiden_json::to_value(&requests[0]).unwrap()).contains("<state_update>"),
+        "the first turn records a head and sends no update"
+    );
+
+    // The fact arrives as the update right after the second prompt, never inside system.
+    let update = requests[1]
+        .iter()
+        .skip_while(|message| !message_text(message).contains("now continue"))
+        .skip(1)
+        .map(message_text)
+        .find(|text| text.contains("<state_update>"))
+        .expect("a state update after the second prompt");
+    assert!(update.contains("Added facts:"), "{update}");
+    assert!(update.contains("- [memory:f1] The release branch is stable."), "{update}");
+
+    // The journal: one head (with the first prompt) and one update, matching TS's shapes.
+    let branch = session.branch().await.unwrap();
+    let early: Vec<&aiden_agent_runtime::SessionEntry> = branch
+        .iter()
+        .filter(|entry| {
+            matches!(&entry.kind,
+            aiden_agent_runtime::EntryKind::Custom { custom_type, .. } if custom_type == "aiden.chat-head-state.v1")
+        })
+        .collect();
+    assert_eq!(early.len(), 1, "a frozen head is journaled once, not every turn");
+    let state = match &early[0].kind {
+        aiden_agent_runtime::EntryKind::Custom { data, .. } => data.clone(),
+        _ => unreachable!("filtered to the head entry"),
+    };
+    assert!(
+        state.get("state").and_then(|state| state.get("memory")).and_then(Value::as_array).is_some_and(Vec::is_empty),
+        "the head records the empty always-on block: {state:?}"
+    );
+    let updates: Vec<String> = branch
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            aiden_agent_runtime::EntryKind::Message { message: aiden_agent_core::AgentMessage::Custom(custom) }
+                if custom.custom_type == "aiden-state-update" =>
+            {
+                Some(custom.content.text("\n"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates.len(), 1, "the update is journaled once");
+    assert!(updates[0].contains("Added facts:"), "{}", updates[0]);
+    assert!(updates[0].contains("- [memory:f1] The release branch is stable."), "{}", updates[0]);
+}
+
+/// A journal whose branch lives behind async I/O: it answers `branch()` but not `branch_blocking`.
+struct AsyncOnlySession(Arc<MemorySession>);
+
+#[async_trait::async_trait]
+impl SessionPort for AsyncOnlySession {
+    fn session_id(&self) -> String {
+        self.0.session_id()
+    }
+    async fn append_message(&self, message: &aiden_agent_core::AgentMessage) -> Result<String, SessionError> {
+        self.0.append_message(message).await
+    }
+    async fn append_compaction(&self, compaction: CompactionAppend) -> Result<String, SessionError> {
+        self.0.append_compaction(compaction).await
+    }
+    async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
+        self.0.append_branch_summary(from_id, summary).await
+    }
+    async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
+        self.0.append_custom_entry(custom_type, data).await
+    }
+    async fn build_context(&self) -> Result<aiden_agent_runtime::SessionContext, SessionError> {
+        self.0.build_context().await
+    }
+    async fn branch(&self) -> Result<Vec<aiden_agent_runtime::SessionEntry>, SessionError> {
+        self.0.branch().await
+    }
+    async fn entries(&self) -> Result<Vec<aiden_agent_runtime::SessionEntry>, SessionError> {
+        self.0.entries().await
+    }
+    async fn leaf_id(&self) -> Result<Option<String>, SessionError> {
+        self.0.leaf_id().await
+    }
+    async fn move_to(&self, id: Option<&str>) -> Result<(), SessionError> {
+        self.0.move_to(id).await
+    }
+}
+
+struct AsyncOnlySessions(Arc<AsyncOnlySession>);
+impl SessionFactory for AsyncOnlySessions {
+    fn open(&self, _chat_id: &str) -> Result<Arc<dyn SessionPort>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A host whose journal cannot answer `SessionPort::branch_blocking` keeps today's behaviour: the
+/// prompt states the live state (a memory write changes it) and no head or update is journaled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_journal_that_cannot_answer_synchronously_keeps_the_live_state_prompt() {
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let memory: Arc<dyn MemoryFactsPort> = Arc::new(MutableFacts(Arc::clone(&facts)));
+    let inner = memory_session("async-only-head");
+    let session = Arc::new(AsyncOnlySession(Arc::clone(&inner)));
+    let model = FauxModel::new(vec![text("Noted."), text("Done.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(HeadPrompt(Arc::clone(&memory))),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(AsyncOnlySessions(session)),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_memory_facts(Arc::clone(&memory));
+    let commands = service.start();
+
+    async fn start_turn(commands: &CommandSender, stream_id: &str, text: &str) {
+        let (rtx, rrx) = oneshot::channel();
+        assert!(commands.send(AgentCommand::StartTurn {
+            stream_id: stream_id.to_owned(),
+            owner: owner("doc-1"),
+            params: Box::new(StartTurnParams {
+                chat_id: "chat-async-only".to_owned(),
+                provider_id: "faux".to_owned(),
+                model: "faux".to_owned(),
+                thinking_level: None,
+                content: JsString::from(text),
+                attachments: Vec::new(),
+                turn_id: None,
+                visible_message_id: None,
+                extra: Object::new(),
+            }),
+            reply: Box::new(move |res| {
+                rtx.send(res).ok();
+            }),
+        }));
+        rrx.await.unwrap().unwrap();
+    }
+
+    start_turn(&commands, "s-async-1", "remember the release branch").await;
+    while let Some(event) = events.recv().await {
+        if event.is_terminal() {
+            break;
+        }
+    }
+    assert!(service.commit_visible_turn("s-async-1", "visible-async-1", false));
+    facts.lock().unwrap().push(MemoryFact {
+        id: "f1".to_owned(),
+        text: JsString::from("The release branch is stable."),
+        updated_at: 1.0,
+    });
+    start_turn(&commands, "s-async-2", "now continue").await;
+    while let Some(event) = events.recv().await {
+        if event.is_terminal() {
+            break;
+        }
+    }
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(system_text(&requests[0][0]), system_text(&requests[1][0]), "the live state changed");
+    assert!(system_text(&requests[1][0]).contains("The release branch is stable."));
+    let branch = inner.branch().await.unwrap();
+    assert!(
+        !branch.iter().any(|entry| matches!(&entry.kind,
+            aiden_agent_runtime::EntryKind::Custom { custom_type, .. } if custom_type == "aiden.chat-head-state.v1")),
+        "no head is journaled for a journal that cannot answer synchronously"
+    );
+    assert!(
+        !aiden_json::to_string(&aiden_json::to_value(&requests[1]).unwrap()).contains("<state_update>"),
+        "without a journaled head there is nothing to update"
+    );
 }

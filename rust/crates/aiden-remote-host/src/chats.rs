@@ -456,57 +456,15 @@ fn parse_chat_image_placements(value: Option<&Value>) -> HashMap<String, String>
     placements
 }
 
-/// `withInferredImagePlacements(timeline, attachments, placements)`: replies saved before every
-/// image recorded its call pair each source's unplaced images with its completed calls that own
-/// no image, in order, and only when the pairing is unambiguous.
+/// `withInferredImagePlacements(timeline, attachments, placements)`: the shared aiden-chats port
+/// (desktop transcript and Remote projection use the same pairing rule).
 fn with_inferred_image_placements(
     timeline: Option<&Value>,
     attachments: &[Value],
-    mut placements: HashMap<String, String>,
+    placements: HashMap<String, String>,
 ) -> HashMap<String, String> {
-    let Some(timeline) = timeline else { return placements };
-    let placed_calls: HashSet<String> = placements.values().cloned().collect();
-    let (mut open_shared, mut open_displayed) = (Vec::new(), Vec::new());
-    let mut unplaced_generate_call = false;
-    for step in timeline.get("steps").and_then(Value::as_array).into_iter().flatten() {
-        let Some(call) = step.get("toolCallId").and_then(Value::as_str) else { continue };
-        if step.get("kind").and_then(Value::as_str) != Some("tool") || placed_calls.contains(call) {
-            continue;
-        }
-        let tool = step.get("toolName").and_then(Value::as_str);
-        if tool == Some("generate_image") {
-            unplaced_generate_call = true;
-        }
-        if step.get("status").and_then(Value::as_str) != Some("completed") {
-            continue;
-        }
-        match tool {
-            Some("share_image") => open_shared.push(call.to_owned()),
-            Some("display_image") => open_displayed.push(call.to_owned()),
-            _ => {}
-        }
-    }
-    let (mut unplaced_shared, mut unplaced_displayed) = (Vec::new(), Vec::new());
-    for attachment in attachments {
-        let Some(id) = attachment.get("id").and_then(Value::as_str) else { continue };
-        if attachment.get("kind").and_then(Value::as_str) != Some("image")
-            || placements.contains_key(id)
-            // Visual snapshots come from visuals, never from an image call.
-            || aiden_generation_core::messages::is_visual_snapshot_attachment_id(id)
-        {
-            continue;
-        }
-        if id.starts_with("shared_") { &mut unplaced_shared } else { &mut unplaced_displayed }.push(id.to_owned());
-    }
-    let mut inferred = Vec::new();
-    for (ids, calls, displayed) in [(unplaced_shared, open_shared, false), (unplaced_displayed, open_displayed, true)] {
-        if ids.is_empty() || ids.len() != calls.len() || (displayed && unplaced_generate_call) {
-            continue;
-        }
-        inferred.extend(ids.into_iter().zip(calls));
-    }
-    placements.extend(inferred);
-    placements
+    let pairs: Vec<(String, String)> = placements.into_iter().collect();
+    aiden_chats::with_inferred_image_placements(timeline, attachments, &pairs).into_iter().collect()
 }
 
 fn is_visual_tool_call_id(value: &str) -> bool {

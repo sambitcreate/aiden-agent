@@ -5,11 +5,14 @@
 
 pub mod app;
 pub mod app_controls;
+pub mod chat_application;
+pub mod chat_copy_export;
 pub mod command_palette;
 pub mod commands;
 pub mod core;
 pub mod credential_snapshot;
 pub mod diagnostics;
+pub mod dock_badge;
 pub mod environment_ui;
 pub mod hosts;
 pub mod image_actions;
@@ -19,7 +22,9 @@ pub mod links;
 pub mod menu;
 pub mod providers;
 pub use providers::onboarding;
+pub mod quick_chat;
 pub mod quick_view;
+pub mod read_marks;
 pub mod remote_access;
 pub mod remote_api;
 pub mod scenes;
@@ -97,7 +102,7 @@ pub fn spec_sized(size: (f32, f32)) -> rune::AppSpec<App> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..rune::AppSpec::new(TITLE, size, placeholder_init, view::view)
+        ..rune::AppSpec::new(TITLE, size, placeholder_init, diagnostics::guarded_view)
     }
 }
 
@@ -129,10 +134,18 @@ pub fn window_chrome(options: &core::window_options::MainWindowOptions) -> Optio
 
 /// The Rune app over `init`, opening with the saved window `state`: macOS keeps running with
 /// no window and reopens on the Dock icon. Tab visits every control, as Chromium does.
+/// Registers Quick Chat as its own secondary `WindowOptions::launcher_panel()` Rune window
+/// (`shell.md` §1.3 & §1.1: auxiliary window, never keeps the app alive, never becomes the app window).
 pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -> rune::App<App> {
     let options = core::window_options::main_window_options(aiden_core::Platform::current(), false, None, false);
+    let quick_chat_bridge = std::sync::Arc::new(quick_chat::QuickChatBridge::new());
+    let bridge_for_init = std::sync::Arc::clone(&quick_chat_bridge);
     let mut app = rune::App::new(spec_sized(initial_window_size(state)))
-        .init(init)
+        .init(move || {
+            let mut app = init();
+            app.attach_quick_chat_bridge(bridge_for_init);
+            app
+        })
         .tab_visits_controls(true)
         .maximized(state.maximized);
     if let Some((titlebar, chrome)) = window_chrome(&options) {
@@ -146,9 +159,16 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     };
     let app = menu::install(app);
     let app = window_state::install(app);
-    app.on_close_request(|s, tx| s.handle_close_request(tx))
+    let mut app = app
+        .on_close_request(|s, tx| s.handle_close_request(tx))
         .on_popup_menu(on_popup_menu)
         .modifier_keys()
         .on_modifiers(on_modifiers)
         .on_focus(on_focus)
+        .on_window(dock_badge::bind_main_window);
+    let main_handle = app.handle();
+    let (qc_app_handle, qc_window_handle) =
+        app.window(quick_chat::window::window_spec(std::sync::Arc::clone(&quick_chat_bridge)));
+    quick_chat_bridge.attach_handles(main_handle, qc_app_handle, qc_window_handle);
+    app
 }

@@ -46,10 +46,22 @@ impl TranscriptActions for App {
             TranscriptEffect::Image { chat_id, attachment_id, action } => {
                 crate::image_actions::run(self, &chat_id, &attachment_id, action, tx);
             }
+            // `forkFromTranscript` (`chat-pane.tsx`): a toast either way.
             TranscriptEffect::Fork { chat_id, message_id, position } => {
-                if let Err(err) = crate::turns::fork::fork_or_duplicate(self, &chat_id, Some((&message_id, position))) {
-                    self.toast_error_now(&err, None);
+                match crate::turns::fork::fork_or_duplicate(self, &chat_id, Some((&message_id, position))) {
+                    Ok(_) => {
+                        let toast = if position == aiden_transcript_core::effects::ForkPosition::Before {
+                            "Forked — edit your message and send"
+                        } else {
+                            "Chat forked"
+                        };
+                        self.toast_now(aiden_ui::toast::ToastKind::Success, toast, None);
+                    }
+                    Err(err) => self.toast_error_now(&err, None),
                 }
+            }
+            TranscriptEffect::ForkWithSummary { chat_id, message_id, position } => {
+                crate::chat_copy_export::open_fork_summary_dialog(self, chat_id, message_id, position, tx);
             }
             _ => {}
         }
@@ -151,6 +163,12 @@ impl TranscriptHost for App {
     fn math_typesetter(&self) -> Option<std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
         Some(std::rc::Rc::clone(&self.markdown_math))
     }
+    fn fork_summary_slot(&self, after_message_id: &str) -> Option<El> {
+        crate::chat_copy_export::fork_summary_slot(self, after_message_id)
+    }
+    fn empty_state_slot(&self) -> Option<El> {
+        crate::view::chat_empty_state(self)
+    }
     fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
         let cache = std::sync::Arc::clone(&self.shell_cores.image_cache);
         let previews = std::rc::Rc::clone(&self.shell_cores.svg_previews);
@@ -176,6 +194,31 @@ impl TranscriptHost for App {
                 aiden_markdown::SvgDrawing::Ready(image)
             }
         })
+    }
+}
+
+/// `ambientProfiles`' value: the inputs the ambient options were built from, so any change (a
+/// model, folder, permission or connector set) misses instead of showing a stale meter.
+#[derive(Debug, Clone)]
+pub struct AmbientContextProfile {
+    /// Everything the options depend on.
+    pub key: String,
+    /// The ambient options without the process-built MCP tools, which are attached per read.
+    pub options: aiden_chat_orchestration::generation::GenerationContextOptions,
+}
+
+/// `RECENT_CHAT_PROFILE_LIMIT` (`context-pressure.ts`).
+pub const RECENT_CHAT_PROFILE_LIMIT: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(16) {
+    Some(limit) => limit,
+    None => panic!("the limit is not zero"),
+};
+
+fn permission_key(permission: Option<aiden_chat_orchestration::prompt::ChatSystemPromptPermission>) -> &'static str {
+    use aiden_chat_orchestration::prompt::ChatSystemPromptPermission;
+    match permission {
+        Some(ChatSystemPromptPermission::Ask) => "ask",
+        Some(ChatSystemPromptPermission::Full) => "full",
+        _ => "none",
     }
 }
 
@@ -264,7 +307,7 @@ impl App {
         });
         let base = aiden_chat_orchestration::prompt::build_workspace_chat_base_prompt(
             &aiden_chat_orchestration::prompt::WorkspaceChatBasePromptInput {
-                folder_path,
+                folder_path: folder_path.clone(),
                 branch: None,
                 permission,
                 skill_snapshot: None,
@@ -298,18 +341,63 @@ impl App {
         {
             messages.push(msg);
         }
-        let options = aiden_chat_orchestration::generation::GenerationContextOptions {
-            context_window: model.context_window,
-            system_prompt: base.system_prompt,
-            provider_id: Some(provider_id.to_owned()),
-            model_id: Some(model_id.to_owned()),
-            retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
-            ..aiden_chat_orchestration::generation::GenerationContextOptions::default()
+        // `ambientProfiles` (`RecentChatCache`): a meter poll reuses the options an unchanged chat
+        // already built; a key change (model, folder, permission, connectors) rebuilds them.
+        let mcp_server_ids = ambient_mcp_server_ids(&self.services.mcp.configured_servers(), ws_record);
+        let key = format!(
+            "{}:{}:{}:{}:{}:{}",
+            model.context_window,
+            model.accepts_images(),
+            workspace_id.unwrap_or_default(),
+            folder_path.as_deref().unwrap_or_default(),
+            permission_key(permission),
+            mcp_server_ids.join(","),
+        );
+        let cached = {
+            let mut cache = self.ambient_profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.get(chat_id).filter(|profile| profile.key == key).map(|profile| profile.options.clone())
         };
+        let mut options = cached.unwrap_or_else(|| {
+            let built = aiden_chat_orchestration::generation::GenerationContextOptions {
+                context_window: model.context_window,
+                system_prompt: base.system_prompt,
+                provider_id: Some(provider_id.to_owned()),
+                model_id: Some(model_id.to_owned()),
+                retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
+                ..aiden_chat_orchestration::generation::GenerationContextOptions::default()
+            };
+            if let Ok(mut cache) = self.ambient_profiles.lock() {
+                cache.set(chat_id, AmbientContextProfile { key: key.clone(), options: built.clone() });
+            }
+            built
+        });
+        // `withRuntimeTools` (context-pressure.ts): the MCP tools this process already built for
+        // the chat's enabled, tool-offering servers, never connecting. Every Rust turn is a direct
+        // turn until codemode (plan v0.4), so they are declared as-is, capped.
+        options.tools = aiden_chat_orchestration::generation::ambient_runtime_tool_estimate(
+            &self.services.mcp.peek_built_context_tools(&mcp_server_ids),
+        );
         let pressure =
             aiden_chat_orchestration::generation::project_chat_context_pressure(&messages, &options, now_ms as f64);
         Some(to_composer_pressure(pressure))
     }
+}
+
+/// Enabled, tool-offering servers the workspace has not disabled (`withoutWorkspaceDisabledMcpServers`
+/// + `server.enabled && mcpServerOffersTools(server)`).
+fn ambient_mcp_server_ids(
+    servers: &[aiden_mcp::server::McpServer],
+    ws_record: Option<&aiden_json::Value>,
+) -> Vec<String> {
+    let disabled: Option<Vec<String>> = ws_record
+        .and_then(|ws| ws.get("disabledMcpServerIds"))
+        .and_then(aiden_json::Value::as_array)
+        .map(|ids| ids.iter().filter_map(aiden_json::Value::as_str).map(str::to_owned).collect());
+    aiden_mcp::assistant::without_workspace_disabled_mcp_servers(servers.to_vec(), disabled.as_deref())
+        .into_iter()
+        .filter(|server| server.enabled && aiden_mcp::exposure::mcp_server_offers_tools(Some(server.exposure)))
+        .map(|server| server.id)
+        .collect()
 }
 
 fn to_composer_pressure(

@@ -438,6 +438,33 @@ impl PiRuntime {
         Ok(out)
     }
 
+    /// `resolveModelRuntime(providerId, model)` for a generated chat title
+    /// (`chat-title-service-main.ts`): the provider, key, headers and transport the chat's turns
+    /// resolve through, called once per title request.
+    pub fn title_runtime(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<aiden_chat_orchestration::title::TitleModelRuntime, String> {
+        use aiden_chat_orchestration::title::{TitleModelRuntime, TitleStreamFn, title_headers};
+        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let streams = Arc::clone(&resolved.streams);
+        Ok(TitleModelRuntime {
+            local: aiden_provider_prefs::helpers::is_local_provider_deployment(
+                resolved.provider.deployment.as_deref(),
+                Some(resolved.provider.base_url.as_str()),
+            ),
+            provider_id: resolved.provider.id.clone(),
+            provider_label: resolved.provider.label.clone(),
+            headers: title_headers(resolved.headers.as_ref()),
+            api_key: resolved.api_key,
+            model: resolved.model,
+            streams: Arc::new(TitleStreamFn(Arc::new(move |model, context, options| {
+                streams(model, context, &RuntimeStreamOptions::from(options.clone()))
+            }))),
+        })
+    }
+
     fn dependencies(&self, explicit_api_key: Option<String>) -> ModelRuntimeDependencies {
         let providers = self.providers.clone();
         let keys = self.keys.clone();
@@ -575,6 +602,7 @@ impl PiRuntime {
             base_options.options.cache_retention = extra.cache_retention;
         }
         base_options.options.max_tokens = extra.max_tokens.filter(|cap| *cap > 0.0);
+        base_options.options.temperature = extra.temperature;
 
         let stream_result: Mutex<Option<Result<aiden_pi_ai::EventStream, String>>> = Mutex::new(None);
         let resolved_streams = Arc::clone(&resolved.streams);
@@ -618,6 +646,8 @@ impl PiRuntime {
 struct CompleteOptions {
     cache_retention: Option<aiden_pi_ai::CacheRetention>,
     max_tokens: Option<f64>,
+    /// `SimpleStreamOptions.temperature`; `None` sends the provider's default.
+    temperature: Option<f64>,
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -980,7 +1010,11 @@ impl ModelRuntimePort for PiRuntime {
                     request.reasoning.clone(),
                     session_id.as_deref(),
                     None,
-                    CompleteOptions { cache_retention, max_tokens: Some(request.max_tokens) },
+                    CompleteOptions {
+                        cache_retention,
+                        max_tokens: Some(request.max_tokens),
+                        temperature: request.temperature,
+                    },
                 )
                 .map_err(AgentError::new)?;
             let signal = request.signal.clone();
@@ -1061,14 +1095,29 @@ pub struct Prompt {
     pub skills: Option<Arc<aiden_skills::HostSkills>>,
     /// Per-turn runtime extensions (`ask_user_question`, `rpiv-todo`, `advisor`, `display_image`, `AGENTS.md`).
     pub extensions: Option<Arc<crate::turns::extensions::DesktopExtensions>>,
+    /// `generationGitContext(folderPath).branch`: the branch the workspace prompt states (and the
+    /// chat head freezes). `None` states no branch.
+    pub git_branch: Option<aiden_chat_orchestration::prompt::GitBranchLookup>,
+}
+
+/// The prompt's git branch lookup over `git` (`generationGitContext`): any Git failure states
+/// no branch.
+pub fn git_branch_lookup(git: aiden_git::service::GitService) -> aiden_chat_orchestration::prompt::GitBranchLookup {
+    Arc::new(move |folder: &Path| {
+        let cancel = aiden_git::cancel::CancelToken::new();
+        let folder = folder.to_string_lossy();
+        aiden_git::generation::generation_git_context(Some(&folder), &cancel, &|cwd, cancel| {
+            git.info(Path::new(cwd), Some(cancel))
+        })
+        .ok()
+        .and_then(|info| info.branch)
+    })
 }
 
 impl Prompt {
-    fn assemble_with_optional_memory(
-        &self,
-        chat_id: &str,
-        memory_override: Option<&dyn MemoryFactsPort>,
-    ) -> (String, Option<Object>) {
+    /// The chat's workspace folder, approval mode, Agent Skills snapshot, tools and memory scope,
+    /// as one turn states them (`llm-client.ts` `currentChatState` inputs).
+    fn turn_inputs(&self, chat_id: &str, memory_override: Option<&dyn MemoryFactsPort>) -> PromptTurnInputs {
         let meta = self.chats.get_meta(chat_id).ok().flatten();
         let meta_ws_id = meta.as_ref().and_then(|m| m.get("workspaceId")).and_then(Value::as_str).map(str::to_owned);
         let bot_id = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).map(str::to_owned);
@@ -1095,27 +1144,18 @@ impl Prompt {
         let full = policy.mode == aiden_approvals::approval_mode::ApprovalMode::Never
             && policy.mac_grants.contains(&aiden_approvals::approval_mode::MacGrantClass::Shell)
             && policy.mac_grants.contains(&aiden_approvals::approval_mode::MacGrantClass::Files);
-        let permission = Some(if folder.is_none() || policy.chat_only {
+        let permission = if folder.is_none() || policy.chat_only {
             ChatSystemPromptPermission::None
         } else if full {
             ChatSystemPromptPermission::Full
         } else {
             ChatSystemPromptPermission::Ask
-        });
+        };
 
         let tools: Vec<AdmittedTool> = self.tools.tools(chat_id).into_iter().map(AdmittedTool::new).collect();
-        let tool_names: Vec<String> = tools.iter().map(|t| t.name().to_owned()).collect();
-        let allow_workspace_skills = permission != Some(ChatSystemPromptPermission::None);
+        let allow_workspace_skills = permission != ChatSystemPromptPermission::None;
         let skill_snapshot =
             self.skills.as_ref().and_then(|skills| skills.prompt_snapshot(&workspace_id, allow_workspace_skills));
-        let base_input = WorkspaceChatBasePromptInput {
-            folder_path: folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            branch: None,
-            permission,
-            skill_snapshot,
-            tool_names: Vec::new(),
-            no_workspace,
-        };
 
         let policy_reader = ConfigMemoryPolicy { settings_doc: settings_doc.as_ref(), local_doc: local_doc.as_ref() };
         let memory_allowed = memory_enabled_for_chat(&policy_reader, bot_id.as_deref(), Some(&workspace_id));
@@ -1143,12 +1183,63 @@ impl Prompt {
             (Some(_), None) => Some(Arc::clone(&self.memory)),
             (None, _) => None,
         };
-        let memory = match (&memory_port, &scope) {
-            (Some(port), Some(scope)) => Some((Arc::clone(port), scope)),
+        let memory = match (memory_port, scope) {
+            (Some(port), Some(scope)) => Some((port, scope)),
             _ => None,
         };
+        // The prompt's memory extension declares `recall_memory` itself (`createMemoryExtension`),
+        // and the chat's live tools already offer the memory tools: the assembly refuses a tool
+        // declared twice, so the base list leaves that one tool to the extension (as TS's base
+        // `tools` never carries extension tools).
+        let mut tools: Vec<AdmittedTool> = tools;
+        if memory.is_some() {
+            tools.retain(|tool| tool.name() != aiden_chat_orchestration::prompt::RECALL_MEMORY_TOOL_NAME);
+        }
+        let skills_enabled = aiden_skills::skills_enabled_from_settings(settings_doc.as_ref());
+        let folder_path = folder.map(|path| path.to_string_lossy().into_owned());
+        // `generationGitContext(permission !== "none" ? folderPath : undefined)`.
+        let branch = aiden_chat_orchestration::prompt::turn_git_branch(
+            self.git_branch.as_ref(),
+            folder_path.as_deref(),
+            permission,
+        );
+        PromptTurnInputs {
+            folder_path,
+            branch,
+            no_workspace,
+            permission,
+            skill_snapshot,
+            tools,
+            memory,
+            journaled: skills_enabled,
+        }
+    }
 
-        match assemble_workspace_prompt_with_memory(&base_input, tools, memory, Vec::new(), None, false) {
+    fn assemble_with_optional_memory(
+        &self,
+        chat_id: &str,
+        memory_override: Option<&dyn MemoryFactsPort>,
+    ) -> (String, Option<Object>) {
+        let inputs = self.turn_inputs(chat_id, memory_override);
+        let tool_names: Vec<String> = inputs.tools.iter().map(|t| t.name().to_owned()).collect();
+        let base_input = WorkspaceChatBasePromptInput {
+            folder_path: inputs.folder_path.clone(),
+            branch: inputs.branch.clone(),
+            permission: Some(inputs.permission),
+            skill_snapshot: inputs.skill_snapshot.clone(),
+            tool_names: Vec::new(),
+            no_workspace: inputs.no_workspace,
+        };
+        // `allowOnDemandTools: !preparedBotContext` (no Bot turn runs here); the controller only
+        // engages once `codemode` is declared, as in `chat-prompt-assembly.ts`.
+        match assemble_workspace_prompt_with_memory(
+            &base_input,
+            inputs.tools,
+            inputs.memory.as_ref().map(|(port, scope)| (Arc::clone(port), scope)),
+            Vec::new(),
+            None,
+            true,
+        ) {
             Ok(assembly) => {
                 self.stable_heads
                     .lock()
@@ -1169,6 +1260,19 @@ impl Prompt {
     }
 }
 
+/// One turn's workspace inputs, before prompt assembly.
+struct PromptTurnInputs {
+    folder_path: Option<String>,
+    /// The git branch the prompt states (`git.branch ?? null`).
+    branch: Option<String>,
+    no_workspace: bool,
+    permission: ChatSystemPromptPermission,
+    skill_snapshot: Option<aiden_chat_orchestration::prompt::SkillRegistrySnapshot>,
+    tools: Vec<AdmittedTool>,
+    memory: Option<(Arc<dyn MemoryFactsPort>, MemoryScope)>,
+    journaled: bool,
+}
+
 impl PromptSource for Prompt {
     fn system_prompt(&self, chat_id: &str, _model: &Model) -> String {
         self.assemble_with_optional_memory(chat_id, None).0
@@ -1185,6 +1289,40 @@ impl PromptSource for Prompt {
         memory: Option<&dyn MemoryFactsPort>,
     ) -> (String, Option<Object>) {
         self.assemble_with_optional_memory(chat_id, memory)
+    }
+
+    /// `planChatTurnState` over the journal's branch, then assembly with the head's memory and
+    /// canvas frozen (`withHeadChatState`): a memory write mid-chat joins the next request as a
+    /// `<state_update>` and leaves the head's bytes untouched.
+    fn plan_chat_turn_head(
+        &self,
+        chat_id: &str,
+        _model: &Model,
+        memory: Option<&dyn MemoryFactsPort>,
+        branch: &[aiden_agent_runtime::SessionEntry],
+        prompt: bool,
+    ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
+        let inputs = self.turn_inputs(chat_id, memory);
+        let plan = aiden_chat_orchestration::prompt::plan_workspace_prompt_head(
+            aiden_chat_orchestration::prompt::WorkspaceHeadTurn {
+                folder_path: inputs.folder_path,
+                branch: inputs.branch,
+                permission: inputs.permission,
+                skill_snapshot: inputs.skill_snapshot,
+                no_workspace: inputs.no_workspace,
+                tools: inputs.tools,
+                memory: inputs.memory,
+                extra_extensions: Vec::new(),
+                model_options: None,
+                allow_on_demand_tools: true,
+                journal: branch,
+                journaled: inputs.journaled,
+                prompt,
+            },
+        )
+        .ok()?;
+        self.stable_heads.lock().unwrap_or_else(PoisonError::into_inner).remember(chat_id, plan.stable_head.as_deref());
+        Some(plan)
     }
 
     fn agents_instruction_refresher(
@@ -1231,11 +1369,59 @@ pub struct AskPolicy {
     pub stores: Arc<PortableConfigStores>,
     /// Chat id → (workspace id, folder).
     pub workspaces: Arc<Mutex<HashMap<String, (String, std::path::PathBuf)>>>,
+    /// The home folder (`homedir()` in `commandReadingForCall`), read once at launch.
+    pub home: std::path::PathBuf,
 }
 
 impl ApprovalPolicy for AskPolicy {
     fn review(&self, chat_id: &str, tool_name: &str, args: &Object) -> ApprovalNeed {
         crate::turns::tools::review_workspace_tool_call(&self.stores, &self.workspaces, chat_id, tool_name, args)
+    }
+
+    fn review_in_run(
+        &self,
+        chat_id: &str,
+        tool_name: &str,
+        tool_call_id: &str,
+        args: &Object,
+        run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
+    ) -> ApprovalNeed {
+        crate::turns::tools::review_workspace_tool_call_in_run(
+            &self.stores,
+            &self.workspaces,
+            chat_id,
+            tool_name,
+            tool_call_id,
+            args,
+            run,
+        )
+    }
+
+    /// `parseApprovalModel((await configStore.getSettings()).approvalModel)`.
+    fn approval_model(&self) -> Option<(String, String)> {
+        let settings = self.stores.settings.load().ok()?;
+        aiden_approvals::approval_mode::parse_approval_model(settings.get("settings")?.get("approvalModel")?)
+    }
+
+    /// `commandReadingForCall(...)` with the chat's workspace and the home directory.
+    fn command_reading(
+        &self,
+        chat_id: &str,
+        tool_name: &str,
+        args: &Object,
+    ) -> Option<aiden_shared::command_reading::CommandReading> {
+        crate::turns::tools::command_reading_for_call(&self.workspaces, Some(&self.home), chat_id, tool_name, args)
+    }
+
+    /// `workspaceAutoWouldJudge(workspaceGateInput)` at the card that was shown.
+    fn auto_would_judge(
+        &self,
+        chat_id: &str,
+        tool_name: &str,
+        args: &Object,
+        run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
+    ) -> bool {
+        crate::turns::tools::auto_would_judge_in_run(&self.stores, &self.workspaces, chat_id, tool_name, args, run)
     }
 }
 
@@ -1261,6 +1447,8 @@ pub struct Sessions {
     pub visible_history: Arc<Mutex<HashMap<String, Vec<aiden_protocol::ChatMessage>>>>,
     /// Profile stores, read on open to check `settings.skillsEnabled`.
     stores: Option<Arc<PortableConfigStores>>,
+    /// The chat store, read on a Skills-off open for the fork's saved summary.
+    chats: Option<Arc<ChatStore>>,
     open: Mutex<HashMap<String, Arc<dyn SessionPort>>>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn aiden_core::IdSource>,
@@ -1288,6 +1476,7 @@ impl Sessions {
             seeds: Arc::default(),
             visible_history: Arc::default(),
             stores: None,
+            chats: None,
             open: Mutex::new(HashMap::new()),
             clock,
             ids,
@@ -1306,6 +1495,7 @@ impl Sessions {
             seeds: Arc::default(),
             visible_history: Arc::default(),
             stores: None,
+            chats: None,
             open: Mutex::new(HashMap::new()),
             clock,
             ids,
@@ -1316,6 +1506,13 @@ impl Sessions {
     /// on `projectVisibleHistoryWithoutSkills` instead of exposing earlier expanded skill inputs.
     pub fn with_skill_projection(mut self, stores: Arc<PortableConfigStores>) -> Self {
         self.stores = Some(stores);
+        self
+    }
+
+    /// A Skills-off turn's projection places the fork's ready summary after the last copied
+    /// message (`projectVisibleHistoryWithoutSkills(…, forkSummary)`).
+    pub fn with_fork_summaries(mut self, chats: Arc<ChatStore>) -> Self {
+        self.chats = Some(chats);
         self
     }
 
@@ -1339,6 +1536,11 @@ impl Sessions {
 
     /// Removes `chat_id`'s open handle, seeds, its Pi journals (with backups, quarantined copies
     /// and index entry) and its v0.1 `rust-runs/` files + sidecars.
+    /// The profile's Pi journal store (`piCompactionSessionStore`), when persistent.
+    pub fn pi_store(&self) -> Option<Arc<aiden_compaction::session_store::PiCompactionSessionStore>> {
+        self.persistent.as_ref().map(|persistent| persistent.pi().clone())
+    }
+
     pub fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id);
         self.seeds.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id);
@@ -1424,8 +1626,17 @@ impl SessionFactory for Sessions {
                 provider: String::new(),
                 id: String::new(),
             };
+            let fork_summary = self
+                .chats
+                .as_ref()
+                .and_then(|chats| aiden_chat_orchestration::generation::pi_turn::saved_fork_summary(chats, chat_id));
             let projected = block_on_journal(
-                aiden_compaction::visible_projection::project_visible_history_without_skills(session, &visible, &model),
+                aiden_compaction::visible_projection::project_visible_history_without_skills_with_fork_summary(
+                    session,
+                    &visible,
+                    &model,
+                    fork_summary.as_ref(),
+                ),
             )?
             .map_err(|e| e.0)?;
             return Ok(Arc::new(projected));
@@ -1538,21 +1749,24 @@ mod tests {
         assert!(scope[3..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
-    #[test]
-    fn prompt_registers_stable_head_and_keeps_memory_newest_first() {
-        struct FixedFacts;
-        impl MemoryFactsPort for FixedFacts {
-            fn facts(&self, _scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
-                Ok(vec![
-                    MemoryFact { id: "m-new".into(), text: "Use rustfmt first.".into(), updated_at: 200.0 },
-                    MemoryFact { id: "m-old".into(), text: "Older preference.".into(), updated_at: 100.0 },
-                ])
-            }
+    struct FixedFacts;
+    impl MemoryFactsPort for FixedFacts {
+        fn facts(&self, _scope: &MemoryScope) -> Result<Vec<MemoryFact>, PortError> {
+            Ok(vec![
+                MemoryFact { id: "m-new".into(), text: "Use rustfmt first.".into(), updated_at: 200.0 },
+                MemoryFact { id: "m-old".into(), text: "Older preference.".into(), updated_at: 100.0 },
+            ])
         }
-        struct EmptyTools;
-        impl ToolCatalog for EmptyTools {
+    }
+
+    /// A desktop prompt over a temp profile with one workspace chat, whose tool catalog is `tools`.
+    fn prompt_fixture(
+        tools: Vec<Arc<dyn aiden_agent_core::AgentTool>>,
+    ) -> (Prompt, Arc<Mutex<StableHeadRegistry>>, tempfile::TempDir) {
+        struct Catalog(Vec<Arc<dyn aiden_agent_core::AgentTool>>);
+        impl ToolCatalog for Catalog {
             fn tools(&self, _chat_id: &str) -> Vec<Arc<dyn aiden_agent_core::AgentTool>> {
-                Vec::new()
+                self.0.clone()
             }
         }
         let temp = tempfile::tempdir().unwrap();
@@ -1583,18 +1797,40 @@ mod tests {
         let prompt = Prompt {
             stores,
             chats,
-            tools: Arc::new(EmptyTools),
+            tools: Arc::new(Catalog(tools)),
             workspaces,
             memory: Arc::new(FixedFacts),
             stable_heads: stable_heads.clone(),
             skills: None,
             extensions: None,
+            git_branch: None,
         };
+        (prompt, stable_heads, temp)
+    }
+
+    #[test]
+    fn prompt_registers_stable_head_and_keeps_memory_newest_first() {
+        let (prompt, stable_heads, _temp) = prompt_fixture(Vec::new());
         let model = Model::default();
         let (system_prompt, meter) = prompt.assemble_prompt_with_memory("c1", &model, None);
         let new_pos = system_prompt.find("Use rustfmt first.").expect("newest fact included");
         let old_pos = system_prompt.find("Older preference.").expect("older fact included");
         assert!(new_pos < old_pos, "always-on facts stay newest-first");
+        assert!(meter.as_ref().and_then(|m| m.get("memory")).and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+        assert!(stable_heads.lock().unwrap().head_for(Some("c1")).is_some());
+    }
+
+    /// The chat's live tools already offer `recall_memory` (`memory_tools`), and the prompt's memory
+    /// extension declares it too; the assembly must not read that as a duplicate (which would fall
+    /// back to the memory-free base prompt) or send the always-on block twice.
+    #[test]
+    fn prompt_keeps_the_memory_block_when_the_chat_already_offers_the_memory_tools() {
+        let tool = Arc::new(aiden_agent_testkit::FakeTool::text("recall_memory", "none"));
+        let (prompt, stable_heads, _temp) = prompt_fixture(vec![tool as Arc<dyn aiden_agent_core::AgentTool>]);
+        let model = Model::default();
+        let (system_prompt, meter) = prompt.assemble_prompt_with_memory("c1", &model, None);
+        assert!(system_prompt.contains("Use rustfmt first."), "the always-on block reaches system: {system_prompt}");
+        assert_eq!(system_prompt.matches("Use rustfmt first.").count(), 1, "stated once: {system_prompt}");
         assert!(meter.as_ref().and_then(|m| m.get("memory")).and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
         assert!(stable_heads.lock().unwrap().head_for(Some("c1")).is_some());
     }
@@ -1985,6 +2221,7 @@ mod tests {
             stable_heads: Arc::new(Mutex::new(StableHeadRegistry::new())),
             skills: None,
             extensions: None,
+            git_branch: None,
         };
         let model = Model::default();
 

@@ -5,7 +5,9 @@ import { AREA_NAMES } from "./ci-changes.mjs";
 import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs";
 
 // A conditional job may be skipped only when every area that selects it is
-// explicitly false. Linux packaging is deliberately not required.
+// explicitly false. Linux packaging is deliberately not required. The Rust
+// jobs follow `rust/**`; the cheap parity check also follows the `rust-parity`
+// decision, set for TS test files the ledger reads (tests.md 3.8).
 export const REQUIRED_JOB_RULES = Object.freeze({
   changes: Object.freeze({ always: true }),
   policy: Object.freeze({ always: true }),
@@ -24,12 +26,16 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   ios: Object.freeze({ areas: Object.freeze(["ios"]) }),
   android: Object.freeze({ areas: Object.freeze(["android"]) }),
   "cli-linux": Object.freeze({ areas: Object.freeze(["cli"]) }),
+  "rust-parity": Object.freeze({ areas: Object.freeze(["rust", "rust-parity"]) }),
+  "rust-static": Object.freeze({ areas: Object.freeze(["rust"]) }),
+  "rust-test": Object.freeze({ areas: Object.freeze(["rust"]) }),
 });
 
 const REQUIRED_JOB_NAMES = Object.freeze(Object.keys(REQUIRED_JOB_RULES));
 // Decisions the changes job reports beside the areas. The macOS E2E plan is
-// false whenever desktop is false.
-export const PLAN_DECISIONS = Object.freeze(["mac-e2e"]);
+// false whenever desktop is false; `rust-parity` is true for a Rust change and
+// for a TS test-file change the parity ledger must see.
+export const PLAN_DECISIONS = Object.freeze(["mac-e2e", "rust-parity"]);
 const AREAS = Object.freeze([...AREA_NAMES, ...PLAN_DECISIONS]);
 const ACCEPTED_RESULTS = Object.freeze(new Set(["success", "skipped"]));
 

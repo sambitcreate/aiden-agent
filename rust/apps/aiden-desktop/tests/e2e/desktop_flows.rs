@@ -354,8 +354,11 @@ fn e2e_first_run_writes_stay_inside_the_desktop_allowlist() {
     assert!(config.get("providers").is_some(), "onboarding did not save the provider: {config:?}");
 }
 
-/// rust-only: a pending approval belongs to its chat. Leaving the chat keeps it; coming back
-/// shows the card again, still answerable, and the turn finishes.
+/// rust-only: leaving a chat mid-approval detaches its local approval, as TS does
+/// (`chat-pane.tsx` unmount → `chat:cancel "lifecycle"` → `llmClient.detachRenderer` →
+/// `approvals.detachStream`). The run goes on in the background, the model is told the approval
+/// is unavailable, the tool never runs, and the Inbox keeps an Unavailable wait until the chat
+/// reopens. Coming back shows the chat without a card to answer.
 #[test]
 fn e2e_pending_approval_comes_back_with_its_chat() {
     let mut app = launched_asking();
@@ -366,15 +369,33 @@ fn e2e_pending_approval_comes_back_with_its_chat() {
     app.send("Write the plan file");
     app.wait_until("the approval card", |a| a.button("Allow once").is_some());
     let chat_id = app.state().open_chat_id().map(str::to_owned).expect("the chat opened");
-    app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Home));
-    app.pump();
+    app.click_button("New Agent");
+    app.wait_until("the chat is left", |a| a.state().open_chat_id().is_none());
     assert!(app.button("Allow once").is_none(), "the card followed the person out of its chat");
-    app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Chat { chat_id }));
-    app.wait_until("the approval card again", |a| a.button("Allow once").is_some());
-    app.click_button("Allow once");
-    app.wait_for_reply("Wrote the plan.");
-    assert!(handle.state().completed);
-    assert_eq!(std::fs::read_to_string(app.workspace_dir().join("plan.txt")).expect("written"), "plan");
+    // `chats:pendingAttention`: the Inbox reads the detached wait from here.
+    let detached = |a: &aiden_e2e::AppHarness, chat_id: &str| {
+        a.state()
+            .pending_attention(Some(&aiden_json::Value::Array(vec![aiden_json::Value::from(chat_id)])))
+            .unwrap_or_default()
+            .iter()
+            .any(|w| w.kind == aiden_chat_orchestration::pending_attention::ChatPendingAttentionKind::Detached)
+    };
+    app.wait_until("the detached wait", |a| detached(a, &chat_id));
+    app.wait_until("the run finishes in the background", |_| handle.state().completed);
+    let results = handle.state().results;
+    assert_eq!(results.len(), 1, "one tool result: {results:?}");
+    assert_eq!(results[0].0, "write_file");
+    assert!(
+        aiden_json::to_string(&results[0].1)
+            .contains("Approval is unavailable while this response continues in the background."),
+        "the model is told the approval is unavailable: {results:?}"
+    );
+    assert!(!app.workspace_dir().join("plan.txt").exists(), "the detached write never ran");
+
+    app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.clone() }));
+    app.wait_until("the chat reopens", |a| a.has_text_containing("Write the plan file"));
+    assert!(app.button("Allow once").is_none(), "a detached approval cannot be answered");
+    app.wait_until("returning dismisses the wait", |a| !detached(a, &chat_id));
 }
 
 /// rust-only: each chat replies on its own. A second chat sends while the first is still

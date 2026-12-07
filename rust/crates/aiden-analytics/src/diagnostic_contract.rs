@@ -1,14 +1,19 @@
-//! The diagnostics contract (`main/services/diagnostics-contract.ts`), the v0.2 part the journal
-//! relies on: the event shape, event-name and field validation, the production export projection,
-//! error classification/fingerprints, the legacy adapter's event mapping, and ISO timestamps.
+//! The diagnostics contract (`main/services/diagnostics-contract.ts`): the event shape,
+//! event-name and field validation, the production export projection, diagnostic text
+//! sanitization, error classification/fingerprints, the legacy adapter's event mapping, and ISO
+//! timestamps.
 //!
-//! The full TS field catalogue (route templates, renderer references, MCP failure codes) ports
-//! with `diagnostics-contract.test.ts` at its later milestone; everything here is what the journal
-//! itself needs to admit, redact and write a record.
+//! The JS-runtime-only adversarial cases of `projectDiagnosticError` (proxy traps, getters that
+//! throw, a revocable proxy) are modelled by [`DiagnosticError`]: the Rust projection never reads
+//! error text, only the typed `name`, `code`, `status` and `cause` fields, so no untrusted object
+//! is ever inspected.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-use aiden_json::{Object, Value};
+use aiden_json::{JsString, Object, Value};
+use fancy_regex::Regex as FancyRegex;
+use icu_normalizer::ComposingNormalizerBorrowed;
 use sha2::{Digest, Sha256};
 
 /// `DIAGNOSTIC_EVENT_VERSION`.
@@ -498,6 +503,18 @@ impl EventInput {
         self.code = Some(code);
         self
     }
+
+    /// With an operation id (only `op-<16 hex>` survives).
+    pub fn operation_id(mut self, operation_id: &str) -> Self {
+        self.operation_id = Some(operation_id.to_owned());
+        self
+    }
+
+    /// With a duration.
+    pub fn duration_ms(mut self, duration_ms: f64) -> Self {
+        self.duration_ms = Some(duration_ms);
+        self
+    }
 }
 
 /// A `DiagnosticEventV1`.
@@ -555,7 +572,15 @@ impl Event {
     }
 }
 
-fn safe_operation_id(value: Option<&str>) -> Option<String> {
+/// `createDiagnosticOperationId`: `op-` and the first 16 hex digits of a random UUID.
+pub fn create_operation_id() -> String {
+    let uuid = aiden_core::IdSource::uuid(&aiden_core::RandomIds);
+    let hex: String = uuid.chars().filter(|c| *c != '-').take(16).collect();
+    format!("op-{hex}")
+}
+
+/// `safeOperationId`: only main-generated `op-<16 hex>` ids survive.
+pub fn safe_operation_id(value: Option<&str>) -> Option<String> {
     let value = value?;
     let bytes = value.as_bytes();
     if bytes.len() != 19 || !value.starts_with("op-") {
@@ -593,25 +618,131 @@ fn safe_event_name(value: &str) -> String {
     if is_safe_name(candidate) && valid_event_name(candidate) { candidate.to_owned() } else { "unknown".to_owned() }
 }
 
-fn sanitize_text(value: &str, max_len: usize) -> String {
-    let mut out = String::new();
-    for c in value.chars() {
-        if out.chars().count() >= max_len {
-            break;
-        }
-        if c.is_control() {
-            out.push(' ');
-        } else {
-            out.push(c);
-        }
+/// `BARE_CREDENTIAL_TOKEN` (`renderer/shared/credential-tokens.ts`): self-identifying credentials.
+const BARE_CREDENTIAL_TOKEN: &str = r"(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|SG\.[0-9A-Za-z_-]{12,}\.[0-9A-Za-z_-]{12,}|eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}|gh[pousr]_[0-9A-Za-z]{16,}|github_pat_[0-9A-Za-z_]{16,}|glpat-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z]{10,}|npm_[0-9A-Za-z]{10,}|pypi-[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|xox[baprs]-[0-9A-Za-z-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|(?:r8_|gsk_|pplx-|csk-|nvapi-)[0-9A-Za-z_-]{16,}|tskey-(?:auth|api)-[0-9A-Za-z_-]{16,}|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}:[0-9A-Za-z_-]{16,})(?![A-Za-z0-9])";
+
+/// `CREDENTIAL_ASSIGNMENT`: `password=…`, `api_key: …`, quoted values included.
+const CREDENTIAL_ASSIGNMENT: &str = r#"(?i)((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))(?:(?:Basic|Bearer)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)"#;
+
+/// `AUTHORIZATION_VALUE`: `Basic …` / `Bearer …`.
+const AUTHORIZATION_VALUE: &str = r"(?i)(?<![A-Za-z0-9])(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+";
+/// `CREDENTIAL_URL`: URL userinfo.
+const CREDENTIAL_URL: &str = r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@";
+/// `URL_VALUE`. JS `\b` under the `u` flag is the ASCII word boundary (NFKC has already folded
+/// the case-folding exceptions), so it is spelled as ASCII lookarounds here: fancy-regex's `\b` is
+/// Unicode-aware and would keep an identifier glued to a non-ASCII letter (`日本<32 hex>`) unredacted.
+const URL_VALUE: &str = r#"(?i)(?<![0-9A-Za-z_])(?:https?|wss?|file)://[^\s"'`<>]+"#;
+/// `WINDOWS_PATH`.
+const WINDOWS_PATH: &str = r#"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n"'`<>;,]+"#;
+/// `UNC_PATH`.
+const UNC_PATH: &str = r#"(?<![A-Za-z0-9])\\\\[^\r\n"'`<>;,]+"#;
+/// `POSIX_PATH`.
+const POSIX_PATH: &str = r#"(?m)(^|[\s("'`=:])\/(?:Applications|Library|System|Users|Volumes|bin|dev|etc|home|mnt|opt|private|root|sbin|srv|tmp|usr|var)(?:\/[^\r\n)"'`<>;,]*)?"#;
+/// `GENERIC_POSIX_PATH`.
+const GENERIC_POSIX_PATH: &str = r#"(?m)(^|[\s("'`=:])\/(?!\/)(?:[^/\s"'`<>;,]+\/)+[^\s)"'`<>;,]*"#;
+/// `CONTROL_CHARACTERS`.
+const CONTROL_CHARACTERS: &str = "[\u{0000}-\u{0008}\u{000b}\u{000c}\u{000e}-\u{001f}\u{007f}-\u{009f}]";
+/// `LONG_IDENTIFIER`.
+const LONG_IDENTIFIER: &str = r"(?i)(?<![0-9A-Za-z_])[0-9a-f]{32,}(?![0-9A-Za-z_])";
+/// `UUID_VALUE`.
+const UUID_VALUE: &str =
+    r"(?i)(?<![0-9A-Za-z_])[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![0-9A-Za-z_])";
+
+struct SanitizerPattern {
+    pattern: FancyRegex,
+    replacement: &'static str,
+}
+
+/// Every pattern compiled, in order; `None` when any failed, so the sanitizer withholds the whole
+/// text instead of running with a pattern missing (fail closed: nothing private leaves it).
+static SANITIZERS: LazyLock<Option<Vec<SanitizerPattern>>> = LazyLock::new(|| {
+    // Order matters: the same order as `sanitizeDiagnosticText`.
+    let patterns: [(&str, &'static str); 10] = [
+        (CONTROL_CHARACTERS, " "),
+        (CREDENTIAL_ASSIGNMENT, "$1[REDACTED]"),
+        (AUTHORIZATION_VALUE, "[REDACTED AUTHORIZATION]"),
+        (BARE_CREDENTIAL_TOKEN, "[REDACTED TOKEN]"),
+        (CREDENTIAL_URL, "$1[REDACTED]@"),
+        (URL_VALUE, "[REDACTED URL]"),
+        (WINDOWS_PATH, "[REDACTED PATH]"),
+        (UNC_PATH, "[REDACTED PATH]"),
+        (POSIX_PATH, "$1[REDACTED PATH]"),
+        (GENERIC_POSIX_PATH, "$1[REDACTED PATH]"),
+    ];
+    // Every pattern is a compile-time constant; the sanitizer tests fail if one stops compiling.
+    patterns
+        .into_iter()
+        .chain([(UUID_VALUE, "[REDACTED ID]"), (LONG_IDENTIFIER, "[REDACTED ID]")])
+        .map(|(pattern, replacement)| {
+            FancyRegex::new(pattern).ok().map(|pattern| SanitizerPattern { pattern, replacement })
+        })
+        .collect()
+});
+
+static WHITESPACE: LazyLock<Option<FancyRegex>> = LazyLock::new(|| FancyRegex::new(r"\s+").ok());
+
+/// The scrubbing half of [`sanitize_diagnostic_text`]: `None` when a pattern is missing or a
+/// match fails at run time (fancy-regex's backtrack limit on hostile input), never a panic and
+/// never a partly scrubbed text.
+fn scrub(value: &str) -> Option<String> {
+    let nfkc = ComposingNormalizerBorrowed::new_nfkc().normalize(value);
+    let mut text = nfkc.into_owned();
+    for sanitizer in SANITIZERS.as_ref()? {
+        text = sanitizer.pattern.try_replacen(&text, 0, sanitizer.replacement).ok()?.into_owned();
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    Some(WHITESPACE.as_ref()?.try_replacen(&text, 0, " ").ok()?.into_owned())
+}
+
+/// `sanitizeDiagnosticText`: NFKC, credential/URL/path/identifier removal, control characters to
+/// spaces, whitespace collapse, then `slice(0, maxLength)` in UTF-16 units.
+pub fn sanitize_diagnostic_text(value: &str, max_length: usize) -> String {
+    // A text the scrubber could not finish is withheld whole (an empty field is dropped).
+    let Some(text) = scrub(value) else { return String::new() };
+    let text = JsString::from(text.trim());
+    if text.utf16_len() > max_length {
+        // `String.prototype.slice` can cut a surrogate pair in half; the JSON writer emits U+FFFD.
+        JsString::from_utf16(&text.to_utf16()[..max_length]).as_str().to_owned()
+    } else {
+        text.as_str().to_owned()
+    }
+}
+
+/// `String.prototype.slice(0, max)` in UTF-16 units, without the full sanitizer.
+fn clip_text(value: &str, max_length: usize) -> String {
+    let text = JsString::from(value);
+    if text.utf16_len() > max_length {
+        JsString::from_utf16(&text.to_utf16()[..max_length]).as_str().to_owned()
+    } else {
+        value.to_owned()
+    }
 }
 
 fn enumerated(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "causeCode" => Some(&CODES),
+        "compactionFailure" => Some(&[
+            "summary-budget",
+            "summary-provider",
+            "budget-recovery",
+            "journal",
+            "host-inference",
+            "host-policy",
+            "local-compiler",
+            "other",
+        ]),
         "compactionReason" => Some(&["threshold", "overflow", "manual"]),
+        "localCompilerCause" => Some(&[
+            "history_limit",
+            "unsafe_boundary",
+            "empty_summary",
+            "insufficient_reduction",
+            "busy",
+            "cancelled",
+            "timeout",
+            "worker_failed",
+            "worker_exited",
+            "cleanup_failed",
+        ]),
         "failurePhase" => Some(&[
             "renderer-script",
             "renderer-promise",
@@ -629,6 +760,33 @@ fn enumerated(key: &str) -> Option<&'static [&'static str]> {
         "mcpFailure" => Some(&MCP_FAILURE_CODES),
         "oauthError" => Some(&MCP_OAUTH_ERROR_CODES),
         "serverHostKind" => Some(&MCP_SERVER_HOST_KINDS),
+        "providerCategory" => Some(&[
+            "authentication",
+            "quota",
+            "rate_limit",
+            "context_window",
+            "context_management",
+            "output_limit",
+            "interrupted",
+            "timeout",
+            "service_unavailable",
+            "model_unavailable",
+            "network",
+            "invalid_request",
+            "unknown",
+        ]),
+        "transportCause" => Some(&[
+            "connection-error",
+            "dns",
+            "connection-reset",
+            "connection-refused",
+            "socket-closed",
+            "websocket-closed",
+            "fetch-failed",
+            "network-unknown",
+        ]),
+        "arch" => Some(&["arm64", "ia32", "universal", "unknown", "x64"]),
+        "failureCategory" => Some(&["command-failed", "invalid-response", "timed-out"]),
         "recoveryStage" => Some(&["local-compiler", "semantic-summary", "checkpoint"]),
         "origin" => Some(&["uncaughtException", "unhandledRejection", "unknown"]),
         "platform" => {
@@ -649,10 +807,43 @@ fn enumerated(key: &str) -> Option<&'static [&'static str]> {
             "unknown",
             "unavailable",
         ]),
+        "remoteCode" => Some(&[
+            "authentication_failed",
+            "cancelled",
+            "contract_invalid",
+            "credential_revoked",
+            "forbidden",
+            "internal_error",
+            "not_found",
+            "rate_limited",
+            "request_failed",
+            "timeout",
+            "unavailable",
+            "unknown",
+        ]),
+        "latencyBucket" => Some(&["2s-plus", "5s-plus", "10s-plus"]),
+        "method" => Some(&["CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"]),
         "profile" | "runtimeProfile" => Some(&["development", "production"]),
         "rendererContext" => Some(&["root", "router", "subtree", "window"]),
+        "routeCategory" => Some(&[
+            "bots",
+            "chats",
+            "files",
+            "git",
+            "health",
+            "pairing",
+            "schedules",
+            "speech",
+            "usage",
+            "workspaces",
+            "unknown",
+        ]),
         "signal" => Some(&["SIGHUP", "SIGINT", "SIGTERM"]),
         "statusClass" => Some(&["2xx", "4xx", "5xx"]),
+        "storeClass" => {
+            Some(&["cache", "chat", "config", "health", "journal", "settings", "subagent", "unknown", "usage"])
+        }
+        "tailscalePhase" => Some(&["node", "serve"]),
         "transport" => Some(&["http", "stdio"]),
         _ => None,
     }
@@ -706,13 +897,66 @@ fn valid_reference_id(value: &str) -> bool {
     groups[2].starts_with('4') && matches!(groups[3].bytes().next(), Some(b'8' | b'9' | b'a' | b'b'))
 }
 
-fn normalized_string_field(key: &str, value: &str) -> Option<String> {
-    let sanitized = sanitize_text(value, MAX_DIAGNOSTIC_FIELD_LENGTH);
-    if sanitized.is_empty() {
+fn normalized_route(value: &str) -> Option<String> {
+    if value.is_empty() || value.chars().count() > MAX_DIAGNOSTIC_FIELD_LENGTH {
         return None;
     }
-    if key == "referenceId" {
-        return valid_reference_id(&sanitized).then_some(sanitized);
+    if !value.starts_with('/')
+        || value.contains("//")
+        || value.chars().any(|c| matches!(c, '?' | '%' | '#' | '@' | '\\') || c.is_whitespace())
+    {
+        return None;
+    }
+    for segment in value.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if let Some(rest) = segment.strip_prefix(':') {
+            let bytes = rest.as_bytes();
+            if bytes.is_empty()
+                || !bytes[0].is_ascii_lowercase()
+                || bytes.len() > 64
+                || !bytes.iter().all(|b| b.is_ascii_alphanumeric())
+            {
+                return None;
+            }
+        } else {
+            let bytes = segment.as_bytes();
+            if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+                return None;
+            }
+            if bytes.len() > 128 || !bytes.iter().all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(b)) {
+                return None;
+            }
+        }
+    }
+    Some(value.to_owned())
+}
+
+fn safe_version(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphanumeric())
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b'-'))
+}
+
+fn safe_reference(value: &str) -> bool {
+    value.strip_prefix("RD-").is_some_and(|rest| {
+        (8..=80).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn normalized_string_field(key: &str, value: &str) -> Option<String> {
+    // Route templates are structural constants emitted by the router itself.
+    if key == "route" {
+        return normalized_route(value);
+    }
+    if key == "referenceId" && valid_reference_id(value) {
+        return Some(value.to_owned());
+    }
+    let sanitized = sanitize_diagnostic_text(value, MAX_DIAGNOSTIC_FIELD_LENGTH);
+    if sanitized.is_empty() {
+        return None;
     }
     if let Some(allowed) = enumerated(key) {
         return allowed.contains(&sanitized.as_str()).then_some(sanitized);
@@ -725,6 +969,10 @@ fn normalized_string_field(key: &str, value: &str) -> Option<String> {
         "fingerprint" | "serverRef" => hex_fingerprint(&sanitized).then_some(sanitized),
         "errno" => safe_errno(&sanitized).then_some(sanitized),
         "legacyScope" => is_safe_name(&sanitized).then_some(sanitized),
+        "referenceId" => safe_reference(&sanitized).then_some(sanitized),
+        "appVersion" | "chromeVersion" | "electronVersion" | "nodeVersion" => {
+            safe_version(&sanitized).then_some(sanitized)
+        }
         "message" => Some(sanitized),
         _ => None,
     }
@@ -857,6 +1105,12 @@ impl DiagnosticError {
     /// With an HTTP status.
     pub fn with_status(mut self, status: i64) -> Self {
         self.status = Some(status);
+        self
+    }
+
+    /// With a cause.
+    pub fn with_cause(mut self, cause: Self) -> Self {
+        self.cause = Some(Box::new(cause));
         self
     }
 }
@@ -1018,7 +1272,7 @@ pub fn legacy_fields(scope: &str, message: Option<String>, projection: Option<&E
 /// text redacts credentials and paths before it can reach a development journal.
 pub fn legacy_text(values: impl IntoIterator<Item = String>) -> String {
     let joined = values.into_iter().collect::<Vec<_>>().join(" ");
-    sanitize_text(&redact_free_text(&joined), 1_024)
+    clip_text(&redact_free_text(&joined), 1_024)
 }
 
 fn credential_key(token: &str) -> bool {
@@ -1202,5 +1456,35 @@ mod tests {
         assert_eq!(first.error_type, "BotRuntimeInventoryLeaseInvalidError");
         assert_eq!(second.error_type, "BotCapabilityUnavailableError");
         assert_ne!(first.fingerprint, second.fingerprint);
+    }
+
+    #[test]
+    fn every_sanitizer_pattern_compiles() {
+        assert_eq!(SANITIZERS.as_ref().map(Vec::len), Some(12));
+        assert!(WHITESPACE.is_some());
+    }
+
+    #[test]
+    fn identifiers_glued_to_non_ascii_letters_are_still_redacted() {
+        // JS `\b` (u flag) is the ASCII boundary: `日本` is not a word character there.
+        let hex = "0123456789abcdef0123456789abcdef";
+        assert_eq!(sanitize_diagnostic_text(&format!("日本{hex}"), 500), "日本[REDACTED ID]");
+        assert_eq!(sanitize_diagnostic_text("éa1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", 500), "é[REDACTED ID]");
+        assert_eq!(sanitize_diagnostic_text("voirhttps://example.test/x", 500), "voirhttps://example.test/x");
+        assert_eq!(sanitize_diagnostic_text("ü https://example.test/x", 500), "ü [REDACTED URL]");
+    }
+
+    #[test]
+    fn bare_tokens_are_case_sensitive_like_ts() {
+        // `BARE_CREDENTIAL_TOKEN` has no `i` flag: `sk-` is a token prefix, `SK-` is not.
+        assert_eq!(sanitize_diagnostic_text("key sk-abcdefgh12", 500), "key [REDACTED TOKEN]");
+        assert_eq!(sanitize_diagnostic_text("key SK-ABCDEFGH12", 500), "key SK-ABCDEFGH12");
+    }
+
+    #[test]
+    fn hostile_input_never_panics_and_never_leaks_partly_scrubbed_text() {
+        let hostile = format!("/{}", "a/".repeat(200_000));
+        let out = sanitize_diagnostic_text(&hostile, 500);
+        assert!(out.is_empty() || out == "[REDACTED PATH]", "{out}");
     }
 }

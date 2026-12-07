@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use aiden_feature_settings::web_search::{
     CLOUDFLARE_CLAIRIC_MODEL, WebFetchExtractSettingsDoc, WebFetchSettingsDoc, WebFetchSnapshot,
+    WebSearchExistingAuthModelView, WebSearchExistingAuthOptionView, WebSearchExistingAuthStatusView,
     WebSearchExistingAuthView, WebSearchProviderView, WebSearchRouteReadinessView, WebSearchSnapshot,
     normalize_web_extract_account_id, route_for_selection,
 };
@@ -16,11 +17,16 @@ use aiden_json::{Object, Value, json};
 use aiden_secrets::provider_keys::ProviderKeyStore;
 use aiden_web::extract_keys::WEB_EXTRACT_POOL_ID;
 use aiden_web::search::adapters::{shipped_adapters, web_search_adapter_available};
+use aiden_web::search::existing_auth::{ExistingAuthBindingState, ExistingAuthRendererStatus};
 use aiden_web::search::key_pool::{KeyPoolStrategy, KeyPoolTracker, RendererState, renderer_state};
 use aiden_web::search::registry::{
     ConfigurationStatus, CredentialKind, CredentialMode, ProviderConfig, ProviderReadiness, ReleaseState, RouteEntry,
     Selection, WEB_SEARCH_PROVIDER_IDS, WebSearchSettings, fresh_web_search_settings, normalize_web_search_settings,
     parse_web_search_settings, web_search_provider_definition, web_search_route_entry_ready,
+};
+use aiden_web::search::rollout::{
+    WebSearchRolloutMutation, WebSearchRolloutPolicy, assert_web_search_rollout_mutation_allowed,
+    web_search_provider_visible, web_search_settings_for_rollout,
 };
 use aiden_web::search::{WebSearchService, resolve_web_search_settings_for_foreground};
 use aiden_web::web_search_credentials::{IsCurrent, WebSearchCredentialAccess, WebSearchSecretPort};
@@ -174,10 +180,60 @@ fn persist_web_search(app: &mut App, next: &WebSearchSettings) -> Result<WebSear
     web_search_snapshot(app)
 }
 
+/// The process's pinned provider-zoo rollout (`webSearchRollout`).
+fn rollout(app: &App) -> WebSearchRolloutPolicy {
+    app.services.web_tools.rollout()
+}
+
+/// `assertWebSearchRolloutMutationAllowed(mutation, providerId, webSearchRollout)`.
+fn fence(app: &App, mutation: WebSearchRolloutMutation, provider_id: Option<&str>) -> Result<(), String> {
+    assert_web_search_rollout_mutation_allowed(mutation, provider_id, rollout(app))
+}
+
+fn status_view(status: &ExistingAuthRendererStatus) -> WebSearchExistingAuthStatusView {
+    WebSearchExistingAuthStatusView {
+        target_provider_id: status.target_provider_id.to_owned(),
+        state: status.state.as_str().to_owned(),
+        configured: status.configured,
+        source_provider_id: status.source_provider_id.clone(),
+        model_id: status.model_id.clone(),
+    }
+}
+
+/// `existingAuth` for the snapshot: options and redacted status. Without the service (a test app
+/// that never installed it) the state reads `invalid`, as TS reads a failing service.
+fn existing_auth_view(app: &App) -> WebSearchExistingAuthView {
+    let Some(service) = app.services.web_tools.existing_auth() else {
+        return WebSearchExistingAuthView {
+            options: Vec::new(),
+            status: WebSearchExistingAuthStatusView {
+                state: ExistingAuthBindingState::Invalid.as_str().to_owned(),
+                ..WebSearchExistingAuthStatusView::default()
+            },
+        };
+    };
+    let options = service
+        .options()
+        .into_iter()
+        .map(|option| WebSearchExistingAuthOptionView {
+            source_provider_id: option.source_provider_id,
+            label: option.label,
+            available: option.available,
+            models: option
+                .models
+                .into_iter()
+                .map(|model| WebSearchExistingAuthModelView { id: model.id, label: model.label })
+                .collect(),
+        })
+        .collect();
+    WebSearchExistingAuthView { options, status: status_view(&service.status()) }
+}
+
 fn provider_view(
     id: &str,
     settings: &WebSearchSettings,
     creds: &WebSearchCredentialAccess,
+    has_existing_provider_auth: bool,
 ) -> Option<WebSearchProviderView> {
     let def = web_search_provider_definition(id)?;
     let config = settings.config(id);
@@ -192,10 +248,15 @@ fn provider_view(
     let has_endpoint = config.and_then(|c| c.endpoint.as_deref()).is_some_and(|e| !e.is_empty());
     let has_zone = config.and_then(|c| c.zone.as_deref()).is_some_and(|z| !z.is_empty());
     let has_adapter = web_search_adapter_available(id);
+    // `hasExistingProviderAuth`: only OpenAI, and only while its binding re-verifies as ready.
+    let has_existing_provider_auth = has_existing_provider_auth && id == "openai";
 
     let mut configured_modes = Vec::new();
     if has_credential {
         configured_modes.push(CredentialMode::ApiKey);
+    }
+    if has_existing_provider_auth {
+        configured_modes.push(CredentialMode::ExistingProviderAuth);
     }
     if has_endpoint && def.credential_kind == CredentialKind::Endpoint {
         configured_modes.push(CredentialMode::Endpoint);
@@ -214,7 +275,7 @@ fn provider_view(
                 }
             }
             CredentialKind::ApiKey => {
-                if has_credential {
+                if has_credential || has_existing_provider_auth {
                     (ConfigurationStatus::Configured, has_adapter)
                 } else {
                     (ConfigurationStatus::NeedsSetup, false)
@@ -266,19 +327,29 @@ fn provider_view(
 
 /// `webSearch:get`.
 pub fn web_search_snapshot(app: &App) -> Result<WebSearchSnapshot, String> {
-    let settings = resolve_settings(app)?;
+    // The rollout is an immutable projection: the durable document stays untouched, so re-enabling
+    // the provider zoo restores the saved route, configs and credentials exactly.
+    let policy = rollout(app);
+    let settings = web_search_settings_for_rollout(&resolve_settings(app)?, policy);
     let creds = web_search_credentials(app);
-    let providers: Vec<WebSearchProviderView> =
-        WEB_SEARCH_PROVIDER_IDS.iter().filter_map(|id| provider_view(id, &settings, &creds)).collect();
+    let existing_auth = existing_auth_view(app);
+    let existing_auth_ready = existing_auth.status.state == ExistingAuthBindingState::Ready.as_str();
+    let providers: Vec<WebSearchProviderView> = WEB_SEARCH_PROVIDER_IDS
+        .iter()
+        .filter(|id| web_search_provider_visible(id, policy))
+        .filter_map(|id| provider_view(id, &settings, &creds, existing_auth_ready))
+        .collect();
+    let readiness = |provider_id: &str| {
+        let modes = providers.iter().find(|p| p.id == provider_id).map(|p| &p.configured_credential_modes);
+        ProviderReadiness {
+            has_credential: modes.is_some_and(|modes| modes.contains(&CredentialMode::ApiKey)),
+            has_existing_provider_auth: modes
+                .is_some_and(|modes| modes.contains(&CredentialMode::ExistingProviderAuth)),
+        }
+    };
     let route = route_for_selection(&settings.selection);
     let service = WebSearchService::new(shipped_adapters());
-    let availability = service.availability(&settings, &|provider_id| {
-        let has_cred = providers
-            .iter()
-            .find(|p| p.id == provider_id)
-            .is_some_and(|p| p.configured_credential_modes.contains(&CredentialMode::ApiKey));
-        ProviderReadiness { has_credential: has_cred, has_existing_provider_auth: false }
-    });
+    let availability = service.availability(&settings, &|provider_id| readiness(provider_id));
     let route_readiness: Vec<WebSearchRouteReadinessView> = route
         .iter()
         .enumerate()
@@ -290,14 +361,10 @@ pub fn web_search_snapshot(app: &App) -> Result<WebSearchSnapshot, String> {
                     configuration_status: av.configuration_status,
                 }
             } else {
-                let has_cred = providers
-                    .iter()
-                    .find(|p| p.id == entry.provider_id)
-                    .is_some_and(|p| p.configured_credential_modes.contains(&CredentialMode::ApiKey));
                 let ready = web_search_route_entry_ready(
                     entry,
                     settings.config(&entry.provider_id),
-                    ProviderReadiness { has_credential: has_cred, has_existing_provider_auth: false },
+                    readiness(&entry.provider_id),
                 ) && web_search_adapter_available(&entry.provider_id);
                 WebSearchRouteReadinessView {
                     provider_id: entry.provider_id.clone(),
@@ -317,12 +384,39 @@ pub fn web_search_snapshot(app: &App) -> Result<WebSearchSnapshot, String> {
         providers,
         route,
         route_readiness,
-        existing_auth: WebSearchExistingAuthView::default(),
+        existing_auth,
     })
+}
+
+/// `webSearch:existingAuth:consent`: a provider-scoped confirmation; route and switch untouched.
+pub fn web_search_consent_existing_auth(
+    app: &mut App,
+    source_provider_id: &str,
+    model_id: &str,
+) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::ExistingAuth, None)?;
+    let service = app.services.web_tools.existing_auth().ok_or("Web Search existing sign-in is unavailable.")?;
+    let request = json!({
+        "targetProviderId": "openai",
+        "sourceProviderId": source_provider_id,
+        "modelId": model_id,
+        "consent": true,
+    });
+    service.consent(&request, &|| true).map_err(|error| error.message)?;
+    web_search_snapshot(app)
+}
+
+/// `webSearch:existingAuth:revoke`: removes only the Web Search binding; the model credential stays.
+pub fn web_search_revoke_existing_auth(app: &mut App) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::ExistingAuth, None)?;
+    let service = app.services.web_tools.existing_auth().ok_or("Web Search existing sign-in is unavailable.")?;
+    service.revoke(&|| true).map_err(|error| error.message)?;
+    web_search_snapshot(app)
 }
 
 /// `webSearch:setEnabled`.
 pub fn web_search_set_enabled(app: &mut App, enabled: bool) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::SetEnabled, None)?;
     let mut settings = resolve_settings_for_write(app)?;
     settings.enabled = enabled;
     persist_web_search(app, &settings)
@@ -330,6 +424,7 @@ pub fn web_search_set_enabled(app: &mut App, enabled: bool) -> Result<WebSearchS
 
 /// `webSearch:setSelection`.
 pub fn web_search_set_selection(app: &mut App, selection: &Selection) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::SetSelection, None)?;
     let mut settings = resolve_settings_for_write(app)?;
     settings.selection = selection.clone();
     persist_web_search(app, &settings)
@@ -337,6 +432,7 @@ pub fn web_search_set_selection(app: &mut App, selection: &Selection) -> Result<
 
 /// `webSearch:setAutomaticRoute`.
 pub fn web_search_set_automatic_route(app: &mut App, route: &[RouteEntry]) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::SetAutomaticRoute, None)?;
     let mut settings = resolve_settings_for_write(app)?;
     let fallback_on = match &settings.selection {
         Selection::Automatic { fallback_on, .. } => fallback_on.clone(),
@@ -354,6 +450,7 @@ pub fn web_search_set_provider_config(
     provider_id: &str,
     config: &ProviderConfig,
 ) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::SetProviderConfig, Some(provider_id))?;
     let mut settings = resolve_settings_for_write(app)?;
     if let Some((_, existing)) = settings.provider_config.iter_mut().find(|(id, _)| id == provider_id) {
         *existing = config.clone();
@@ -365,6 +462,7 @@ pub fn web_search_set_provider_config(
 
 /// `webSearch:setCredential`: stores the key in `ProviderKeyStore` via `WebSearchCredentialAccess`.
 pub fn web_search_set_credential(app: &mut App, provider_id: &str, key: &str) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     let settings = resolve_settings(app)?;
     let creds = web_search_credentials(app);
     let reference = creds.reference(provider_id, settings.config(provider_id))?;
@@ -374,6 +472,7 @@ pub fn web_search_set_credential(app: &mut App, provider_id: &str, key: &str) ->
 
 /// `webSearch:removeCredential`: deletes the provider's key/family via `WebSearchCredentialAccess`.
 pub fn web_search_remove_credential(app: &mut App, provider_id: &str) -> Result<WebSearchSnapshot, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     let settings = resolve_settings(app)?;
     let creds = web_search_credentials(app);
     let reference = creds.reference(provider_id, settings.config(provider_id))?;
@@ -398,6 +497,7 @@ pub fn web_search_key_pool_add(
     key: &str,
     label: Option<&str>,
 ) -> Result<RendererState, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     let settings = resolve_settings(app)?;
     let creds = web_search_credentials(app);
     let reference = creds.reference(provider_id, settings.config(provider_id))?;
@@ -407,6 +507,7 @@ pub fn web_search_key_pool_add(
 
 /// `webSearch:keyPool:remove`.
 pub fn web_search_key_pool_remove(app: &mut App, provider_id: &str, entry_id: &str) -> Result<RendererState, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     let settings = resolve_settings(app)?;
     let creds = web_search_credentials(app);
     let reference = creds.reference(provider_id, settings.config(provider_id))?;
@@ -421,6 +522,7 @@ pub fn web_search_key_pool_reorder(
     provider_id: &str,
     ordered_ids: &[String],
 ) -> Result<RendererState, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     let settings = resolve_settings(app)?;
     let creds = web_search_credentials(app);
     let reference = creds.reference(provider_id, settings.config(provider_id))?;
@@ -434,6 +536,7 @@ pub fn web_search_key_pool_set_strategy(
     provider_id: &str,
     strategy: KeyPoolStrategy,
 ) -> Result<RendererState, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     let settings = resolve_settings(app)?;
     let creds = web_search_credentials(app);
     let reference = creds.reference(provider_id, settings.config(provider_id))?;
@@ -451,6 +554,7 @@ pub fn web_search_key_pool_reset_cooldown(
     provider_id: &str,
     entry_id: &str,
 ) -> Result<RendererState, String> {
+    fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
     shared_tracker(app).clear(provider_id, Some(entry_id));
     web_search_key_pool_get(app, provider_id)
 }
@@ -665,5 +769,128 @@ mod tests {
         let s5 = web_search_key_pool_remove(&mut app, "tavily", &s3.entries[0].id).unwrap();
         assert_eq!(s5.entries.len(), 1);
         assert_eq!(s5.entries[0].label, "Primary");
+    }
+
+    fn test_app_with_env(temp: &TempDir, env: EnvSnapshot) -> App {
+        install_memory_keyring_for_test();
+        let paths = test_profile(temp.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        bootstrap(&paths).unwrap();
+        App::new(paths, launch_env(&env, Platform::MacOs, (1280.0, 800.0)))
+    }
+
+    fn save_openai_key(app: &App, key: &str) {
+        let credential = match json!({ "type": "api_key", "key": key }) {
+            Value::Object(object) => object,
+            _ => unreachable!(),
+        };
+        app.services
+            .provider_services
+            .pi_credentials
+            .modify("openai", Box::new(move |_| Ok(Some(credential))), None)
+            .unwrap();
+    }
+
+    #[test]
+    fn consenting_to_reuse_an_openai_sign_in_makes_openai_web_search_ready_and_revoke_keeps_the_key() {
+        let temp = TempDir::new().unwrap();
+        let mut app = test_app(&temp);
+        let secret = "sk-existing-auth-sentinel-7c1d";
+
+        // Nothing stored: OpenAI is offered but unavailable, and the status is not consented.
+        let before = web_search_snapshot(&app).unwrap();
+        assert_eq!(before.existing_auth.status.state, "not-consented");
+        let openai = before.existing_auth.options.iter().find(|o| o.source_provider_id == "openai").unwrap();
+        assert!(!openai.available);
+        assert_eq!(
+            before.providers.iter().find(|p| p.id == "openai").unwrap().configuration_status,
+            ConfigurationStatus::NeedsSetup
+        );
+
+        save_openai_key(&app, secret);
+        let offered = web_search_snapshot(&app).unwrap();
+        let openai = offered.existing_auth.options.iter().find(|o| o.source_provider_id == "openai").unwrap();
+        assert!(openai.available);
+        let model = openai.models.first().expect("a catalog model that speaks the Responses API").id.clone();
+        // Codex sign-in is listed but never offered.
+        assert!(offered.existing_auth.options.iter().any(|o| o.source_provider_id == "openai-codex" && !o.available));
+
+        let consented = web_search_consent_existing_auth(&mut app, "openai", &model).unwrap();
+        assert_eq!(consented.existing_auth.status.state, "ready");
+        assert!(consented.existing_auth.status.configured);
+        assert_eq!(consented.existing_auth.status.source_provider_id.as_deref(), Some("openai"));
+        assert_eq!(consented.existing_auth.status.model_id.as_deref(), Some(model.as_str()));
+        let view = consented.providers.iter().find(|p| p.id == "openai").unwrap();
+        assert_eq!(view.configuration_status, ConfigurationStatus::Configured);
+        assert!(view.ready);
+        assert_eq!(view.configured_credential_modes, vec![CredentialMode::ExistingProviderAuth]);
+        // Consent never touches the route or the global switch.
+        assert_eq!(consented.settings, before.settings);
+
+        // The binding is owner-only and records identity, never the key.
+        let file =
+            app.paths.user_data.join(crate::hosts::web_search_existing_auth::WEB_SEARCH_EXISTING_AUTH_BINDINGS_FILE);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(secret));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // The turn path resolves the exact OpenAI Responses identity from the same service.
+        let resolved = app.services.web_tools.existing_auth().unwrap().resolve().unwrap();
+        let adapter = crate::hosts::web_search_existing_auth::adapter_auth(resolved);
+        assert_eq!(adapter.credential, secret);
+        assert_eq!(adapter.model_id, model);
+        assert_eq!(adapter.target_provider_id, "openai");
+        assert_eq!(adapter.model_api, "openai-responses");
+        assert_eq!(adapter.endpoint, aiden_web::search::existing_auth::ExistingAuthEndpoint::OpenAi.as_str());
+        assert_eq!(
+            adapter.headers.iter().find(|(name, _)| name == "Authorization").map(|(_, v)| v.as_str()),
+            Some(format!("Bearer {secret}").as_str())
+        );
+
+        let revoked = web_search_revoke_existing_auth(&mut app).unwrap();
+        assert_eq!(revoked.existing_auth.status.state, "not-consented");
+        assert_eq!(
+            revoked.providers.iter().find(|p| p.id == "openai").unwrap().configuration_status,
+            ConfigurationStatus::NeedsSetup
+        );
+        // Revoke removes only the Web Search binding; the model credential stays.
+        let still = app.services.provider_services.pi_credentials.read("openai", None).unwrap().unwrap();
+        assert_eq!(still.get("key").and_then(Value::as_str), Some(secret));
+    }
+
+    #[test]
+    fn a_rolled_back_provider_zoo_shows_only_exa_and_fences_every_other_mutation() {
+        let temp = TempDir::new().unwrap();
+        let mut app =
+            test_app_with_env(&temp, EnvSnapshot::from_pairs([("AIDEN_WEB_SEARCH_PROVIDER_ZOO_ENABLED", " 0 ")]));
+        let fenced = aiden_web::search::rollout::ROLLBACK_FENCE_MESSAGE;
+
+        let snapshot = web_search_snapshot(&app).unwrap();
+        assert_eq!(snapshot.providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["exa"]);
+        assert!(matches!(&snapshot.selection, Selection::Fixed { provider_id, .. } if provider_id == "exa"));
+
+        assert_eq!(web_search_consent_existing_auth(&mut app, "openai", "gpt-5").unwrap_err(), fenced);
+        assert_eq!(web_search_revoke_existing_auth(&mut app).unwrap_err(), fenced);
+        assert_eq!(web_search_set_credential(&mut app, "brave", "k").unwrap_err(), fenced);
+        assert_eq!(web_search_key_pool_add(&mut app, "brave", "k", None).unwrap_err(), fenced);
+        assert_eq!(
+            web_search_set_selection(
+                &mut app,
+                &Selection::Fixed { provider_id: "brave".into(), credential_mode: CredentialMode::ApiKey }
+            )
+            .unwrap_err(),
+            fenced
+        );
+        assert_eq!(web_search_set_automatic_route(&mut app, &[]).unwrap_err(), fenced);
+        assert_eq!(
+            web_search_set_provider_config(&mut app, "searxng", &ProviderConfig::default()).unwrap_err(),
+            fenced
+        );
+        // The global switch and Exa's credential stay changeable.
+        web_search_set_enabled(&mut app, false).unwrap();
+        web_search_set_credential(&mut app, "exa", "exa-key-rollback").unwrap();
     }
 }

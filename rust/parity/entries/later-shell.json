@@ -4,8 +4,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/quick_chat_handlers.rs"
+    ],
+    "reason": "Wired into the aiden-desktop Quick Chat expandToMain/handoff flow via QuickChatHandlerCore and DesktopHandoffTicketStore in rust/apps/aiden-desktop/src/quick_chat/window.rs (QuickChatWindow::qc_expand_to_main).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "597168fbfc17f3428e6f5a16f641e1c801ec919286b8d38133bcf99a76edab9e"
+    }
   },
   {
     "ts": "main/linux-wayland-vulkan-core.test.ts",
@@ -30,16 +38,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/dock_icon.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "e29b01a859fe39d9a0cbc2d25be62c9e01c1189be52ffbac69677b72920a4da0"
+    },
+    "reason": "Both cases pass in aiden_shell_core::dock_icon::apply_dock_icon; reached from aiden_desktop::dock_badge::sync_dock_icon (called by App::apply_appearance) reading saved appearance.dock_icon and applying resources/app-icon.png or resources/app-icon-monochrome.png through rune::set_app_icon_choice on windowed macOS builds."
   },
   {
     "ts": "main/services/inbox-dock-badge.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/inbox_dock_badge.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "1e433cbd4b216caae3ea0c8a91e0b70fcc8adc12aae20564e912f59ff6800f9d"
+    },
+    "reason": "Reached by aiden_desktop::dock_badge::sync_inbox (App::sync) via aiden_shell_core::dock_badge::{InboxBadgeDriver, inbox_badge_count}; uses app.read_marks.store (chat-read-markers.json), last_assistant_at/sequence/failed, live approvals/questions, and detached approvals; reaches macOS Dock tile via RuneBadgeSurface -> WindowHandle::set_taskbar (packaged only; Linux no-op). Gated by Inbox view and dockBadge switch. Remaining later-milestone inputs: Bots (v0.5) and paired-host feeds."
   },
   {
     "ts": "main/windows/bot-bubbles-overlay-access.test.ts",
@@ -108,8 +132,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/quick_chat_window_core.rs"
+    ],
+    "reason": "All cases pass (aiden-shell-core quick_chat parity). The helpers run in the real secondary Quick Chat Rune window (aiden-desktop quick_chat/window.rs, WindowOptions::launcher_panel()): initial bounds on show, bottom-anchored transition bounds on mode change, hide-mode reset and blur-hide decisions. Deviation: Rune exposes no pointer location, so the work area is the primary display, not the display nearest the cursor.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "dc71c82a2b68009f9c90da01e7737053e39e128e465fea777bc6665f8fa6009a"
+    }
   },
   {
     "ts": "renderer/bot-bubbles-preload-channels.test.ts",
@@ -174,8 +206,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/command_palette.rs"
+    ],
+    "reason": "apps/aiden-desktop/src/command_palette.rs (⌘K / Command Palette… menu item): text-match ranking + highlights in every mode, chat pagination with Show more, 500 ms debounced polite result count settled by command_palette::tick in the app frame tick",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "301d29cb35612e26ba1da8404b7a5a746605a0b2923d6db448fff30bbe88fba0"
+    }
   },
   {
     "ts": "renderer/components/environment-panel-focus.test.tsx",
@@ -198,16 +238,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/keyboard_shortcuts_dialog.rs"
+    ],
+    "reason": "apps/aiden-desktop/src/view.rs shortcuts_dialog (⌘/ and Help → Keyboard Shortcuts) on the v0.2 surface, Settings → Keyboard shortcuts built-in keys, menu model greying + menu::deliver. Case 1 rebinds Search chats because Find in chat is the later chat-find-bar row; the design-mode case checks the off half in the app and the on half via shortcut_sheet since design mode is v0.6",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "9f5ccc3d11f314181740059e9accc96b694f493f06c174c548b7823cdaf60470"
+    }
   },
   {
     "ts": "renderer/components/sidebar/inbox-view.test.tsx",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/inbox_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "ba15ad517f5b92a489fd3428b7b48fb731cf6e353fb6048202e5781433adf0d4"
+    },
+    "reason": "All 24 cases pass in aiden_shell::inbox_view; rendered directly by aiden_shell::sidebar::sidebar when SidebarView::Inbox is active (status pills, aria-description/tooltip, quick actions, pinned Working shelf, 400 ms Needs-you leave debounce, and InboxViewState freeze)."
   },
   {
     "ts": "renderer/components/workbench-panel.test.tsx",
@@ -246,24 +302,48 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/command_palette_contract.rs"
+    ],
+    "reason": "Source-contract cases ported as behaviour through the real palette: model and appearance picks close their session before their work runs, current model/appearance rows expose aria-current, availability follows command handlers (paletteWhenAvailable), no separators or footer hints",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "1529f927737fbe88db3b85285160fc3219f4b53c95ea2dcd2fc00202a7d0d2c9"
+    }
   },
   {
     "ts": "renderer/lib/command-palette-recent.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/command_palette_recent.rs"
+    ],
+    "reason": "aiden_shell_core::command_palette_recent reached by desktop command palette root command execution",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "615efbd65dd7f66d0653a8002b4c4ba35843c4558bae8990930fa17eb5ed2ac2"
+    }
   },
   {
     "ts": "renderer/lib/command-palette-results.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/command_palette_results.rs"
+    ],
+    "reason": "aiden_shell_core::command_palette_results reached by desktop command palette ranking and selection reconciliation",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "e4873bd65755df2b03a2eb49dcc3ace1278f85de64935d94b03249046472df96"
+    }
   },
   {
     "ts": "renderer/lib/device-mini-player-layout.test.ts",
@@ -302,8 +382,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/inbox_triage.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "9bef8ad6234b531b17fb2f8adc9f957b9340a3d1c61a3be5b15b2d60f68fc244"
+    },
+    "reason": "Reached by aiden_shell::sidebar (triage menu/snooze presets) and aiden_desktop::dock_badge via aiden_shell_core::inbox::triage."
   },
   {
     "ts": "renderer/lib/lifecycle-guard.test.ts",
@@ -326,40 +414,80 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/search_fold.rs"
+    ],
+    "reason": "aiden_shared::search_fold (re-exported by aiden_shell_core::search_fold) is the TS matchesSearch; its TS consumers are the Bots surfaces (remote-bots-section, bot-sidebar-rows), a later milestone. The command palette ranks with text-match like TS.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "ef42797df18971c839a9754c88b313818647c5ad648c8c79700fba5e0f1e0b24"
+    }
   },
   {
     "ts": "renderer/lib/shortcut-sheet.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keymap/tests/parity/shortcut_sheet.rs"
+    ],
+    "reason": "aiden_keymap::shortcut_sheet reached by desktop Cmd+/ KeyboardShortcutsDialog",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "15ad1492373fb1204ee152926a583d43fc1ecdb7ad17b06b4c539037d32550d7"
+    }
   },
   {
     "ts": "renderer/lib/sidebar-inbox-view.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/sidebar_inbox_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "60face6b0d96bbd9a588c3fa1abba79182333bd467b072902cd571e576507756"
+    },
+    "reason": "All 23 cases pass in aiden_shell_core::inbox::view; reached by the real sidebar via aiden_shell::sidebar::{compute_inbox_for_sidebar,sync_inbox_view} -> aiden_shell::inbox_view::{InboxViewState::compute,inbox_view_el,inbox_row_el} and aiden_desktop::dock_badge::step_inbox_chat."
   },
   {
     "ts": "renderer/lib/sidebar-inbox.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/sidebar_inbox.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "7f4ca6042f6057e22a7a5872c0b2470d3debd7f9b35f1073819796c954efc7a7"
+    },
+    "reason": "Reached by aiden_shell::sidebar and aiden_shell::inbox_view via aiden_shell_core::inbox::organize."
   },
   {
     "ts": "renderer/lib/use-inbox-triage.test.tsx",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/use_inbox_triage.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "3ec1040cf9df383609022192816cec3bc01f4c3955d4c62381b329cbf99b4b19"
+    },
+    "reason": "Reached by aiden_desktop::dock_badge::{apply_triage, undo_triage} via aiden_shell_core::inbox::InboxTriageController."
   },
   {
     "ts": "renderer/pill-preload-channels.test.ts",
@@ -410,16 +538,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/floating_chat_app.rs"
+    ],
+    "reason": "All 13 cases pass (rust/apps/aiden-desktop/tests/parity/floating_chat_app.rs, plus Rust regressions for the queued follow-up drain and Stop restoring only the first queued follow-up). The app reaches the state machine through QuickChatWindow, its own secondary Rune window over the main App's ChatStore, config stores and single desktop turn runner (quick_chat/window.rs QuickChatBridge).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "b8e9154386377e2f3ce61478f8872ecc23daff35cf083ffd6c25ae1a2788cbdd"
+    }
   },
   {
     "ts": "renderer/shared/command-reading.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/command_reading.rs"
+    ],
+    "reason": "Port passes 21/21; the desktop approval path is the caller: ServiceHooks emits ApprovalPrompt.reading from ApprovalPolicy::command_reading (aiden-chat-orchestration/src/service.rs), the desktop AskPolicy builds it with aiden_shared::command_reading::command_reading_for_call from the chat workspace + HOME (turns/tools.rs), and the card re-validates it with the shared parse_command_reading (aiden-approvals/src/card_model.rs, which no longer keeps its own copies).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "10551e2dcfd663dd36bd36a71d950d5d1c951eb6c490ab77a5327901c1f6c297"
+    }
   },
   {
     "ts": "scripts/global-shortcuts-portal.test.mjs",
@@ -504,16 +648,39 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/floating_chat.rs"
+    ],
+    "reason": "Both cases pass in rust/apps/aiden-desktop/tests/e2e/floating_chat.rs through the real secondary Quick Chat window (aiden-e2e AppHarness.quick_chat), typing + Enter, with the light+dark a11y audit on that window and the button-squircle check; screenshots are artifacts only. quickChat:toggle is quick_chat::toggle (the global quickChat.toggle handler; headless AppHarness registers no OS shortcut).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "6e6c706b1a62fee470bc2b3e8fdb2e84de0e0c9bd0d7f53a7f310dd0a7022360"
+    }
   },
   {
     "ts": "tests/e2e/inbox-sidebar.spec.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "Bots that need you or have news sit in the Inbox, open there, and the Bots button still reaches the Bot list",
+        "milestone": "v0.5",
+        "reason": "Bots (Bot list, Bot chats and Bot Inbox rows) ship in v0.5 per docs/plans/rust-rune-port-plan.md section 10."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/inbox_sidebar.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "2f766573d6296a0da82db345abbbab825cf4953fc906b50762b8255d1df156cc"
+    },
+    "reason": "All 5 v0.2 cases pass 3x through the real app: aiden_shell::inbox_view in the sidebar, chats:pendingAttention (App::pending_attention / dismiss_detached_attention) for Approval/Unavailable rows, detach-on-leave (ApprovalDecision::Detached), loopback paired-phone approval via POST /chats/{id}/turns, Cmd+1 + Deny focus, chat-triage.json Snooze/Mark done, Settings Appearance + Organize + dockBadge. TS schedule_task becomes write_file/run_command (Scheduled is not in v0.2). Bots case excluded to v0.5."
   },
   {
     "ts": "tests/e2e/linux-window-controls.spec.ts",

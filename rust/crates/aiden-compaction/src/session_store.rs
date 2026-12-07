@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use aiden_agent_runtime::journal::{
     AIDEN_METADATA_KEY, AIDEN_METADATA_NAMESPACE, JournalSession, upgrade_old_pi_v4_file,
 };
-use aiden_agent_runtime::session::recover_uncommitted_transaction;
+use aiden_agent_runtime::session::{EntryKind, SessionEntry, SessionPort, recover_uncommitted_transaction};
 use aiden_core::{Clock, IdSource, RandomIds};
 use aiden_json::{Object, Value};
 use serde::{Deserialize, Serialize};
@@ -583,6 +583,104 @@ impl PiCompactionSessionStore {
         let target = PathBuf::from(format!("{}.corrupt-{}-{}", path.display(), self.clock.now_ms(), RandomIds.uuid()));
         fs::rename(path, &target)?;
         self.remember_path(root, chat_id, &target).await
+    }
+
+    /// `forkChat(input)`: give a forked chat its own journal holding the source's model context
+    /// (tool results, compaction checkpoints, a frozen chat head) up to the cut, never anything
+    /// after it. Each copied message's `aiden.chat-message.v1` marker is renamed in place to its
+    /// new id, so later synchronization does not replay it. Returns false, creating nothing, when
+    /// the source has no reusable journal boundary; the fork then rebuilds its context from
+    /// visible history on first use.
+    pub async fn fork_chat(
+        &self,
+        source_chat_id: &str,
+        target_chat_id: &str,
+        target_created_at: f64,
+        messages: &[(String, String)],
+    ) -> Result<bool, StoreError> {
+        if !safe_session_id(source_chat_id) || !safe_session_id(target_chat_id) {
+            return Err(message("Invalid chat identity for the Pi compaction journal."));
+        }
+        self.assert_not_quarantined(source_chat_id)?;
+        self.assert_not_quarantined(target_chat_id)?;
+        if lock(&self.sessions).contains_key(target_chat_id) || lock(&self.opening).contains(target_chat_id) {
+            return Err(message("The fork already has a Pi journal."));
+        }
+        if !self.has_chat_history(source_chat_id).await? {
+            return Ok(false);
+        }
+        let source = self.open_chat(source_chat_id).await?;
+        let branch = source.branch().await?;
+        let Some(last_source_id) = messages.last().map(|(source_id, _)| source_id.as_str()) else {
+            return Ok(false);
+        };
+        let Some(prefix_len) = crate::fork_summary_journal::pi_journal_fork_prefix(&branch, last_source_id) else {
+            return Ok(false);
+        };
+        // Rename each copied marker where it stands, so every inherited reply keeps the
+        // transaction boundary a later fork of the fork cuts at.
+        let copied: BTreeMap<&str, &str> =
+            messages.iter().map(|(source_id, id)| (source_id.as_str(), id.as_str())).collect();
+        let prefix: Vec<SessionEntry> = branch[..prefix_len]
+            .iter()
+            .map(|entry| match &entry.kind {
+                EntryKind::Custom { custom_type, data }
+                    if custom_type == crate::chat_sync::AIDEN_CHAT_MESSAGE_MARKER =>
+                {
+                    let Some(id) = data
+                        .get("chatMessageId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .and_then(|id| copied.get(id))
+                    else {
+                        return entry.clone();
+                    };
+                    let mut renamed = entry.clone();
+                    let mut marker = Object::new();
+                    marker.insert("chatMessageId", Value::from(*id));
+                    renamed.kind = EntryKind::Custom { custom_type: custom_type.clone(), data: Value::Object(marker) };
+                    renamed
+                }
+                _ => entry.clone(),
+            })
+            .collect();
+        let root = self.resolve_root()?;
+        if !root.exists() {
+            fs::create_dir_all(&root)?;
+        }
+        set_mode(&root, 0o700)?;
+        let directory = root.join(aiden_agent_runtime::journal::session_directory_name(&root.display().to_string()));
+        fs::create_dir_all(&directory)?;
+        set_mode(&directory, 0o700)?;
+        let path = directory.join(aiden_agent_runtime::journal::session_file_name(target_created_at, target_chat_id));
+        let mut metadata = Object::new();
+        metadata.insert("kind", Value::from(SESSION_METADATA_KIND));
+        metadata.insert("chatId", Value::from(target_chat_id));
+        let session = JournalSession::create(
+            &path,
+            target_chat_id,
+            root.display().to_string(),
+            target_created_at,
+            Some(Value::Object(metadata)),
+            self.clock.clone(),
+            self.ids.clone(),
+        )?;
+        // TS order inside one cleanup scope: owner-only mode, `rememberPath` (chat deletion finds
+        // the journal even without its header), then `importBranch`; any failure deletes the
+        // partly prepared journal so no private copy of the source leaks.
+        let imported = async {
+            set_mode(&path, 0o600)?;
+            self.remember_path(&root, target_chat_id, &path).await?;
+            session.import_branch(&prefix)?;
+            Ok::<(), StoreError>(())
+        }
+        .await;
+        if let Err(error) = imported {
+            drop(self.delete_chat(target_chat_id).await);
+            return Err(error);
+        }
+        lock(&self.sessions).insert(target_chat_id.to_owned(), Arc::new(session));
+        Ok(true)
     }
 
     /// `deleteChat`: waits for an in-flight quarantine, then removes every owned path.

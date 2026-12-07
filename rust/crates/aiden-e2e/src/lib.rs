@@ -80,6 +80,11 @@ pub struct Options {
     pub workspace_permission: Option<String>,
     /// Extra environment variable overrides merged into `LaunchEnv::env_snapshot` (`appEnvironment`).
     pub env_vars: Vec<(String, String)>,
+    /// A first turn requests a model-generated chat title (`chatTitleService.startForFirstTurn`).
+    /// On by default, like the TS e2e app: its fake provider answers the tool-free title request
+    /// with the same deterministic reply, so a first turn leaves the chat titled
+    /// "Deterministic E2E response received". `AIDEN_E2E_DISABLE_CHAT_TITLES=1` turns it off.
+    pub chat_titles: bool,
 }
 
 impl Default for Options {
@@ -95,6 +100,7 @@ impl Default for Options {
             loopback_transcript_images: false,
             workspace_permission: None,
             env_vars: Vec::new(),
+            chat_titles: true,
         }
     }
 }
@@ -140,6 +146,12 @@ impl Options {
     /// Overrides one environment variable in `LaunchEnv::env_snapshot` (TS `appEnvironment`).
     pub fn with_env(mut self, key: &str, value: &str) -> Self {
         self.env_vars.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// First turns request model-generated chat titles from the fake provider.
+    pub fn with_chat_titles(mut self) -> Self {
+        self.chat_titles = true;
         self
     }
 }
@@ -286,8 +298,10 @@ impl Signal {
 
 /// The running app over a temp profile (`AidenE2e`).
 pub struct AppHarness {
-    /// The mounted app.
+    /// The mounted main window.
     pub h: Harness<App>,
+    /// The mounted Quick Chat secondary window (`WindowOptions::launcher_panel()`).
+    pub quick_chat: Harness<aiden_desktop::quick_chat::QuickChatWindow>,
     /// The fake LM Studio.
     pub provider: Arc<FakeProvider>,
     /// The fake clock the app reads.
@@ -348,6 +362,11 @@ impl AppHarness {
             // the harness backs with its in-memory keyring.
             ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
         ];
+        if !options.chat_titles {
+            env_pairs.push((aiden_desktop::turns::titles::DISABLE_CHAT_TITLES_ENV.to_owned(), "1".to_owned()));
+        } else {
+            env_pairs.retain(|(key, _)| key != aiden_desktop::turns::titles::DISABLE_CHAT_TITLES_ENV);
+        }
         for (k, v) in &options.env_vars {
             if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == k) {
                 existing.1 = v.clone();
@@ -378,23 +397,33 @@ impl AppHarness {
         let mut app = App::new(profile.paths.clone(), env);
         // Tests never probe or spawn real external editors on the host OS.
         app.external_editors.record_only = true;
+        let qc_bridge = Arc::clone(&app.quick_chat_bridge);
         let mut h = if options.golden {
             let contract = aiden_rune_test::golden::contract::contract();
             app.applied.reduce_motion = contract.reduced_motion;
             app.shell.translucent_sidebar = contract.translucent_sidebar;
-            let mut h = Harness::mount_golden(app, aiden_desktop::view::view, options.viewport, options.dark);
+            let mut h =
+                Harness::mount_golden(app, aiden_desktop::diagnostics::guarded_view, options.viewport, options.dark);
             h.rt.set_system_reduced_motion(contract.reduced_motion);
             h
         } else {
-            Harness::mount(app, aiden_desktop::view::view, options.viewport, options.dark)
+            Harness::mount(app, aiden_desktop::diagnostics::guarded_view, options.viewport, options.dark)
         };
         h.rt.poll = Some(aiden_desktop::poll);
         h.rt.on_key = Some(aiden_desktop::on_key);
         h.rt.set_modifier_keys(true);
+        let mut quick_chat = Harness::mount(
+            aiden_desktop::quick_chat::QuickChatWindow::new(qc_bridge),
+            aiden_desktop::quick_chat::window::view,
+            (624.0, 240.0),
+            options.dark,
+        );
+        quick_chat.rt.poll = Some(aiden_desktop::quick_chat::window::poll);
+        quick_chat.rt.on_key = Some(aiden_desktop::quick_chat::window::on_key);
         let signal = Arc::new(Signal::default());
         let wake = signal.clone();
         h.update(move |s, _| s.start(Arc::new(move || wake.wake())));
-        let mut harness = Self { h, provider, clock, opener, profile, options, signal, lease: Some(lease) };
+        let mut harness = Self { h, quick_chat, provider, clock, opener, profile, options, signal, lease: Some(lease) };
         harness.pump();
         if harness.options.golden {
             harness.h.settle();
@@ -409,7 +438,8 @@ impl AppHarness {
 
     /// Quits, runs `between` on the profile directory, and launches again (`aiden.relaunch(fn)`).
     pub fn relaunch_with(self, between: impl FnOnce(&Profile)) -> Self {
-        let Self { h, provider, clock, profile, options, lease, .. } = self;
+        let Self { h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        drop(quick_chat);
         drop(h);
         if let Some(l) = lease {
             drop(l.release());
@@ -425,7 +455,8 @@ impl AppHarness {
             s.goals.suppress_graceful_shutdown = true;
             s.suppress_graceful_shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        let Self { h, provider, clock, profile, options, lease, .. } = self;
+        let Self { h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        drop(quick_chat);
         drop(h);
         if let Some(l) = lease {
             drop(l.release());
@@ -473,11 +504,47 @@ impl AppHarness {
         self.state().external_editors.opened.clone()
     }
 
+    /// The Quick Chat secondary window's UI state.
+    pub fn quick_chat_state(&self) -> &aiden_desktop::quick_chat::FloatingChatState {
+        &self.quick_chat.state().state
+    }
+
+    /// Whether the Quick Chat secondary window is currently visible.
+    pub fn quick_chat_visible(&self) -> bool {
+        self.quick_chat.state().state.visible
+    }
+
+    /// Simulates a blur (`on_focus(..., false)`) on the Quick Chat secondary window.
+    pub fn blur_quick_chat(&mut self) {
+        self.quick_chat.update(|qc, tx| {
+            aiden_desktop::quick_chat::window::on_focus(qc, false, tx);
+        });
+        self.pump();
+    }
+
     /// One frame plus whatever the background delivered; the app's clock moves with the frame,
-    /// as wall time does under Playwright.
+    /// as wall time does under Playwright. Advances the secondary Quick Chat window when open or
+    /// when commands are pending on the bridge.
     pub fn pump(&mut self) {
         self.clock.advance(16);
         self.h.advance(16.0);
+        let qc_active = self.quick_chat.state().state.visible
+            || self.quick_chat.state().bridge.has_window_commands()
+            || self.quick_chat.state().bridge.has_main_commands();
+        if qc_active {
+            self.quick_chat.advance(16.0);
+            if let Some(bounds) = self.quick_chat.state().bounds {
+                let target = (bounds.width as f32, bounds.height as f32);
+                let cur = self.quick_chat.viewport();
+                if (cur.0 - target.0).abs() > 0.5 || (cur.1 - target.1).abs() > 0.5 {
+                    self.quick_chat.set_viewport(target, 1.0);
+                }
+            }
+            if self.quick_chat.state().bridge.has_main_commands() {
+                self.h.advance(16.0);
+                self.quick_chat.advance(16.0);
+            }
+        }
     }
 
     /// Pumps frames until `pred` holds, waiting on the app's wake between frames. Panics with
@@ -567,6 +634,11 @@ impl AppHarness {
     /// Clicks the live element `role`/`name`, waiting for it to appear.
     #[track_caller]
     pub fn click_role(&mut self, role: &str, name: &str) {
+        // Playwright's click scrolls the target into view first.
+        if let Some(key) = self.role(role, name).filter(|n| !self.hittable(n)).and_then(|n| n.info.key.clone()) {
+            self.h.update(|_, tx| tx.scroll_into_view(key));
+            self.pump();
+        }
         self.wait_until(&format!("{role} \"{name}\" to take clicks"), |a| {
             a.role(role, name).is_some_and(|n| a.hittable(&n))
         });

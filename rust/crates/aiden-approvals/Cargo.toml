@@ -7,11 +7,15 @@ publish.workspace = true
 description = "The 9-step approval gate, tool classes, modes, scopes, coordinator, rules evaluation, the `tool-approval-rules.json` codec, `canonical_json`, effect hashes, card model and previews."
 
 [dependencies]
+aiden-analytics.workspace = true
 aiden-core.workspace = true
 aiden-fs.workspace = true
+aiden-limits.workspace = true
 aiden-json.workspace = true
+aiden-pi-ai.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+fancy-regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

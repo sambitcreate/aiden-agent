@@ -748,6 +748,13 @@ impl App {
     /// Withdraws any pending `ask_user_question` when the chat pane unmounts (e.g. navigating to Settings)
     /// so the running round continues to completion rather than being cancelled.
     pub fn withdraw_pending_questions_on_unmount(&mut self) {
+        // `pendingAttentionRecorder.runDetached` before the questions settle: the Inbox keeps
+        // them (and the run's approvals) as Unavailable rows until the chat runs again.
+        let streams: std::collections::BTreeSet<String> =
+            self.turns.pending_questions.values().map(|prompt| prompt.stream_id.clone()).collect();
+        for stream_id in streams {
+            self.pending_attention_recorder().run_detached(&stream_id);
+        }
         let prompt_ids: Vec<String> = self.turns.pending_questions.values().map(|p| p.prompt_id.clone()).collect();
         self.turns.pending_questions.clear();
         for prompt_id in prompt_ids {

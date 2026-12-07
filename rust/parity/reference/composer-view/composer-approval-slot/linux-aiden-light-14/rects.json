@@ -1,0 +1,20 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 720,
+    "height": 640
+  },
+  "approval": {
+    "x": 40,
+    "y": 226,
+    "width": 640,
+    "height": 238
+  },
+  "composer": {
+    "x": 40,
+    "y": 226,
+    "width": 640,
+    "height": 238
+  }
+}

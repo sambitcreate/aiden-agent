@@ -20,12 +20,13 @@ use aiden_mcp::admission::McpAdmissionQueue;
 use aiden_mcp::approvals::McpStdioApprovalStore;
 use aiden_mcp::assistant::{assistant_mcp_server_inventory_json, without_workspace_disabled_mcp_servers};
 use aiden_mcp::config_lease::McpConfigurationLeaseRegistry;
+use aiden_mcp::connection::{ConnectionBounds, ConnectionCacheOptions, Current, GenerationBoundConnectionCache};
 use aiden_mcp::credentials::{
     McpConnectionCredentialDependencies, mcp_credential_connection_snapshot, resolve_mcp_connection_credentials,
 };
 use aiden_mcp::discovery::{
-    ConnectDeadlineOptions, DiscoveryServer, MCP_DISCOVERY_DEADLINES, MCP_RECENT_FAILURE_MS, MCP_TOOL_CALL_TIMEOUT_MS,
-    McpConnectionActivity, McpRecentFailures, McpServerDiscoveryResult, Settled, connect_mcp_within_deadline,
+    Dependency, DiscoveryServer, MCP_DISCOVERY_DEADLINES, MCP_RECENT_FAILURE_MS, MCP_TOOL_CALL_TIMEOUT_MS,
+    McpBuiltToolsMemo, McpConnectionActivity, McpRecentFailures, McpServerDiscoveryResult, Settled,
     mcp_request_deadline, mcp_server_discovery_budget_ms, merge_mcp_server_discovery, race_deadline,
 };
 use aiden_mcp::exposure::{
@@ -54,7 +55,7 @@ use aiden_mcp::schema::normalize_mcp_tool_input_schema;
 use aiden_mcp::selection::selected_mcp_servers;
 use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status::{GenerationBoundConnectionAttempts, McpStatusView, inspect_initialized_mcp_status};
-use aiden_mcp::status_events::{McpLiveStatus, McpLiveStatusRegistry, McpToolSummary};
+use aiden_mcp::status_events::{McpLiveStatus, McpLiveStatusRegistry, McpToolSummary, record_mcp_connection_lifecycle};
 use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
 use aiden_mcp::turn::{McpRemoteToolEntry, build_mcp_tool, mcp_namespace};
 use aiden_pi_ai::{Content, ImageContent, TextContent};
@@ -62,7 +63,9 @@ use aiden_tools::mcp_tool_result::execute_mcp_agent_tool_async;
 use aiden_tools::tool_output_context::ToolContent;
 use aiden_tools::tool_output_store::ToolOutputError;
 use async_trait::async_trait;
+use futures_util::future::BoxFuture;
 
+use crate::generation::{ContextTool, ContextToolDiscovery};
 use crate::prompt::snapshot_mcp_server_instructions;
 
 const CLIENT_NAME: &str = "aiden-agent";
@@ -74,10 +77,12 @@ pub type McpServersLoader = Arc<dyn Fn() -> Vec<McpServer> + Send + Sync>;
 /// Writes one MCP diagnostics event (the desktop's bounded diagnostics journal).
 pub type McpDiagnosticsWriter = Arc<dyn Fn(&aiden_mcp::failure_diagnostics::McpDiagnosticEvent) + Send + Sync>;
 
-struct LiveConnection {
-    client: Arc<McpClient>,
-    credential_snapshot: String,
-    generation: u64,
+/// One server's memoized tools (`BuiltMcpTools`): the executable tools in build order, their MCP
+/// metadata, and the frozen discovery record the per-turn resources tool is marked with.
+struct BuiltMcpTools {
+    tools: Vec<Arc<dyn AgentTool>>,
+    metadata: Vec<McpAgentTool>,
+    discovery: ToolDiscoveryMetadata,
 }
 
 /// One turn's MCP tools and the host-owned facts each carries (`markMcpAgentTool`, discovery
@@ -102,15 +107,46 @@ struct ServerTools {
     exec: HashMap<String, Arc<dyn AgentTool>>,
 }
 
+/// Context-meter descriptors for `tools`, each carrying its MCP discovery and identity from
+/// `metadata` (matched by name), so connector tools and server guidance count as `mcp-tools`.
+pub fn mcp_context_tools(tools: &[Arc<dyn AgentTool>], metadata: &[McpAgentTool]) -> Vec<ContextTool> {
+    tools
+        .iter()
+        .map(|tool| {
+            let mut context = ContextTool::from_agent_tool(tool.as_ref());
+            if let Some(mcp) = metadata.iter().find(|entry| entry.name == context.name) {
+                context.codemode = mcp.codemode;
+                context.discovery = mcp.discovery.as_ref().map(|discovery| ContextToolDiscovery {
+                    namespace: discovery.namespace.clone(),
+                    label: discovery.label.clone(),
+                    alias: discovery.alias.clone(),
+                    description: discovery.description.clone(),
+                    instructions: discovery.instructions.clone(),
+                });
+                context.mcp_identity =
+                    mcp.identity.as_ref().map(|identity| (identity.server_id.clone(), identity.tool_name.clone()));
+            }
+            context
+        })
+        .collect()
+}
+
 /// Manages on-demand MCP server connections, guarded tool inventories, and `AgentTool` wrappers
 /// for both desktop and headless server turns.
 pub struct McpManager {
     servers_loader: McpServersLoader,
     approvals: Arc<McpStdioApprovalStore>,
     env: EnvSnapshot,
-    clients: Arc<Mutex<HashMap<String, LiveConnection>>>,
+    /// `clients`: one live connection per server, bound to its connection generation.
+    clients: GenerationBoundConnectionCache<McpClient, McpError>,
+    /// The credential snapshot each published client connected with (keyed by server id, tagged
+    /// with the client's address): a changed snapshot supersedes the live connection.
+    snapshots: Mutex<HashMap<String, (usize, String)>>,
+    /// `statusClients`: one-shot Settings probes (`mcp:status`, `mcp:testDraft`).
+    status_clients: GenerationBoundConnectionAttempts<McpClient>,
+    /// `built`: tools built for a server, reused while client, inventory, identity and lease hold.
+    built: McpBuiltToolsMemo<Arc<BuiltMcpTools>>,
     inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
-    attempts: Arc<GenerationBoundConnectionAttempts<McpStatusView>>,
     admission: Arc<McpAdmissionQueue>,
     leases: McpConfigurationLeaseRegistry,
     recent_failures: Arc<McpRecentFailures>,
@@ -154,6 +190,8 @@ struct ManagerCredentialDeps {
     /// `false` only for `aiden serve`'s own `aiden-mcp.json` (no device approval, plain env).
     enforce_launch_rules: bool,
     secrets: Option<Arc<dyn controls::McpSecretStore>>,
+    /// The attempt's `isCurrent` (`resolveAuth(server, isCurrent)`); always current when unset.
+    is_current: Option<Current>,
 }
 
 #[async_trait]
@@ -193,7 +231,7 @@ impl McpConnectionCredentialDependencies for ManagerCredentialDeps {
     }
 
     fn is_current(&self) -> bool {
-        true
+        self.is_current.as_ref().is_none_or(|is_current| is_current())
     }
 
     fn missing_key(&self, preset_name: &str) -> String {
@@ -258,21 +296,36 @@ impl McpManager {
             let clock = Arc::clone(&clock);
             Arc::new(move || clock.now_ms())
         };
+        let status_registry = McpLiveStatusRegistry::new();
+        // Bound the whole attempt (credential resolution and transport start included), not
+        // just initialize.
+        let bounds = ConnectionBounds {
+            connect_timeout_ms: Some(MCP_DISCOVERY_DEADLINES.connect_ms),
+            ..ConnectionBounds::default()
+        };
+        let lifecycle_registry = status_registry.clone();
         Self {
             servers_loader,
             approvals: Arc::new(McpStdioApprovalStore::new(move || approvals_path.clone())),
             env,
-            clients: Arc::new(Mutex::new(HashMap::new())),
+            clients: GenerationBoundConnectionCache::new(ConnectionCacheOptions {
+                bounds,
+                on_lifecycle: Some(Arc::new(move |id, event| {
+                    record_mcp_connection_lifecycle(&lifecycle_registry, id, &event);
+                })),
+            }),
+            snapshots: Mutex::new(HashMap::new()),
+            status_clients: GenerationBoundConnectionAttempts::with_bounds(bounds),
+            built: McpBuiltToolsMemo::new(),
             inventory_cache: Arc::new(McpToolInventoryCache::new(
                 Some(MCP_TOOL_INVENTORY_TTL_MS),
                 Arc::clone(&now_i64),
             )),
-            attempts: Arc::new(GenerationBoundConnectionAttempts::new()),
             admission: Arc::new(McpAdmissionQueue::new()),
             leases: McpConfigurationLeaseRegistry::new(),
             recent_failures: Arc::new(McpRecentFailures::new(MCP_RECENT_FAILURE_MS, Arc::clone(&now_i64))),
             activity: Arc::new(McpConnectionActivity::new(now_i64)),
-            status_registry: McpLiveStatusRegistry::new(),
+            status_registry,
             runtime: OnceLock::new(),
             diagnostics_writer: Mutex::new(None),
             diagnostics: OnceLock::new(),
@@ -427,6 +480,19 @@ impl McpManager {
             approve_draft: false,
             enforce_launch_rules: !self.config_approves_launch,
             secrets: lock(&self.secrets).clone(),
+            is_current: None,
+        }
+    }
+
+    /// Everything `makeTransport` reads, detached from the manager so a connection attempt can
+    /// resolve credentials and start its transport inside the cache's own bounded task.
+    fn transport_factory(&self) -> TransportFactory {
+        TransportFactory {
+            env: self.env.clone(),
+            oauth: self.oauth(),
+            provider_auth: self.provider_auth(),
+            http_fetch: self.http_fetch(),
+            status_registry: self.status_registry.clone(),
         }
     }
 
@@ -606,216 +672,200 @@ impl McpManager {
         self.run_on_runtime(|| self.inspect_server_status(draft, true))
     }
 
-    /// Closes one server's live connection (e.g. after config edit or removal).
+    /// Closes one server's live connection and supersedes its in-flight attempts and Settings
+    /// probes (`disconnect`: save, sign-in, key changes and external edits all disconnect, so the
+    /// server is retried at once).
     pub fn disconnect(&self, server_id: &str) {
         drop(self.leases.invalidate(server_id));
         self.recent_failures.clear(server_id);
-        let removed = lock(&self.clients).remove(server_id);
-        if let Some(conn) = removed {
-            let inv_client: Arc<dyn McpInventoryClient> = conn.client.clone();
-            self.inventory_cache.forget(&inv_client);
-            self.status_registry.closed(server_id);
-            if self.runtime.get().is_some() {
-                let attempts = Arc::clone(&self.attempts);
-                let id = server_id.to_owned();
-                self.run_on_runtime(|| async move {
-                    attempts.disconnect(&id).await;
-                    conn.client.close().await.ok();
-                });
-            }
+        self.built.delete(server_id);
+        lock(&self.snapshots).remove(server_id);
+        // No runtime means nothing ever connected, probed or captured a generation.
+        if self.runtime.get().is_some() {
+            self.run_on_runtime(|| async {
+                futures_util::future::join(
+                    self.clients.disconnect(server_id),
+                    self.status_clients.disconnect(server_id),
+                )
+                .await;
+            });
         }
     }
 
-    /// Closes every live connection and clears recent-failure caches (`mcp:reconnect`).
+    /// Disconnects a removed server and drops its per-id bookkeeping (`forget`).
+    pub fn forget(&self, server_id: &str) {
+        drop(self.leases.invalidate(server_id));
+        self.recent_failures.clear(server_id);
+        self.built.delete(server_id);
+        lock(&self.snapshots).remove(server_id);
+        if self.runtime.get().is_some() {
+            self.run_on_runtime(|| async {
+                futures_util::future::join(self.clients.forget(server_id), self.status_clients.forget(server_id)).await;
+            });
+        }
+        self.activity.forget(server_id);
+    }
+
+    /// Closes every live connection and probe and clears recent-failure caches (`mcp:reconnect`,
+    /// `closeAll`): every server is retried, including ones that never connected.
     pub fn reconnect_all(&self) {
-        let ids: Vec<String> = lock(&self.clients).keys().cloned().collect();
+        self.recent_failures.clear_all();
+        self.built.clear();
+        let mut ids: Vec<String> = self.clients.ids();
+        for id in self.status_clients.ids() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         for id in ids {
             self.disconnect(&id);
         }
-        self.recent_failures.clear_all();
     }
 
-    /// The transport for a resolved server (`makeTransport`): stdio with only the safe default
-    /// environment plus the server's declared env, or Streamable HTTP through the MCP fetch policy
-    /// (service headers stay on the service origin; non-public addresses are refused).
-    fn make_transport(
-        &self,
-        resolved: &McpServer,
-        is_current: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Result<Arc<dyn Transport>, McpError> {
-        if resolved.transport == McpTransport::Stdio {
-            // `desktopStdioLaunch`: a Mac app connector runs through the trusted launcher, which
-            // verifies the app's signed bundle even if the approved pathname was replaced.
-            let launch = desktop_stdio_launch(resolved, imcp_launcher_path).map_err(McpError::io)?;
-            return Ok(StdioTransport::new(McpStdioTransportOptions {
-                command: launch.command,
-                args: launch.args,
-                env: launch.env,
-                environment: self.env.clone(),
-                stderr_pipe: true,
-                ..McpStdioTransportOptions::default()
-            }));
-        }
-        let Some(url) = resolved.url.as_deref().filter(|url| !url.trim().is_empty()) else {
-            return Err(McpError::io("This MCP server needs a URL."));
-        };
-        assert_mcp_preset_server(resolved, &McpPresetHost::current()).map_err(McpError::io)?;
-        // Browser sign-in attaches the background provider (stored tokens, refreshed); a server
-        // without a stored sign-in is not contacted and never opens a browser from a turn.
-        if resolved.oauth {
-            let Some(oauth) = self.oauth() else {
-                return Err(McpError::io("Authorize this server in Settings → Connectors before connecting."));
-            };
-            if !oauth.sign_in_state(resolved).authorized {
-                self.status_registry.background_sign_in_required(&resolved.id, false);
-                return Err(McpError::auth_required(None)
-                    .with_message(aiden_mcp_oauth::provider::McpOAuthSignInRequiredError.to_string()));
-            }
-            let transport: Arc<dyn Transport> = oauth.remote_transport(resolved, is_current)?;
-            return Ok(transport);
-        }
-        let mut options = McpFetchPolicyOptions::new(url, self.http_fetch());
-        for (name, value) in &resolved.headers {
-            options.service_headers.set(name.clone(), value.clone());
-        }
-        options.is_current = Some(Arc::clone(&is_current));
-        if resolved.auth_provider.is_some() {
-            // `mcpProviderAuthenticatedFetch`: the provider's saved key, only for a granted
-            // connection, re-resolved on every request; a refusal is final (no browser, no retry).
-            let Some(service) = self.provider_auth() else {
-                return Err(McpError::io(
-                    "Approve this provider credential in Settings → Connectors before connecting.",
-                ));
-            };
-            let header = provider_auth::ProviderAuthHeader::new(service, resolved, is_current).map_err(McpError::io)?;
-            let policy = McpFetchPolicy::new(options)?;
-            return Ok(McpHttpTransport::with_auth(url, policy, Arc::new(header)));
-        }
-        let policy = McpFetchPolicy::new(options)?;
-        Ok(McpHttpTransport::new(url, policy))
+    /// Whether `server_id` has an initialized live connection (`hasExistingConnector`). Never
+    /// connects.
+    pub fn has_existing_connector(&self, server_id: &str) -> bool {
+        self.clients.peek_connected(server_id).is_some()
     }
 
-    /// Connects a new client over `resolved`'s transport within the discovery connect deadline.
-    async fn connect_client(
-        &self,
-        resolved: &McpServer,
-        is_current: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Result<Arc<McpClient>, McpError> {
-        let transport = self.make_transport(resolved, is_current)?;
-        let client = Arc::new(McpClient::new(CLIENT_NAME, CLIENT_VERSION));
-        let connect_client = Arc::clone(&client);
-        let close_client = Arc::clone(&client);
-        let connecting: McpFuture<'static, Result<(), McpError>> =
-            Box::pin(async move { connect_client.connect(transport).await });
-        let close: Arc<dyn Fn() -> McpFuture<'static, Result<(), McpError>> + Send + Sync> = Arc::new(move || {
-            let c = Arc::clone(&close_client);
-            Box::pin(async move {
-                c.close().await.ok();
-                Ok(())
-            })
-        });
-        connect_mcp_within_deadline(
-            connecting,
-            close,
-            ConnectDeadlineOptions {
-                ms: Some(MCP_DISCOVERY_DEADLINES.connect_ms),
-                signal: None,
-                label: Some(format!("MCP connection to {}", resolved.name)),
-            },
-        )
-        .await?;
-        Ok(client)
+    /// The server's live-connection generation (`connectionGeneration`); a disconnect advances it.
+    pub fn connection_generation(&self, server_id: &str) -> u64 {
+        self.clients.generation(server_id)
     }
 
-    /// [`McpManager::connect_client`] for a stdio server (kept for callers that only test local
-    /// commands).
-    #[allow(dead_code, reason = "used by the controls module's draft tests")]
-    async fn connect_stdio_client(&self, resolved: &McpServer) -> Result<Arc<McpClient>, McpError> {
-        if resolved.transport != McpTransport::Stdio {
-            return Err(McpError::io("This MCP server is not a local command."));
+    /// The server's Settings-probe generation (`statusGeneration`); a disconnect advances it.
+    pub fn status_generation(&self, server_id: &str) -> u64 {
+        self.status_clients.generation(server_id)
+    }
+
+    /// MCP tools already built for these servers in this process, for passive context estimates
+    /// (`peekBuiltTools`). Never connects, lists or builds anything; a server whose configuration
+    /// lease is no longer current (disconnect, save, credential change) has none.
+    pub fn peek_built_tools(&self, server_ids: &[String]) -> Vec<Arc<dyn AgentTool>> {
+        server_ids.iter().filter_map(|id| self.built.peek(id)).flat_map(|built| built.tools.to_vec()).collect()
+    }
+
+    /// [`McpManager::peek_built_tools`] as context-meter descriptors carrying each tool's MCP
+    /// discovery and identity. Never connects, lists or builds anything.
+    pub fn peek_built_context_tools(&self, server_ids: &[String]) -> Vec<ContextTool> {
+        server_ids
+            .iter()
+            .filter_map(|id| self.built.peek(id))
+            .flat_map(|built| mcp_context_tools(&built.tools, &built.metadata))
+            .collect()
+    }
+
+    /// The live client for `server` when it connected with this credential snapshot.
+    fn reusable(&self, server_id: &str, snapshot: &str) -> Option<(Arc<McpClient>, u64)> {
+        let client = self.clients.peek_connected(server_id)?;
+        if client.is_closed() {
+            return None;
         }
-        self.connect_client(resolved, Arc::new(|| true)).await
+        let address = Arc::as_ptr(&client) as usize;
+        let same = lock(&self.snapshots)
+            .get(server_id)
+            .is_some_and(|(connected, credentials)| *connected == address && credentials == snapshot);
+        same.then(|| (client, self.clients.generation(server_id)))
     }
 
+    /// `ensureConnected`: this generation's live client, connecting through the connection cache
+    /// (one attempt per server, bounded by the discovery connect deadline, published only while it
+    /// still owns its generation).
     async fn ensure_connected(&self, server: &McpServer) -> Result<(Arc<McpClient>, u64), McpError> {
         let snapshot = aiden_json::to_string(&mcp_credential_connection_snapshot(server));
-        if let Some(existing) = lock(&self.clients).get(&server.id)
-            && !existing.client.is_closed()
-            && existing.credential_snapshot == snapshot
-        {
-            return Ok((Arc::clone(&existing.client), existing.generation));
+        if let Some(found) = self.reusable(&server.id, &snapshot) {
+            return Ok(found);
         }
 
         self.admission
             .shared(&server.id, async {
-                if let Some(existing) = lock(&self.clients).get(&server.id)
-                    && !existing.client.is_closed()
-                    && existing.credential_snapshot == snapshot
-                {
-                    return Ok((Arc::clone(&existing.client), existing.generation));
+                if let Some(found) = self.reusable(&server.id, &snapshot) {
+                    return Ok(found);
+                }
+                if let Some(stale) = self.clients.peek_connected(&server.id) {
+                    if stale.is_closed() {
+                        // Transport loss expires the client, not the configuration.
+                        self.clients.close_idle(&server.id).await;
+                    } else {
+                        // Different credentials: supersede the live connection.
+                        self.built.delete(&server.id);
+                        self.clients.disconnect(&server.id).await;
+                    }
                 }
 
-                let generation = self.attempts.generation(&server.id);
+                let generation = self.clients.generation(&server.id);
                 if let Some((recent, _retry_in)) = self.recent_failures.recent(&server.id, generation) {
                     return Err(recent);
                 }
 
                 let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
-                let deps = self.connection_deps();
-                let resolved = match resolve_mcp_connection_credentials(server, &deps).await {
-                    Ok(resolved) => resolved,
-                    Err(message) => {
-                        self.status_registry.failed(&server.id, &message);
-                        return Err(McpError::io(message));
-                    }
-                };
-
-                self.status_registry.connecting(&server.id);
+                let factory = self.transport_factory();
+                let mut deps = self.connection_deps();
+                let target = server.clone();
+                let connect_lease = lease.clone();
+                let watch_cache = Arc::clone(&self.inventory_cache);
+                let close_cache = Arc::clone(&self.inventory_cache);
                 let end_activity = self.activity.begin(&server.id);
-                let lease_current: Arc<dyn Fn() -> bool + Send + Sync> = {
-                    let lease = lease.clone();
-                    Arc::new(move || lease.assert_current().is_ok())
-                };
-                let client = match self.connect_client(&resolved, lease_current).await {
-                    Ok(client) => {
-                        end_activity();
-                        client
-                    }
-                    Err(err) => {
-                        end_activity();
-                        self.recent_failures.record(&server.id, generation, err.clone());
-                        self.status_registry.failed(&server.id, err.message());
-                        return Err(err);
+                let connected = self
+                    .clients
+                    .get_or_connect(
+                        &server.id,
+                        || McpClient::new(CLIENT_NAME, CLIENT_VERSION),
+                        move |client, connection_is_current, on_closed| {
+                            // A closed client's inventory is never reused, even by a waiter that
+                            // still holds the client. Registered before connect: closure during
+                            // initialization must also keep a dead client out of the cache.
+                            let closed_client = Arc::downgrade(&client);
+                            let closed_cache = Arc::clone(&watch_cache);
+                            client.on_close(Arc::new(move || {
+                                if let Some(closed) = closed_client.upgrade() {
+                                    let closed: Arc<dyn McpInventoryClient> = closed;
+                                    closed_cache.forget(&closed);
+                                }
+                                on_closed();
+                            }));
+                            let watched: Arc<dyn McpInventoryClient> = client.clone();
+                            watch_cache.watch(&watched);
+                            let is_current: Current =
+                                Arc::new(move || connect_lease.assert_current().is_ok() && connection_is_current());
+                            deps.is_current = Some(Arc::clone(&is_current));
+                            Box::pin(async move { factory.connect(&target, &deps, &client, is_current).await })
+                        },
+                        move |client| {
+                            let forgotten: Arc<dyn McpInventoryClient> = client.clone();
+                            close_cache.forget(&forgotten);
+                            Box::pin(async move {
+                                client.close().await.ok();
+                            })
+                        },
+                        Some(generation),
+                    )
+                    .await;
+                end_activity();
+                let client = match connected {
+                    Ok(client) => client,
+                    Err(error) => {
+                        // `recordFailure`: cancellation says nothing about the server, and a
+                        // superseded generation's failure is never remembered.
+                        if !matches!(error.kind(), aiden_mcp::rpc::McpErrorKind::Cancelled)
+                            && self.clients.generation(&server.id) == generation
+                        {
+                            self.recent_failures.record(&server.id, generation, error.clone());
+                        }
+                        return Err(error);
                     }
                 };
 
                 if lease.assert_current().is_err() {
-                    client.close().await.ok();
+                    // Credentials were republished mid-connect: never reuse this session.
+                    if self.clients.is_connected(&server.id, &client) {
+                        self.clients.close_idle(&server.id).await;
+                    }
                     return Err(McpError::io("The MCP server configuration changed while connecting."));
                 }
-
-                let (previous, next_gen) = {
-                    let mut guard = lock(&self.clients);
-                    let next_gen = guard.get(&server.id).map_or(1, |c| c.generation + 1);
-                    let old = guard.insert(
-                        server.id.clone(),
-                        LiveConnection {
-                            client: Arc::clone(&client),
-                            credential_snapshot: snapshot,
-                            generation: next_gen,
-                        },
-                    );
-                    (old, next_gen)
-                };
-                if let Some(old) = previous {
-                    let old_inv: Arc<dyn McpInventoryClient> = old.client.clone();
-                    self.inventory_cache.forget(&old_inv);
-                    old.client.close().await.ok();
-                }
-                let inv_client: Arc<dyn McpInventoryClient> = client.clone();
-                self.inventory_cache.watch(&inv_client);
-                self.status_registry.connected(&server.id);
-                Ok((client, next_gen))
+                lock(&self.snapshots).insert(server.id.clone(), (Arc::as_ptr(&client) as usize, snapshot));
+                self.activity.touch(&server.id);
+                Ok((client, generation))
             })
             .await
     }
@@ -862,13 +912,102 @@ impl McpManager {
             return Ok(ServerTools { metadata: Vec::new(), exec: HashMap::new() });
         };
         let self_naming = McpToolNamingServer::new(server.id.clone(), server.name.clone());
-        // Named against the full inventory, so hiding one tool never renames another.
-        let names = mcp_agent_tool_names(&self_naming, naming, &raw_names);
+        // Tool names depend on the configured servers only through this prefix.
+        let tool_prefix = mcp_server_tool_prefix(&self_naming, naming);
+        // The resource tool keeps a per-turn resource listing, so it is always new.
         let resource_tool = has_resources(&client).then(|| {
             Arc::new(create_mcp_resource_tool(server, Arc::new(LiveResourceClient(Arc::clone(&client))), lease.clone()))
         });
 
-        let mut built: Vec<(String, &Value)> = Vec::new();
+        // Same client, same inventory, same server identity and a still-current lease: reuse the
+        // very same tool objects, so per-tool work is not redone. A provider-authenticated
+        // connector runs per attended operation (no cached client in `agentContextFor`), so it is
+        // never memoized.
+        let memoize = server.auth_provider.is_none();
+        let key = Value::Array(vec![
+            Value::from(server.id.as_str()),
+            Value::from(server.name.as_str()),
+            server.description.as_deref().map_or(Value::Null, Value::from),
+            Value::from(tool_prefix.as_str()),
+            Value::from(server.exposure.as_str()),
+            Value::Array(server.hidden_tools.iter().map(|tool| Value::from(tool.as_str())).collect()),
+        ]);
+        let dependencies = [
+            Dependency::identity(client.clone()),
+            Dependency::identity(guarded.guard.identity()),
+            Dependency::equal(key),
+            Dependency::equal(Value::Bool(resource_tool.is_some())),
+        ];
+        let reused = if memoize { self.built.get(&server.id, &dependencies) } else { None };
+        let built = match reused {
+            Some(built) => built,
+            None => {
+                let built = Arc::new(self.build_server_tools(
+                    server,
+                    &client,
+                    &guarded,
+                    &plan,
+                    &raw_names,
+                    naming,
+                    tool_prefix,
+                    resource_tool.as_ref().map(|tool| tool.name().to_owned()),
+                    &lease,
+                ));
+                if memoize {
+                    let lease = lease.clone();
+                    self.built.set(
+                        &server.id,
+                        &dependencies,
+                        Arc::new(move || lease.assert_current().is_ok()),
+                        Arc::clone(&built),
+                    );
+                }
+                built
+            }
+        };
+
+        let mut metadata = built.metadata.clone();
+        let mut exec: HashMap<String, Arc<dyn AgentTool>> =
+            built.metadata.iter().map(|tool| tool.name.clone()).zip(built.tools.iter().cloned()).collect();
+        if let Some(resource_tool) = resource_tool {
+            let name = resource_tool.name().to_owned();
+            metadata.push(mark_mcp_tool_exposure(
+                McpAgentTool {
+                    label: Some(resource_tool.label().to_owned()),
+                    description: resource_tool.description().to_owned(),
+                    ..McpAgentTool::host(name.clone())
+                },
+                built.discovery.clone(),
+                &plan,
+            ));
+            exec.insert(
+                name,
+                Arc::new(McpResourceAgentTool { tool: resource_tool, parameters: McpResourceTool::parameters() })
+                    as Arc<dyn AgentTool>,
+            );
+        }
+        Ok(ServerTools { metadata, exec })
+    }
+
+    /// Build one server's agent tools (the non-memoized half of `agentContextFor`): each carries
+    /// its MCP identity and the exact `tools/list` entry it was built from.
+    #[allow(clippy::too_many_arguments, reason = "the TS closure's captured inputs, kept explicit")]
+    fn build_server_tools(
+        &self,
+        server: &McpServer,
+        client: &Arc<McpClient>,
+        guarded: &GuardedMcpInventory,
+        plan: &aiden_mcp::exposure::McpServerExposurePlan,
+        raw_names: &[String],
+        naming: &[McpToolNamingServer],
+        tool_prefix: String,
+        resource_tool_name: Option<String>,
+        lease: &aiden_mcp::config_lease::McpConfigurationLease,
+    ) -> BuiltMcpTools {
+        let self_naming = McpToolNamingServer::new(server.id.clone(), server.name.clone());
+        // Named against the full inventory, so hiding one tool never renames another.
+        let names = mcp_agent_tool_names(&self_naming, naming, raw_names);
+        let mut offered: Vec<(String, &Value)> = Vec::new();
         for tool_name in &plan.tools {
             let Some(raw_tool) =
                 guarded.tools.iter().find(|entry| entry.get("name").and_then(Value::as_str) == Some(tool_name))
@@ -878,11 +1017,11 @@ impl McpManager {
             let Some(generated_name) = names.get(tool_name).cloned() else {
                 continue;
             };
-            built.push((generated_name, raw_tool));
+            offered.push((generated_name, raw_tool));
         }
-        let mut snapshot_names: Vec<String> = built.iter().map(|(name, _)| name.clone()).collect();
-        if let Some(resource_tool) = &resource_tool {
-            snapshot_names.push(resource_tool.name().to_owned());
+        let mut snapshot_names: Vec<String> = offered.iter().map(|(name, _)| name.clone()).collect();
+        if let Some(resource_tool_name) = resource_tool_name {
+            snapshot_names.push(resource_tool_name);
         }
         let instructions = snapshot_mcp_server_instructions(
             &server.id,
@@ -890,6 +1029,7 @@ impl McpManager {
             &snapshot_names,
             client.instructions().as_deref(),
         );
+        // One namespace record per server: every tool references it.
         let discovery = ToolDiscoveryMetadata {
             namespace: mcp_namespace(&server.id),
             // JS `slice` counts UTF-16 code units.
@@ -897,7 +1037,7 @@ impl McpManager {
                 .filter(|label| !label.is_empty())
                 .unwrap_or_else(|| "MCP service".to_owned()),
             // The tool-name prefix doubles as a namespace alias (`describeNamespace("github")`).
-            alias: Some(mcp_server_tool_prefix(&self_naming, naming)),
+            alias: Some(tool_prefix),
             description: server
                 .description
                 .as_deref()
@@ -907,8 +1047,8 @@ impl McpManager {
         };
 
         let mut metadata: Vec<McpAgentTool> = Vec::new();
-        let mut exec: HashMap<String, Arc<dyn AgentTool>> = HashMap::new();
-        for (generated_name, raw_tool) in built {
+        let mut tools: Vec<Arc<dyn AgentTool>> = Vec::new();
+        for (generated_name, raw_tool) in offered {
             let tool_name = raw_tool.get("name").and_then(Value::as_str).unwrap_or_default();
             let input_schema = raw_tool.get("inputSchema");
             let presentation = mcp_agent_tool_presentation_for_tool(&server.name, raw_tool);
@@ -917,7 +1057,7 @@ impl McpManager {
                 tool_name,
                 generated_name.clone(),
                 &discovery,
-                &plan,
+                plan,
                 McpRemoteToolEntry {
                     title: tool_title(raw_tool),
                     description: raw_tool.get("description").and_then(Value::as_str),
@@ -931,39 +1071,19 @@ impl McpManager {
                 empty.insert("properties", Value::Object(Object::new()));
                 Value::Object(empty)
             });
-            exec.insert(
-                generated_name.clone(),
-                Arc::new(LiveMcpAgentTool {
-                    name: generated_name,
-                    label: presentation.label,
-                    description: presentation.description,
-                    parameters,
-                    remote_name: tool_name.to_owned(),
-                    client: Arc::clone(&client),
-                    guard: guarded.guard.clone(),
-                    inventory_cache: Arc::clone(&self.inventory_cache),
-                    lease: lease.clone(),
-                }) as Arc<dyn AgentTool>,
-            );
+            tools.push(Arc::new(LiveMcpAgentTool {
+                name: generated_name,
+                label: presentation.label,
+                description: presentation.description,
+                parameters,
+                remote_name: tool_name.to_owned(),
+                client: Arc::clone(client),
+                guard: guarded.guard.clone(),
+                inventory_cache: Arc::clone(&self.inventory_cache),
+                lease: lease.clone(),
+            }) as Arc<dyn AgentTool>);
         }
-        if let Some(resource_tool) = resource_tool {
-            let name = resource_tool.name().to_owned();
-            metadata.push(mark_mcp_tool_exposure(
-                McpAgentTool {
-                    label: Some(resource_tool.label().to_owned()),
-                    description: resource_tool.description().to_owned(),
-                    ..McpAgentTool::host(name.clone())
-                },
-                discovery.clone(),
-                &plan,
-            ));
-            exec.insert(
-                name,
-                Arc::new(McpResourceAgentTool { tool: resource_tool, parameters: McpResourceTool::parameters() })
-                    as Arc<dyn AgentTool>,
-            );
-        }
-        Ok(ServerTools { metadata, exec })
+        BuiltMcpTools { tools, metadata, discovery }
     }
 
     async fn discover_turn_tools(
@@ -974,10 +1094,15 @@ impl McpManager {
     ) -> McpTurnTools {
         let budget_ms = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
         let recent: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        // The connection generation each discovery started under (`recordFailure(id, generation,
+        // error)`): a failure a disconnect superseded is never remembered for the replacement.
+        let started: Mutex<HashMap<String, u64>> = Mutex::new(HashMap::new());
         let attempts = servers.iter().map(|server| {
             let recent = &recent;
+            let started = &started;
             async move {
-                let generation = self.attempts.generation(&server.id);
+                let generation = self.clients.generation(&server.id);
+                lock(started).insert(server.id.clone(), generation);
                 if self.recent_failures.recent(&server.id, generation).is_some() {
                     lock(recent).insert(server.id.clone());
                 }
@@ -1020,9 +1145,14 @@ impl McpManager {
                 );
                 return;
             }
-            // A missed deadline is remembered like any failure (a later success clears it).
-            let generation = self.attempts.generation(&server.id);
-            self.recent_failures.record(&server.id, generation, error.clone());
+            // A missed deadline is remembered like any failure (a later success clears it);
+            // cancellation says nothing about the server.
+            let generation = lock(&started).get(&server.id).copied();
+            if generation == Some(self.clients.generation(&server.id))
+                && !matches!(error.kind(), aiden_mcp::rpc::McpErrorKind::Cancelled)
+            {
+                self.recent_failures.record(&server.id, self.clients.generation(&server.id), error.clone());
+            }
             self.diagnostics().degraded(
                 Some(&diagnostic),
                 &error,
@@ -1052,45 +1182,179 @@ impl McpManager {
         turn
     }
 
-    async fn inspect_server_status(&self, server: &McpServer, is_draft: bool) -> McpStatusView {
-        if is_draft {
-            let deps = ManagerCredentialDeps { approve_draft: true, ..self.connection_deps() };
-            let resolved = match resolve_mcp_connection_credentials(server, &deps).await {
-                Ok(resolved) => resolved,
-                Err(err) => return not_connected(err, None),
-            };
-            let client = match self.connect_client(&resolved, Arc::new(|| true)).await {
-                Ok(client) => client,
-                Err(err) => return not_connected(err.message(), None),
-            };
-            let view = inspect_initialized_mcp_status(client.as_ref(), Arc::new(|| true))
-                .await
-                .unwrap_or_else(|err| not_connected(err.message(), client.server_capabilities()));
-            client.close().await.ok();
-            return view;
-        }
+    /// One Settings probe (`status` → `statusClients.run`): a fresh client connects and is
+    /// inspected under this server's probe generation, then always closes. A disconnect during
+    /// either step supersedes it, so its status is never returned for the replacement.
+    async fn run_status_probe(
+        &self,
+        server_id: &str,
+        connect: impl FnOnce(Arc<McpClient>, Current) -> BoxFuture<'static, Result<(), McpError>>,
+        is_current: Current,
+    ) -> Result<(McpStatusView, bool), McpError> {
+        let expected = self.status_clients.generation(server_id);
+        self.status_clients
+            .run(
+                server_id,
+                expected,
+                || McpClient::new(CLIENT_NAME, CLIENT_VERSION),
+                connect,
+                move |client: Arc<McpClient>, connection_is_current: Current| {
+                    Box::pin(async move {
+                        let active: Current = Arc::new(move || is_current() && connection_is_current());
+                        let view = inspect_initialized_mcp_status(client.as_ref(), active).await?;
+                        Ok((view, has_resources(&client)))
+                    }) as BoxFuture<'static, Result<(McpStatusView, bool), McpError>>
+                },
+                |client: Arc<McpClient>| {
+                    Box::pin(async move {
+                        client.close().await.ok();
+                    }) as BoxFuture<'static, ()>
+                },
+            )
+            .await
+    }
 
-        let (client, generation) = match self.ensure_connected(server).await {
-            Ok(pair) => pair,
-            Err(err) => return not_connected(err.message(), None),
+    /// A Settings probe of an already resolved draft (`mcp:testDraft` with draft credentials):
+    /// the same one-shot, generation-bound attempt as [`McpManager::status`].
+    pub(crate) async fn probe_resolved_status(
+        &self,
+        resolved: &McpServer,
+        is_current: Current,
+    ) -> Result<McpStatusView, McpError> {
+        let factory = self.transport_factory();
+        let target = resolved.clone();
+        let transport_current = Arc::clone(&is_current);
+        self.run_status_probe(
+            &resolved.id,
+            move |client, connection_is_current| {
+                let active: Current = Arc::new(move || transport_current() && connection_is_current());
+                Box::pin(async move {
+                    let transport = factory.make_transport(&target, active)?;
+                    client.connect(transport).await
+                })
+            },
+            is_current,
+        )
+        .await
+        .map(|(view, _resources)| view)
+    }
+
+    async fn inspect_server_status(&self, server: &McpServer, is_draft: bool) -> McpStatusView {
+        let factory = self.transport_factory();
+        let mut deps = ManagerCredentialDeps { approve_draft: is_draft, ..self.connection_deps() };
+        let target = server.clone();
+        let probe = self
+            .run_status_probe(
+                &server.id,
+                move |client, connection_is_current| {
+                    deps.is_current = Some(Arc::clone(&connection_is_current));
+                    Box::pin(async move { factory.connect(&target, &deps, &client, connection_is_current).await })
+                },
+                Arc::new(|| true),
+            )
+            .await;
+        let (view, resources) = match probe {
+            Ok(probe) => probe,
+            Err(error) => (not_connected(error.message(), None), false),
         };
-        let clients = Arc::clone(&self.clients);
-        let id = server.id.clone();
-        let is_current: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-            lock(&clients).get(&id).is_some_and(|live| live.generation == generation && !live.client.is_closed())
-        });
-        let view = match inspect_initialized_mcp_status(client.as_ref(), is_current).await {
-            Ok(view) => view,
-            Err(err) => not_connected(err.message(), client.server_capabilities()),
-        };
-        if view.connected {
-            let summaries: Vec<McpToolSummary> =
-                view.tools.iter().map(|name| McpToolSummary { name: name.clone(), title: None }).collect();
-            self.status_registry.inventory(&server.id, view.tool_count, has_resources(&client), Some(&summaries));
-        } else if let Some(error) = &view.error {
-            self.status_registry.failed(&server.id, error);
+        if !is_draft {
+            if view.connected {
+                let summaries: Vec<McpToolSummary> =
+                    view.tools.iter().map(|name| McpToolSummary { name: name.clone(), title: None }).collect();
+                self.status_registry.inventory(&server.id, view.tool_count, resources, Some(&summaries));
+            } else if let Some(error) = &view.error {
+                self.status_registry.failed(&server.id, error);
+            }
         }
         view
+    }
+}
+
+/// Everything `makeTransport` reads (`McpManager::transport_factory`), owned so a connection
+/// attempt can resolve credentials and start its transport on the cache's own task.
+#[derive(Clone)]
+struct TransportFactory {
+    env: EnvSnapshot,
+    oauth: Option<Arc<aiden_mcp_oauth::app::McpOAuthServices>>,
+    provider_auth: Option<Arc<provider_auth::McpProviderAuthService>>,
+    http_fetch: Arc<dyn McpFetch>,
+    status_registry: McpLiveStatusRegistry,
+}
+
+impl TransportFactory {
+    /// The transport for a resolved server (`makeTransport`): stdio with only the safe default
+    /// environment plus the server's declared env, or Streamable HTTP through the MCP fetch policy
+    /// (service headers stay on the service origin; non-public addresses are refused).
+    fn make_transport(
+        &self,
+        resolved: &McpServer,
+        is_current: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Arc<dyn Transport>, McpError> {
+        if resolved.transport == McpTransport::Stdio {
+            // `desktopStdioLaunch`: a Mac app connector runs through the trusted launcher, which
+            // verifies the app's signed bundle even if the approved pathname was replaced.
+            let launch = desktop_stdio_launch(resolved, imcp_launcher_path).map_err(McpError::io)?;
+            return Ok(StdioTransport::new(McpStdioTransportOptions {
+                command: launch.command,
+                args: launch.args,
+                env: launch.env,
+                environment: self.env.clone(),
+                stderr_pipe: true,
+                ..McpStdioTransportOptions::default()
+            }));
+        }
+        let Some(url) = resolved.url.as_deref().filter(|url| !url.trim().is_empty()) else {
+            return Err(McpError::io("This MCP server needs a URL."));
+        };
+        assert_mcp_preset_server(resolved, &McpPresetHost::current()).map_err(McpError::io)?;
+        // Browser sign-in attaches the background provider (stored tokens, refreshed); a server
+        // without a stored sign-in is not contacted and never opens a browser from a turn.
+        if resolved.oauth {
+            let Some(oauth) = self.oauth.clone() else {
+                return Err(McpError::io("Authorize this server in Settings → Connectors before connecting."));
+            };
+            if !oauth.sign_in_state(resolved).authorized {
+                self.status_registry.background_sign_in_required(&resolved.id, false);
+                return Err(McpError::auth_required(None)
+                    .with_message(aiden_mcp_oauth::provider::McpOAuthSignInRequiredError.to_string()));
+            }
+            let transport: Arc<dyn Transport> = oauth.remote_transport(resolved, is_current)?;
+            return Ok(transport);
+        }
+        let mut options = McpFetchPolicyOptions::new(url, Arc::clone(&self.http_fetch));
+        for (name, value) in &resolved.headers {
+            options.service_headers.set(name.clone(), value.clone());
+        }
+        options.is_current = Some(Arc::clone(&is_current));
+        if resolved.auth_provider.is_some() {
+            // `mcpProviderAuthenticatedFetch`: the provider's saved key, only for a granted
+            // connection, re-resolved on every request; a refusal is final (no browser, no retry).
+            let Some(service) = self.provider_auth.clone() else {
+                return Err(McpError::io(
+                    "Approve this provider credential in Settings → Connectors before connecting.",
+                ));
+            };
+            let header = provider_auth::ProviderAuthHeader::new(service, resolved, is_current).map_err(McpError::io)?;
+            let policy = McpFetchPolicy::new(options)?;
+            return Ok(McpHttpTransport::with_auth(url, policy, Arc::new(header)));
+        }
+        let policy = McpFetchPolicy::new(options)?;
+        Ok(McpHttpTransport::new(url, policy))
+    }
+
+    /// One attempt's connect (`connectMcpClient(client, makeTransport(await resolveAuth(server,
+    /// isCurrent), isCurrent), mcpRequestDeadline(connectMs))`): credentials resolve inside the
+    /// attempt, so the attempt's deadline also bounds credential resolution and transport start.
+    async fn connect(
+        &self,
+        server: &McpServer,
+        deps: &ManagerCredentialDeps,
+        client: &Arc<McpClient>,
+        is_current: Current,
+    ) -> Result<(), McpError> {
+        let resolved = resolve_mcp_connection_credentials(server, deps).await.map_err(McpError::io)?;
+        let transport = self.make_transport(&resolved, is_current)?;
+        client.connect(transport).await
     }
 }
 
@@ -1119,12 +1383,10 @@ fn utf16_prefix(value: &str, units: usize) -> String {
 
 impl Drop for McpManager {
     fn drop(&mut self) {
-        let drained: Vec<LiveConnection> = lock(&self.clients).drain().map(|(_, conn)| conn).collect();
-        if !drained.is_empty() && self.runtime.get().is_some() {
-            self.run_on_runtime(|| async move {
-                for conn in drained {
-                    conn.client.close().await.ok();
-                }
+        // Close everything and refuse later connections (application shutdown).
+        if self.runtime.get().is_some() {
+            self.run_on_runtime(|| async {
+                futures_util::future::join(self.clients.shutdown(), self.status_clients.shutdown()).await;
             });
         }
     }

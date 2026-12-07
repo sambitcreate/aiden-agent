@@ -3,16 +3,33 @@
 //! New chat in… (Workspaces) with stable-id selection preservation, keyboard navigation,
 //! Escape back-navigation, and typed-path workspace intake.
 
+use std::collections::HashMap;
+
+use aiden_icons::{Icon, lucide};
+use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{COMMANDS, CommandId, CommandSurface};
+use aiden_shared::text_match::{MatchRange, byte_range};
+use aiden_shell_core::command_palette_recent::{
+    COMMAND_PALETTE_RECENT_KEY, normalize_recent_commands, record_recent_command,
+};
+use aiden_shell_core::command_palette_results::{PaletteResult, rank_palette_results, reconcile_palette_result};
 use aiden_shell_core::route::Route;
+use aiden_theme::AppearanceMode;
 use aiden_ui::components::overlay::DialogState;
-use rune::{El, Key, KeyEvent, Tx, col, el, row, text, text_input};
+use rune::{El, Key, KeyEvent, LiveRegion, TextHighlight, Tx, col, el, row, text, text_input};
 
 use crate::app::App;
 use crate::hosts::kit;
 
 pub const PALETTE_CONTENT_KEY: &str = "command-palette-content";
 pub const PALETTE_INPUT_KEY: &str = "command-palette-input";
+pub const PALETTE_LIVE_KEY: &str = "command-palette-live";
+/// `CHAT_RESULTS_PAGE`: chat rows the palette renders before a Show more row.
+pub const CHAT_PAGE_SIZE: usize = 50;
+/// The Show more row's stable id.
+pub const SHOW_MORE_CHATS_ID: &str = "chats:show-more";
+/// `useDebouncedAnnouncement(…, 500)`: the result count settles this long after it last changed.
+const ANNOUNCE_DEBOUNCE_MS: i64 = 500;
 
 /// Which page of the command palette is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,7 +68,7 @@ impl PaletteMode {
 }
 
 /// Live state for the Command+K palette while open.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PaletteState {
     pub mode: PaletteMode,
     pub query: rune::TextEdit,
@@ -60,7 +77,35 @@ pub struct PaletteState {
     pub selected_id: Option<String>,
     /// Last activated root command id, reselected when stepping back to Root.
     pub recent_root_command: Option<String>,
+    /// Recent commands in MRU order (`command-palette-recent.ts`), read from
+    /// `aiden.command-palette.recent.v1` when the palette opens; root commands sort by it.
+    pub recent_commands: Vec<CommandId>,
+    /// `useListLimit`: chat rows shown before the "Show N more" row; grows a page per press.
+    pub chats_page_limit: usize,
+    /// The polite live region's text (`useDebouncedAnnouncement`).
+    pub announcement: String,
+    /// The count message the region will settle on, and when.
+    pub announce_target: String,
+    pub announce_due_ms: Option<i64>,
     pub dialog_state: DialogState,
+}
+
+impl Default for PaletteState {
+    fn default() -> Self {
+        Self {
+            mode: PaletteMode::default(),
+            query: rune::TextEdit::default(),
+            query_focused: false,
+            selected_id: None,
+            recent_root_command: None,
+            recent_commands: Vec::new(),
+            chats_page_limit: CHAT_PAGE_SIZE,
+            announcement: String::new(),
+            announce_target: String::new(),
+            announce_due_ms: None,
+            dialog_state: DialogState::default(),
+        }
+    }
 }
 
 /// Provider-refresh busy state for the command palette (TS `busy` around `providers:refresh`), plus
@@ -121,6 +166,8 @@ pub enum PaletteAction {
     RetryChats,
     RetryModels,
     RetryProviders,
+    ShowMoreChats { first_revealed_id: String },
+    SetAppearance(AppearanceMode),
     Noop,
 }
 
@@ -136,6 +183,30 @@ pub struct PaletteItem {
     /// and are selected only when no ordinary (non-`force_mount`) enabled row matches.
     pub force_mount: bool,
     pub action: PaletteAction,
+    /// The row's leading 16 pt glyph (`size-4 text-secondary`).
+    pub glyph: Option<&'static Icon>,
+    /// The command's key, shown as a chip at the row's end (`Shortcut`).
+    pub shortcut: Option<String>,
+    /// The row opens another palette mode (`ChevronRight`).
+    pub chevron: bool,
+}
+
+impl PaletteItem {
+    fn new(id: impl Into<String>, label: impl Into<String>, action: PaletteAction) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            secondary: None,
+            icon_tag: None,
+            disabled: false,
+            current: false,
+            force_mount: false,
+            action,
+            glyph: None,
+            shortcut: None,
+            chevron: false,
+        }
+    }
 }
 
 fn looks_like_path(q: &str) -> bool {
@@ -143,12 +214,15 @@ fn looks_like_path(q: &str) -> bool {
     t.starts_with('/') || t.starts_with('~') || t == "." || t == ".." || t.starts_with("./") || t.starts_with("../")
 }
 
-fn matches_terms(query: &str, terms: &[&str]) -> bool {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    q.split_whitespace().all(|word| terms.iter().any(|term| term.to_ascii_lowercase().contains(word)))
+/// Full palette listing including match highlight ranges, custom aria labels, and total match count
+/// (including rows hidden behind "Show N more").
+#[derive(Debug, Clone)]
+pub struct PaletteListing {
+    pub items: Vec<PaletteItem>,
+    pub status_message: Option<String>,
+    pub total_count: usize,
+    pub ranges: HashMap<String, Vec<MatchRange>>,
+    pub aria_labels: HashMap<String, String>,
 }
 
 fn provider_icon_tag(provider_id: &str, has_artwork: bool) -> String {
@@ -223,302 +297,378 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// Computes the visible items and optional empty/error message for the active palette mode.
 pub fn items_for(s: &App, state: &PaletteState) -> (Vec<PaletteItem>, Option<String>) {
+    let listing = items_listing(s, state);
+    (listing.items, listing.status_message)
+}
+
+/// Computes the full palette listing with highlight ranges, pagination, and total match count.
+pub fn items_listing(s: &App, state: &PaletteState) -> PaletteListing {
+    let mut ranges: HashMap<String, Vec<MatchRange>> = HashMap::new();
+    let mut aria_labels: HashMap<String, String> = HashMap::new();
+    let (items, status_message, total_count) = items_for_inner(s, state, &mut ranges, &mut aria_labels);
+    PaletteListing { items, status_message, total_count, ranges, aria_labels }
+}
+
+/// A row plus what else it answers to (`paletteResult(identity, title, keywords)`).
+struct Candidate {
+    item: PaletteItem,
+    keywords: Vec<String>,
+}
+
+impl Candidate {
+    fn new(item: PaletteItem, keywords: &[&str]) -> Self {
+        Self { item, keywords: keywords.iter().map(|k| (*k).to_owned()).collect() }
+    }
+}
+
+/// `rankPaletteResults`: the matching rows best first (ties in input order), recording each
+/// row's matched title ranges for its highlight.
+fn rank(rows: Vec<Candidate>, query: &str, ranges: &mut HashMap<String, Vec<MatchRange>>) -> Vec<PaletteItem> {
+    let results: Vec<(PaletteResult, PaletteItem)> = rows
+        .into_iter()
+        .map(|c| {
+            let result = PaletteResult::new(c.item.id.clone(), c.item.label.clone(), c.keywords)
+                .disabled(c.item.disabled)
+                .force_mount(c.item.force_mount);
+            (result, c.item)
+        })
+        .collect();
+    rank_palette_results(&results, query, |(r, _)| r)
+        .into_iter()
+        .map(|entry| {
+            if !entry.ranges.is_empty() {
+                ranges.insert(entry.item.1.id.clone(), entry.ranges);
+            }
+            entry.item.1
+        })
+        .collect()
+}
+
+/// The palette mode a root command opens instead of running (`runCommand`'s mode switches).
+fn mode_for_command(id: CommandId) -> Option<PaletteMode> {
+    match id {
+        CommandId::ChatSearch => Some(PaletteMode::Chats),
+        CommandId::ChatNewIn => Some(PaletteMode::Workspaces),
+        CommandId::ModelChange => Some(PaletteMode::Models),
+        CommandId::ProviderManage => Some(PaletteMode::Providers),
+        CommandId::SettingsSearch => Some(PaletteMode::Settings),
+        _ => None,
+    }
+}
+
+/// The command a mode stands for in the recent list (`rememberCommand`).
+fn command_for_mode(mode: PaletteMode) -> Option<CommandId> {
+    match mode {
+        PaletteMode::Root => None,
+        PaletteMode::Chats => Some(CommandId::ChatSearch),
+        PaletteMode::Workspaces => Some(CommandId::ChatNewIn),
+        PaletteMode::Models => Some(CommandId::ModelChange),
+        PaletteMode::Providers => Some(CommandId::ProviderManage),
+        PaletteMode::Settings => Some(CommandId::SettingsSearch),
+    }
+}
+
+fn mode_row_id(mode: PaletteMode) -> &'static str {
+    match mode {
+        PaletteMode::Root => "mode:root",
+        PaletteMode::Chats => "mode:chats",
+        PaletteMode::Models => "mode:models",
+        PaletteMode::Providers => "mode:providers",
+        PaletteMode::Settings => "mode:settings",
+        PaletteMode::Workspaces => "mode:workspaces",
+    }
+}
+
+/// `CATEGORY_ICON`.
+fn category_glyph(category: aiden_keymap::CommandCategory) -> &'static Icon {
+    use aiden_keymap::CommandCategory as C;
+    match category {
+        C::Aiden => &lucide::BOT,
+        C::Chat => &lucide::MESSAGE_SQUARE,
+        C::Navigate => &lucide::SEARCH,
+        C::Tools => &lucide::WRENCH,
+        C::Settings => &lucide::SETTINGS,
+    }
+}
+
+/// `appearanceResults`: Follow system / Use light / Use dark (`["theme"]`), disabled while busy.
+fn appearance_rows(s: &App, busy: bool) -> Vec<Candidate> {
+    let saved = s.appearance.mode;
+    [
+        (AppearanceMode::System, "system", "Follow system appearance", &lucide::PALETTE),
+        (AppearanceMode::Light, "light", "Use light appearance", &lucide::SUN),
+        (AppearanceMode::Dark, "dark", "Use dark appearance", &lucide::MOON),
+    ]
+    .into_iter()
+    .map(|(mode, slug, title, glyph)| {
+        let mut item = PaletteItem::new(format!("appearance:{slug}"), title, PaletteAction::SetAppearance(mode));
+        item.disabled = busy;
+        item.current = saved == mode;
+        item.glyph = Some(glyph);
+        Candidate::new(item, &["theme"])
+    })
+    .collect()
+}
+
+/// `showMoreLabel(hidden, page)`: what the next press reveals, what is left out, and both as the
+/// row's accessible name (numbers grouped like `toLocaleString`).
+fn show_more_label(hidden: usize, page: usize) -> (String, String, String) {
+    let title = format!("Show {} more", group_thousands(hidden.min(page)));
+    let detail = format!("{} not shown", group_thousands(hidden));
+    let label = format!("{title}, {detail}");
+    (title, detail, label)
+}
+
+fn group_thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// `resultCountMessage`: "3 results" or "No results" for a filtered list; nothing for an empty query.
+fn result_count_message(count: usize, query: &str) -> String {
+    if query.trim().is_empty() {
+        return String::new();
+    }
+    match count {
+        0 => "No results".to_owned(),
+        1 => "1 result".to_owned(),
+        n => format!("{n} results"),
+    }
+}
+
+fn items_for_inner(
+    s: &App,
+    state: &PaletteState,
+    ranges: &mut HashMap<String, Vec<MatchRange>>,
+    aria_labels: &mut HashMap<String, String>,
+) -> (Vec<PaletteItem>, Option<String>, usize) {
     let query = state.query.text.as_str();
-    match state.mode {
+    // `busy`: a provider refresh or an appearance change is settling.
+    let busy = s.palette_faults.refreshing_providers || aiden_feature_settings::appearance::mode_change_running(s);
+    let mut hidden_chats = 0;
+    let (items, status_message) = match state.mode {
         PaletteMode::Root => {
-            let mut items = vec![
-                PaletteItem {
-                    id: "mode:chats".to_owned(),
-                    label: "Search chats".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::EnterMode(PaletteMode::Chats),
-                },
-                PaletteItem {
-                    id: "mode:models".to_owned(),
-                    label: "Change model".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::EnterMode(PaletteMode::Models),
-                },
-                PaletteItem {
-                    id: "mode:providers".to_owned(),
-                    label: "Manage providers".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::EnterMode(PaletteMode::Providers),
-                },
-                PaletteItem {
-                    id: "mode:settings".to_owned(),
-                    label: "Search settings".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::EnterMode(PaletteMode::Settings),
-                },
-                PaletteItem {
-                    id: "mode:workspaces".to_owned(),
-                    label: "New chat in…".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::EnterMode(PaletteMode::Workspaces),
-                },
-            ];
+            // `paletteCommands(capabilities, canExecute)` in command order, recent ones first.
             let surface = CommandSurface::v0_2();
-            for def in COMMANDS {
-                if !def.show_in_palette || !surface.has(def.id) {
-                    continue;
-                }
-                if matches!(def.id, CommandId::CommandPaletteToggle | CommandId::ModelChange | CommandId::ChatNewIn) {
-                    continue;
-                }
-                let enabled = s.kernel.commands.can_run(def.id, s);
-                items.push(PaletteItem {
-                    id: format!("cmd:{}", def.id.as_str()),
-                    label: def.title.to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: !enabled,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::RunCommand(def.id),
-                });
+            let mut defs: Vec<_> = COMMANDS
+                .iter()
+                .filter(|def| def.show_in_palette && surface.has(def.id))
+                .filter(|def| !def.palette_when_available.unwrap_or(false) || s.kernel.commands.can_run(def.id, s))
+                .collect();
+            defs.sort_by_key(|def| state.recent_commands.iter().position(|id| *id == def.id).unwrap_or(usize::MAX));
+            let kp = KeyboardPlatform::from_host(s.env.platform);
+            let mut rows: Vec<Candidate> = defs
+                .into_iter()
+                .map(|def| {
+                    let mut item = match mode_for_command(def.id) {
+                        // The palette itself answers these, so they are always available here.
+                        Some(mode) => {
+                            let mut item =
+                                PaletteItem::new(mode_row_id(mode), def.title, PaletteAction::EnterMode(mode));
+                            item.chevron = true;
+                            item
+                        }
+                        None => {
+                            let mut item = PaletteItem::new(
+                                format!("cmd:{}", def.id.as_str()),
+                                def.title,
+                                PaletteAction::RunCommand(def.id),
+                            );
+                            item.disabled = !s.kernel.commands.can_run(def.id, s);
+                            item.shortcut =
+                                s.bindings().get(def.id).map(|key| pretty_accelerator_for_platform(Some(key), kp));
+                            item
+                        }
+                    };
+                    item.glyph = Some(category_glyph(def.category));
+                    let mut keywords = vec![def.description];
+                    keywords.extend(def.keywords.iter().copied());
+                    Candidate::new(item, &keywords)
+                })
+                .collect();
+            // Appearance rows also answer a typed search at the top level ("dark").
+            if !query.trim().is_empty() {
+                rows.extend(appearance_rows(s, busy));
             }
-            if query.trim().is_empty()
-                && let Some(recent) = &state.recent_root_command
-                && let Some(pos) = items.iter().position(|item| item.id == *recent && !item.disabled)
-            {
-                let item = items.remove(pos);
-                items.insert(0, item);
-            }
-            let filtered: Vec<PaletteItem> =
-                items.into_iter().filter(|item| matches_terms(query, &[item.label.as_str()])).collect();
-            (filtered, None)
+            (rank(rows, query, ranges), None)
         }
         PaletteMode::Chats => {
             let mut items = Vec::new();
-            if matches_terms(query, &["New chat"]) {
-                items.push(PaletteItem {
-                    id: "chat-action:new".to_owned(),
-                    label: "New chat".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::NewChat,
-                });
+            let mut new_chat = PaletteItem::new("chat-action:new", "New chat", PaletteAction::NewChat);
+            new_chat.disabled = !s.kernel.commands.can_run(CommandId::ChatNew, s);
+            new_chat.glyph = Some(&lucide::MESSAGE_SQUARE);
+            if new_chat.disabled {
+                new_chat.secondary = Some("Open a workspace first".to_owned());
+            } else {
+                let kp = KeyboardPlatform::from_host(s.env.platform);
+                new_chat.shortcut =
+                    s.bindings().get(CommandId::ChatNew).map(|key| pretty_accelerator_for_platform(Some(key), kp));
             }
-            if s.sidebar.load == aiden_shell::host::LoadState::Loading {
-                items.push(PaletteItem {
-                    id: "loading-chats".to_owned(),
-                    label: "Loading chats…".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: true,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::Noop,
-                });
-                return (items, None);
+            items.extend(rank(vec![Candidate::new(new_chat, &["conversation"])], query, ranges));
+            match s.sidebar.load {
+                aiden_shell::host::LoadState::Loading => {
+                    let mut row = PaletteItem::new("loading-chats", "Loading chats…", PaletteAction::Noop);
+                    row.disabled = true;
+                    items.push(row);
+                }
+                aiden_shell::host::LoadState::Error => {
+                    items.push(retry_row("retry-chats", "Chats could not be loaded", PaletteAction::RetryChats))
+                }
+                _ => {}
             }
-            if s.sidebar.load == aiden_shell::host::LoadState::Error {
-                items.push(PaletteItem {
-                    id: "retry-chats".to_owned(),
-                    label: "Chats could not be loaded".to_owned(),
-                    secondary: Some("Retry".to_owned()),
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: true,
-                    action: PaletteAction::RetryChats,
-                });
-                return (items, None);
-            }
-            let mut saved: Vec<_> = s.sidebar.chats.iter().filter(|c| !c.draft).collect();
-            saved.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
-            for chat in saved {
-                // Chats match on title ONLY (never id or timestamp).
-                if matches_terms(query, &[chat.title.as_str()]) {
-                    let ts = format_timestamp(chat.last_activity_at);
-                    items.push(PaletteItem {
-                        id: format!("chat:{}", chat.id),
-                        label: chat.title.clone(),
-                        secondary: (!ts.is_empty()).then_some(ts),
-                        icon_tag: None,
-                        disabled: false,
-                        current: s.open_chat_id() == Some(chat.id.as_str()),
-                        force_mount: false,
-                        action: PaletteAction::OpenChat(chat.id.clone()),
-                    });
+            if s.sidebar.load != aiden_shell::host::LoadState::Loading {
+                let mut saved: Vec<_> = s.sidebar.chats.iter().filter(|c| !c.draft).collect();
+                saved.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
+                // Chats match on their titles only: a date in the keywords would let "11" match
+                // every chat from November.
+                let rows: Vec<Candidate> = saved
+                    .into_iter()
+                    .map(|chat| {
+                        let ts = format_timestamp(chat.last_activity_at);
+                        let mut item = PaletteItem::new(
+                            format!("chat:{}", chat.id),
+                            chat.title.clone(),
+                            PaletteAction::OpenChat(chat.id.clone()),
+                        );
+                        item.secondary = (!ts.is_empty()).then_some(ts);
+                        item.current = s.open_chat_id() == Some(chat.id.as_str());
+                        item.glyph = Some(&lucide::CLOCK_3);
+                        Candidate::new(item, &[])
+                    })
+                    .collect();
+                let matched = rank(rows, query, ranges);
+                // `useListLimit(CHAT_RESULTS_PAGE)` + `limitRows`: one page, then Show more.
+                let limit = state.chats_page_limit.max(1);
+                hidden_chats = matched.len().saturating_sub(limit);
+                let next = matched.get(limit).map(|item| item.id.clone());
+                items.extend(matched.into_iter().take(limit));
+                if let Some(next) = next {
+                    let (title, detail, label) = show_more_label(hidden_chats, CHAT_PAGE_SIZE);
+                    let mut row = PaletteItem::new(
+                        SHOW_MORE_CHATS_ID,
+                        title,
+                        PaletteAction::ShowMoreChats { first_revealed_id: next },
+                    );
+                    row.secondary = Some(detail);
+                    row.glyph = Some(&lucide::ELLIPSIS);
+                    aria_labels.insert(SHOW_MORE_CHATS_ID.to_owned(), label);
+                    items.push(row);
                 }
             }
             (items, None)
         }
         PaletteMode::Models => {
             if !s.providers.loaded && s.providers.load_error.is_none() {
-                return (
-                    vec![PaletteItem {
-                        id: "loading-models".to_owned(),
-                        label: "Loading models…".to_owned(),
-                        secondary: None,
-                        icon_tag: None,
-                        disabled: true,
-                        current: false,
-                        force_mount: false,
-                        action: PaletteAction::Noop,
-                    }],
-                    None,
-                );
-            }
-            if s.providers.load_error.is_some() {
-                let items = vec![PaletteItem {
-                    id: "retry-models".to_owned(),
-                    label: "Models could not be loaded".to_owned(),
-                    secondary: Some("Retry".to_owned()),
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: true,
-                    action: PaletteAction::RetryModels,
-                }];
-                return (items, None);
-            }
-            // `useSettings` gates the model list: hidden models are part of settings, so no row
-            // shows (and none can be picked) until settings resolve.
-            if s.settings.is_none() {
-                return (Vec::new(), None);
-            }
-            let mut items = Vec::new();
-            let hidden = s
-                .settings
-                .as_ref()
-                .and_then(|st| st.extra.get("hiddenModelsByProvider"))
-                .and_then(aiden_json::Value::as_object);
-            for provider in &s.providers.list {
-                let has_artwork = provider.artwork.is_some();
-                if provider.needs_key && !provider.has_key {
-                    let label = format!("{} models", provider.label);
-                    if matches_terms(query, &[label.as_str(), provider.label.as_str()]) {
-                        items.push(PaletteItem {
-                            id: format!("provider-setup:{}", provider.id),
-                            label,
-                            secondary: Some("Configure in Settings → Providers".to_owned()),
-                            icon_tag: Some(provider_icon_tag(&provider.id, has_artwork)),
-                            disabled: false,
-                            current: false,
-                            force_mount: false,
-                            action: PaletteAction::OpenProvidersSettings,
-                        });
-                    }
-                    continue;
-                }
-                let hidden_for_provider =
-                    hidden.and_then(|map| map.get(&provider.id)).and_then(aiden_json::Value::as_array);
-                for model_id in &provider.models {
-                    if hidden_for_provider
-                        .is_some_and(|list| list.iter().any(|h| h.as_str() == Some(model_id.as_str())))
-                    {
+                let mut row = PaletteItem::new("loading-models", "Loading models…", PaletteAction::Noop);
+                row.disabled = true;
+                (vec![row], None)
+            } else if s.providers.load_error.is_some() {
+                (vec![retry_row("retry-models", "Models could not be loaded", PaletteAction::RetryModels)], None)
+            } else if s.settings.is_none() {
+                // `useSettings` gates the model list: hidden models are part of settings, so no
+                // row shows (and none can be picked) until settings resolve.
+                (Vec::new(), None)
+            } else {
+                let hidden = s
+                    .settings
+                    .as_ref()
+                    .and_then(|st| st.extra.get("hiddenModelsByProvider"))
+                    .and_then(aiden_json::Value::as_object);
+                let mut models = Vec::new();
+                let mut unavailable = Vec::new();
+                for provider in &s.providers.list {
+                    let has_artwork = provider.artwork.is_some();
+                    if provider.needs_key && !provider.has_key {
+                        let mut item = PaletteItem::new(
+                            format!("provider-setup:{}", provider.id),
+                            format!("{} models", provider.label),
+                            PaletteAction::OpenProvidersSettings,
+                        );
+                        item.secondary = Some("Configure in Settings → Providers".to_owned());
+                        item.icon_tag = Some(provider_icon_tag(&provider.id, has_artwork));
+                        let mut keywords: Vec<&str> = provider.models.iter().map(String::as_str).collect();
+                        keywords.push("unavailable setup provider");
+                        unavailable.push(Candidate::new(item, &keywords));
                         continue;
                     }
-                    let display = format_model_display_name(model_id);
-                    // Search by display name, model id, and provider label (never provider id).
-                    if matches_terms(query, &[display.as_str(), model_id.as_str(), provider.label.as_str()]) {
-                        let current = s.providers.selection.provider_id == provider.id
+                    let hidden_for_provider =
+                        hidden.and_then(|map| map.get(&provider.id)).and_then(aiden_json::Value::as_array);
+                    for model_id in &provider.models {
+                        if hidden_for_provider
+                            .is_some_and(|list| list.iter().any(|h| h.as_str() == Some(model_id.as_str())))
+                        {
+                            continue;
+                        }
+                        let mut item = PaletteItem::new(
+                            format!("model:{}::{}", provider.id, model_id),
+                            format_model_display_name(model_id),
+                            PaletteAction::SelectModel { provider_id: provider.id.clone(), model: model_id.clone() },
+                        );
+                        item.secondary = Some(provider.label.clone());
+                        item.icon_tag = Some(model_icon_tag(&provider.id, model_id, has_artwork));
+                        item.disabled = busy;
+                        item.current = s.providers.selection.provider_id == provider.id
                             && s.providers.selection.model == *model_id;
-                        items.push(PaletteItem {
-                            id: format!("model:{}::{}", provider.id, model_id),
-                            label: display,
-                            secondary: Some(provider.label.clone()),
-                            icon_tag: Some(model_icon_tag(&provider.id, model_id, has_artwork)),
-                            disabled: false,
-                            current,
-                            force_mount: false,
-                            action: PaletteAction::SelectModel {
-                                provider_id: provider.id.clone(),
-                                model: model_id.clone(),
-                            },
-                        });
+                        // Search by name, model id and provider label (never the provider id).
+                        models.push(Candidate::new(item, &[model_id.as_str(), provider.label.as_str()]));
                     }
                 }
+                models.extend(unavailable);
+                (rank(models, query, ranges), None)
             }
-            (items, None)
         }
         PaletteMode::Providers => {
-            let mut items = Vec::new();
-            let busy = s.palette_faults.refreshing_providers;
-            if matches_terms(query, &["Refresh provider catalogs", "Update catalogs", "model update"]) {
-                items.push(PaletteItem {
-                    id: "provider-action:refresh".to_owned(),
-                    label: if busy {
-                        "Refreshing providers…".to_owned()
-                    } else {
-                        "Refresh provider catalogs".to_owned()
-                    },
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: busy,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::RefreshProviders,
-                });
-            }
+            let mut refresh = PaletteItem::new(
+                "provider-action:refresh",
+                if s.palette_faults.refreshing_providers {
+                    "Refreshing providers…"
+                } else {
+                    "Refresh provider catalogs"
+                },
+                PaletteAction::RefreshProviders,
+            );
+            refresh.disabled = busy;
+            refresh.glyph = Some(&lucide::REFRESH_CW);
+            let mut items = rank(vec![Candidate::new(refresh, &["model update"])], query, ranges);
             if !s.providers.loaded && s.providers.load_error.is_none() {
-                items.push(PaletteItem {
-                    id: "loading-providers".to_owned(),
-                    label: "Loading providers…".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: true,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::Noop,
-                });
+                let mut row = PaletteItem::new("loading-providers", "Loading providers…", PaletteAction::Noop);
+                row.disabled = true;
+                items.push(row);
             }
             if s.providers.load_error.is_some() {
-                items.push(PaletteItem {
-                    id: "retry-providers".to_owned(),
-                    label: "Providers could not be loaded".to_owned(),
-                    secondary: Some("Retry".to_owned()),
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: true,
-                    action: PaletteAction::RetryProviders,
-                });
-                return (items, None);
-            }
-            for provider in &s.providers.list {
-                if matches_terms(query, &[provider.label.as_str()]) {
-                    items.push(PaletteItem {
-                        id: format!("provider:{}", provider.id),
-                        label: provider.label.clone(),
-                        secondary: Some(if provider.needs_key && !provider.has_key {
+                items.push(retry_row(
+                    "retry-providers",
+                    "Providers could not be loaded",
+                    PaletteAction::RetryProviders,
+                ));
+            } else {
+                let rows = s
+                    .providers
+                    .list
+                    .iter()
+                    .map(|provider| {
+                        let mut item = PaletteItem::new(
+                            format!("provider:{}", provider.id),
+                            provider.label.clone(),
+                            PaletteAction::OpenProvidersSettings,
+                        );
+                        item.secondary = Some(if provider.needs_key && !provider.has_key {
                             "Not configured".to_owned()
                         } else {
                             format!("{} models", provider.models.len())
-                        }),
-                        icon_tag: Some(provider_icon_tag(&provider.id, provider.artwork.is_some())),
-                        disabled: false,
-                        current: false,
-                        force_mount: false,
-                        action: PaletteAction::OpenProvidersSettings,
-                    });
-                }
+                        });
+                        item.icon_tag = Some(provider_icon_tag(&provider.id, provider.artwork.is_some()));
+                        Candidate::new(item, &[provider.id.as_str(), "manage connection models"])
+                    })
+                    .collect();
+                items.extend(rank(rows, query, ranges));
             }
             (items, None)
         }
@@ -532,144 +682,124 @@ pub fn items_for(s: &App, state: &PaletteState) -> (Vec<PaletteItem>, Option<Str
                 ("memory", "Memory"),
                 ("about", "About"),
             ];
-            let items = sections
-                .into_iter()
-                .filter(|(_, label)| matches_terms(query, &[label]))
-                .map(|(id, label)| PaletteItem {
-                    id: format!("settings:{id}"),
-                    label: label.to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::OpenSettingsSection(id.to_owned()),
-                })
-                .collect();
-            (items, None)
+            let mut rows = appearance_rows(s, busy);
+            rows.extend(sections.into_iter().map(|(id, label)| {
+                let mut item = PaletteItem::new(
+                    format!("settings:{id}"),
+                    label,
+                    PaletteAction::OpenSettingsSection(id.to_owned()),
+                );
+                item.glyph = Some(&lucide::SETTINGS);
+                Candidate::new(item, &[])
+            }));
+            (rank(rows, query, ranges), None)
         }
         PaletteMode::Workspaces => {
             if looks_like_path(query) {
                 let rel = crate::workspaces::effective_composer_workspace_id(s);
                 let inspection = crate::workspace_intake::inspect_path(s, query, rel.as_deref());
-                return match inspection {
+                let row = |id: String, label: String, create: bool| {
+                    let mut item = PaletteItem::new(
+                        id,
+                        label,
+                        PaletteAction::OpenWorkspacePath { query: query.to_owned(), create },
+                    );
+                    item.glyph = Some(if create { &lucide::FOLDER_PLUS } else { &lucide::FOLDER });
+                    item
+                };
+                match inspection {
                     aiden_feature_composer::WorkspacePathInspection::Folder { path, .. }
-                    | aiden_feature_composer::WorkspacePathInspection::ExistingWorkspace { path, .. } => (
-                        vec![PaletteItem {
-                            id: format!("ws-path:{path}"),
-                            label: format!("Open {path}"),
-                            secondary: None,
-                            icon_tag: None,
-                            disabled: false,
-                            current: false,
-                            force_mount: false,
-                            action: PaletteAction::OpenWorkspacePath { query: query.to_owned(), create: false },
-                        }],
-                        None,
-                    ),
-                    aiden_feature_composer::WorkspacePathInspection::Creatable { path } => (
-                        vec![PaletteItem {
-                            id: format!("ws-create:{path}"),
-                            label: format!("Create folder {path}"),
-                            secondary: None,
-                            icon_tag: None,
-                            disabled: false,
-                            current: false,
-                            force_mount: false,
-                            action: PaletteAction::OpenWorkspacePath { query: query.to_owned(), create: true },
-                        }],
-                        None,
-                    ),
+                    | aiden_feature_composer::WorkspacePathInspection::ExistingWorkspace { path, .. } => {
+                        (vec![row(format!("ws-path:{path}"), format!("Open {path}"), false)], None)
+                    }
+                    aiden_feature_composer::WorkspacePathInspection::Creatable { path } => {
+                        (vec![row(format!("ws-create:{path}"), format!("Create folder {path}"), true)], None)
+                    }
                     aiden_feature_composer::WorkspacePathInspection::Invalid { reason, .. } => {
                         (Vec::new(), Some(reason))
                     }
-                };
-            }
-            let active_ws = crate::workspaces::effective_composer_workspace_id(s);
-            let mut items = Vec::new();
-            // Folder/named workspaces first.
-            for ws in s.workspaces.iter().filter(|w| !w.no_workspace) {
-                if matches_terms(query, &[ws.name.as_str(), ws.folder_path.as_deref().unwrap_or("")]) {
-                    let is_current = active_ws.as_deref() == Some(ws.id.as_str());
-                    items.push(PaletteItem {
-                        id: format!("ws:{}", ws.id),
-                        label: ws.name.clone(),
-                        secondary: is_current.then(|| "current".to_owned()),
-                        icon_tag: None,
-                        disabled: false,
-                        current: is_current,
-                        force_mount: false,
-                        action: PaletteAction::SelectWorkspace(ws.id.clone()),
-                    });
                 }
+            } else {
+                let active_ws = crate::workspaces::effective_composer_workspace_id(s);
+                let workspaces = s
+                    .workspaces
+                    .iter()
+                    .filter(|w| !w.no_workspace)
+                    .map(|ws| {
+                        let is_current = active_ws.as_deref() == Some(ws.id.as_str());
+                        let mut item = PaletteItem::new(
+                            format!("ws:{}", ws.id),
+                            ws.name.clone(),
+                            PaletteAction::SelectWorkspace(ws.id.clone()),
+                        );
+                        item.secondary = is_current.then(|| "current".to_owned());
+                        item.current = is_current;
+                        item.glyph = Some(&lucide::FOLDER);
+                        // The folder path matches without being highlighted.
+                        Candidate::new(item, &[ws.name.as_str(), ws.folder_path.as_deref().unwrap_or("")])
+                    })
+                    .collect();
+                let mut items = rank(workspaces, query, ranges);
+                if let Some(no_ws) = crate::workspaces::no_workspace_home(&s.workspaces) {
+                    let is_current = active_ws
+                        .as_deref()
+                        .is_some_and(|id| s.workspaces.iter().any(|w| w.id == id && w.no_workspace));
+                    let mut item = PaletteItem::new(
+                        format!("ws:{}", no_ws.id),
+                        "No workspace",
+                        PaletteAction::SelectWorkspace(no_ws.id.clone()),
+                    );
+                    item.secondary = is_current.then(|| "current".to_owned());
+                    item.current = is_current;
+                    item.glyph = Some(&lucide::MESSAGE_CIRCLE);
+                    items.extend(rank(vec![Candidate::new(item, &["just chat global settings"])], query, ranges));
+                }
+                let mut open_folder =
+                    PaletteItem::new("ws-action:open-folder", "Open folder…", PaletteAction::OpenFolderDialog);
+                open_folder.glyph = Some(&lucide::FOLDER_PLUS);
+                items.extend(rank(vec![Candidate::new(open_folder, &["add workspace directory"])], query, ranges));
+                let mut clone =
+                    PaletteItem::new("ws-action:clone", "Clone repository…", PaletteAction::OpenClonePicker);
+                clone.glyph = Some(&lucide::FOLDER_DOWN);
+                items.extend(rank(vec![Candidate::new(clone, &["git url github"])], query, ranges));
+                (items, None)
             }
-            // No workspace row.
-            if let Some(no_ws) = crate::workspaces::no_workspace_home(&s.workspaces)
-                && matches_terms(query, &["No workspace"])
-            {
-                let is_current =
-                    active_ws.as_deref().is_some_and(|id| s.workspaces.iter().any(|w| w.id == id && w.no_workspace));
-                items.push(PaletteItem {
-                    id: format!("ws:{}", no_ws.id),
-                    label: "No workspace".to_owned(),
-                    secondary: is_current.then(|| "current".to_owned()),
-                    icon_tag: None,
-                    disabled: false,
-                    current: is_current,
-                    force_mount: false,
-                    action: PaletteAction::SelectWorkspace(no_ws.id.clone()),
-                });
-            }
-            if matches_terms(query, &["Open folder…", "Open folder"]) {
-                items.push(PaletteItem {
-                    id: "ws-action:open-folder".to_owned(),
-                    label: "Open folder…".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::OpenFolderDialog,
-                });
-            }
-            if matches_terms(query, &["Clone repository…", "Clone repository"]) {
-                items.push(PaletteItem {
-                    id: "ws-action:clone".to_owned(),
-                    label: "Clone repository…".to_owned(),
-                    secondary: None,
-                    icon_tag: None,
-                    disabled: false,
-                    current: false,
-                    force_mount: false,
-                    action: PaletteAction::OpenClonePicker,
-                });
-            }
-            (items, None)
         }
-    }
+    };
+    // The count a screen reader hears: every ordinary row, and the Show more row stands for the
+    // chats it leaves out.
+    let count = items.iter().filter(|item| !item.force_mount).count() + hidden_chats.saturating_sub(1);
+    (items, status_message, count)
+}
+
+fn retry_row(id: &str, label: &str, action: PaletteAction) -> PaletteItem {
+    let mut row = PaletteItem::new(id, label, action);
+    row.secondary = Some("Retry".to_owned());
+    row.force_mount = true;
+    row.glyph = Some(&lucide::REFRESH_CW);
+    row
 }
 
 /// Resolves the active selected item id (`reconcilePaletteResult` in `command-palette-results.ts`):
 /// prefers enabled ordinary (non-`force_mount`) items over `force_mount` retry fallbacks, preserving
 /// `current` if it is still among the candidate set.
 pub fn resolved_selected_id(items: &[PaletteItem], current: Option<&str>) -> Option<String> {
-    let ordinary: Vec<&PaletteItem> = items.iter().filter(|item| !item.disabled && !item.force_mount).collect();
-    let candidates: Vec<&PaletteItem> = if !ordinary.is_empty() {
-        ordinary
-    } else {
-        items.iter().filter(|item| !item.disabled && item.force_mount).collect()
-    };
-    if let Some(id) = current
-        && candidates.iter().any(|item| item.id == id)
-    {
-        return Some(id.to_owned());
-    }
-    candidates.first().map(|item| item.id.clone())
+    let visible: Vec<PaletteResult> = items
+        .iter()
+        .map(|item| {
+            PaletteResult::new(item.id.clone(), item.label.clone(), Vec::new())
+                .disabled(item.disabled)
+                .force_mount(item.force_mount)
+        })
+        .collect();
+    let resolved = reconcile_palette_result(current.unwrap_or(""), &visible);
+    (!resolved.is_empty()).then_some(resolved)
 }
 
 /// Opens the command palette in `mode`, discarding any stale query or root selection.
 pub fn open(s: &mut App, mode: PaletteMode, tx: &mut Tx) {
     let recent = s.command_palette.as_ref().and_then(|p| p.recent_root_command.clone());
+    let recent_commands = load_recent_commands(s);
     let opener = tx.focused().map(str::to_owned);
     let mut dialog_state = DialogState::new();
     dialog_state.open(&mut s.shell.layers, opener.as_deref());
@@ -679,9 +809,69 @@ pub fn open(s: &mut App, mode: PaletteMode, tx: &mut Tx) {
         query_focused: true,
         selected_id: None,
         recent_root_command: recent,
-        dialog_state,
+        recent_commands,
+        ..PaletteState { dialog_state, ..PaletteState::default() }
     });
     tx.focus(PALETTE_INPUT_KEY, true);
+}
+
+/// The saved recent commands (`localStorage[COMMAND_PALETTE_RECENT_KEY]`, kept in
+/// `rust-ui-state.json`); a missing or malformed value reads as none.
+pub fn load_recent_commands(s: &App) -> Vec<CommandId> {
+    crate::ui_state::load(s)
+        .get(COMMAND_PALETTE_RECENT_KEY)
+        .and_then(aiden_json::Value::as_str)
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .map(|value| normalize_recent_commands(&value))
+        .unwrap_or_default()
+}
+
+/// `rememberCommand`: moves `id` to the front of the recent list and saves it. Recents are
+/// best-effort (`persistRecentCommands`): a failed write never blocks the command or toasts.
+pub fn remember_command(s: &mut App, id: CommandId) {
+    let current = s.command_palette.as_ref().map_or_else(|| load_recent_commands(s), |p| p.recent_commands.clone());
+    let next = record_recent_command(&current, id);
+    if let Some(p) = &mut s.command_palette {
+        p.recent_commands = next.clone();
+    }
+    let ids: Vec<&str> = next.iter().map(|id| id.as_str()).collect();
+    let Ok(raw) = serde_json::to_string(&ids) else { return };
+    let mut state = crate::ui_state::load(s);
+    state.insert(COMMAND_PALETTE_RECENT_KEY.to_owned(), aiden_json::Value::from(raw));
+    let path = s.paths.user_data.join(crate::ui_state::RUST_UI_STATE_FILE);
+    crate::write_guard::check(&path, &s.paths);
+    let options =
+        aiden_fs::WriteJson { space: Some(2), trailing_newline: true, write: aiden_fs::WriteAtomic::default() };
+    // Best effort: a failed write keeps the in-memory order for this session.
+    aiden_fs::write_json_atomic(&path, &aiden_json::Value::Object(state), options).ok();
+}
+
+/// Settles the polite result-count announcement 500 ms after its message last changed
+/// (`useDebouncedAnnouncement`); returns whether the region's text changed.
+pub fn tick(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(state) = s.command_palette.as_ref() else { return false };
+    let target = if state.mode == PaletteMode::Workspaces && looks_like_path(&state.query.text) {
+        String::new()
+    } else {
+        result_count_message(items_listing(s, state).total_count, &state.query.text)
+    };
+    let now = s.env.clock.now_ms();
+    let Some(p) = s.command_palette.as_mut() else { return false };
+    if p.announce_target != target {
+        p.announce_target = target;
+        p.announce_due_ms = Some(now + ANNOUNCE_DEBOUNCE_MS);
+    }
+    let Some(due) = p.announce_due_ms else { return false };
+    if now < due {
+        tx.wake_after(std::time::Duration::from_millis(u64::try_from(due - now).unwrap_or(1).max(1)));
+        return false;
+    }
+    p.announce_due_ms = None;
+    if p.announcement == p.announce_target {
+        return false;
+    }
+    p.announcement = p.announce_target.clone();
+    true
 }
 
 /// Closes the command palette and restores focus.
@@ -706,37 +896,65 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
     }
     match &item.action {
         PaletteAction::EnterMode(mode) => {
+            if let Some(id) = command_for_mode(*mode) {
+                remember_command(s, id);
+            }
             if let Some(p) = &mut s.command_palette {
                 p.mode = *mode;
                 p.query = rune::TextEdit::default();
                 p.selected_id = None;
                 p.query_focused = true;
+                p.chats_page_limit = CHAT_PAGE_SIZE;
             }
             tx.focus(PALETTE_INPUT_KEY, true);
         }
         PaletteAction::RunCommand(cmd) => {
             let cmd = *cmd;
+            remember_command(s, cmd);
             close(s, tx);
             let kernel = s.kernel.clone();
             kernel.commands.dispatch(cmd, s, tx);
         }
         PaletteAction::NewChat => {
+            // `runCommand("chat.new")`.
+            remember_command(s, CommandId::ChatNew);
             close(s, tx);
             s.new_chat(None);
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
         }
         PaletteAction::OpenChat(chat_id) => {
             let chat_id = chat_id.clone();
+            remember_command(s, CommandId::ChatSearch);
             close(s, tx);
             aiden_shell::host::SidebarHost::open_chat(s, &chat_id, tx);
         }
         PaletteAction::SelectModel { provider_id, model } => {
             let provider_id = provider_id.clone();
             let model = model.clone();
+            // Close this session first, so later work can never close a palette reopened since.
             close(s, tx);
+            // The pick must still be offered and usable in the live provider list (TS re-reads
+            // `providers:list`; here provider events keep `s.providers` current).
+            let still_offered = s.providers.load_error.is_none()
+                && s.providers.list.iter().any(|provider| {
+                    provider.id == provider_id
+                        && !(provider.needs_key && !provider.has_key)
+                        && provider.models.contains(&model)
+                });
+            if !still_offered {
+                aiden_kernel::AppFeedback::toast_error(
+                    s,
+                    "That model is no longer available. The model list has been refreshed.",
+                    None,
+                );
+                s.sync();
+                return;
+            }
             s.providers.selection.provider_id = provider_id;
-            s.providers.selection.model = model;
+            s.providers.selection.model = model.clone();
             s.save_selection();
+            remember_command(s, CommandId::ModelChange);
+            aiden_kernel::AppFeedback::toast_success(s, &format!("Model changed to {model}"), None);
             s.sync();
         }
         PaletteAction::OpenProvidersSettings => {
@@ -761,6 +979,7 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
         }
         PaletteAction::SelectWorkspace(ws_id) => {
             let ws_id = ws_id.clone();
+            remember_command(s, CommandId::ChatNewIn);
             close(s, tx);
             s.new_chat(Some(&ws_id));
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
@@ -771,6 +990,7 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             let rel = crate::workspaces::effective_composer_workspace_id(s);
             match crate::workspace_intake::open_workspace_path(s, &query, create, rel.as_deref()) {
                 Ok(ws) => {
+                    remember_command(s, CommandId::ChatNewIn);
                     close(s, tx);
                     s.new_chat(Some(&ws.id));
                     tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
@@ -781,10 +1001,12 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             }
         }
         PaletteAction::OpenFolderDialog => {
+            remember_command(s, CommandId::ChatNewIn);
             close(s, tx);
             aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
         }
         PaletteAction::OpenClonePicker => {
+            remember_command(s, CommandId::ChatNewIn);
             close(s, tx);
             aiden_feature_composer::open_picker_in_mode(s, aiden_feature_composer::PickerMode::Clone, tx);
         }
@@ -795,6 +1017,34 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
         }
         PaletteAction::RetryModels | PaletteAction::RetryProviders => {
             s.reload_providers();
+            s.sync();
+        }
+        PaletteAction::ShowMoreChats { first_revealed_id } => {
+            let first = first_revealed_id.clone();
+            // Keep the keyboard where it was: the first chat revealed takes this row's place.
+            if let Some(p) = &mut s.command_palette {
+                p.chats_page_limit = p.chats_page_limit.saturating_add(CHAT_PAGE_SIZE);
+                p.selected_id = Some(first);
+                p.query_focused = true;
+            }
+            tx.focus(PALETTE_INPUT_KEY, true);
+        }
+        PaletteAction::SetAppearance(mode) => {
+            let mode = *mode;
+            // Persist after dismissing the originating session; never close later.
+            close(s, tx);
+            aiden_feature_settings::appearance::change_mode(s, mode);
+            if s.appearance.mode == mode && !aiden_feature_settings::appearance::mode_change_running(s) {
+                aiden_kernel::AppFeedback::toast_success(
+                    s,
+                    match mode {
+                        AppearanceMode::System => "Appearance now follows the system",
+                        AppearanceMode::Dark => "Dark appearance enabled",
+                        AppearanceMode::Light => "Light appearance enabled",
+                    },
+                    None,
+                );
+            }
             s.sync();
         }
         PaletteAction::Noop => {}
@@ -817,7 +1067,7 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        Key::Down | Key::Up => {
+        Key::Down | Key::Up | Key::Home | Key::End => {
             let enabled: Vec<&PaletteItem> = items.iter().filter(|item| !item.disabled).collect();
             if enabled.is_empty() {
                 if let Some(p) = &mut s.command_palette {
@@ -826,10 +1076,18 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             let pos = current.as_deref().and_then(|id| enabled.iter().position(|item| item.id == id)).unwrap_or(0);
-            let next =
-                if ev.key == Key::Down { (pos + 1) % enabled.len() } else { (pos + enabled.len() - 1) % enabled.len() };
+            let next = match ev.key {
+                Key::Down => (pos + 1) % enabled.len(),
+                Key::Up => (pos + enabled.len() - 1) % enabled.len(),
+                Key::Home => 0,
+                Key::End => enabled.len() - 1,
+                _ => pos,
+            };
+            let id = enabled[next].id.clone();
+            // cmdk keeps the selected row in view.
+            tx.scroll_into_view_in("command-palette-list", format!("palette-opt-{id}"));
             if let Some(p) = &mut s.command_palette {
-                p.selected_id = Some(enabled[next].id.clone());
+                p.selected_id = Some(id);
             }
             true
         }
@@ -891,7 +1149,11 @@ pub fn view(s: &App) -> Option<El> {
     let state = s.command_palette.as_ref()?;
     let (p, t, m) = kit(s);
     let viewport = s.viewport();
-    let (items, status_message) = items_for(s, state);
+    let listing = items_listing(s, state);
+    let items = listing.items;
+    let status_message = listing.status_message;
+    let item_ranges = listing.ranges;
+    let item_aria_labels = listing.aria_labels;
     let selected_id = resolved_selected_id(&items, state.selected_id.as_deref());
     let option_key = |id: &str| format!("palette-opt-{id}");
 
@@ -941,8 +1203,10 @@ pub fn view(s: &App) -> Option<El> {
         .on_edit(|app: &mut App| &mut app.command_palette.get_or_insert_with(PaletteState::default).query)
         .on_input_change(|app: &mut App, _tx: &mut Tx| {
             // cmdk moves the selection to the top match when the search changes.
+            // A new query starts from one chat page again (`useListLimit`'s reset key).
             if let Some(pal) = &mut app.command_palette {
                 pal.selected_id = None;
+                pal.chats_page_limit = CHAT_PAGE_SIZE;
             }
         })
         .on_focus_change(|app: &mut App, on: bool, _tx: &mut Tx| {
@@ -992,13 +1256,14 @@ pub fn view(s: &App) -> Option<El> {
     for item in &items {
         let is_selected = selected_id.as_deref() == Some(item.id.as_str());
         let id = item.id.clone();
+        let accessible_label = item_aria_labels.get(&item.id).cloned().unwrap_or_else(|| match &item.secondary {
+            Some(sec) => format!("{} {}", item.label, sec),
+            None => item.label.clone(),
+        });
         let mut r = row()
             .key(option_key(&item.id))
             .role("option")
-            .label(match &item.secondary {
-                Some(sec) => format!("{} {}", item.label, sec),
-                None => item.label.clone(),
-            })
+            .label(accessible_label)
             .focus_selected(is_selected)
             .w_full()
             .min_h(44.0)
@@ -1011,9 +1276,13 @@ pub fn view(s: &App) -> Option<El> {
             r = r.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
         } else {
             let hover_id = id.clone();
-            r = r.on_press_tx(move |app: &mut App, tx: &mut Tx| activate_id(app, &id, tx)).on_hover(
-                move |app: &mut App| {
-                    if let Some(pal) = &mut app.command_palette {
+            // cmdk selects on pointer move, so rows scrolling under a resting pointer don't steal
+            // the keyboard selection.
+            r = r.on_press_tx(move |app: &mut App, tx: &mut Tx| activate_id(app, &id, tx)).on_pointer_move(
+                move |app: &mut App, _| {
+                    if let Some(pal) = &mut app.command_palette
+                        && pal.selected_id.as_deref() != Some(hover_id.as_str())
+                    {
                         pal.selected_id = Some(hover_id.clone());
                     }
                 },
@@ -1024,16 +1293,38 @@ pub fn view(s: &App) -> Option<El> {
         }
         if let Some(icon) = item_icon(item, &p) {
             r = r.child(icon);
+        } else if let Some(glyph) = item.glyph {
+            r = r.child(rune::icon(glyph, 16.0).color(p.text2).a11y_hidden());
         }
-        r = r.child(text(item.label.clone()).font(t.regular).color(p.text).grow(1.0).min_w(0.0).truncate());
+        let mut label_el = text(item.label.clone()).font(t.regular).color(p.text).grow(1.0).min_w(0.0).truncate();
+        if let Some(ranges) = item_ranges.get(&item.id) {
+            for range in ranges {
+                label_el = label_el.text_highlight(
+                    TextHighlight::new(byte_range(&item.label, range), aiden_ui::pal::CLEAR).color(p.match_text),
+                );
+            }
+        }
+        r = r.child(label_el);
         if let Some(sec) = &item.secondary {
             r = r.child(text(sec.clone()).font(t.small).color(p.text3).min_w(0.0).truncate());
         }
+        if let Some(key) = &item.shortcut {
+            r = r.child(aiden_ui::components::text::kbd(key.clone(), &p, &t));
+        }
+        if item.chevron {
+            r = r.child(rune::icon(&aiden_icons::lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden());
+        }
         if item.current {
-            r = r.child(rune::icon(&aiden_icons::lucide::CHECK, 16.0).color(p.accent_text));
+            r = r.child(rune::icon(&aiden_icons::lucide::CHECK, 16.0).color(p.accent_text).a11y_hidden());
         }
         list = list.child(r);
     }
+
+    let live_region = text(state.announcement.clone())
+        .key(PALETTE_LIVE_KEY)
+        .live_region(LiveRegion::Polite)
+        .size(0.0, 0.0)
+        .opacity(0.0);
 
     let mut content = col()
         .key(PALETTE_CONTENT_KEY)
@@ -1045,6 +1336,7 @@ pub fn view(s: &App) -> Option<El> {
         .radius(RADII.dialog)
         .fill(p.popover)
         .modal_tx(true, |app: &mut App, tx: &mut Tx| close(app, tx))
+        .child(live_region)
         .child(header)
         .child(search)
         .child(list);

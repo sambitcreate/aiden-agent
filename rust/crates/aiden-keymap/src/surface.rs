@@ -39,8 +39,8 @@ pub const V0_1_COMMANDS: [CommandId; 29] = [
     CommandId::ChatNewIn,
 ];
 
-/// The commands that have a surface in v0.2 (v0.1 plus Environment, Quick View, Terminal and Command Palette).
-pub const V0_2_COMMANDS: [CommandId; 36] = [
+/// The commands that have a surface in v0.2 (v0.1 plus Environment, Quick View, Terminal, Command Palette, Workspace settings, Quick Chat, Find in chat, and chat fork/copy/export).
+pub const V0_2_COMMANDS: [CommandId; 43] = [
     CommandId::ChatNew,
     CommandId::ChatPrevious,
     CommandId::ChatNext,
@@ -59,6 +59,11 @@ pub const V0_2_COMMANDS: [CommandId; 36] = [
     CommandId::SettingsOpen,
     CommandId::ChatStop,
     CommandId::ChatRename,
+    CommandId::ChatDuplicate,
+    CommandId::ChatExport,
+    CommandId::ChatFork,
+    CommandId::ChatCopyLatest,
+    CommandId::ChatFind,
     CommandId::ChatDelete,
     CommandId::FocusSidebar,
     CommandId::FocusChat,
@@ -69,6 +74,7 @@ pub const V0_2_COMMANDS: [CommandId; 36] = [
     CommandId::AgentSliderNext,
     CommandId::WorkspaceOpenFolder,
     CommandId::WorkspaceOpenPreferredEditor,
+    CommandId::WorkspaceSettings,
     CommandId::ChatNewIn,
     CommandId::EnvironmentToggle,
     CommandId::QuickViewToggle,
@@ -77,6 +83,7 @@ pub const V0_2_COMMANDS: [CommandId; 36] = [
     CommandId::ChatSearch,
     CommandId::ProviderManage,
     CommandId::SettingsSearch,
+    CommandId::QuickChatToggle,
 ];
 
 /// Which commands have a surface in this build.

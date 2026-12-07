@@ -302,6 +302,8 @@ pub struct EnvironmentUi {
     pub dirty_flag: Arc<AtomicBool>,
     /// Workspace settings dialog state.
     pub workspace_settings_open: bool,
+    pub workspace_settings_workspace_id: Option<String>,
+    pub workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi,
     pub workspace_settings_dialog: DialogState,
     pub workspace_settings_access_open: bool,
     /// The workspace approvals mode chooser is open (`WorkspaceApprovalFields`' `Select`).
@@ -346,6 +348,8 @@ impl Default for EnvironmentUi {
             nav_blocker_id: None,
             dirty_flag: Arc::new(AtomicBool::new(false)),
             workspace_settings_open: false,
+            workspace_settings_workspace_id: None,
+            workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi::default(),
             workspace_settings_dialog: DialogState::default(),
             workspace_settings_access_open: false,
             workspace_settings_approvals_open: false,
@@ -763,10 +767,7 @@ impl App {
                 }
             }
             WorkspaceChipAction::OpenWorkspaceSettings => {
-                self.environment_ui.workspace_settings_open = true;
-                self.environment_ui.workspace_settings_access_open = false;
-                self.environment_ui.workspace_settings_dialog = DialogState::new();
-                self.environment_ui.workspace_settings_dialog.open(&mut self.shell.layers, Some("workspace-chip"));
+                self.open_workspace_settings_for(&ws.id, Some("workspace-chip"));
             }
         }
     }
@@ -1676,7 +1677,7 @@ fn branch_picker_popover(s: &App) -> El {
 
 impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
     fn workspace_value(&self) -> aiden_json::Value {
-        let Some(id) = self.top_bar_workspace_entry().map(|w| w.id.clone()) else {
+        let Some(id) = self.workspace_settings_target_id() else {
             return aiden_json::Value::Null;
         };
         crate::workspace_folder::workspace_record_value(self, &id).unwrap_or(aiden_json::Value::Null)
@@ -1699,7 +1700,7 @@ impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
     /// (`applyWorkspaceApprovalChange`), so a grant saved meanwhile is never written over, and a
     /// mode or grant set going back to "follow Settings"/"none" deletes its key as TS does.
     fn patch_workspace(&mut self, patch: aiden_json::Value) {
-        let Some(id) = self.top_bar_workspace_entry().map(|w| w.id.clone()) else { return };
+        let Some(id) = self.workspace_settings_target_id() else { return };
         let change = match aiden_approvals::approval_mode::parse_workspace_approval_change(&patch) {
             Ok(Some(change)) => change,
             Ok(None) => return,
@@ -1773,103 +1774,324 @@ impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
     }
 }
 
+impl App {
+    /// Target workspace id for the open Workspace settings dialog, falling back to the top bar workspace.
+    pub fn workspace_settings_target_id(&self) -> Option<String> {
+        self.environment_ui
+            .workspace_settings_workspace_id
+            .clone()
+            .or_else(|| self.top_bar_workspace_entry().map(|w| w.id.clone()))
+    }
+
+    /// Whether `workspace_id` has its own Workspace settings dialog (`workspaceHasOwnSettings`).
+    pub fn workspace_has_own_settings_id(&self, workspace_id: &str) -> bool {
+        self.workspaces.iter().find(|w| w.id == workspace_id).is_some_and(|w| {
+            aiden_feature_settings::workspace_settings::workspace_has_own_settings(
+                w.folder_path.as_deref(),
+                w.no_workspace,
+            )
+        })
+    }
+
+    /// Opens the Workspace settings dialog for `workspace_id` if it has its own settings.
+    pub fn open_workspace_settings_for(&mut self, workspace_id: &str, opener: Option<&str>) {
+        let Some(ws) = self.workspaces.iter().find(|w| w.id == workspace_id).cloned() else {
+            return;
+        };
+        if !aiden_feature_settings::workspace_settings::workspace_has_own_settings(
+            ws.folder_path.as_deref(),
+            ws.no_workspace,
+        ) {
+            return;
+        }
+        self.environment_ui.workspace_settings_open = true;
+        self.environment_ui.workspace_settings_workspace_id = Some(ws.id);
+        self.environment_ui.workspace_settings_access_open = false;
+        self.environment_ui.workspace_settings_approvals_open = false;
+        self.environment_ui
+            .workspace_settings_ui
+            .reset_for(&ws.name, aiden_feature_settings::workspace_settings::WorkspaceSettingsTab::General);
+        self.environment_ui.workspace_settings_dialog = DialogState::new();
+        self.environment_ui.workspace_settings_dialog.open(&mut self.shell.layers, opener);
+    }
+
+    /// Closes the Workspace settings dialog.
+    pub fn close_workspace_settings(&mut self) {
+        self.environment_ui.workspace_settings_open = false;
+        self.environment_ui.workspace_settings_access_open = false;
+        self.environment_ui.workspace_settings_approvals_open = false;
+        self.environment_ui.workspace_settings_ui.access_open = false;
+        self.environment_ui.workspace_settings_ui.skills_more_open = false;
+        self.environment_ui.workspace_settings_ui.connectors_more_open = false;
+        self.environment_ui.workspace_settings_dialog.close(&mut self.shell.layers);
+    }
+
+    /// `workspacesApi.update(id, { [key]: value })` from the Workspace settings dialog: merges one
+    /// field into the stored record and saves it through `saveWorkspace`, which stamps
+    /// `updatedAt` and normalizes the off-lists (`workspaceCapabilityFields`: trimmed, deduped,
+    /// sorted, dropped for a No workspace chat). `None` removes the key. A failed save shows
+    /// `failure` as TS's `toast.error`. Returns the saved workspace id.
+    fn save_workspace_field(&mut self, key: &str, value: Option<Value>, failure: &str) -> Option<String> {
+        let ws_id = self.workspace_settings_target_id()?;
+        let saved = match self.services.stores.get_workspace(&ws_id) {
+            Ok(Some(existing)) => {
+                let mut next = existing.as_object().cloned().unwrap_or_default();
+                match value {
+                    Some(value) => {
+                        next.insert(key, value);
+                    }
+                    None => {
+                        next.remove(key);
+                    }
+                }
+                self.services.stores.save_workspace(&Value::Object(next), None).map(drop).map_err(|e| e.to_string())
+            }
+            Ok(None) => Err(format!("Workspace {ws_id} not found.")),
+            Err(err) => Err(err.to_string()),
+        };
+        self.reload_workspaces();
+        self.sync();
+        match saved {
+            Ok(()) => Some(ws_id),
+            Err(err) => {
+                self.toast_error_now(failure, Some(&err));
+                None
+            }
+        }
+    }
+}
+
 fn workspace_settings_dialog(s: &App) -> El {
     let (p, t, m) = kit(s);
-    let ws = s.top_bar_workspace_entry().cloned();
-    let ws_id = ws.as_ref().map(|w| w.id.clone()).unwrap_or_default();
-    let perm = if ws_id.is_empty() { "full".to_owned() } else { s.workspace_permission_for(&ws_id) };
-    let current_label = match perm.as_str() {
-        "none" => "Chat only",
-        "ask" => "Ask first",
-        _ => "Full access",
-    };
-    let mut body = col().w_full().gap(12.0).child(
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(text("Folder access").font(t.small_strong).color(p.text))
-            .child(
-                Button::<App>::new(WS_SETTINGS_ACCESS_KEY, current_label)
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .aria_label("Folder access")
-                    .on_press(|s: &mut App, _| {
-                        s.environment_ui.workspace_settings_access_open =
-                            !s.environment_ui.workspace_settings_access_open;
-                    })
-                    .build(&p, &t)
-                    .role("combobox")
-                    .expanded(s.environment_ui.workspace_settings_access_open),
-            ),
-    );
-    if s.environment_ui.workspace_settings_access_open {
-        let mut opts =
-            col().role("listbox").label("Folder access").gap(2.0).padding(4.0).radius(RADII.menu).fill(p.popover);
-        for (value, label) in [("full", "Full access"), ("ask", "Ask first"), ("none", "Chat only")] {
-            let wid = ws_id.clone();
-            opts = opts.child(
-                row()
-                    .key(format!("ws-access-opt-{value}"))
-                    .role("option")
-                    .label(label)
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .hover_fill(p.control)
-                    .on_press(move |s: &mut App| {
-                        s.environment_ui.workspace_settings_access_open = false;
-                        if !wid.is_empty() {
-                            s.set_workspace_permission(&wid, value);
-                        }
-                    })
-                    .child(text(label).font(t.small).color(p.text)),
-            );
-        }
-        body = body.child(opts);
-    }
-    // `WorkspaceApprovalFields`: follows Settings → Approvals until customized, lists the
-    // workspace's Mac grants and their Remove buttons (`workspace-settings-dialog.tsx:462`).
-    if !ws_id.is_empty() {
-        body = body.child(
-            aiden_feature_settings::approvals::workspace_approval_fields::<App>(
-                s,
-                &aiden_feature_settings::SettingsHost::settings_look(s),
-            )
-            .mt(4.0),
-        );
-    }
+    let ws_id = s.workspace_settings_target_id().unwrap_or_default();
+    let ws = s.workspaces.iter().find(|w| w.id == ws_id).cloned();
+    let description = ws.as_ref().map(|w| match w.folder_path.as_deref().filter(|f| !f.is_empty()) {
+        Some(folder) => format!("{} \u{00b7} {folder}", w.name),
+        None => w.name.clone(),
+    });
+    let look = aiden_feature_settings::SettingsHost::settings_look(s);
+    let approval_fields =
+        (!ws_id.is_empty()).then(|| aiden_feature_settings::approvals::workspace_approval_fields::<App>(s, &look));
+    let body =
+        aiden_feature_settings::workspace_settings::workspace_settings_dialog_body::<App>(s, approval_fields, &look);
     let footer = row().w_full().justify_end().child(
         Button::<App>::new(WS_SETTINGS_DONE_KEY, "Done")
             .size(Size::Small)
-            .on_press(|s: &mut App, _| {
-                s.environment_ui.workspace_settings_open = false;
-                s.environment_ui.workspace_settings_access_open = false;
-                s.environment_ui.workspace_settings_dialog.close(&mut s.shell.layers);
-            })
+            .on_press(|s: &mut App, _| s.close_workspace_settings())
             .build(&p, &t),
     );
     dialog(
         DialogFrame {
             key: WS_SETTINGS_DIALOG_KEY,
             title: "Workspace settings",
-            description: None,
-            size: DialogSize::Default,
+            description: description.as_deref(),
+            size: DialogSize::Wide,
             layer: DialogLayer::Modal,
             viewport: s.viewport(),
         },
         &s.environment_ui.workspace_settings_dialog,
         body,
         Some(footer),
-        |s: &mut App, _| {
-            s.environment_ui.workspace_settings_open = false;
-            s.environment_ui.workspace_settings_access_open = false;
-            s.environment_ui.workspace_settings_dialog.close(&mut s.shell.layers);
-        },
+        |s: &mut App, _| s.close_workspace_settings(),
         &m,
         &p,
         &t,
     )
+}
+
+impl aiden_feature_settings::workspace_settings::WorkspaceMemoryHost for App {
+    fn global_memory_enabled(&self) -> bool {
+        self.settings.as_ref().and_then(|s| s.extra.get("memoryEnabled")).and_then(Value::as_bool) != Some(false)
+    }
+    fn workspace_memory_enabled(&self) -> bool {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return true;
+        };
+        self.services
+            .stores
+            .get_workspace(&ws_id)
+            .ok()
+            .flatten()
+            .and_then(|v| v.get("memoryEnabled").and_then(Value::as_bool))
+            != Some(false)
+    }
+    fn set_workspace_memory_enabled(&mut self, enabled: bool) {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return;
+        };
+        drop(aiden_feature_settings::SettingsHost::set_workspace_memory_enabled(self, &ws_id, enabled));
+    }
+    fn open_memory_settings(&mut self, _tx: &mut Tx) {
+        self.close_workspace_settings();
+        self.settings_ui.section = aiden_settings_core::SettingsSection::Memory;
+        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some("memory".to_owned()) });
+    }
+}
+
+impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
+    fn ws_ui(&self) -> &aiden_feature_settings::workspace_settings::WorkspaceSettingsUi {
+        &self.environment_ui.workspace_settings_ui
+    }
+    fn ws_ui_mut(&mut self) -> &mut aiden_feature_settings::workspace_settings::WorkspaceSettingsUi {
+        &mut self.environment_ui.workspace_settings_ui
+    }
+    fn ws_name(&self) -> String {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return String::new();
+        };
+        self.workspaces.iter().find(|w| w.id == ws_id).map(|w| w.name.clone()).unwrap_or_default()
+    }
+    fn ws_folder_path(&self) -> Option<String> {
+        let ws_id = self.workspace_settings_target_id()?;
+        self.workspaces.iter().find(|w| w.id == ws_id).and_then(|w| w.folder_path.clone())
+    }
+    fn ws_is_macos(&self) -> bool {
+        self.env.platform == aiden_core::Platform::MacOs
+    }
+    fn ws_permission(&self) -> String {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return "ask".to_owned();
+        };
+        self.workspace_permission_for(&ws_id)
+    }
+    fn ws_set_name(&mut self, name: String) {
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.save_workspace_field("name", Some(Value::from(trimmed.as_str())), "Couldn't rename this workspace.");
+    }
+    fn ws_open_folder(&mut self) {
+        if let Some(folder) = self.ws_folder_path()
+            && let Err(err) = self.env.opener.open(aiden_core::OpenRequest::Reveal(PathBuf::from(folder)))
+        {
+            self.toast_error_now("Couldn't open this folder.", Some(&err));
+        }
+    }
+    fn ws_set_permission(&mut self, permission: &str) {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return;
+        };
+        self.set_workspace_permission(&ws_id, permission);
+        if let Some(skills) = &self.services.skills {
+            skills.invalidate(Some(&ws_id));
+        }
+    }
+    fn ws_skills_enabled_globally(&self) -> bool {
+        let doc = self.services.stores.settings.load().ok();
+        aiden_skills::skills_enabled_from_settings(doc.as_ref())
+    }
+    fn ws_skill_choices(&self) -> Vec<aiden_feature_settings::workspace_settings::WorkspaceSkillChoice> {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return Vec::new();
+        };
+        let Some(skills) = &self.services.skills else {
+            return Vec::new();
+        };
+        let Some(snapshot) = skills.snapshot(&ws_id) else {
+            return Vec::new();
+        };
+        aiden_skills::workspace_skill_choices(&snapshot)
+            .into_iter()
+            .map(|c| aiden_feature_settings::workspace_settings::WorkspaceSkillChoice {
+                key: c.key,
+                name: c.name,
+                description: c.description,
+                source: match c.source {
+                    aiden_skills::SkillSource::Configured => {
+                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Configured
+                    }
+                    aiden_skills::SkillSource::Workspace => {
+                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Workspace
+                    }
+                    aiden_skills::SkillSource::Global => {
+                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Global
+                    }
+                    aiden_skills::SkillSource::Builtin => {
+                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Builtin
+                    }
+                },
+                available: c.available,
+                unavailable_reason: c.unavailable_reason,
+                off_here: c.off_here,
+                user_only: c.user_only,
+            })
+            .collect()
+    }
+    fn ws_disabled_skills(&self) -> Vec<String> {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return Vec::new();
+        };
+        self.services
+            .stores
+            .get_workspace(&ws_id)
+            .ok()
+            .flatten()
+            .and_then(|v| v.get("disabledSkills").and_then(Value::as_array).cloned())
+            .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    }
+    fn ws_set_disabled_skills(&mut self, disabled: Vec<String>) {
+        let list = (!disabled.is_empty()).then(|| Value::Array(disabled.into_iter().map(Value::from).collect()));
+        let saved_for = self.save_workspace_field("disabledSkills", list, "Couldn't save this skill choice.");
+        if let (Some(ws_id), Some(skills)) = (saved_for, &self.services.skills) {
+            skills.invalidate(Some(&ws_id));
+        }
+    }
+    fn ws_connectors(&self) -> Vec<aiden_feature_settings::workspace_settings::WorkspaceConnectorItem> {
+        let servers = self.services.mcp.configured_servers();
+        let live_map: std::collections::BTreeMap<String, aiden_mcp::status_events::McpLiveStatus> =
+            self.services.mcp.live_statuses().into_iter().map(|st| (st.server_id.clone(), st)).collect();
+        servers
+            .into_iter()
+            .map(|server| {
+                let live_view = live_map.get(&server.id).map(|st| aiden_mcp::preset_state::McpLiveStatusView {
+                    state: st.state.map(|s| s.as_str().to_owned()),
+                    needs_sign_in: st.needs_sign_in,
+                    error: st.error.clone(),
+                    tool_count: st.tool_count,
+                });
+                let line = aiden_mcp::preset_state::mcp_live_status_view(live_view.as_ref(), server.enabled);
+                let failing = line.as_ref().is_some_and(|l| l.tone == aiden_mcp::preset_state::McpLiveTone::Red);
+                aiden_feature_settings::workspace_settings::WorkspaceConnectorItem {
+                    id: server.id,
+                    name: server.name,
+                    enabled: server.enabled,
+                    exposure: Some(server.exposure.as_str().to_owned()),
+                    live_label: line.as_ref().map(|l| l.label.clone()),
+                    live_error: line.and_then(|l| l.error),
+                    failing,
+                }
+            })
+            .collect()
+    }
+    fn ws_disabled_mcp_server_ids(&self) -> Vec<String> {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return Vec::new();
+        };
+        self.services
+            .stores
+            .get_workspace(&ws_id)
+            .ok()
+            .flatten()
+            .and_then(|v| v.get("disabledMcpServerIds").and_then(Value::as_array).cloned())
+            .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    }
+    fn ws_set_disabled_mcp_server_ids(&mut self, disabled: Vec<String>) {
+        let list = (!disabled.is_empty()).then(|| Value::Array(disabled.into_iter().map(Value::from).collect()));
+        self.save_workspace_field("disabledMcpServerIds", list, "Couldn't save this connector choice.");
+    }
+    fn ws_open_skills_settings(&mut self, _tx: &mut Tx) {
+        self.close_workspace_settings();
+        self.settings_ui.section = aiden_settings_core::SettingsSection::Skills;
+        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some("skills".to_owned()) });
+    }
+    fn ws_open_connectors_settings(&mut self, _tx: &mut Tx) {
+        self.close_workspace_settings();
+        self.settings_ui.section = aiden_settings_core::SettingsSection::Mcp;
+        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some("mcp".to_owned()) });
+    }
 }
 
 #[cfg(test)]

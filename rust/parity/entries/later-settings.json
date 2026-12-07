@@ -76,8 +76,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/diagnostics_contract.rs"
+    ],
+    "reason": "aiden-analytics diagnostic_contract is the journal's admission/redaction path (diagnostic_journal write_event), the legacy adapter (legacy_text/project_error), the About export (exportable_fields) and the desktop report_ui_error (renderer_classification).",
+    "portedAgainst": {
+      "commit": "fef272760",
+      "sha256": "771805fffe11b216469c57964d7a839190cf0e128b6318c4047c8803a64cff6b"
+    }
   },
   {
     "ts": "main/services/keep-awake/keep-awake-core.test.ts",
@@ -116,8 +124,10 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "reason": "electron-only: every case drives a Node process object (process.versions.electron/chrome, uncaughtExceptionMonitor, unhandledRejection warnings via emitWarning, SIGHUP/SIGINT/SIGTERM re-kill). Rune has one native process; its intent (shell.md 3.9: UI-thread panics write a diagnostic and show the error state) is apps/aiden-desktop/src/diagnostics.rs guarded_view, tested in tests/e2e/read_marks_and_ui_errors.rs.",
+    "naCategory": "electron-only"
   },
   {
     "ts": "main/services/profile-share-core.test.ts",
@@ -172,8 +182,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/chat_preferences.rs",
+      "rust/apps/aiden-desktop/tests/e2e/chat_preferences_sticky.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "d75534c24a897e29aceaa49767188c0b45cede005ecef4a0c583df6524139b66"
+    }
   },
   {
     "ts": "renderer/components/device-host-diagnostics.test.tsx",
@@ -181,7 +199,8 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "later",
-    "status": "pending"
+    "status": "pending",
+    "reason": "Device hosts / Simulator SSH hosts are a v0.5 feature (plan section 10: Bots and media, simulators); the Devices panel does not exist in the Rust app. Not part of the v0.2 memory/diagnostics work."
   },
   {
     "ts": "renderer/components/onboarding-bots-step.test.tsx",
@@ -212,16 +231,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "AppControlSettings ported in features/settings/src/app_controls.rs, mounted under Settings -> Approvals -> Controls in chat (shell.rs + desktop settings_capabilities).",
+    "rust": [
+      "rust/features/settings/tests/parity/app_control_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "d79ad87613b19ea5d06a8ec9b16575e5dd1a70b4b718e4f0537f0515e6cf7c13"
+    }
   },
   {
     "ts": "renderer/components/settings/approval-rules-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/approval_rules_settings.rs"
+    ],
+    "reason": "aiden_feature_settings::approval_rules mounted in Settings -> Approvals (approvals.rs) and shell overlays (shell.rs); wired to desktop ApprovalRulesPage/ApprovalRuleBook (hosts/approval_rules.rs + hosts/settings.rs + app.rs); all 13 TS cases ported 1:1.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "6df6d33c09dcc0e5334638369138af2f6bf8328f53c9eaea1c3e438afd163ead"
+    }
   },
   {
     "ts": "renderer/components/settings/bot-bubbles-settings.test.tsx",
@@ -252,8 +287,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/compaction_budget_settings.rs"
+    ],
+    "reason": "aiden_feature_settings::limits::compaction_budget_group is the desktop Context & Limits budget editor (hosts/settings.rs limits_page; saves through ConfigStore::set_compaction_model_budget; disclosure auto-open synced on page open and save); all 8 TS cases ported.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "59e7d1a9a681303f719d5e5a1dbf0c45675a4bf365c3e35b069b807d68c05a4e"
+    }
   },
   {
     "ts": "renderer/components/settings/computer-use-settings.test.tsx",
@@ -276,8 +319,28 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "The 3 v0.2 cases run on the real app path: App::report_ui_event (diagnostics:renderer-event: parse_renderer_report, main-owned 60s/3/60 limiter, categorical fields, policy off via AIDEN_DISABLE_RENDERER_DIAGNOSTICS), the UI error boundary diagnostics::guarded_view, and About > Diagnostics status with the damaged-chat notice (quarantined_chats_notice over ChatStore::quarantined_payload_count). The 2 crash-capture cases are excluded to v0.3 (Crashpad crash-reporting).",
+    "excludedCases": [
+      {
+        "title": "Settings exposes local-only reveal export delete and explicit crash consent",
+        "milestone": "v0.3",
+        "reason": "Crash capture is Crashpad local crash-dump capture (diagnostics:mode-enable, crashReporter.start, dump export confirmation); docs/plans/rust-rune-port/tests.md Later milestones: \"v0.3: subagent e2e (5 specs), `crash-reporting`, `inline-visuals`\", and plan section 10 v0.2 names only the diagnostics journal."
+      },
+      {
+        "title": "crash capture keeps its sensitivity warning on the row and its retention in a hint",
+        "milestone": "v0.3",
+        "reason": "Crash capture is Crashpad local crash-dump capture (diagnostics:mode-enable, crashReporter.start, dump export confirmation); docs/plans/rust-rune-port/tests.md Later milestones: \"v0.3: subagent e2e (5 specs), `crash-reporting`, `inline-visuals`\", and plan section 10 v0.2 names only the diagnostics journal."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/diagnostics_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "574619adf54da11f5f32ec4d2b6fce82a124971cb912290bf61cb46867ddfa56"
+    }
   },
   {
     "ts": "renderer/components/settings/dictation-dictionary-settings.test.tsx",
@@ -420,16 +483,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "All 4 TS cases ported: 3 Memory page cases (D-memory) + CompactionBudgetSettings model budget suggestions/limits/reset case (G-settings) via aiden_feature_settings::limits::compaction_budget_group.",
+    "rust": [
+      "rust/features/settings/tests/parity/memory_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "09ea567495ea51ced8a8564a659dc588e4bff9001fae42929ff0f5f32170acf1"
+    }
   },
   {
     "ts": "renderer/components/settings/quick-chat-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/quick_chat_settings.rs"
+    ],
+    "reason": "Rendered in Settings -> Appearance via aiden_feature_settings::quick_chat::section and persisted through SettingsHost::save_settings.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "ffa033a784656a7d520539b89a945b58c2c5e830fd1dff815681c010fa3f8ee3"
+    }
   },
   {
     "ts": "renderer/components/settings/scheduled-tasks-settings.test.tsx",
@@ -608,8 +687,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/workspace_settings_dialog.rs"
+    ],
+    "reason": "aiden_feature_settings::workspace_settings::workspace_memory_field mounted in desktop Workspace settings dialog (environment_ui.rs); both TS cases ported 1:1.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "f576ae5d204a3aec4bc66b81ff85e9b68e32b0bc3a681d3201ec83b128dbf2e2"
+    }
   },
   {
     "ts": "renderer/lib/profile-share-data.test.ts",
@@ -624,8 +711,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/shortcut_settings_contract.rs"
+    ],
+    "reason": "features/settings shortcuts/shell cancel recording on blur and release it on section switch / Back to app through SettingsHost::set_shortcut_recording; the desktop host keeps the defaulted no-op because v0.2 registers global shortcuts only behind the dev gate (no suspension to release yet)",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "c4e40485d6f9a17df5478eb9c5b97de8cf9b67f8981cbbb2acc04080b0e106bd"
+    }
   },
   {
     "ts": "renderer/lib/usage-profile-data.test.ts",
@@ -640,8 +735,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/workspace_settings_view.rs"
+    ],
+    "reason": "5/5 cases pass on aiden_feature_settings::workspace_settings helpers, now called directly by workspace_settings_dialog_body rendered by aiden-desktop environment_ui::workspace_settings_dialog (Skills and Connectors tabs).",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "88e4f43668ad843cbbf6ca6502b51c0c59ae7e852eed4695d2c43711fcabe80c"
+    }
   },
   {
     "ts": "renderer/shared/aiden-live-settings.test.ts",
@@ -672,8 +775,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/web_fetch_settings.rs"
+    ],
+    "reason": "aiden_settings_service::runtime_settings default_web_fetch_settings/parse_web_fetch_settings/normalize_web_extract_account_id/web_fetch_renderer_snapshot are the same strict parser and renderer snapshot; config_store.get/update_web_fetch_settings and Settings -> Web Pages read them.",
+    "portedAgainst": {
+      "commit": "ea7a26c34",
+      "sha256": "7e78fa96774b4319c466612484d920fcdf234d20f90f83caae6d553761327c33"
+    }
   },
   {
     "ts": "scripts/configure-electron-fuses.test.mjs",
@@ -749,8 +860,23 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance",
+        "milestone": "v0.3",
+        "reason": "Plan §10: v0.3 capabilities ships Composio"
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/settings_connectors.rs"
+    ],
+    "reason": "2/2 v0.2 cases drive Settings -> Connectors: Add custom connector editor filled and saved through the UI (mcp_save -> McpSettingsControls::save, then the TS prewarm connects in the background and mcp:statusChanged updates the row). Deviation: no separate native launch-review box (the editor is the review, EditorShownLaunch); the Rust stdio fixture serves 1 tool where the TS fake serves 2. Composio case excluded to v0.3 per Plan §10.",
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "2abe743cad423c4e6915ef8a4a85374fc594e057d3cf39160c5e6c730c315886"
+    }
   },
   {
     "ts": "tests/e2e/settings-model-picker.spec.ts",
@@ -773,7 +899,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "reason": "1/1 TS case passes through the real desktop: sidebar workspace menu -> Workspace settings dialog (environment_ui.rs + aiden-feature-settings workspace_settings), name field Escape-revert/Enter-commit via on_input_key, Skills switch saved through App::save_workspace_field (disabledSkills) and dropped from the next provider request, Arrow-key tab group, Done, Cmd/Ctrl+Shift+, shortcut and Escape close.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/workspace_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "33efd057c",
+      "sha256": "e6d9a3c15896a196450995a899b2e5b2651a60e73256317eeb51003cce0f4688"
+    }
   }
 ]

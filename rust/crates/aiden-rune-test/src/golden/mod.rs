@@ -5,12 +5,16 @@
 pub mod aria_map;
 pub mod contract;
 mod pixels;
+pub mod platform;
 pub mod story;
 
 use std::path::{Path, PathBuf};
 
 pub use contract::{RenderContract, Scheme, base, variant_for, variant_name};
 pub use pixels::{PixelReport, compare_pixels, delta_e2000, ssim};
+pub use platform::{
+    GoldenPlatform, PLATFORM_ENV, PinnedFonts, pinned_fonts, platform, platform_for, reference_variant,
+};
 pub use story::{
     CASE_SELECTOR, MAX_MANIFEST_MASK_SHARE, ManifestCase, ManifestMask, ManifestRect, ManifestRune, StoryManifest,
     StoryWindow, assert_story, corner_squares, crop, fixture_path, manifest_path, masked_share, parse_size, rune_masks,

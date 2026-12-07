@@ -5,14 +5,20 @@
 
 #![forbid(unsafe_code)]
 
+pub mod approval_analytics;
+pub mod approval_judge;
 pub mod approval_mode;
 pub mod approval_rules;
 pub mod card_model;
 pub mod coordinator;
 pub mod gate;
 pub mod js_date;
+pub mod model_complete;
 pub mod rules;
+pub mod rules_host;
+pub mod rules_page;
 pub mod run_approval;
+pub mod run_taint;
 pub mod text;
 pub mod tool_classes;
 pub mod workspace_tool_approval;

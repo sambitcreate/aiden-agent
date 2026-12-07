@@ -3,16 +3,18 @@
 //! The shared state accessors ([`kit`], [`active_workspace`]) live here; each host group has its
 //! own file under this module.
 
+pub(crate) mod approval_rules;
 mod approvals;
-mod composer;
+pub(crate) mod composer;
 pub(crate) mod mcp_controls;
 mod models;
 mod onboarding;
 mod providers;
 mod settings;
 mod shell;
-mod transcript;
+pub(crate) mod transcript;
 pub(crate) mod web_search;
+pub(crate) mod web_search_existing_auth;
 
 use aiden_core::Platform;
 use aiden_feature_composer::WorkspaceEntry;

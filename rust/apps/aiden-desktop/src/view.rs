@@ -239,21 +239,166 @@ fn conversation_region() -> El {
         .min_h(0.0)
 }
 
-/// Empty or failed-load chat page: `main` with the "Conversation" region, then the composer dock.
-fn chat_page(s: &App, cx: &Cx<App>) -> El {
-    let conversation = if s.chat_load_failed {
-        conversation_region().items_center().justify_center().child(chat_load_error(s))
+/// The empty chat's `EmptyState`, or the load error, that `chat-pane.tsx` renders inside the
+/// transcript's `[data-scroll-content]` (so ⌘F searches it); `None` once the chat has content.
+pub(crate) fn chat_empty_state(s: &App) -> Option<El> {
+    if s.chat_load_failed {
+        Some(chat_load_error(s))
+    } else if chat_is_empty(s) {
+        Some(draft_empty_state(s))
     } else {
-        conversation_region().items_center().justify_center().child(draft_empty_state(s))
-    };
-    col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conversation).child(composer_dock(s, cx))
+        None
+    }
+}
+
+/// Empty or failed-load chat page: `main` with the "Conversation" region holding the transcript
+/// scrollport, whose empty-state slot ([`chat_empty_state`]) centres between the top and the
+/// composer dock, and where ⌘F's bar searches it.
+fn chat_page(s: &App, cx: &Cx<App>) -> El {
+    let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: None, footer: Some(composer_dock(s, cx)) };
+    let conversation =
+        conversation_region().child(aiden_feature_transcript::view_with_chrome(s, cx, chrome).grow(1.0).min_h(0.0));
+    col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conversation)
+}
+
+/// Ephemeral chat banner shown in the main window when an expanded Quick Chat is still Temporary.
+fn ephemeral_chat_bar(s: &App) -> Option<El> {
+    let chat_id = s.open_chat_id()?;
+    let meta = s.services.chats.get_meta(chat_id).ok().flatten()?;
+    if meta.get("ephemeral").and_then(aiden_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let (p, t, m) = kit(s);
+    let save_id = chat_id.to_owned();
+    // `promoteEphemeralChat` (`chat-pane.tsx`): "Save" keeps the chat and lists it in Chats.
+    let save_btn = Button::new("main-chat-save-ephemeral", "Save")
+        .variant(aiden_ui::components::button::Variant::Bar)
+        .size(Size::Small)
+        .reduced(m.reduced)
+        .on_press(move |s: &mut App, _| {
+            // `chatApplicationService.promoteEphemeral(id, { rejectFeatureOwned: true })`.
+            match s.chat_application().promote_ephemeral(
+                &save_id,
+                &aiden_chats::application::ChatMutationOptions { reject_feature_owned: true, ..Default::default() },
+            ) {
+                Ok(_) => s.toast_now(aiden_ui::toast::ToastKind::Success, "Saved to Chats", None),
+                Err(message) => {
+                    let title =
+                        if message.trim().is_empty() { "Could not save this temporary chat." } else { &message };
+                    s.toast_now(aiden_ui::toast::ToastKind::Error, title, None);
+                }
+            }
+            s.reload_chats();
+            s.sync();
+        })
+        .build(&p, &t);
+    let attach_id = chat_id.to_owned();
+    let attach_blocked = s.open_chat_busy();
+    // `chat-pane.tsx:4551-4560`: "Attach…" (`aria-label="Attach to workspace"`) opens workspace picker.
+    let attach_btn = Button::new("main-chat-attach-ephemeral", "Attach…")
+        .variant(aiden_ui::components::button::Variant::Bar)
+        .size(Size::Small)
+        .disabled(attach_blocked)
+        .reduced(m.reduced)
+        .on_press(move |s: &mut App, _| {
+            s.ephemeral_attach_dialog_chat = Some(attach_id.clone());
+        })
+        .build(&p, &t)
+        .label("Attach to workspace");
+    Some(
+        row()
+            .key("main-chat-ephemeral-banner")
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap(8.0)
+            .py(6.0)
+            .px(12.0)
+            .child(
+                el().key("main-chat-ephemeral-badge")
+                    .radius(aiden_theme::generated::RADII.button)
+                    .fill(p.status[3].surface)
+                    .px(10.0)
+                    .py(3.0)
+                    .child(text("Temporary").font(t.small_strong).color(p.status[3].ink)),
+            )
+            .child(save_btn)
+            .child(attach_btn),
+    )
+}
+
+/// Main-window "Attach to workspace" dialog opened by the temporary chat bar's `Attach…` button.
+fn ephemeral_attach_dialog(s: &App) -> Option<El> {
+    let chat_id = s.ephemeral_attach_dialog_chat.as_ref()?;
+    let (p, t, m) = kit(s);
+    let mut ws_list = col().w_full().gap(4.0);
+    for ws in s.workspaces.iter().filter(|w| !w.no_workspace) {
+        let ws_id = ws.id.clone();
+        let ws_name = ws.name.clone();
+        let cid = chat_id.clone();
+        ws_list = ws_list.child(
+            Button::new(format!("main-chat-attach-ws-{}", ws.id), ws.name.clone())
+                .variant(aiden_ui::components::button::Variant::Transparent)
+                .size(Size::Small)
+                .reduced(m.reduced)
+                .on_press(move |s: &mut App, _| {
+                    match s.services.chats.move_to_workspace(&cid, &ws_id) {
+                        Ok(_) => {
+                            s.toast_now(aiden_ui::toast::ToastKind::Success, &format!("Attached to {ws_name}"), None)
+                        }
+                        Err(error) => s.toast_error_now(&error.to_string(), None),
+                    }
+                    s.ephemeral_attach_dialog_chat = None;
+                    s.reload_chats();
+                    s.sync();
+                })
+                .build(&p, &t),
+        );
+    }
+    let cancel_btn = Button::new("main-chat-attach-cancel", "Cancel")
+        .variant(aiden_ui::components::button::Variant::Transparent)
+        .size(Size::Small)
+        .reduced(m.reduced)
+        .on_press(|s: &mut App, _| {
+            s.ephemeral_attach_dialog_chat = None;
+        })
+        .build(&p, &t);
+    let mut dialog = col()
+        .key("main-chat-attach-dialog")
+        .role("dialog")
+        .label("Attach to workspace")
+        .w(360.0)
+        .fill(p.popover)
+        .radius(aiden_theme::generated::RADII.dialog)
+        .padding(16.0)
+        .gap(12.0)
+        .child(text("Attach to workspace").font(t.heading2).color(p.text))
+        .child(ws_list)
+        .child(row().w_full().justify_end().child(cancel_btn));
+    for sh in p.elevation.dialog {
+        dialog = dialog.box_shadow(aiden_ui::pal::to_shadow(sh));
+    }
+    Some(
+        col()
+            .key("main-chat-attach-scrim")
+            .w_full()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .fill(p.scrim)
+            .child(dialog),
+    )
 }
 
 /// Populated chat page: passes both the shell's top bar and the composer dock into
 /// `view_with_chrome` so the transcript scrollport runs under both overlays with measured room.
 fn chat_page_with_top_bar(s: &App, cx: &Cx<App>, top_bar: El) -> El {
+    let toolbar = match ephemeral_chat_bar(s) {
+        Some(bar) => col().w_full().child(top_bar).child(bar),
+        None => top_bar,
+    };
     let chrome =
-        aiden_feature_transcript::TranscriptChrome { toolbar: Some(top_bar), footer: Some(composer_dock(s, cx)) };
+        aiden_feature_transcript::TranscriptChrome { toolbar: Some(toolbar), footer: Some(composer_dock(s, cx)) };
     let conversation =
         conversation_region().child(aiden_feature_transcript::view_with_chrome(s, cx, chrome).grow(1.0).min_h(0.0));
     col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conversation)
@@ -266,7 +411,9 @@ fn toasts(s: &App) -> Option<El> {
     let (p, t, m) = kit(s);
     let on_action: aiden_ui::components::ToastActionHandler<App> =
         std::rc::Rc::new(|s: &mut App, id, action: &str, _: &mut rune::Tx| {
-            crate::image_actions::toast_action(s, action);
+            if !crate::dock_badge::toast_action(s, action) {
+                crate::image_actions::toast_action(s, action);
+            }
             let now = s.now() as f64;
             s.toasts.dismiss(id, now);
         });
@@ -366,7 +513,7 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     let state = s.shortcuts_dialog.as_ref()?;
     let (p, t, m) = kit(s);
     let kp = KeyboardPlatform::from_host(s.env.platform);
-    let surface = CommandSurface::v0_1();
+    let surface = CommandSurface::v0_2();
     let mut bindings = s.bindings().clone();
     for cmd in aiden_keymap::COMMANDS {
         if !surface.has(cmd.id) {
@@ -397,18 +544,24 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     }
     .build(&p, &t);
 
-    let mut body = col().key("shortcuts-dialog-list").w_full().gap(16.0).child(search);
+    // `min-h-[min(52vh,26rem)]`: a steady height, so the dialog doesn't jump while search narrows it.
+    let steady = (s.viewport().1 * 0.52).min(416.0);
+    let mut list = col().key("shortcuts-dialog-list").w_full().min_h(steady);
     if sections.is_empty() {
-        body = body.child(
-            text(format!("No keys match “{}”.", query.trim())).role("status").font(t.regular).color(p.text2).py(24.0),
+        list = list.child(
+            text(format!("No keys match “{}”.", query.trim()))
+                .role("status")
+                .font(t.regular)
+                .color(p.text2)
+                .align(rune::Align::Center)
+                .w_full()
+                .py(32.0),
         );
     } else {
+        let two_columns = sections.len() > 1 && s.viewport().0 >= 640.0;
+        let mut blocks = Vec::new();
         for section in sections {
-            let mut sec_col = col()
-                .key(format!("shortcuts-sec-{}", section.title))
-                .w_full()
-                .gap(6.0)
-                .child(text(section.title).role("heading").level(3).font(t.small_strong).color(p.text2));
+            let mut rows = col().w_full();
             for entry in section.rows {
                 let mut left = col().grow(1.0).min_w(0.0).child(text(entry.title.clone()).font(t.small).color(p.text));
                 if let Some(desc) = &entry.description {
@@ -431,23 +584,48 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
                         chips = chips.child(kbd(pretty_accelerator_for_platform(Some(key), kp), &p, &t));
                     }
                 }
-                sec_col = sec_col.child(
+                rows = rows.child(
                     row()
                         .key(format!("shortcut-row-{}", entry.id))
                         .role("listitem")
                         .label(entry.title)
                         .w_full()
-                        .items_center()
+                        .items_start()
                         .justify_between()
                         .gap(12.0)
-                        .py(4.0)
+                        .py(6.0)
                         .child(left)
                         .child(chips),
                 );
             }
-            body = body.child(sec_col);
+            blocks.push(
+                col()
+                    .key(format!("shortcuts-sec-{}", section.title))
+                    .min_w(0.0)
+                    .child(text(section.title).role("heading").level(3).font(t.small_strong).color(p.text2).mb(6.0))
+                    .child(rows),
+            );
         }
+        // `grid gap-x-8 gap-y-5`, two columns from `sm` when there is more than one section.
+        let mut grid = col().w_full().gap(20.0);
+        if two_columns {
+            let mut blocks = blocks.into_iter();
+            while let Some(first) = blocks.next() {
+                let mut pair = row().w_full().items_start().gap(32.0).child(first.w(0.0).grow(1.0));
+                pair = match blocks.next() {
+                    Some(second) => pair.child(second.w(0.0).grow(1.0)),
+                    None => pair.child(col().w(0.0).grow(1.0)),
+                };
+                grid = grid.child(pair);
+            }
+        } else {
+            for block in blocks {
+                grid = grid.child(block.w_full());
+            }
+        }
+        list = list.child(grid);
     }
+    let body = col().w_full().child(search.mb(16.0)).child(list);
 
     let footer = dialog_footer(
         DialogActions {
@@ -563,7 +741,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             },
         )
         // A background or hidden window keeps the terminal cursor steady (no blink wakeups).
-        .on_window_focus(|s: &mut App, focused, _tx| s.terminal.window_active = focused)
+        .on_window_focus(|s: &mut App, focused, _tx| {
+            s.terminal.window_active = focused;
+            // `InboxView` `blur`/`focus`: an inactive window never holds the Inbox in place.
+            s.shell.inbox_state.window_active = focused;
+        })
         .child(page);
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
@@ -609,6 +791,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if let Some(p_dlg) = crate::command_palette::view(s) {
         root = root.child(layer(p_dlg));
+    }
+    if let Some(d) = ephemeral_attach_dialog(s) {
+        root = root.child(layer(d));
+    }
+    if let Some(d) = crate::chat_copy_export::fork_picker_dialog(s) {
+        root = root.child(layer(d));
+    }
+    if let Some(d) = crate::chat_copy_export::fork_summary_dialog(s) {
+        root = root.child(layer(d));
     }
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).
     let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);

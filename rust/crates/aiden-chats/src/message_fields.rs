@@ -5,8 +5,9 @@
 //! TS rebuilds every appended message from its known fields only, so a caller can never write
 //! a key the store does not understand. This module is that rebuild. Fields whose features are
 //! not in v0.1 (`grabbedElements`, `appPanels`, `htmlArtifacts`, `htmlArtifactPlacements`,
-//! `visualSnapshots`, `imagePlacements`, `uiVisuals`) are dropped until their parsers are
-//! ported. `subagents` is parsed with a stricter stand-in for TS's identifier privacy check (see
+//! `visualSnapshots`, `uiVisuals`) are dropped until their parsers are ported.
+//! `imagePlacements` is parsed with `parseChatImagePlacements` on append and read. `subagents` is
+//! parsed with a stricter stand-in for TS's identifier privacy check (see
 //! [`parse_subagent_message_reference_v1`]). Both choices drop more than TS, never less.
 
 use std::sync::LazyLock;
@@ -453,6 +454,9 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
     let user = role == Some("user");
     let content_len = source.get("content").and_then(Value::as_str).map_or(0, js_len) as f64;
     if assistant {
+        if let Some(panels) = crate::app_controls::parse_app_control_panels(source.get("appPanels")) {
+            full.insert("appPanels", Value::Array(panels));
+        }
         if let Some(reasoning) = source.get("reasoning").filter(|r| r.as_str().is_some_and(|s| !trim(s).is_empty())) {
             full.insert("reasoning", reasoning.clone());
         }
@@ -476,6 +480,11 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
     }
     if let Some(attachments) = safe_stored_attachments(source.get("attachments")) {
         full.insert("attachments", Value::Array(attachments));
+    }
+    if assistant
+        && let Some(placements) = crate::image_placements::parse_chat_image_placements(source.get("imagePlacements"))
+    {
+        full.insert("imagePlacements", Value::Array(placements));
     }
     if user {
         if let Some(skill) = source.get("skill").and_then(parse_skill_provenance_v1) {
@@ -528,6 +537,7 @@ pub fn parse_hook_blocked_prompt(value: Option<&Value>) -> Option<Value> {
 /// elements; generative UI, artifacts and app panels). The read path keeps them, role-gated as
 /// TS gates them, but unparsed: dropping them would destroy what the Electron app wrote into a
 /// shared profile. `subagents` stays raw too, because its port is stricter than TS.
+/// `imagePlacements` is parsed (`parseChatImagePlacements`), not passed through.
 const USER_PASSTHROUGH: [&str; 1] = ["grabbedElements"];
 const ASSISTANT_PASSTHROUGH: [&str; 6] =
     ["appPanels", "htmlArtifacts", "htmlArtifactPlacements", "visualSnapshots", "imagePlacements", "uiVisuals"];
@@ -560,6 +570,20 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
     if assistant {
         for key in ASSISTANT_PASSTHROUGH {
             if key == "htmlArtifactPlacements" && !source.get("htmlArtifacts").is_some_and(js_truthy) {
+                continue;
+            }
+            if key == "imagePlacements" {
+                if let Some(placements) =
+                    crate::image_placements::parse_chat_image_placements(source.get("imagePlacements"))
+                {
+                    out.insert(key, Value::Array(placements));
+                }
+                continue;
+            }
+            if key == "appPanels" {
+                if let Some(panels) = crate::app_controls::parse_app_control_panels(source.get("appPanels")) {
+                    out.insert(key, Value::Array(panels));
+                }
                 continue;
             }
             if let Some(value) = source.get(key).filter(|v| !v.is_null()) {

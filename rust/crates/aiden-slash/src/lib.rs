@@ -11,5 +11,6 @@
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod catalog;
 pub mod core;

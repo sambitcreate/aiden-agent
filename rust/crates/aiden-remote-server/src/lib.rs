@@ -8,8 +8,10 @@
 pub mod access;
 pub mod bonjour;
 pub mod catalog;
+pub mod chat_deletion;
 pub mod chats;
 pub mod devices;
+pub mod fork_summary;
 pub mod http;
 pub mod loopback_ports;
 pub mod router;

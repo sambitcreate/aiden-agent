@@ -11,6 +11,7 @@ pub mod fake;
 pub mod focus_recovery;
 pub mod focus_regions;
 pub mod host;
+pub mod inbox_view;
 pub mod look;
 pub mod menus;
 pub mod organize_menu;

@@ -859,6 +859,113 @@
                               ]
                             },
                             {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "heading",
+                                  "name": "Quick Chat",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Quick Chat",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "group",
+                                  "name": "Default chat mode",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Default chat mode",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Where new chats opened with ⌘⇧Space start. Temporary chats stay out of your sidebar until you save or attach them.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "combobox",
+                                      "name": "Default Quick Chat mode",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Temporary",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "group",
+                                  "name": "Keep mini-modal open when clicking outside",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Keep mini-modal open when clicking outside",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "switch",
+                                      "name": "Keep mini-modal open when clicking outside",
+                                      "states": [
+                                        "checked"
+                                      ],
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
                               "role": "region",
                               "name": "Chat width",
                               "states": [],
@@ -1011,6 +1118,25 @@
                                         {
                                           "role": "StaticText",
                                           "name": "Recent only",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "radio",
+                                      "name": "Inbox (Beta)",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Inbox",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Beta",
                                           "states": [],
                                           "children": []
                                         }

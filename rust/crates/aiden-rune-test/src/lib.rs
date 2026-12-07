@@ -21,14 +21,17 @@ pub fn repo_root() -> std::path::PathBuf {
     here.ancestors().nth(3).map_or_else(|| here.to_path_buf(), std::path::Path::to_path_buf)
 }
 
-/// Whether pixel and rect goldens run here: macOS with a GPU (master plan 5.7). Elsewhere one line
-/// is printed and the caller skips; tree goldens always run.
+/// Whether pixel and rect goldens run here: macOS by default, Linux only when
+/// `AIDEN_GOLDEN_PLATFORM=linux` selects the Linux Chromium references (see the container recipe
+/// in `rust/tools/linux`), and never under `RUNE_ALLOW_NO_GPU=1`. Elsewhere one line is printed
+/// and the caller skips; tree goldens always run.
 pub fn pixel_goldens_enabled(what: &str) -> bool {
-    if cfg!(target_os = "macos")
-        && aiden_core::EnvSnapshot::capture(["RUNE_ALLOW_NO_GPU"]).get("RUNE_ALLOW_NO_GPU").is_none()
-    {
+    if golden::platform::pixels_enabled() {
         return true;
     }
-    println!("aiden-rune-test: skipping {what} golden (pixel and rect goldens run on macOS only in v0.1)");
+    println!(
+        "aiden-rune-test: skipping {what} golden (pixel and rect goldens run on macOS, or on Linux with \
+         AIDEN_GOLDEN_PLATFORM=linux and the rust/tools/linux container)"
+    );
     false
 }

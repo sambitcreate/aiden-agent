@@ -351,7 +351,10 @@ fn transcript_message_tokens(messages: &[AgentMessage], retains: bool) -> f64 {
     message_tokens(messages) + if retains { retained_system_update_tokens(messages) } else { 0.0 }
 }
 
-fn project_messages_for_model(messages: &[AgentMessage], supports_images: bool) -> Vec<AgentMessage> {
+/// `projectMessagesForModel(messages, supportsImages)`: a text-only model request replaces each
+/// image block with the one retained-image notice. The golden legacy-context test asserts this
+/// projection is model-neutral at rest and changed only at request time.
+pub fn project_messages_for_model(messages: &[AgentMessage], supports_images: bool) -> Vec<AgentMessage> {
     if supports_images {
         return messages.to_vec();
     }

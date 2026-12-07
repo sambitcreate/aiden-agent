@@ -135,7 +135,20 @@ fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
         "expected MCP tool output in second desktop provider request: {second_body}"
     );
 
+    // The passive context meter counts the MCP tools this process already built (TS
+    // context-pressure.ts `withRuntimeTools` over `peekBuiltTools`), without connecting, and stops
+    // counting them once the connection's lease ends.
+    let static_tokens = |a: &AppHarness| a.state().composer_snap.context.as_ref().map(|c| c.static_tokens);
+    app.wait_until("context meter after the MCP turn", |a| static_tokens(a).is_some());
+    let peeked = app.state().services.mcp.peek_built_tools(&["mcp-fixture".to_owned()]);
+    assert_eq!(peeked.iter().map(|tool| tool.name().to_owned()).collect::<Vec<_>>(), vec!["fixture__echo".to_owned()]);
+    let with_mcp = static_tokens(&app).expect("meter");
+
     app.state().services.mcp.disconnect("mcp-fixture");
+    assert!(app.state().services.mcp.peek_built_tools(&["mcp-fixture".to_owned()]).is_empty());
+    app.wait_until("context meter drops the disconnected MCP tools", |a| {
+        static_tokens(a).is_some_and(|tokens| tokens < with_mcp)
+    });
 }
 
 fn save_servers(app: &AppHarness, servers: &[McpServer]) {
@@ -241,7 +254,11 @@ fn mcp_turn_names_resources_and_server_guidance_follow_the_configuration() {
     let body = requests
         .iter()
         .map(|request| aiden_json::to_string(&request.body))
-        .find(|body| body.contains("Which services are connected?"))
+        // The chat-title request quotes the prompt too; the turn is the request that is not it.
+        .find(|body| {
+            body.contains("Which services are connected?")
+                && !body.contains("Write a concise title for this coding conversation.")
+        })
         .expect("turn request");
     assert!(body.contains("<mcp_servers>"), "the turn carries the mcp_servers section: {body}");
     assert!(body.contains("Echo fixture service"), "server description reaches the model");

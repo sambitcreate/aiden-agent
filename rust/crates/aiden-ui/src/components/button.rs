@@ -141,6 +141,8 @@ pub struct Button<S> {
     variant: Variant,
     size: Size,
     icon_only: bool,
+    /// The icon follows the label (`<Button>Open<ChevronRight /></Button>`).
+    trailing_icon: bool,
     press_feedback: bool,
     reduced: bool,
     disabled: bool,
@@ -168,6 +170,7 @@ impl<S: 'static> Button<S> {
             variant: Variant::Filled,
             size: Size::Medium,
             icon_only: false,
+            trailing_icon: false,
             press_feedback: false,
             reduced: false,
             disabled: false,
@@ -211,6 +214,13 @@ impl<S: 'static> Button<S> {
     }
 
     /// Square, label becomes the accessible name only.
+    /// Draws `icon` after the label instead of before it (React children `Label <Icon />`).
+    pub fn trailing_icon(mut self, i: &'static Icon) -> Self {
+        self.icon = Some(i);
+        self.trailing_icon = true;
+        self
+    }
+
     pub fn icon_only(mut self) -> Self {
         self.icon_only = true;
         self
@@ -349,7 +359,8 @@ impl<S: 'static> Button<S> {
             Some(c) => e.group_color(c),
             None => e,
         };
-        if let Some(i) = self.icon {
+        let leading = self.icon.filter(|_| !self.trailing_icon || self.icon_only);
+        if let Some(i) = leading {
             b = b.child(ink(icon(i, icon_size).color(look.ink)));
         }
         if !self.icon_only {
@@ -358,6 +369,9 @@ impl<S: 'static> Button<S> {
             } else {
                 b.child(ink(text(self.label).font(t.button).color(look.ink).nowrap()))
             };
+            if let Some(i) = self.icon.filter(|_| self.trailing_icon) {
+                b = b.child(ink(icon(i, icon_size).color(look.ink)));
+            }
         }
         if self.disabled {
             b = b.opacity(DISABLED_OPACITY).disabled(true);

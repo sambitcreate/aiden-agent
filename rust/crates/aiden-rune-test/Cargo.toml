@@ -10,6 +10,7 @@ description = "Rune test harness: mount, query by role/name, input, `tree()`, `s
 rune.workspace = true
 rune-core.workspace = true
 aiden-core.workspace = true
+aiden-theme.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true

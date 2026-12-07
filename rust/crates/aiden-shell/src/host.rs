@@ -46,6 +46,20 @@ pub struct SidebarChat {
     pub forked_from: Option<String>,
     pub worktree_branch: Option<String>,
     pub pull_request: Option<SidebarRowPullRequest>,
+    /// Newest assistant reply time (ms) for Inbox Updates / Done placement.
+    pub last_assistant_at: Option<f64>,
+    /// Newest assistant message sequence index for read-marker comparisons.
+    pub last_assistant_sequence: Option<f64>,
+    /// Local pending attention (detached / interrupted / keep-going goal).
+    pub attention: Option<aiden_shell_core::inbox::InboxAttention>,
+    /// When the current Needs you wait began (ms).
+    pub attention_since: Option<f64>,
+    /// Request summary for tooltip / `aria-description` (never drawn inline).
+    pub attention_summary: Option<String>,
+    /// When the current Working run started (ms).
+    pub run_started_at: Option<f64>,
+    /// Pin / Done / Snooze triage entry for this chat.
+    pub triage: Option<aiden_shell_core::inbox::ChatTriageEntry>,
 }
 
 impl SidebarChat {
@@ -65,6 +79,13 @@ impl SidebarChat {
             forked_from: None,
             worktree_branch: None,
             pull_request: None,
+            last_assistant_at: None,
+            last_assistant_sequence: None,
+            attention: None,
+            attention_since: None,
+            attention_summary: None,
+            run_started_at: None,
+            triage: None,
         }
     }
 }
@@ -122,6 +143,8 @@ pub struct SidebarData {
     /// Now, in ms since the epoch (Recent sections).
     pub now: f64,
     pub utc_offset_ms: i64,
+    /// System 12/24-hour clock format for Inbox snooze status and presets.
+    pub clock_format: aiden_shell_core::inbox::ClockFormat,
     pub new_agent_disabled: bool,
     /// Why Settings and per-workspace New chat are unavailable, if they are.
     pub settings_blocked: Option<String>,
@@ -138,6 +161,7 @@ impl Default for SidebarData {
             load: LoadState::Ready,
             now: 0.0,
             utc_offset_ms: 0,
+            clock_format: aiden_shell_core::inbox::ClockFormat::Hour12,
             new_agent_disabled: false,
             settings_blocked: None,
         }
@@ -274,6 +298,13 @@ pub enum OpenMenu {
         chat: String,
         at: Option<(f32, f32)>,
     },
+    /// The Inbox row's Snooze preset submenu, open beside its row menu.
+    InboxSnooze {
+        chat: String,
+        at: Option<(f32, f32)>,
+        /// The Snooze trigger's row in the row menu (highlighted again on ArrowLeft).
+        trigger_row: usize,
+    },
     /// The chat title menu in the header.
     Title,
     /// The workspace chip menu in the header.
@@ -352,10 +383,19 @@ pub struct ShellUi {
     /// Whether a docked right-edge Environment panel occupies the top-right corner instead of the
     /// chat header.
     pub docked_right_panel: bool,
+    /// Stateful Inbox view controller (freeze, 400 ms Needs-you leave debounce, Earlier cap,
+    /// Working shelf collapse, shortcut order, focus-follows-removal).
+    pub inbox_state: crate::inbox_view::InboxViewState,
     /// Whether the Inbox list order is frozen while the pointer is over it (`data-inbox-frozen`).
     pub inbox_frozen: bool,
     /// Frozen Inbox section snapshot `(section_id, section_label, ordered_chat_ids)`.
     pub inbox_frozen_sections: Option<Vec<(String, String, Vec<String>)>>,
+    /// Whether "Show N more" has been expanded in the Inbox Earlier shelf.
+    pub inbox_show_all_earlier: bool,
+    /// Whether the Inbox Working shelf is collapsed.
+    pub inbox_working_collapsed: bool,
+    /// Last Inbox selectable chat order that contained the open chat (for `⇧⌘[` / `⇧⌘]` after Done/Snooze).
+    pub inbox_last_active_order: Vec<String>,
     /// Chat id last seen by the top-bar workspace tool strip (`ToolbarPresence resetKey`).
     pub top_bar_tools_chat: Option<String>,
     /// The workspace tool button that holds keyboard focus (Terminal, Review or Files), so a
@@ -415,8 +455,12 @@ impl ShellUi {
             },
             window_full_screen: false,
             docked_right_panel: false,
+            inbox_state: crate::inbox_view::InboxViewState::default(),
             inbox_frozen: false,
             inbox_frozen_sections: None,
+            inbox_show_all_earlier: false,
+            inbox_working_collapsed: false,
+            inbox_last_active_order: Vec::new(),
             top_bar_tools_chat: None,
             top_bar_focused_tool: None,
             top_bar_tools_signature: None,
@@ -531,6 +575,17 @@ pub trait SidebarHost: ShellUiAccess {
     }
     /// Opens the Linux Aiden-drawn main menu popup (`Main menu` button in the leading cluster).
     fn open_main_menu(&mut self, _tx: &mut Tx) {}
+    /// Apply an Inbox triage action (Pin/Unpin/Done/Undone/Snooze/Unsnooze) to a chat.
+    fn triage_chat(
+        &mut self,
+        _id: &str,
+        _kind: aiden_shell_core::inbox::InboxTriageKind,
+        _until: Option<f64>,
+        _tx: &mut Tx,
+    ) {
+    }
+    /// Mark a chat read / acknowledge a failed run from an Inbox row.
+    fn mark_chat_read(&mut self, _id: &str, _tx: &mut Tx) {}
 }
 
 /// The open chat's header data and actions.
@@ -564,6 +619,10 @@ pub trait ChatTopBarHost: ShellUiAccess {
     /// Whether the chat title menu offers "Duplicate chat" (false by default so v0.1 goldens keep 2 items).
     fn can_duplicate_chat(&self) -> bool {
         false
+    }
+    /// Why "Duplicate chat" is disabled right now (`forkDisabledReason` in `chat-pane.tsx`).
+    fn duplicate_disabled_reason(&self) -> Option<String> {
+        None
     }
     /// Duplicates the open chat (`Duplicate chat`).
     fn duplicate_chat(&mut self, _tx: &mut Tx) {}

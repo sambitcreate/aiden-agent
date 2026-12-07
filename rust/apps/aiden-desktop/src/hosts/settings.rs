@@ -46,6 +46,10 @@ impl SettingsHost for App {
     fn retained_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
         App::retained_binding(self, id)
     }
+    /// `shortcut:set-recording`: release global shortcuts while the recorder captures a chord.
+    fn set_shortcut_recording(&mut self, recording: bool) {
+        crate::menu::set_shortcut_recording(self, recording);
+    }
     /// `shortcut:set`: the serialized keybinding transaction (apply, persist, roll back).
     fn start_shortcut_mutation(
         &mut self,
@@ -162,6 +166,15 @@ impl SettingsHost for App {
         self.shell.view = view;
         crate::ui_state::persist(self, "aiden-agent.sidebar.v1:view", view.as_str());
     }
+    fn sidebar_inbox_enabled(&self) -> bool {
+        self.sidebar.caps.inbox
+    }
+    fn inbox_dock_badge(&self) -> bool {
+        self.inbox.dock_badge
+    }
+    fn set_inbox_dock_badge(&mut self, enabled: bool) {
+        crate::dock_badge::set_dock_badge_preference(self, enabled);
+    }
     fn usable_model(&self) -> Option<bool> {
         Some(!self.providers.selection.model.is_empty())
     }
@@ -208,7 +221,14 @@ impl SettingsHost for App {
     }
     fn refresh_diagnostics(&mut self) {
         let logs = self.paths.user_data.join("logs");
-        match aiden_analytics::diagnostic_support::diagnostic_support_status(&self.services.diagnostics, &logs) {
+        let crash_dumps = self.paths.user_data.join("Crashpad");
+        let roots =
+            aiden_analytics::diagnostic_support::SupportRoots { logs_path: &logs, crash_dumps_path: &crash_dumps };
+        match aiden_analytics::diagnostic_support::diagnostic_support_status(
+            &self.services.diagnostics,
+            &self.services.diagnostic_health,
+            &roots,
+        ) {
             Ok(status) => {
                 self.settings_ui.about.diagnostics_status = Some(DiagnosticsStatusView {
                     retained_bytes: status.retained_bytes,
@@ -216,6 +236,8 @@ impl SettingsHost for App {
                     oldest_at: status.oldest_at,
                     sink_failed: status.sink_failed,
                     dropped_writes: status.dropped_writes,
+                    // Damaged chat files are set aside, never deleted; tell the person they exist.
+                    quarantined_chats: self.services.chats.quarantined_payload_count().unwrap_or(0) as u64,
                 });
                 self.settings_ui.about.diagnostics_load_failed = false;
             }
@@ -226,32 +248,19 @@ impl SettingsHost for App {
         self.env.opener.open(aiden_core::OpenRequest::Reveal(self.paths.user_data.join("logs")))
     }
     fn export_diagnostics(&mut self, destination: &std::path::Path) -> Result<(), String> {
-        let logs = self.paths.user_data.join("logs");
-        let profile = self
-            .services
-            .diagnostics
-            .profile()
-            .unwrap_or(aiden_analytics::diagnostic_journal::JournalProfile::Production);
-        aiden_analytics::diagnostic_support::create_diagnostic_export(
-            &self.services.diagnostics,
-            &logs,
-            &aiden_analytics::diagnostic_support::ExportOptions {
-                destination,
-                app_name: "Aiden Agent",
-                app_version: &self.env.version,
-                runtime_profile: profile,
-                now_ms: App::now(self),
-            },
-        )
-        .map(|_manifest| ())
-        .map_err(|_| "Aiden could not build a privacy-safe diagnostics export.".to_owned())?;
-        self.refresh_diagnostics();
-        Ok(())
+        App::export_diagnostics_with(self, destination, false)
     }
     fn delete_diagnostics(&mut self) -> Result<(), String> {
         let logs = self.paths.user_data.join("logs");
-        aiden_analytics::diagnostic_support::delete_all_diagnostic_data(&self.services.diagnostics, &logs)
-            .map_err(|_| "Aiden could not delete all local diagnostic data.".to_owned())?;
+        let crash_dumps = self.paths.user_data.join("Crashpad");
+        let roots =
+            aiden_analytics::diagnostic_support::SupportRoots { logs_path: &logs, crash_dumps_path: &crash_dumps };
+        aiden_analytics::diagnostic_support::delete_all_diagnostic_data(
+            &self.services.diagnostics,
+            &self.services.diagnostic_health,
+            &roots,
+        )
+        .map_err(|_| "Aiden could not delete all local diagnostic data.".to_owned())?;
         self.refresh_diagnostics();
         Ok(())
     }
@@ -452,9 +461,20 @@ impl SettingsHost for App {
             .credential_snapshot
             .mutate_and_sync(|| controls.save(server, request).map_err(crate::credential_snapshot::SnapshotMutErr))
             .map_err(|err| err.0);
-        if result.is_ok() {
+        if let Ok(saved) = &result {
             self.services.mcp.disconnect(&server.id);
             self.sync();
+            // `prewarmMcpServers([saved])`: saving (or enabling) connects in the background so
+            // the next turn is warm, and the row's live status updates when it lands.
+            if saved.enabled {
+                let mcp = std::sync::Arc::clone(&self.services.mcp);
+                let wake = self.services.wake.clone();
+                let id = saved.id.clone();
+                std::thread::spawn(move || {
+                    drop(mcp.status(&id));
+                    wake.wake();
+                });
+            }
         }
         aiden_feature_settings::mcp::McpHostCall::Ready(result)
     }
@@ -695,6 +715,18 @@ impl SettingsHost for App {
     ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
         super::web_search::web_search_remove_credential(self, provider_id)
     }
+    fn web_search_consent_existing_auth(
+        &mut self,
+        source_provider_id: &str,
+        model_id: &str,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_consent_existing_auth(self, source_provider_id, model_id)
+    }
+    fn web_search_revoke_existing_auth(
+        &mut self,
+    ) -> Result<aiden_feature_settings::web_search::WebSearchSnapshot, String> {
+        super::web_search::web_search_revoke_existing_auth(self)
+    }
     fn web_search_key_pool_get(&self, provider_id: &str) -> Result<aiden_web::search::key_pool::RendererState, String> {
         super::web_search::web_search_key_pool_get(self, provider_id)
     }
@@ -758,6 +790,91 @@ impl SettingsHost for App {
     fn web_search_open_url(&mut self, url: &str) {
         drop(self.open_external(url));
     }
+    /// `useProviders()` for Context & Limits: `None` until the list is read.
+    fn limits_providers(&self) -> Option<Vec<aiden_feature_settings::limits::LimitsProviderView>> {
+        self.providers.loaded.then(|| {
+            self.providers
+                .list
+                .iter()
+                .map(|provider| aiden_feature_settings::limits::LimitsProviderView {
+                    id: provider.id.clone(),
+                    base_url: (!provider.base_url.is_empty()).then(|| provider.base_url.clone()),
+                    deployment: provider.deployment.clone(),
+                    has_key: provider.has_key,
+                    credential_type: provider.credential_type.clone(),
+                    models: provider.models.clone(),
+                })
+                .collect()
+        })
+    }
+    fn limits_providers_error(&self) -> bool {
+        self.providers.load_error.is_some()
+    }
+    /// `settings:setCompactionModelBudget(modelKey, budget)` through the real config store.
+    fn set_compaction_model_budget(
+        &mut self,
+        model_key: &str,
+        budget: Option<&aiden_json::Object>,
+    ) -> Result<(), String> {
+        self.services.config.set_compaction_model_budget(model_key, budget).map_err(|e| e.to_string())?;
+        self.reload_settings();
+        self.sync();
+        Ok(())
+    }
+    fn approval_model_choices(&self) -> Vec<(String, String, String)> {
+        self.providers
+            .list
+            .iter()
+            .filter(|p| p.has_key && !p.models.is_empty())
+            .flat_map(|p| {
+                let label = if p.label.is_empty() { p.id.clone() } else { p.label.clone() };
+                p.models.iter().map(move |m| (p.id.clone(), label.clone(), m.clone()))
+            })
+            .collect()
+    }
+    fn approval_rules_rows(&self) -> Option<&[aiden_approvals::rules_page::ApprovalRuleRow]> {
+        Some(&self.approval_rules.rows)
+    }
+    fn approval_rules_error(&self) -> Option<&str> {
+        self.approval_rules.error.as_deref()
+    }
+    fn approval_rules_unreadable(&self) -> bool {
+        self.approval_rules.unreadable
+    }
+    fn approval_rules_picker_options(&self) -> Option<&[aiden_approvals::rules_page::ApprovalRulePickerOption]> {
+        Some(&self.approval_rules.picker)
+    }
+    fn approval_rules_open_add(&mut self, _decision: aiden_approvals::approval_rules::ApprovalRuleDecision) {
+        super::approval_rules::refresh_cache(self);
+    }
+    fn approval_rules_decide(
+        &mut self,
+        row: &aiden_approvals::rules_page::ApprovalRuleRow,
+        decision: aiden_approvals::approval_rules::ApprovalRuleDecision,
+    ) {
+        super::approval_rules::decide(self, row, decision);
+    }
+    fn approval_rules_hand_off(&mut self, row: &aiden_approvals::rules_page::ApprovalRuleRow, on: bool) {
+        super::approval_rules::hand_off(self, row, on);
+    }
+    fn approval_rules_remove(&mut self, row: &aiden_approvals::rules_page::ApprovalRuleRow) {
+        super::approval_rules::remove(self, row);
+    }
+    fn approval_rules_add(
+        &mut self,
+        input: aiden_approvals::approval_rules::ApprovalRuleAddInput,
+    ) -> Result<(), String> {
+        super::approval_rules::add(self, input)
+    }
+    fn approval_rules_retry(&mut self) {
+        super::approval_rules::refresh_cache(self);
+    }
+    fn approval_rules_refresh(&mut self) {
+        super::approval_rules::refresh_file(self);
+    }
+    fn approval_rules_set_aside(&mut self) {
+        super::approval_rules::set_aside(self);
+    }
 }
 
 /// Mirrors a Settings sidebar preference into the chat split so both routes agree without a
@@ -783,6 +900,39 @@ fn sync_chat_split(s: &mut App, key: &str, value: &str) {
 }
 
 impl App {
+    /// `exportDiagnostics(includeCrashDumps)`: the privacy-safe bundle (a dump-carrying export is
+    /// the v0.3 Crash capture action; the button here never includes dumps).
+    fn export_diagnostics_with(
+        &mut self,
+        destination: &std::path::Path,
+        include_crash_dumps: bool,
+    ) -> Result<(), String> {
+        let logs = self.paths.user_data.join("logs");
+        let crash_dumps = self.paths.user_data.join("Crashpad");
+        let profile = self
+            .services
+            .diagnostics
+            .profile()
+            .unwrap_or(aiden_analytics::diagnostic_journal::JournalProfile::Production);
+        aiden_analytics::diagnostic_support::create_diagnostic_export(
+            &self.services.diagnostics,
+            &self.services.diagnostic_health,
+            &logs,
+            &aiden_analytics::diagnostic_support::ExportOptions {
+                destination,
+                app_name: "Aiden Agent",
+                app_version: &self.env.version,
+                runtime_profile: profile,
+                now_ms: App::now(self),
+                crash_dumps_path: Some(&crash_dumps),
+                include_crash_dumps,
+            },
+        )
+        .map(|_manifest| ())
+        .map_err(|_| "Aiden could not build a privacy-safe diagnostics export.".to_owned())?;
+        self.refresh_diagnostics();
+        Ok(())
+    }
     /// Entering Settings reads the chat sidebar's width and collapsed flag, as TS's Settings
     /// `SplitView` mounts from the shared `aiden-agent.sidebar-*` storage keys: a sidebar resized
     /// or hidden in the chat shell is the same size in Settings without a relaunch.
@@ -806,7 +956,7 @@ fn limits_page(
     _section: aiden_settings_core::SettingsSection,
     look: &aiden_feature_settings::Look,
 ) -> rune::El {
-    crate::limits_settings::page(s, look)
+    aiden_feature_settings::limits::page(s, look)
 }
 
 /// The Memory page's view body.
@@ -829,6 +979,7 @@ pub fn settings_capabilities() -> SettingsCapabilities {
             aiden_settings_core::SettingsSection::Websearch,
             aiden_settings_core::SettingsSection::RemoteAccess,
             aiden_settings_core::SettingsSection::Approvals,
+            aiden_settings_core::SettingsSection::AppControls,
             aiden_settings_core::SettingsSection::Appearance,
             aiden_settings_core::SettingsSection::Shortcut,
             aiden_settings_core::SettingsSection::About,

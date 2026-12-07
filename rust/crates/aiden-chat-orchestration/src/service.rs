@@ -6,6 +6,7 @@
 //! [`CommandSender`] of [`GenerationService::start`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use aiden_agent_core::{
@@ -14,6 +15,7 @@ use aiden_agent_core::{
 };
 use aiden_agent_runtime::cut_off::MAX_CUT_OFF_CONTINUATIONS;
 use aiden_agent_runtime::effects::EffectStore;
+use aiden_agent_runtime::tool_loop_guard::end_run_after_ignored_tool_recovery;
 use aiden_agent_runtime::{
     Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
     HarnessExtras, HarnessOptions, HostFaultKind, ModelRuntimePort, OutcomeKind, QueueOptions,
@@ -51,6 +53,7 @@ use crate::admission::{
     RunInputQueue, RunInputRejectionReason, RunInputStore,
 };
 use crate::generation::pi_turn::{PendingPiTurn, PiTurnSlot};
+use crate::generation::turn_prep::{PiTurnContextPreparation, TurnPreparationOptions};
 use crate::generation::{
     ContextPromptSectionId, ContextTool, GenerationContextOptions, GenerationContextTransform,
     assert_generation_context_capacity, create_generation_context_transform, generation_emergency_user_error,
@@ -155,6 +158,24 @@ pub trait PromptSource: Send + Sync {
         (self.system_prompt(chat_id, model), self.context_prompt_sections(chat_id, model))
     }
 
+    /// Plans the turn's frozen chat head and assembles its prompt (`llm-client.ts`: `journaledChatState`
+    /// of `branch`, `withApprovedMemoryFacts`, `planChatTurnState`, then assembly with the head's
+    /// branch, permission, memory and canvas through `withHeadChatState`). The service journals the
+    /// head with the prompt and sends the plan's `<state_update>` after it, so a change since the
+    /// head never rewrites system. `None` (the default) keeps
+    /// [`PromptSource::assemble_prompt_with_memory`] for a host or turn that states no chat head
+    /// (assistant mode, Bots) or whose journal cannot answer [`SessionPort::branch_blocking`].
+    fn plan_chat_turn_head(
+        &self,
+        _chat_id: &str,
+        _model: &Model,
+        _memory: Option<&dyn MemoryFactsPort>,
+        _branch: &[aiden_agent_runtime::SessionEntry],
+        _prompt: bool,
+    ) -> Option<crate::prompt::PromptHeadPlan> {
+        None
+    }
+
     /// Optional per-turn `AGENTS.md` instruction refresher (`llm-client.ts:1708-1745, 5863, 6164`).
     /// Applied before the first model request and refreshed between tool steps in `prepare_next_turn`.
     fn agents_instruction_refresher(&self, _chat_id: &str) -> Option<crate::prompt::AgentsInstructionRefresher> {
@@ -237,6 +258,53 @@ pub enum ApprovalNeed {
 pub trait ApprovalPolicy: Send + Sync {
     /// The verdict for `tool_name` with `args`.
     fn review(&self, chat_id: &str, tool_name: &str, args: &Object) -> ApprovalNeed;
+
+    /// The verdict inside a live run, where Auto mode may ask the run's judge and outside content
+    /// in the run makes some calls new destinations (`llm-client.ts`: `judgeAvailable`,
+    /// `newDestination`, `readsJudge`). Runs off the async runtime and may block for up to the
+    /// judge's timeout. Defaults to [`ApprovalPolicy::review`], which never judges: Auto without a
+    /// judge asks.
+    fn review_in_run(
+        &self,
+        chat_id: &str,
+        tool_name: &str,
+        _tool_call_id: &str,
+        args: &Object,
+        _run: &dyn crate::run_approval::RunApprovalPort,
+    ) -> ApprovalNeed {
+        self.review(chat_id, tool_name, args)
+    }
+
+    /// `settings.approvalModel`: the model the person named in Advanced to judge Auto's calls, as
+    /// `(provider id, model id)`. `None` (the default) judges on the chat's own model.
+    fn approval_model(&self) -> Option<(String, String)> {
+        None
+    }
+
+    /// `commandReadingForCall(...)`: the plain-words reading of a shell call's approval card,
+    /// with the workspace folder and the home directory as context. The default is no reading
+    /// (`llm-client.ts` only builds one for `run_command`).
+    fn command_reading(
+        &self,
+        _chat_id: &str,
+        _tool_name: &str,
+        _args: &Object,
+    ) -> Option<aiden_shared::command_reading::CommandReading> {
+        None
+    }
+
+    /// `workspaceAutoWouldJudge(...)`: on an Ask-mode card, whether switching this call to Auto
+    /// would hand it to the judge (`judgeAvailable`, taint and connector facts come from the run).
+    /// The default says no.
+    fn auto_would_judge(
+        &self,
+        _chat_id: &str,
+        _tool_name: &str,
+        _args: &Object,
+        _run: &dyn crate::run_approval::RunApprovalPort,
+    ) -> bool {
+        false
+    }
 }
 
 /// Everything the service runs on.
@@ -800,8 +868,29 @@ impl GenerationService {
         tools.extend(mcp_turn.tools.iter().cloned());
         let now = deps.clock.now_ms() as f64;
         let memory_facts = lock(&self.0.memory_facts).clone();
-        let (system_prompt_text, meter_sections) =
-            deps.prompts.assemble_prompt_with_memory(&params.chat_id, &model, memory_facts.as_deref());
+        // The chat's branch, permission, memory and canvas are frozen at its head and journaled
+        // with the prompt; a change since goes to the model as a `<state_update>` after the next
+        // prompt (`chat-frozen-state.ts`). A turn whose journal cannot answer synchronously, or a
+        // host that states no chat head, keeps the live-state prompt.
+        let head_plan = session.branch_blocking().and_then(|branch| {
+            deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), &branch, true)
+        });
+        let (system_prompt_text, meter_sections) = match &head_plan {
+            Some(plan) => (plan.system_prompt.clone(), plan.meter_sections.clone()),
+            None => deps.prompts.assemble_prompt_with_memory(&params.chat_id, &model, memory_facts.as_deref()),
+        };
+        // The head this request states and the live state it read: removed facts leave earlier
+        // updates, and an in-turn compaction's summary gets the update put back after it.
+        let request_state = head_plan.as_ref().map(|plan| (plan.plan.head.clone(), plan.current.clone()));
+        // The run reads the journal with the memory facts the person removed or turned off taken
+        // out of earlier `<state_update>` blocks (`withoutForgottenFactsSession`); writes pass
+        // through unchanged, so the journal keeps what was written.
+        let run_session: Arc<dyn SessionPort> = match &request_state {
+            Some((_, current)) => {
+                Arc::new(crate::prompt::WithoutForgottenFactsSession::new(session.clone(), current.clone()))
+            }
+            None => session.clone(),
+        };
         let turn_extensions = deps.prompts.turn_extensions_for(
             &params.chat_id,
             &TurnExtensionContext { tools: &tools, thinking_level: &thinking_level },
@@ -839,7 +928,7 @@ impl GenerationService {
             }
             (!filtered.is_empty()).then_some(filtered)
         });
-        let context_options = GenerationContextOptions {
+        let mut context_options = GenerationContextOptions {
             context_window: model.context_window,
             system_prompt: system_prompt_text.clone(),
             tools: context_tools,
@@ -850,12 +939,41 @@ impl GenerationService {
             prompt_sections,
             ..GenerationContextOptions::default()
         };
+        // `prepareMessages: chatStateRequestMessages(head, current, goalReminder)`: every request of
+        // the turn drops removed memory facts and, after a compaction inside the turn, states the
+        // current state again.
+        if let Some((head, current)) = &request_state {
+            let head = head.clone();
+            let current = current.clone();
+            // `goalTurnHooks().reminder(chatId)` is `None`: keep-going goals (goal-loop.ts) are a
+            // later-milestone row, so no chat has a goal whose reminder rides after a summary.
+            context_options.prepare_messages = Some(Arc::new(move |messages: &[AgentMessage]| {
+                crate::prompt::chat_state_request_messages(&head, &current, None, messages)
+            }));
+        }
         if model.context_window > 0.0
             && let Err(message) = assert_generation_context_capacity(&context_options)
         {
             return Err(AgentCommandError::Failed(message));
         }
         let context_transform = create_generation_context_transform(context_options, None);
+        // `createPiTurnContextPreparation({ generationOptions, attended: params.mode === "assistant" })`:
+        // publishes every between-steps context change into the options the transform measures,
+        // and in the attended Aiden mode turns repeated tool failures into one text-only reply.
+        let attended_assistant = params.extra.get("mode").and_then(Value::as_str) == Some("assistant");
+        let tool_recovery_requested = Arc::new(AtomicBool::new(false));
+        let turn_prep = PiTurnContextPreparation::new(TurnPreparationOptions {
+            attended: attended_assistant,
+            generation: context_transform.options_handle(),
+            on_recovery: Some(Arc::new({
+                let requested = Arc::clone(&tool_recovery_requested);
+                move || requested.store(true, Ordering::SeqCst)
+            })),
+            context_tool: Some(Arc::new({
+                let metadata = mcp_turn.metadata.clone();
+                move |tool: &dyn AgentTool| mcp_context_tool(ContextTool::from_agent_tool(tool), &metadata)
+            })),
+        });
         let declared_tools: Vec<aiden_pi_ai::Tool> =
             all_turn_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
         let system = AgentMessage::System(SystemMessage {
@@ -889,7 +1007,7 @@ impl GenerationService {
                 initial_messages = refresher.apply(initial_messages);
             }
         }
-        let journal = session.clone();
+        let journal = run_session.clone();
         let hooks = Arc::new(ServiceHooks {
             service: Arc::downgrade(&self.0),
             stream_id: stream_id.clone(),
@@ -898,6 +1016,17 @@ impl GenerationService {
             context_window: model.context_window,
             context_transform: context_transform.clone(),
             agents_refresher: agents_refresher.map(|r| Arc::new(Mutex::new(r))),
+            turn_prep,
+            tool_recovery_requested,
+            run_approval: build_run_approval(
+                &self.0,
+                &params.chat_id,
+                &model,
+                deployment,
+                &usage_owner,
+                &usage_recorder,
+                &mcp_turn.metadata,
+            ),
         });
         let effect_store = lock(&self.0.effect_store).clone();
         let owed_turns = lock(&self.0.owed_turns).clone();
@@ -935,7 +1064,7 @@ impl GenerationService {
                 spending_limit_reached: None,
                 on_fault: None,
                 durability: Some(Durability {
-                    session,
+                    session: run_session,
                     compaction: Arc::new(coordinator),
                     append_messages: Arc::new(AppendEach),
                     effects: effect_store.map(|store| EffectBinding { store, chat_id: params.chat_id.clone() }),
@@ -1012,6 +1141,13 @@ impl GenerationService {
             AgentMessage::from_json(&message)
                 .unwrap_or_else(|| AgentMessage::user_text(String::from(params.content), now))
         };
+        // `chatStatePlan.update` follows this turn's prompt, and a rebuilt head is journaled in the
+        // prompt's own transaction (`chatHeadJournaling(...).withPrompt`), so a retried prompt the
+        // journal already holds skips the head and its update together.
+        let (following, preceding) = match &head_plan {
+            Some(plan) => (plan.following_messages(now), plan.with_prompt_entries()),
+            None => (Vec::new(), Vec::new()),
+        };
         let service = self.clone();
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
@@ -1029,6 +1165,22 @@ impl GenerationService {
                 && crate::generation::pi_turn::sync_prompt_history(journal.as_ref(), &prior_visible, &pi_model)
                     .await
                     .is_err();
+            // `ensurePiForkSummary(piSession, priorVisibleMessages, forkSummary, model)`: a forked
+            // chat's summary of where its source went sits right after the last copied message.
+            let store = lock(&service.0.chat_store).clone();
+            let sync_failed = sync_failed
+                || match store {
+                    Some(store) => crate::generation::pi_turn::ensure_prompt_fork_summary(
+                        journal.as_ref(),
+                        &store,
+                        &chat_for_lease,
+                        &prior_visible,
+                        &pi_model,
+                    )
+                    .await
+                    .is_err(),
+                    None => false,
+                };
             let mut framed = None;
             if !sync_failed {
                 // `llmClient.start`: `[head, ...journalContext, ...sectionPatches]`. Earlier turns
@@ -1065,9 +1217,9 @@ impl GenerationService {
             } else {
                 harness
                     .run_managed_with_extras(
-                        RunInput::AppendAndRun { message: input, following: Vec::new() },
+                        RunInput::AppendAndRun { message: input, following },
                         options,
-                        RunExtras { before_durable_turn: Some(lease_hook) },
+                        RunExtras { before_durable_turn: Some(lease_hook), preceding_entries: preceding },
                     )
                     .await
                     .unwrap_or(TerminalOutcome {
@@ -1166,6 +1318,7 @@ impl GenerationService {
             OutcomeKind::ProviderFailed(_) | OutcomeKind::HostFailed(_) => "failed",
         };
         let (timeline, snapshot, steps) = projector.finish_timeline(status, origin_wire.as_deref());
+        let public_tool_call_ids = projector.public_tool_call_ids();
         let end = GenerationEnd {
             content: Some(JsString::from(accumulated.full.as_str())),
             reasoning: (!accumulated.reasoning.is_empty()).then(|| JsString::from(accumulated.reasoning.as_str())),
@@ -1175,6 +1328,7 @@ impl GenerationService {
             undelivered_guidance,
             provider_failure: outcome.provider_failure.as_ref().map(|f| f.to_value()),
             timeline_snapshot: Some(snapshot),
+            public_tool_call_ids: Some(public_tool_call_ids),
             ..GenerationEnd::default()
         };
         let emergency_error = (outcome.kind == OutcomeKind::Completed)
@@ -1332,6 +1486,56 @@ struct ServiceHooks {
     context_window: f64,
     context_transform: GenerationContextTransform,
     agents_refresher: Option<Arc<Mutex<crate::prompt::AgentsInstructionRefresher>>>,
+    /// `createPiTurnContextPreparation`: publication plus the attended tool-loop guard.
+    turn_prep: PiTurnContextPreparation,
+    /// Set once the guard asked for its text-only recovery turn (`attendedToolRecoveryRequested`).
+    tool_recovery_requested: Arc<AtomicBool>,
+    /// The run's Auto judge, taint and request (`runApprovalJudge`, `runTaint`, `approvalRequestText`).
+    run_approval: Arc<crate::run_approval::RunApproval>,
+}
+
+impl ServiceHooks {
+    /// `deps.approvals.review_in_run(…)` off the async runtime: Auto's judge call blocks for up to
+    /// its timeout. Stopping the run aborts the judge, which then defers. A policy that panics
+    /// fails closed to a plain card.
+    async fn review_in_run(
+        &self,
+        approvals: Arc<dyn ApprovalPolicy>,
+        call: &BeforeToolCallContext<'_>,
+        signal: &CancelSignal,
+    ) -> ApprovalNeed {
+        let abort = aiden_approvals::coordinator::AbortSignal::new();
+        if signal.is_cancelled() {
+            abort.abort();
+        }
+        let port = self.run_approval.for_call(abort.clone());
+        let chat_id = self.chat_id.clone();
+        let tool_name = call.tool_call.name.clone();
+        let tool_call_id = call.tool_call.id.clone();
+        let args = call.args.clone();
+        let fail_closed = || {
+            ApprovalNeed::Ask(Box::new(ApprovalAsk {
+                summary: call.tool_call.name.clone(),
+                details: None,
+                scopes: None,
+                rule_target: None,
+            }))
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            return approvals.review_in_run(&chat_id, &tool_name, &tool_call_id, &args, &port);
+        }
+        let mut review = tokio::task::spawn_blocking(move || {
+            approvals.review_in_run(&chat_id, &tool_name, &tool_call_id, &args, &port)
+        });
+        let joined = tokio::select! {
+            joined = &mut review => joined,
+            () = signal.cancelled() => {
+                abort.abort();
+                review.await
+            }
+        };
+        joined.unwrap_or_else(|_| fail_closed())
+    }
 }
 
 #[async_trait]
@@ -1339,21 +1543,38 @@ impl AgentHooks for ServiceHooks {
     async fn prepare_next_turn(
         &self,
         turn: &aiden_agent_core::CompletedTurn,
-        _signal: &CancelSignal,
+        signal: &CancelSignal,
     ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
-        let Some(refresher) = &self.agents_refresher else {
-            return Ok(None);
-        };
-        let mut guard = lock(refresher);
-        let before_len = turn.context.messages.len();
-        let updated = guard.apply(turn.context.messages.clone()).map_err(AgentError::new)?;
-        if updated.len() == before_len {
-            return Ok(None);
-        }
-        Ok(Some(aiden_agent_core::TurnUpdate {
-            context: Some(aiden_agent_core::AgentContext { messages: updated, tools: turn.context.tools.clone() }),
+        let refresher = self.agents_refresher.clone();
+        let next = self.turn_prep.prepare(turn, Some(signal), &mut |context, _| {
+            let Some(refresher) = &refresher else {
+                return Ok(context.clone());
+            };
+            let mut guard = lock(refresher);
+            let before_len = context.messages.len();
+            let updated = guard.apply(context.messages.clone()).map_err(AgentError::new)?;
+            if updated.len() == before_len {
+                return Ok(context.clone());
+            }
+            Ok(aiden_agent_core::AgentContext { messages: updated, tools: context.tools.clone() })
+        })?;
+        Ok(next.map(|context| aiden_agent_core::TurnUpdate {
+            context: Some(context),
             ..aiden_agent_core::TurnUpdate::default()
         }))
+    }
+
+    /// `finishTurn: attendedAssistant ? endRunAfterIgnoredToolRecovery(() => attendedToolRecoveryRequested)`.
+    async fn finish_turn(
+        &self,
+        turn: &aiden_agent_core::CompletedTurn,
+        _signal: &CancelSignal,
+    ) -> Result<Option<aiden_agent_core::TurnAction>, AgentError> {
+        if !self.turn_prep.attended() {
+            return Ok(None);
+        }
+        let requested = Arc::clone(&self.tool_recovery_requested);
+        Ok(end_run_after_ignored_tool_recovery(move || requested.load(Ordering::SeqCst))(turn))
     }
 
     async fn transform_context(
@@ -1384,8 +1605,13 @@ impl AgentHooks for ServiceHooks {
             );
             return Ok(Some(BeforeToolCallResult::block(reason)));
         }
-        let ask = match deps.approvals.review(&self.chat_id, &call.tool_call.name, call.args) {
-            ApprovalNeed::Allow => return Ok(None),
+        self.run_approval.observe_context(&call.context.messages);
+        let need = self.review_in_run(deps.approvals.clone(), &call, signal).await;
+        let ask = match need {
+            ApprovalNeed::Allow => {
+                self.run_approval.observe_running(&call.tool_call.name, call.args);
+                return Ok(None);
+            }
             ApprovalNeed::Refuse(reason) => {
                 service.emit(
                     &self.owner,
@@ -1399,6 +1625,7 @@ impl AgentHooks for ServiceHooks {
         if let (Some(rules), Some(target)) = (&deps.rules, &ask.rule_target)
             && rules.match_rule(&self.chat_id, target).ok().flatten().is_some()
         {
+            self.run_approval.observe_running(&call.tool_call.name, call.args);
             return Ok(None);
         }
         let approval_id = deps.ids.uuid();
@@ -1418,9 +1645,24 @@ impl AgentHooks for ServiceHooks {
                 summary: JsString::from(ask.summary.as_str()),
                 details: ask.details.clone(),
                 preview: None,
-                reading: None,
+                // `llm-client.ts` reads the command in plain words at request time, with the
+                // chat's workspace folder and the home directory as context, and only when the
+                // prompt carries no structured details (`approvalDetails ? undefined : ...`).
+                reading: if ask.details.is_some() {
+                    None
+                } else {
+                    deps.approvals
+                        .command_reading(&self.chat_id, &call.tool_call.name, call.args)
+                        .and_then(|reading| aiden_json::to_value(&reading).ok())
+                },
                 scopes: ask.scopes.clone(),
-                auto_would_judge: false,
+                // `workspaceAutoWouldJudge(...)`: the Ask card says when Auto would judge it.
+                auto_would_judge: deps.approvals.auto_would_judge(
+                    &self.chat_id,
+                    &call.tool_call.name,
+                    call.args,
+                    &self.run_approval.for_call(aiden_approvals::coordinator::AbortSignal::new()),
+                ),
             }),
         );
         let decision = tokio::select! {
@@ -1442,10 +1684,12 @@ impl AgentHooks for ServiceHooks {
                 ApprovalOutcome::Allowed
             }
             Some(ApprovalDecision::Deny) => ApprovalOutcome::Denied,
+            Some(ApprovalDecision::Detached) => ApprovalOutcome::Detached,
             None => ApprovalOutcome::Cancelled,
         };
         service.emit(&self.owner, &self.stream_id, GenerationEventBody::ApprovalWithdrawn { approval_id, outcome });
         if outcome == ApprovalOutcome::Allowed {
+            self.run_approval.observe_running(&call.tool_call.name, call.args);
             return Ok(None);
         }
         service.emit(
@@ -1455,6 +1699,7 @@ impl AgentHooks for ServiceHooks {
         );
         let reason = match outcome {
             ApprovalOutcome::Denied => tool_approval_block_reason(GateOutcome::Denied, false),
+            ApprovalOutcome::Detached => tool_approval_block_reason(GateOutcome::Detached, false),
             _ => tool_approval_block_reason(GateOutcome::Cancelled, false),
         };
         Ok(Some(BeforeToolCallResult::block(reason)))
@@ -1562,6 +1807,15 @@ impl Projector {
         let snapshot = timeline.finish(status, origin);
         let steps = timeline.step_count();
         ((steps > 0 || status != "completed").then(|| snapshot.clone()), snapshot, steps)
+    }
+
+    /// `timeline.publicToolCallId` over the finished run, as a raw-id → public-id JSON object.
+    fn public_tool_call_ids(&self) -> Value {
+        let mut ids = Object::new();
+        for (raw, public) in lock(&self.timeline).public_tool_call_ids() {
+            ids.insert(raw, public.into());
+        }
+        Value::Object(ids)
     }
 
     fn emit(&self, body: GenerationEventBody) {
@@ -1730,6 +1984,69 @@ impl SummaryRuntimePort for RuntimeSummary {
         let retention = meta.cache_retention.map(aiden_compaction::CacheRetention::to_pi);
         self.0.complete_with_identity(request, meta.session_id, retention).await
     }
+}
+
+/// The run's Auto approval state: the saved chat's request and taint, and a judge built on first
+/// use on the approval model named in Advanced, else the chat's own model (`runApprovalJudge`).
+/// A named model that can't be resolved, or no async runtime to run the request on, leaves the
+/// judge without a model, so every judged call shows its card.
+fn build_run_approval(
+    inner: &Arc<Inner>,
+    chat_id: &str,
+    model: &Model,
+    deployment: Deployment,
+    owner: &UsageOwner,
+    recorder: &Arc<dyn UsageRecorder>,
+    mcp_tools: &[aiden_mcp::identity::McpAgentTool],
+) -> Arc<crate::run_approval::RunApproval> {
+    let connectors = mcp_tools
+        .iter()
+        .filter_map(|tool| {
+            let identity = tool.identity.as_ref()?;
+            Some((
+                tool.name.clone(),
+                crate::run_approval::RunConnectorTool {
+                    server_id: identity.server_id.clone(),
+                    remote_name: identity.tool_name.clone(),
+                    read_only_hint: aiden_approvals::tool_classes::declared_read_only_hint(
+                        tool.descriptor.as_ref().and_then(|descriptor| descriptor.annotations.as_ref()),
+                    ),
+                },
+            ))
+        })
+        .collect();
+    let chat_messages: Vec<Value> = lock(&inner.chat_store)
+        .as_ref()
+        .and_then(|store| store.get(chat_id).ok().flatten())
+        .and_then(|chat| chat.get("messages").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    let deps = &inner.deps;
+    let approvals = deps.approvals.clone();
+    let models = deps.models.clone();
+    let runtime = deps.runtime.clone();
+    let run_model = model.clone();
+    let run_local = deployment == Deployment::Local;
+    let accounting = (deps.spending.clone(), owner.clone(), recorder.clone(), deps.clock.clone(), deps.ids.clone());
+    let handle = tokio::runtime::Handle::try_current().ok();
+    let complete: crate::run_approval::JudgeCompleteFactory = Box::new(move || {
+        let handle = handle.clone()?;
+        let (model, local) = match approvals.approval_model() {
+            Some((provider_id, model_id)) => {
+                let (model, deployment) = models.resolve(&provider_id, &model_id)?;
+                (model, deployment == Deployment::Local)
+            }
+            None => (run_model.clone(), run_local),
+        };
+        let (spending, owner, recorder, clock, ids) = accounting.clone();
+        Some(Arc::new(crate::run_approval::RuntimeJudgeComplete {
+            runtime: runtime.clone(),
+            model,
+            local,
+            accounting: crate::run_approval::JudgeAccounting { recorder, spending, owner, clock, ids },
+            handle,
+        }) as Arc<dyn aiden_approvals::approval_judge::ApprovalJudgeComplete>)
+    });
+    Arc::new(crate::run_approval::RunApproval::new(&chat_messages, complete).with_connectors(connectors))
 }
 
 /// Where a summary request's usage and spend go.

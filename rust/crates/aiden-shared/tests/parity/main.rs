@@ -3,6 +3,7 @@
 mod assistant_turn_stats;
 mod attachment_contract;
 mod chat_row_state;
+mod command_reading;
 mod provider_failure;
 mod tool_approval_preview;
 mod window_chrome;

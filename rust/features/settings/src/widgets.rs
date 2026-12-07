@@ -132,6 +132,49 @@ pub fn field(
     field_responsive(key, label, description, control, layout, false, look)
 }
 
+/// A Settings field whose label row carries a trailing hint control (`Field`'s `hint` slot,
+/// beside the label as `InfoHint` draws it).
+pub fn field_with_hint(
+    key: &str,
+    label: &str,
+    description: Option<&str>,
+    hint: Option<El>,
+    control: El,
+    layout: aiden_ui::components::settings::FieldLayout,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let mut title = rune::row().items_center().gap(6.0);
+    title = title.child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0));
+    if let Some(hint) = hint {
+        title = title.child(hint);
+    }
+    let mut copy = col().min_w(0.0).child(title);
+    if let Some(d) = description {
+        copy = copy.child(text(d.to_owned()).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap());
+    }
+    let base = match layout {
+        aiden_ui::components::settings::FieldLayout::Trailing => {
+            rune::row().items_center().child(copy.grow(1.0)).child(rune::row().justify_end().child(control))
+        }
+        aiden_ui::components::settings::FieldLayout::Split => rune::row()
+            .equal_columns(2)
+            .items_center()
+            .child(copy)
+            .child(rune::row().min_w(0.0).justify_end().child(control)),
+        aiden_ui::components::settings::FieldLayout::Vertical => col().child(copy).child(control.w_full()),
+    };
+    use aiden_theme::generated::SETTINGS;
+    base.key(key.to_owned())
+        .role("group")
+        .label(label.to_owned())
+        .w_full()
+        .px(SETTINGS.row_inset)
+        .py(12.0)
+        .min_h(64.0)
+        .gap(SETTINGS.row_gap)
+}
+
 /// A Settings `FieldSet` (`section.settings-group`: a `text-strong` 600 title, 12 below, over
 /// the 72 % popover card with control elevation) whose separators are the reference's absolute
 /// `.settings-field::after` line: inset 16, at the row's bottom, with no layout height. The

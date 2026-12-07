@@ -146,6 +146,28 @@ async fn adopt_unmarked_prefix(session: &dyn SessionPort, messages: &[ChatMessag
     Ok(())
 }
 
+/// `chat.forkedFrom?.summary` of a saved chat (the fork summary a prompt places in its journal).
+pub fn saved_fork_summary(store: &ChatStore, chat_id: &str) -> Option<Value> {
+    let Ok(Some(chat)) = store.get(chat_id) else { return None };
+    chat.get("forkedFrom").and_then(|lineage| lineage.get("summary")).cloned()
+}
+
+/// `ensurePiForkSummary(piSession, priorVisibleMessages, forkSummary, model, …)`, run right after
+/// the prompt-time sync (`llm-client.ts`): a ready fork summary enters the fork's journal once,
+/// right after its last copied message and before the new prompt.
+pub async fn ensure_prompt_fork_summary(
+    session: &dyn SessionPort,
+    store: &ChatStore,
+    chat_id: &str,
+    prior_visible: &[ChatMessage],
+    model: &PiModelRef,
+) -> Result<bool, String> {
+    let summary = saved_fork_summary(store, chat_id);
+    aiden_compaction::fork_summary_journal::ensure_pi_fork_summary(session, prior_visible, summary.as_ref(), model)
+        .await
+        .map_err(|error| error.0)
+}
+
 /// The model a journaled chat message is projected against (`chatMessageToPiMessage`).
 pub fn model_ref(model: &Model) -> PiModelRef {
     PiModelRef { id: model.id.clone(), api: model.api.clone(), provider: model.provider.clone() }

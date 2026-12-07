@@ -12,7 +12,7 @@ use aiden_ui::pal::Tone;
 use rune::{El, LiveRegion, col, icon, row, text};
 
 use crate::host::TranscriptHost;
-use crate::shimmer::{estimate_width, shimmer_label, shimmer_over, shimmer_running};
+use crate::shimmer::{estimate_width, shimmer_over, shimmer_running};
 
 /// Rows kept in the collapsed ticker; the topmost sits under the fade mask.
 pub const TICKER_ROWS: usize = 3;
@@ -201,58 +201,123 @@ fn step_text(m: &LineModel, theme: &MarkdownTheme, ink: Option<rune::Color>) -> 
 }
 
 /// `StepLine`: verb, object, line totals and produced-file provenance.
-fn step_line(key: &str, m: &LineModel, theme: &MarkdownTheme, wrap: bool) -> El {
+fn step_line(
+    key: &str,
+    m: &LineModel,
+    theme: &MarkdownTheme,
+    wrap: bool,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
     let line = step_text(m, theme, None).key(format!("{key}-text"));
-    step_row(key, m, theme, if wrap { line.wrap() } else { line.truncate() })
+    let line = crate::chat_find_bar::painted(find, if wrap { line.wrap() } else { line.truncate() });
+    step_row(key, m, theme, line, find)
 }
 
 /// A ticker row's line while it shimmers: the whole line in secondary ink with the primary band
 /// sweeping across it (`TickerRow`'s `agent-thinking-shimmer` span).
-fn shimmering_step_line(key: &str, m: &LineModel, theme: &MarkdownTheme) -> El {
+fn shimmering_step_line(
+    key: &str,
+    m: &LineModel,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
     let p = &theme.pal;
     let font = rune::TextStyle { weight: 500.0, ..theme.ty.mini };
     let base = step_text(m, theme, Some(p.text2)).key(format!("{key}-text")).truncate();
+    let base = crate::chat_find_bar::painted(find, base);
     let lit = step_text(m, theme, Some(p.text)).nowrap();
     let sweep = shimmer_over(key, base, lit, estimate_width(&m.text(), &font)).min_w(0.0).clip_rounded(0.0);
-    step_row(key, m, theme, sweep)
+    step_row(key, m, theme, sweep, find)
 }
 
-fn step_row(key: &str, m: &LineModel, theme: &MarkdownTheme, line: El) -> El {
+fn step_row(
+    key: &str,
+    m: &LineModel,
+    theme: &MarkdownTheme,
+    line: El,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
     let mut out = row().key(key.to_owned()).items_center().min_w(0.0).child(line);
     if let Some((additions, deletions)) = m.changes {
         let code = rune::TextStyle { size: t.mini.size * 0.9, weight: 500.0, ..t.code };
-        out = out.child(
-            row()
-                .role("group")
-                .label(format!("{additions} additions, {deletions} deletions"))
-                .ml(4.0)
-                .gap(4.0)
-                .child(text(format!("+{}", compact_line_count(additions))).font(code).color(p.support[1].fill).nowrap())
-                .child(
-                    text(format!("−{}", compact_line_count(deletions))).font(code).color(p.support[0].fill).nowrap(),
-                ),
-        );
+        let counts = row()
+            .role("group")
+            .label(format!("{additions} additions, {deletions} deletions"))
+            .ml(4.0)
+            .gap(4.0)
+            .child(text(format!("+{}", compact_line_count(additions))).font(code).color(p.support[1].fill).nowrap())
+            .child(text(format!("−{}", compact_line_count(deletions))).font(code).color(p.support[0].fill).nowrap());
+        out = out.child(crate::chat_find_bar::painted(find, counts));
     }
     if let Some((label, path)) = &m.produced {
-        out = out.child(
-            text(label.clone())
-                .font(t.mini)
-                .color(p.text2)
-                .ml(8.0)
-                .px(8.0)
-                .py(2.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .fill(p.list_hover)
-                .help(path.clone()),
-        );
+        let chip = text(label.clone())
+            .font(t.mini)
+            .color(p.text2)
+            .ml(8.0)
+            .px(8.0)
+            .py(2.0)
+            .radius(aiden_theme::generated::RADII.control)
+            .fill(p.list_hover)
+            .help(path.clone());
+        out = out.child(crate::chat_find_bar::painted(find, chip));
     }
     out
 }
 
+/// Whether `timeline` renders an expandable activity disclosure and whether it is open.
+/// Returns `None` when nothing renders or the feed is a non-disclosure lone compaction line.
+pub fn disclosure_open(
+    timeline: Option<&GenerationTimeline>,
+    mode: WorkDetailsMode,
+    retain_details: bool,
+    choice: Option<bool>,
+) -> Option<bool> {
+    let visible = timeline.filter(|t| !t.steps.is_empty())?;
+    let running = visible.status == GenerationTimelineStatus::Running;
+    let issues = activity_issue_count(visible);
+    let claim_check = visible.claim_check.is_some();
+    let compact_only = is_compact_context_only(&visible.steps);
+    let step_in_header = compact_only && issues == 0;
+    let disclosure = !step_in_header || claim_check;
+    if !disclosure {
+        return None;
+    }
+    let attention = claim_check || issues > 0;
+    let eligible = running || retain_details;
+    Some(choice.unwrap_or(attention || work_details_open(mode, eligible)))
+}
+
 /// The feed for `timeline`, keyed `key`; the disclosure choice lives in the host's UI state.
 pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: bool, theme: &MarkdownTheme) -> El {
+    view_with_find_and_sticky::<H>(key, model, paused, theme, None, 0.0, None)
+}
+
+/// [`view`] with Find-in-chat painting over the lines, labels and notices a reader can see; a
+/// shimmer's duplicate copy is painted once, through its base line.
+pub fn view_with_find<H: TranscriptHost + 'static>(
+    key: &str,
+    model: &FeedModel,
+    paused: bool,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
+    view_with_find_and_sticky::<H>(key, model, paused, theme, find, 0.0, None)
+}
+
+/// [`view_with_find`] with the scrollport's sticky top inset (`--scroll-area-sticky-top`, the
+/// measured toolbar height) and optional live drawn-rect handles (`El::drawn_rect_into`) so the
+/// disclosure header sticks just below the overlaid toolbar and reports pre-collapse geometry.
+pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
+    key: &str,
+    model: &FeedModel,
+    paused: bool,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+    sticky_top: f32,
+    sticky_lives: Option<&crate::ui::StickyLives>,
+) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
     let (header_content, header_label, is_ticker): (El, Option<String>, bool) = match &model.header {
@@ -261,9 +326,9 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
             for m in rows {
                 let line_key = format!("{key}-row-{}", m.id);
                 let line = if shimmer_running(m.active, paused, theme.reduced_motion) {
-                    shimmering_step_line(&line_key, m, theme)
+                    shimmering_step_line(&line_key, m, theme, find)
                 } else {
-                    step_line(&line_key, m, theme, false)
+                    step_line(&line_key, m, theme, false, find)
                 };
                 let cell = row().key(format!("{key}-tick-{}", m.id)).h(24.0).items_center().min_w(0.0).child(line);
                 stack = stack.child(row_in(cell, theme.reduced_motion));
@@ -279,19 +344,20 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
             (window, Some(announce.clone()), true)
         }
         FeedHeader::Summary { text: Some(summary), shimmer, .. } => (
-            shimmer_label(
+            crate::shimmer::shimmer_label_with_find(
                 &format!("{key}-summary"),
                 summary,
                 *shimmer,
                 paused || theme.reduced_motion,
                 t.small_strong,
                 p,
+                find,
             ),
             Some(summary.clone()),
             false,
         ),
         FeedHeader::Summary { line: Some(line), .. } => {
-            (step_line(&format!("{key}-summary"), line, theme, false), Some(line.text()), false)
+            (step_line(&format!("{key}-summary"), line, theme, false, find), Some(line.text()), false)
         }
         FeedHeader::Summary { .. } => (row(), None, false),
     };
@@ -301,7 +367,8 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
         row().key(format!("{key}-header")).self_stretch().mx(-6.0).gap(8.0).px(6.0).py(2.0).child(header_content);
     header = if is_ticker { header.items_end() } else { header.items_center() };
     if model.issues > 0 {
-        header = header.child(text(issues_label(model.issues)).font(t.small_strong).color(p.support[2].fill).nowrap());
+        let issues = text(issues_label(model.issues)).font(t.small_strong).color(p.support[2].fill).nowrap();
+        header = header.child(crate::chat_find_bar::painted(find, issues));
     }
     if !model.disclosure {
         return col().key(key.to_owned()).w_full().child(header);
@@ -311,22 +378,71 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
     if let Some(label) = header_label {
         header = header.label(label);
     }
+    let sticky_inset = if sticky_top.is_finite() { sticky_top.max(0.0) } else { 0.0 };
     header = header
         .role("button")
         .focusable(true)
         .expanded(open)
         .radius(aiden_theme::generated::RADII.control)
+        // `.transcript-sticky-header`: sticks just below the overlaid toolbar with an opaque
+        // surface fill so scrolled trail text never bleeds through, and draws above its siblings.
+        .sticky_top(sticky_inset)
+        .fill(p.window_base)
+        .hover_fill(crate::sticky::opaque_over(p.list_hover, p.window_base))
+        .focus_fill(crate::sticky::opaque_over(p.list_selection, p.window_base))
+        .no_focus_ring()
         .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0).color(p.text3).a11y_hidden().rotate(if open {
             std::f32::consts::FRAC_PI_2
         } else {
             0.0
         }))
-        .on_press_tx(move |h: &mut H, _| {
-            h.transcript_ui_mut().activity_choice.insert(toggle.clone(), !open);
+        .on_press_tx(move |h: &mut H, tx| {
+            let next_open = !open;
+            let ui = h.transcript_ui_mut();
+            let geom = if open { ui.sticky_geometry(&toggle) } else { None };
+            if open {
+                let entry = ui.sticky_sections.entry(toggle.clone()).or_default();
+                entry.sync_open(true, None);
+                if let Some(g) = geom {
+                    entry.note_collapse(false, g);
+                }
+            }
+            ui.activity_choice.insert(toggle.clone(), next_open);
+            ui.sync_activity_collapse(&toggle, next_open, geom, tx);
         });
+    if open && let Some(lives) = sticky_lives {
+        header = header.drawn_rect_into(&lives.header);
+    }
     let mut section = col().key(key.to_owned()).w_full().child(header);
     if open {
-        let mut body = col().key(format!("{key}-trail")).mt(2.0);
+        if let Some(lives) = sticky_lives {
+            section = section.drawn_rect_into(&lives.section);
+        }
+        let header_key = format!("{key}-header");
+        let section_key = key.to_owned();
+        // `restoreAfterCollapse`: when the trail holding focus goes away (an automatic collapse),
+        // nothing is focused any more and focus returns to the section's header. Focus that left
+        // for another control stays where it went. The trail itself takes focus only
+        // programmatically (`tabIndex = -1`), never by Tab or a click.
+        let mut body = col()
+            .key(format!("{key}-trail"))
+            .focusable(true)
+            .keyboard_focus_only()
+            .tab_index(-1)
+            .on_focus_within_change(move |h: &mut H, within: bool, tx| {
+                let entry = h.transcript_ui_mut().sticky_sections.entry(section_key.clone()).or_default();
+                if within {
+                    // Chromium's `:focus-visible` carries over to a programmatic `focus()` when the
+                    // keyboard was driving, so the returned focus shows the header's focus fill.
+                    entry.trail_focus_ring = tx.focus_visible();
+                } else if tx.focused().is_none() {
+                    let ring = std::mem::take(&mut entry.trail_focus_ring) || tx.focus_visible();
+                    tx.focus(header_key.clone(), ring);
+                } else {
+                    entry.trail_focus_ring = false;
+                }
+            })
+            .mt(2.0);
         if !model.trail.is_empty() {
             let mut list = col().role("list");
             for m in &model.trail {
@@ -335,12 +451,17 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
                     m,
                     theme,
                     true,
+                    find,
                 )));
             }
             body = body.child(list);
         }
         if model.claim_check {
             let warn = p.status(Tone::Warning);
+            let notice = col()
+                .min_w(0.0)
+                .child(text(SUCCESS_NOT_VERIFIED).font(t.small_strong).color(warn.ink))
+                .child(text(SUCCESS_NOT_VERIFIED_BODY).font(t.small).color(p.text2).wrap().mt(2.0));
             body = body.child(
                 row()
                     .role("note")
@@ -351,12 +472,7 @@ pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: b
                     .radius(aiden_theme::generated::RADII.control)
                     .fill(warn.surface)
                     .child(icon(&aiden_icons::lucide::CIRCLE_ALERT, 14.0).color(warn.ink).a11y_hidden())
-                    .child(
-                        col()
-                            .min_w(0.0)
-                            .child(text(SUCCESS_NOT_VERIFIED).font(t.small_strong).color(warn.ink))
-                            .child(text(SUCCESS_NOT_VERIFIED_BODY).font(t.small).color(p.text2).wrap().mt(2.0)),
-                    ),
+                    .child(crate::chat_find_bar::painted(find, notice)),
             );
         }
         section = section.child(body);

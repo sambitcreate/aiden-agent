@@ -250,11 +250,67 @@ impl ComposerHost for App {
                 }
             }
             "btw" => crate::turns::btw::start_btw_from_slash(self, argument),
+            // `copyLatestResponse` (`/copy`, action `copy-latest`): needs this frame's clipboard.
+            "copy" => {
+                if let Some(id) = self.open_chat_id().map(str::to_owned) {
+                    self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::CopyLatest(id));
+                }
+            }
+            // `cloneChat` (`/clone`, `chat.duplicate`): the visible conversation into a new chat.
+            "clone" => {
+                if let Some(id) = self.open_chat_id().map(str::to_owned)
+                    && let Err(err) = crate::turns::fork::fork_or_duplicate(self, &id, None)
+                {
+                    self.toast_error_now(&err, None);
+                }
+            }
+            // `exportChat` (`/export`, `chat.export`): the save dialog needs this frame's `Tx`.
+            "export" => match self.open_chat_id().map(str::to_owned) {
+                Some(id) => {
+                    self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::Export(id))
+                }
+                None => self.toast_error_now(crate::chat_copy_export::EXPORT_DRAFT_ERROR, None),
+            },
+            // `/fork` (`chat.fork`): open the completed-turn fork picker on the next frame's `Tx`.
+            "fork" => {
+                if let Some(id) = self.open_chat_id().map(str::to_owned) {
+                    self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::ForkPicker(id));
+                }
+            }
             _ => {}
         }
     }
     fn supports_argument_slash_commands(&self) -> bool {
         true
+    }
+    /// `slashCommandAvailability(command, paletteSlashContext)`: what this chat and composer can
+    /// run right now (the palette's context never has a payload after the token).
+    fn slash_command_availability(
+        &self,
+        command: &aiden_slash::catalog::SlashCommandDefinition,
+    ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
+        let has_chat = self.open_chat_id().is_some();
+        let messages = if has_chat { self.transcript.messages.as_slice() } else { &[] };
+        let fork_eligibility = aiden_transcript_core::chat_copy_view::fork_turn_eligibility(
+            messages,
+            aiden_transcript_core::chat_copy_view::ForkTurnOptions { edit_in_fork: true },
+        );
+        let context = aiden_slash::actions::SlashCommandActionContext {
+            can_execute_command: Box::new(|id| {
+                aiden_keymap::CommandId::parse(id).is_some_and(|id| self.kernel.commands.can_run(id, self))
+            }),
+            has_chat,
+            has_completed_turn: !fork_eligibility.turns.is_empty(),
+            has_latest_assistant_response: messages
+                .iter()
+                .rev()
+                .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty()),
+            has_authenticated_provider: self.providers.list.iter().any(|p| p.needs_key && p.has_key),
+            has_workspace: crate::workspaces::effective_composer_workspace_id(self).is_some(),
+            idle: !self.open_chat_busy(),
+            ..aiden_slash::actions::SlashCommandActionContext::default()
+        };
+        aiden_slash::actions::slash_command_availability(command, &context)
     }
     fn skill_workspace_id(&self) -> Option<String> {
         if let Some(chat_id) = self.open_chat_id()
@@ -434,9 +490,8 @@ impl ComposerHost for App {
         Ok(())
     }
 
-    fn open_workspace_settings(&mut self, _workspace_id: &str) {
-        // Workspace settings is not a page in v0.1; approvals live on Settings → Approvals.
-        self.navigate(Route::Settings { section: Some("approvals".to_owned()) });
+    fn open_workspace_settings(&mut self, workspace_id: &str) {
+        self.open_workspace_settings_for(workspace_id, None);
     }
 
     // -------------------------------------------------------------------------------------
@@ -552,7 +607,7 @@ impl ComposerHost for App {
 
 /// Reads one dropped or picked file as an attachment (`main/services/attachments.ts`): images as
 /// base64 within the inline image budget, text truncated to 100,000 characters.
-fn read_attachment(path: &Path) -> Result<aiden_protocol::Attachment, String> {
+pub(crate) fn read_attachment(path: &Path) -> Result<aiden_protocol::Attachment, String> {
     use base64::Engine as _;
     let metadata = std::fs::metadata(path).map_err(|_| format!("{} could not be read.", path.display()))?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

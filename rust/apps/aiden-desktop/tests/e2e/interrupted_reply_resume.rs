@@ -60,3 +60,41 @@ fn a_reply_stopped_with_stop_does_not_offer_resume_after_relaunch() {
     }
     assert!(!app.has_text("This reply was interrupted"), "stopped reply must not offer Resume");
 }
+
+/// rust-only (`interrupted-reply.ts` + chat-pane `approvalSummaries`): an approval the reply was
+/// waiting on when the app crashed is saved to `interrupted-waits.json` and named on the Resume
+/// card after relaunch, without replaying it.
+#[test]
+fn an_approval_waiting_at_a_crash_is_named_on_the_resume_card() {
+    let mut app =
+        AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission("ask"));
+    app.finish_lm_studio_onboarding();
+    let mut arguments = aiden_json::Object::new();
+    arguments.insert("path", aiden_json::Value::from("plan.txt"));
+    arguments.insert("content", aiden_json::Value::from("plan"));
+    let _handle = app
+        .provider
+        .enqueue_tool_scenario(aiden_e2e::ToolScenario {
+            prompt: "Write the plan file".to_owned(),
+            calls: vec![aiden_e2e::ScriptedCall { name: "write_file".to_owned(), arguments }],
+            final_text: "Wrote the plan.".to_owned(),
+        })
+        .expect("scenario");
+    app.send("Write the plan file");
+    app.wait_until("the approval card", |a| a.button("Allow once").is_some());
+
+    // `rememberInterruptedWait`: the approval is on disk before anything answers it.
+    let saved = aiden_e2e::read_json(&app.paths().user_data.join("interrupted-waits.json"));
+    let waits = saved.get("waits").and_then(aiden_json::Value::as_array).cloned().unwrap_or_default();
+    assert_eq!(waits.len(), 1, "one saved wait: {saved:?}");
+    assert_eq!(waits[0].get("kind").and_then(aiden_json::Value::as_str), Some("approval"), "{saved:?}");
+    let summary = waits[0].get("summary").and_then(aiden_json::Value::as_str).expect("a summary").to_owned();
+
+    let mut app = app.relaunch_after_crash(|_| {});
+    app.wait_until("interrupted reply card visible", |a| a.has_text("This reply was interrupted"));
+    assert!(app.has_text("Aiden saved an approval request before it closed."), "the saved approval is named");
+    assert!(app.role("list", "Saved approval requests").is_some(), "the saved requests list");
+    assert!(app.has_text(&summary), "the card names the saved approval: {summary}");
+    assert!(app.button("Allow once").is_none(), "the approval is never replayed");
+    assert!(!app.workspace_dir().join("plan.txt").exists(), "the write never ran");
+}

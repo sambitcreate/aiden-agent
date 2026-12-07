@@ -787,12 +787,12 @@ pub fn read_process_start_id(pid: i32) -> Option<String> {
     }) {
         return Some(start);
     }
-    let output = std::process::Command::new("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .output()
-        .ok()?;
+    let output = probe_output(
+        std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC"),
+    )?;
     if !output.status.success() {
         return None;
     }
@@ -817,14 +817,49 @@ pub struct ObservedProcess {
     pub start_id: Option<String>,
 }
 
+/// How long one `ps`/`lsof` probe may run (`process-group.ts`: `spawnSync(.., { timeout: 2_000 })`).
+pub const PROBE_TIMEOUT: Duration = Duration::from_millis(2_000);
+
+/// Runs a process-group probe like `spawnSync` with `timeout: 2_000`: spawned under the spawn
+/// lock, stdout read to the end, and killed once [`PROBE_TIMEOUT`] passes, which counts as no
+/// answer. A `ps` slowed by a busy machine must not hold the first stdio message (and with it
+/// the MCP handshake) past the connect deadline.
+pub fn probe_output(command: &mut std::process::Command) -> Option<std::process::Output> {
+    probe_output_within(command, PROBE_TIMEOUT)
+}
+
+fn probe_output_within(command: &mut std::process::Command, timeout: Duration) -> Option<std::process::Output> {
+    use std::io::Read as _;
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let mut child = aiden_core::spawn_lock::spawn(command).ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = stdout.read_to_end(&mut bytes).map(|_| bytes);
+        sender.send(read).ok();
+    });
+    match receiver.recv_timeout(timeout) {
+        Ok(Ok(stdout)) => {
+            let status = child.wait().ok()?;
+            Some(std::process::Output { status, stdout, stderr: Vec::new() })
+        }
+        _ => {
+            child.kill().ok();
+            child.wait().ok();
+            None
+        }
+    }
+}
+
 /// `listObservedProcesses`: live and zombie POSIX processes with start identifiers.
 pub fn list_observed_processes() -> Option<Vec<ObservedProcess>> {
-    let output = std::process::Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .output()
-        .ok()?;
+    let output = probe_output(
+        std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC"),
+    )?;
     if !output.status.success() {
         return None;
     }
@@ -1074,9 +1109,9 @@ pub fn process_group_still_runs(pgid: i32) -> bool {
     if !process_group_exists(pgid) {
         return false;
     }
-    let output = std::process::Command::new("ps").args(["-A", "-o", "pgid=,stat="]).env("LC_ALL", "C").output();
+    let output = probe_output(std::process::Command::new("ps").args(["-A", "-o", "pgid=,stat="]).env("LC_ALL", "C"));
     match output {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        Some(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).lines().any(|line| {
             let mut columns = line.split_whitespace();
             let group = columns.next().and_then(|value| value.parse::<i32>().ok());
             let stat = columns.next().unwrap_or_default();
@@ -1095,8 +1130,8 @@ fn find_transport_pipe_verified_pids(candidates: &[&ObservedProcess], transport_
             .chain(candidates.iter().map(|process| process.pid.to_string()))
             .collect::<Vec<_>>()
             .join(",");
-        let output = std::process::Command::new("lsof").args(["-nP", "-p", &pids, "-F", "pftdDn"]).output();
-        let Ok(output) = output else { return BTreeSet::new() };
+        let output = probe_output(std::process::Command::new("lsof").args(["-nP", "-p", &pids, "-F", "pftdDn"]));
+        let Some(output) = output else { return BTreeSet::new() };
         let Ok(text) = String::from_utf8(output.stdout) else { return BTreeSet::new() };
         parse_darwin_lsof_shared_pipe_pids(&text, self_pid, transport_fds, candidates)
     }
@@ -1258,6 +1293,26 @@ mod tests {
         for key in environment.keys() {
             assert!(DEFAULT_INHERITED_ENV_VARS.contains(&key.as_str()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_outlives_its_timeout_is_killed_and_gives_no_answer() {
+        use aiden_core::Clock as _;
+        let clock = aiden_core::SystemClock::new();
+        let started = clock.monotonic();
+        let output = probe_output_within(std::process::Command::new("sleep").arg("30"), Duration::from_millis(200));
+        assert!(output.is_none(), "a timed-out probe must count as no answer");
+        let elapsed = clock.monotonic() - started;
+        assert!(elapsed < Duration::from_secs(10), "the probe was not killed at its bound: {elapsed:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_within_its_timeout_returns_its_output() {
+        let output = probe_output(std::process::Command::new("echo").arg("lstart")).expect("echo answers");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "lstart");
     }
 
     #[test]

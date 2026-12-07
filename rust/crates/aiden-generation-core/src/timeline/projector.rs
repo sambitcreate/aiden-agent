@@ -499,6 +499,19 @@ impl GenerationTimelineProjector {
         step.get("toolCallId").and_then(Value::as_str).map(str::to_owned)
     }
 
+    /// Every projected tool call as raw provider id → renderer-safe `call-N` id: what a reply's
+    /// image placements resolve through (`imagePlacements.setResolver(timeline.publicToolCallId)`).
+    pub fn public_tool_call_ids(&self) -> Vec<(String, String)> {
+        let mut ids = Vec::new();
+        for (raw, index) in &self.step_index {
+            let Some(step) = self.steps.get(*index).filter(|step| is_tool(step)) else { continue };
+            let Some(public) = step.get("toolCallId").and_then(Value::as_str) else { continue };
+            ids.push((raw.clone(), public.to_owned()));
+        }
+        ids.sort();
+        ids
+    }
+
     /// `toolAwaitingApproval`.
     pub fn tool_awaiting_approval(&mut self, tool_call_id: &str) {
         self.update_tool(tool_call_id, "awaiting_approval", false, None, false);

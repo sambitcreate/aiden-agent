@@ -1,0 +1,67 @@
+//! port-of: renderer/components/settings/quick-chat-settings.test.tsx
+
+use aiden_feature_settings::SettingsHost;
+use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_feature_settings::quick_chat::{self, KEEP_OPEN_KEY, MODE_KEY};
+use aiden_json::{Object, json};
+use aiden_rune_test::Harness;
+use aiden_settings_core::{AppSettings, SettingsSection};
+use rune::{Cx, El, col};
+
+use crate::{states, text_under};
+
+fn mount_quick_chat_settings(stored: Object) -> Harness<FakeSettingsHost> {
+    let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+    host.settings = Some(AppSettings::from_object(&stored));
+    host.stored = Some(stored);
+    fn view(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
+        let look = s.settings_look();
+        col().w_full().fill(look.p.window_base).padding(24.0).child(quick_chat::section(s, &look))
+    }
+    Harness::mount(host, view, (900.0, 600.0), false)
+}
+
+/// ts: QuickChatSettings defaults to Temporary and pinned mini-modal, and persists Switch toggles
+#[test]
+fn quick_chat_settings_defaults_to_temporary_and_pinned_mini_modal_and_persists_switch_toggles() {
+    let mut h = mount_quick_chat_settings(Object::new());
+
+    let mode_trigger = h.by_role("combobox", "Default Quick Chat mode").expect("mode combobox");
+    assert!(
+        text_under(&h, &mode_trigger).contains("Temporary"),
+        "default mode should display Temporary, got: {}",
+        text_under(&h, &mode_trigger)
+    );
+
+    let blur_switch =
+        h.by_role("switch", "Keep mini-modal open when clicking outside").expect("keep open on blur switch");
+    assert!(states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "checked"), "switch defaults to checked");
+    assert!(!states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "disabled"), "switch is enabled once settings load");
+
+    assert!(h.click(blur_switch.key()));
+
+    let saves = &h.state().settings_saves;
+    assert_eq!(saves.len(), 1, "expected one settings:set call");
+    assert_eq!(saves[0], json!({ "quickChatKeepOpenOnBlur": false }));
+    assert!(!states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "checked"), "switch unchecks after toggle");
+    assert!(h.by_key(MODE_KEY).is_some());
+}
+
+/// ts: QuickChatSettings reflects stored quickChatDefaultPersistence and quickChatKeepOpenOnBlur values
+#[test]
+fn quick_chat_settings_reflects_stored_quick_chat_default_persistence_and_keep_open_on_blur_values() {
+    let mut stored = Object::new();
+    stored.insert("quickChatDefaultPersistence", "lastWorkspace".into());
+    stored.insert("quickChatKeepOpenOnBlur", false.into());
+    let h = mount_quick_chat_settings(stored);
+
+    let mode_trigger = h.by_role("combobox", "Default Quick Chat mode").expect("mode combobox");
+    assert!(
+        text_under(&h, &mode_trigger).contains("Last used workspace"),
+        "stored lastWorkspace should display Last used workspace, got: {}",
+        text_under(&h, &mode_trigger)
+    );
+    let _blur_switch =
+        h.by_role("switch", "Keep mini-modal open when clicking outside").expect("keep open on blur switch");
+    assert!(!states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "checked"), "stored false keeps switch unchecked");
+}

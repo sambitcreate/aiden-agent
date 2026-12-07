@@ -4,7 +4,8 @@
 //! - tree: against the React `tree.json` when captured, else the checked-in Rune snapshot
 //!   `rust/parity/reference/design/<story>/rune-tree.json` (rewrite with `AIDEN_UPDATE_GOLDENS=1`);
 //! - rects and pixels: against `rects.json` / `reference.png` on macOS once captured by
-//!   `rust/tools/reference-shots` (skipped with one line elsewhere).
+//!   `rust/tools/reference-shots`, and against the `linux-<variant>` captures in the Linux golden
+//!   container (`rust/tools/linux`, `AIDEN_GOLDEN_PLATFORM=linux`); skipped with one line elsewhere.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "goldens fail loudly")]
 
@@ -21,9 +22,17 @@ fn mount(index: usize, variant: Variant) -> Harness<SinkState> {
         variant.dark(),
         RENDER_SCALE,
     );
+    // The Linux container's pinned test font (no-op on macOS, where the system font is the face).
+    h.install_pinned_golden_fonts();
     h.rt.set_system_reduced_motion(true);
     h.settle();
     h
+}
+
+/// Where a story's rect and pixel reference lives on this platform (`linux-<variant>` on Linux).
+fn platform_reference_dir(story: &str, variant: Variant) -> std::path::PathBuf {
+    let platform = golden::platform::platform();
+    golden::reference_dir("design", story, &golden::platform::reference_variant(platform, &variant.name()))
 }
 
 fn snapshot_path(story: &str) -> std::path::PathBuf {
@@ -131,7 +140,10 @@ fn check_divergences(
             problems.push(format!("{story} ({kind}) differs: {}", details.join("; ")));
         }
     }
-    for (story, _) in known {
+    // The divergence lists record the macOS oracle: a story the Linux references happen to match
+    // is not a reason to edit them, so only macOS checks that every entry still diverges.
+    let oracle = golden::platform::platform() == golden::GoldenPlatform::MacOs;
+    for (story, _) in known.iter().filter(|_| oracle) {
         if !failing.contains_key(story) {
             problems.push(format!("{story} now matches its {kind} reference: remove it from the divergence list"));
         }
@@ -147,7 +159,7 @@ fn rect_goldens() {
     let mut failing: std::collections::BTreeMap<&'static str, Vec<String>> = Default::default();
     for (index, story) in STORIES.iter().enumerate().filter(|(_, s)| !s.rune_only) {
         for variant in Variant::all() {
-            let dir = golden::reference_dir("design", story.key, &variant.name());
+            let dir = platform_reference_dir(story.key, variant);
             let Some(text) = golden::read_reference(&dir, "rects.json") else { continue };
             let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
             let h = mount(index, variant);
@@ -182,7 +194,7 @@ fn pixel_goldens() {
     let mut failing: std::collections::BTreeMap<&'static str, Vec<String>> = Default::default();
     for (index, story) in STORIES.iter().enumerate().filter(|(_, s)| !s.rune_only) {
         for variant in Variant::all() {
-            let dir = golden::reference_dir("design", story.key, &variant.name());
+            let dir = platform_reference_dir(story.key, variant);
             if !dir.join("reference.png").exists() {
                 continue;
             }
