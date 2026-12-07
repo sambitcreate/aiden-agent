@@ -8,6 +8,7 @@
 )]
 
 mod agent_slider;
+mod agent_slider_editor;
 mod approval_shortcuts;
 mod ask_user_question;
 mod chat_message_queue;

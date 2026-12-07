@@ -172,6 +172,7 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
         destinations,
         [
             "Providers",
+            "Agent Slider",
             "Context & Limits",
             "Skills",
             "Connectors",

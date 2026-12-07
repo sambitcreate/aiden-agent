@@ -137,6 +137,10 @@ pub trait OnboardingHost: AppEnv + AppFeedback + AppOverlays {
     fn available_chat_model(&self, provider: &Provider) -> Option<String>;
     /// Remembers the confirmed model for new chats (`persistModelSelection`).
     fn persist_model_selection(&mut self, _provider_id: &str, _model: &str) {}
+    /// `seedAgentSliderForModel` (onboarding-flow.tsx): first run builds the Agent Slider around
+    /// the model just connected, writing only while none is saved; a failure is left for the
+    /// composer to seed when its popover first opens.
+    fn seed_agent_slider_for_model(&mut self, _provider_id: &str, _model: &str) {}
     /// The guided chooser the providers feature draws, when registered.
     fn provider_chooser(&self) -> Option<ChooserView<Self>>
     where

@@ -813,6 +813,22 @@
                                           ]
                                         },
                                         {
+                                          "role": "switch",
+                                          "name": "Hide local model reasoning",
+                                          "states": [
+                                            "checked",
+                                            "disabled"
+                                          ],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Reasoning",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
                                           "role": "button",
                                           "name": "Selected model: Aiden E2e Vision. Choose a model.",
                                           "states": [

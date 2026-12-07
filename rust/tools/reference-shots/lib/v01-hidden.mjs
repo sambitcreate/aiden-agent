@@ -21,9 +21,10 @@ export const V01_SETTINGS_PAGES = [
   "About",
 ];
 
-/** Settings pages v0.2 shows (`hosts/settings.rs` `settings_capabilities`: v0.1 + Context & Limits + Skills + Connectors + Web Search + Memory + Connections). */
+/** Settings pages v0.2 shows (`hosts/settings.rs` `settings_capabilities`: v0.1 + Agent Slider + Context & Limits + Skills + Connectors + Web Search + Memory + Connections). */
 export const V02_SETTINGS_PAGES = [
   "Providers",
+  "Agent Slider",
   "Context & Limits",
   "Skills",
   "Connectors",
@@ -123,11 +124,10 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
     for (const option of all("[role=listbox][aria-label='Slash commands'] [role=option][id^='slash-option-command-']")) {
       if (!V01_SLASH_COMMANDS.has(option.id.slice("slash-option-command-".length))) mark(option);
     }
-    // Composer: the local-model reasoning visibility switch is not rendered in the Rust composer
-    // yet. The context bar's git branch chip (`GitBranchPicker`'s `.composer-branch-trigger`) is
-    // v0.2 (desktop `hosts/composer.rs` `context_bar_summary`, `workspace_folder.rs`
-    // `composer_branch_control`), so it is hidden in v0.1 only.
-    for (const control of all("[role=switch][aria-label$=' local model reasoning']")) mark(control);
+    // Composer: the context bar's git branch chip (`GitBranchPicker`'s `.composer-branch-trigger`)
+    // is v0.2 (desktop `hosts/composer.rs` `context_bar_summary`, `workspace_folder.rs`
+    // `composer_branch_control`), so it is hidden in v0.1 only. The local-model reasoning
+    // visibility switch ships in v0.2 (`aiden-feature-models` `thinking.rs`), so it stays.
     if (isV01) for (const control of all("button.composer-branch-trigger")) mark(control);
     // Read aloud (TTS) is v0.5 (plan §10 "Bots and media"): the reply's speaker control and its
     // pause/stop companions (`read-aloud-button.tsx`, one inline wrapper) go in every milestone.

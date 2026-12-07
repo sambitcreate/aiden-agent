@@ -198,7 +198,15 @@ fn core_surfaces_pass_the_wcag_a_aa_axe_gate_and_keep_their_accessible_structure
             .replace(&folder.to_string_lossy().to_string(), &fixture_folder.to_string_lossy())
             // The story's workspace is `permission: "ask"`, so no approvals chip is shown.
             .replace("\"permission\": \"full\"", "\"permission\": \"ask\"");
-        std::fs::write(&config_path, config).expect("the fixture config");
+        // The story's settings hold no Agent Slider (`settings:get` answers none), while
+        // onboarding's provider step seeds one (`seedAgentSliderForModel`); the composer seeds
+        // it again when its popover first opens, as below.
+        let mut config: aiden_json::Value = serde_json::from_str(&config).expect("the fixture config is JSON");
+        if let Some(root) = config.as_object_mut() {
+            root.remove("agentSlider");
+        }
+        std::fs::write(&config_path, serde_json::to_string_pretty(&config).expect("the fixture config"))
+            .expect("the fixture config");
     }
     // The config store keeps the document it loaded, so the fixture data is applied by a
     // relaunch (the fixture's own start path).

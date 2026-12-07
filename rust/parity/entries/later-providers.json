@@ -395,8 +395,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/model_hover_details.rs"
+    ],
+    "portedAgainst": {
+      "commit": "224ae7598",
+      "sha256": "91f2acd5c9c4d8bf7d12475851a2495030df1ceb77a4df44cbdbef8415260694"
+    },
+    "reason": "All 4 cases ported against the real detail card (features/models list::detail_card), which the composer's Other models list and the Bot picker show."
   },
   {
     "ts": "renderer/components/scheduled-task-editor-models.test.tsx",

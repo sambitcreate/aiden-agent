@@ -466,7 +466,22 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
         }
         false
     });
-    shell = shell.child(input);
+    // floating-composer.tsx's top row: the textarea, then (starter only) Expand to Aiden.
+    let mut input_row =
+        row().key("quick-chat-input-row").w_full().items_start().gap(8.0).child(input.grow(1.0).min_w(0.0));
+    if is_starter {
+        input_row = input_row.child(
+            Button::new(EXPAND_STARTER_KEY, "Expand to Aiden")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::MAXIMIZE_2)
+                .icon_only()
+                .reduced(reduced)
+                .on_press(|s: &mut H, _| handle_expand(s))
+                .build(p, t),
+        );
+    }
+    shell = shell.child(input_row);
 
     // Bottom toolbar row: [+] [target chip (starter only)] ... [model trigger] [expand (starter only)] [send/stop]
     let attach_btn = Button::new(ATTACH_BTN_KEY, "Attach files")
@@ -510,18 +525,6 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
     // It leads the right-hand group (`justify-end`), so the popover's end edge meets it.
     let model_btn = aiden_feature_models::popover::agent_model_popover(host, &look);
     let mut right_controls = row().items_center().justify_end().gap(6.0).min_w(0.0).child(model_btn);
-    if is_starter {
-        let expand_btn = Button::new(EXPAND_STARTER_KEY, "Expand to Aiden")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&lucide::MAXIMIZE_2)
-            .icon_only()
-            .disabled(st.expanding || st.sending)
-            .reduced(reduced)
-            .on_press(|s: &mut H, _| handle_expand(s))
-            .build(p, t);
-        right_controls = right_controls.child(expand_btn);
-    }
 
     if st.is_generating() {
         let stop_btn = Button::new(STOP_BTN_KEY, "Stop generating")

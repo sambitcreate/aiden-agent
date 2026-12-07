@@ -18,7 +18,10 @@ use aiden_feature_models::thinking::{ThinkingProps, ThinkingUi, thinking_control
 use aiden_provider_prefs::agent_slider_view::AgentSliderSettings;
 use aiden_provider_prefs::model_preferences::ModelPreferences;
 use aiden_rune_test::Harness;
-use aiden_rune_test::golden::{StoryManifest, assert_story, reference_dir, story_fixture, variant_name};
+use aiden_rune_test::golden::{
+    StoryManifest, assert_story, over_map, pixel_report, rect_mask, reference_dir, rune_masks, story_fixture,
+    variant_name,
+};
 use rune::{Cx, El};
 
 const SHARD: &str = "models-ui";
@@ -29,9 +32,28 @@ const VIEWPORT: (f32, f32) = (720.0, 560.0);
 fn check_story<S: 'static>(h: &mut Harness<S>, story: &str, dark: bool) {
     let env = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);
     let variant = variant_name(dark, 14, None);
-    if let (Some(out), Some(snap)) = (env.get("AIDEN_SNAP_DIR"), h.snap()) {
+    if let Some(out) = env.get("AIDEN_SNAP_DIR")
+        && let Some(snap) = h.snap()
+    {
         std::fs::create_dir_all(out).unwrap();
-        snap.write_png(&std::path::Path::new(out).join(format!("w2-models-ui-{story}-{variant}.png"))).unwrap();
+        let out = std::path::Path::new(out);
+        snap.write_png(&out.join(format!("w2-models-ui-{story}-{variant}.png"))).unwrap();
+        // The debugging aid of GOLDENS.md: the over-threshold map (red over ΔE 2 outside the
+        // masks `assert_story` applies to these whole-window stories) and the report.
+        let (vw, vh) = h.viewport();
+        let mut masked = rune_masks(&h.elements(), [0.0, 0.0, vw, vh]);
+        let manifest = StoryManifest::load(SHARD, story);
+        for rect in manifest.rects.values().filter(|r| r.text) {
+            if let Some(node) = h.by_key(&rect.rune) {
+                masked.push(node.info.rect);
+            }
+        }
+        let mask = rect_mask(&masked, snap.width, snap.height, 2.0);
+        let dir = reference_dir(SHARD, story, &variant);
+        if let Some(map) = over_map(&snap, &dir, Some(&mask)) {
+            map.write_png(&out.join(format!("w2-models-ui-{story}-{variant}-over.png"))).unwrap();
+        }
+        println!("{story} {variant}: {:?}", pixel_report(&snap, &dir, Some(&mask)));
     }
     assert_story(h, SHARD, story, &variant, false);
 }
@@ -178,6 +200,123 @@ fn picker_search_results_with_detail_card() {
         assert_eq!(h.state().ui.picker.list.search.text, "model");
         check_story(&mut h, "picker-search", dark);
     }
+}
+
+/// The Other models list over the composer-list story's data, light, at the golden contract.
+fn open_list(host: FakeModelsHost) -> Harness<FakeModelsHost> {
+    let mut h = mount_story("composer-list", host, composer::<false>, false);
+    assert!(h.click(TRIGGER_KEY));
+    h.settle();
+    assert!(h.click(OTHER_MODELS_KEY));
+    h.settle();
+    h
+}
+
+/// An element's rect by key, inert or not (the trigger is inert under the open popover).
+fn rect_any(h: &Harness<FakeModelsHost>, key: &str) -> [f32; 4] {
+    h.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).expect(key)
+}
+
+/// The text elements reading `text` inside `within`.
+fn texts_in(h: &Harness<FakeModelsHost>, text: &str, within: [f32; 4]) -> Vec<rune::runtime::ElementInfo> {
+    h.elements()
+        .into_iter()
+        .filter(|e| e.text.as_deref() == Some(text))
+        .filter(|e| {
+            let [x, y, w, hh] = e.rect;
+            x >= within[0] && y >= within[1] && x + w <= within[0] + within[2] && y + hh <= within[1] + within[3]
+        })
+        .collect()
+}
+
+/// `MarkInitial`: the letter is `text-[0.62em] font-semibold leading-none` of the 14 px font it
+/// inherits (8.68 px, not 0.62 of the 16 px tile), in the caller's `text-tertiary` in list rows and
+/// the trigger, and in its own `text-secondary` inside the detail card's `text-tertiary` span.
+#[test]
+fn provider_initial_tiles_take_reacts_letter_size_and_inks() {
+    let h = open_list(host_from_fixture("composer-list"));
+    let look = Look::fallback(false);
+    let card = h.by_key("model-detail-card").expect("detail card").info.rect;
+    let popover = h.by_key("agent-model-popover").expect("popover").info.rect;
+    let trigger = rect_any(&h, TRIGGER_KEY);
+    let rows = [popover[0], popover[1], card[0] - popover[0] - 8.0, popover[3]];
+    for (within, ink, at_least) in [(rows, look.p.text3, 4), (trigger, look.p.text3, 1), (card, look.p.text2, 1)] {
+        let letters = texts_in(&h, "A", within);
+        assert!(letters.len() >= at_least, "{} initial tiles in {within:?}", letters.len());
+        for letter in letters {
+            let style = letter.text_style.expect("letter style");
+            assert!((style.size - 14.0 * 0.62).abs() < 0.01, "letter size {}", style.size);
+            assert_eq!(style.weight, 600.0);
+            assert!((style.line_height - style.size).abs() < 0.01, "leading-none: {}", style.line_height);
+            assert_eq!(letter.text_color, Some(ink));
+        }
+    }
+}
+
+/// The detail card's mark sits on its line box's baseline as in React: the composer-list
+/// reference draws the initial tile 19 pt below the card's top (12 padding, `mt-0.5`, then the
+/// tile's letter baseline on the 21 px line's), not at the 14 pt a plain `mt-0.5` gives.
+#[test]
+fn the_detail_card_initial_tile_sits_on_its_line_baseline() {
+    let h = open_list(host_from_fixture("composer-list"));
+    let card = h.by_key("model-detail-card").expect("detail card").info.rect;
+    let letter = texts_in(&h, "A", card).pop().expect("the card's initial");
+    let tile_top = letter.rect[1] + letter.rect[3] / 2.0 - 8.0;
+    assert!((tile_top - card[1] - 19.0).abs() <= 0.5, "tile {:.2} below the card's top", tile_top - card[1]);
+}
+
+/// React's `PopoverContent` keeps `shadow-popover` (tailwind-merge does not drop the theme's
+/// `shadow-popover` for `shadow-none`), so its transparent box casts the popover elevation around
+/// the list and the detail card together: under the shorter card the content box's own edge and
+/// shadow show, while inside the box, below the card, only the card's shadow falls.
+#[test]
+fn the_popover_content_casts_its_elevation_around_panel_and_card() {
+    let mut h = open_list(host_from_fixture("composer-list"));
+    let Some(snap) = h.snap() else { return };
+    let popover = h.by_key("agent-model-popover").expect("popover").info.rect;
+    let card = h.by_key("model-detail-card").expect("detail card").info.rect;
+    let base = snap.rgba[..3].to_vec();
+    let px = |x: f32, y: f32| {
+        let i = ((y * 2.0) as usize * snap.width as usize + (x * 2.0) as usize) * 4;
+        snap.rgba[i..i + 3].to_vec()
+    };
+    let x = card[0] + card[2] / 2.0;
+    let bottom = popover[1] + popover[3];
+    assert!(card[1] + card[3] + 6.0 < bottom, "the card is shorter than the list");
+    let lum = |c: &[u8]| c.iter().map(|v| u32::from(*v)).sum::<u32>();
+    assert!(lum(&px(x, bottom + 1.0)) + 9 < lum(&base), "the content box's shadow below it: {:?}", px(x, bottom + 1.0));
+    let inside = px(x, bottom - 2.0);
+    assert!(
+        lum(&inside) + 6 >= lum(&base),
+        "inside the transparent content box only the card's faint shadow falls, not the box's own: {inside:?}"
+    );
+}
+
+/// `ProviderIcon` draws a provider's custom artwork before any logo or initial: in the trigger,
+/// every row of that provider, and the detail card.
+#[test]
+fn custom_provider_artwork_draws_in_the_trigger_rows_and_detail_card() {
+    let mut host = host_from_fixture("composer-list");
+    host.providers[0].artwork = Some(aiden_json::json!({ "mimeType": "image/png", "dataBase64": "iVBORw0KGgo=" }));
+    let pixels = rune::Pixels::new();
+    pixels.set(1, 1, vec![220, 40, 80, 255]);
+    host.artwork = Some(pixels);
+    let h = open_list(host);
+    let marks: Vec<_> = h
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with("provider-icon-custom")))
+        .map(|e| e.rect)
+        .collect();
+    let card = h.by_key("model-detail-card").expect("detail card").info.rect;
+    let trigger = rect_any(&h, TRIGGER_KEY);
+    let inside = |r: [f32; 4], c: [f32; 4]| {
+        r[0] >= c[0] && r[1] >= c[1] && r[0] + r[2] <= c[0] + c[2] && r[1] + r[3] <= c[1] + c[3]
+    };
+    assert_eq!(marks.iter().filter(|r| inside(**r, trigger)).count(), 1, "the trigger's artwork");
+    assert_eq!(marks.iter().filter(|r| inside(**r, card)).count(), 1, "the card's artwork");
+    assert_eq!(marks.len(), 2 + 4, "trigger, card and the 4 Acme rows: {marks:?}");
+    assert!(texts_in(&h, "A", card).is_empty(), "artwork replaces the initial");
 }
 
 struct Thinking {

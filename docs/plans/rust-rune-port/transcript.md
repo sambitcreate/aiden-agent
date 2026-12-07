@@ -430,7 +430,7 @@ v0.1 column: **1** = port in v0.1, later milestone otherwise (M2/M3/M4, section 
 | renderer/lib/model-display.test.ts | 3 | U | composer-core `models` | 1 |
 | renderer/lib/model-details.test.ts | 3 | U | composer-core `models` | M2 |
 | renderer/lib/agent-slider-view.test.ts | 5 | U | composer-core `slider` | 1 |
-| renderer/lib/agent-slider-editor.test.ts | 9 | U | settings spec (editor) | M2 |
+| renderer/lib/agent-slider-editor.test.ts | 9 | U | composer-core `agent_slider_editor` | v0.2 |
 | renderer/lib/turn-thinking-level.test.ts | 3 | U | composer-core `thinking` | 1 |
 | renderer/lib/context-pressure-feed.test.ts | 12 | U | composer-core `context` | 1 |
 | renderer/lib/composer-context-chips.test.ts | 3 | U | composer-core `context_bar` | M2 |
@@ -498,8 +498,8 @@ v0.1 column: **1** = port in v0.1, later milestone otherwise (M2/M3/M4, section 
 | renderer/components/ask-user-question-recap.test.tsx | 2 | C | transcript-view | 1 |
 | renderer/components/message-list-visuals.test.tsx | 11 | C | transcript-view + genui-view | M3 |
 | renderer/components/context-breakdown.test.tsx | 25 | C | environment panel spec | M2 |
-| renderer/components/model-hover-details.test.tsx | 4 | C | composer-view | M2 |
-| renderer/components/reasoning-visibility-control.test.tsx | 1 | C | composer-view | M2 |
+| renderer/components/model-hover-details.test.tsx | 4 | C | features/models `model_hover_details` | v0.2 |
+| renderer/components/reasoning-visibility-control.test.tsx | 1 | C | features/models `thinking` | v0.2 |
 | renderer/components/composer-slash-palette.test.tsx | 13 | C | composer-view `slash` | M2 |
 | renderer/components/composer-mentions.test.tsx | 10 | C | composer-view `mentions` | M2 |
 | renderer/components/composer-context-bar.test.tsx | 16 | C | composer-view `context_bar` | M2 |

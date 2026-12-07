@@ -355,6 +355,8 @@ pub struct App {
     pub providers: ProvidersState,
     /// The Agent Slider projected from the portable config (`agentSlider`), validated on read.
     pub agent_slider: Option<aiden_provider_prefs::agent_slider_view::AgentSliderSettings>,
+    /// `agentSliderUnreadable`: `config.json` holds an `agentSlider` that does not validate.
+    pub agent_slider_unreadable: bool,
     pub workspaces: Vec<WorkspaceEntry>,
     /// Every chat's live reply, queue and busy mode.
     pub turns: crate::turns::TurnsState,
@@ -391,6 +393,10 @@ pub struct App {
     pub settings_ui: SettingsUi,
     pub onboarding_ui: OnboardingUi,
     pub models_ui: ModelsUi,
+    /// Settings → Agent Slider (`agent-slider-settings.tsx`).
+    pub slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi,
+    /// The Agent Slider page's one action toast (`id: "agent-slider-action"`).
+    pub slider_action_toast: Option<aiden_ui::toast::ToastId>,
     pub providers_ui: ProvidersUi,
     /// The ready-to-show gate passed (`ready-to-show`).
     pub ready: bool,
@@ -887,6 +893,7 @@ impl App {
             applied,
             providers: ProvidersState::default(),
             agent_slider: None,
+            agent_slider_unreadable: false,
             workspaces: Vec::new(),
             turns: crate::turns::TurnsState::default(),
             queue: crate::turns::queue::QueueState::default(),
@@ -918,6 +925,8 @@ impl App {
             settings_ui,
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
+            slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
+            slider_action_toast: None,
             providers_ui: ProvidersUi::default(),
             ready: false,
             writes: Vec::new(),
@@ -1144,6 +1153,13 @@ impl App {
             ids: self.env.ids.clone(),
         })
         .with_usage_recorder(s.limits.usage_recorder(s.providers.clone()))
+        .with_show_local_model_reasoning({
+            // `llm-client.ts` reads `showLocalModelReasoning` from settings at each turn.
+            let config = Arc::clone(&s.config);
+            Arc::new(move || {
+                config.get_settings().ok()?.get("showLocalModelReasoning").and_then(aiden_json::Value::as_bool)
+            })
+        })
         .with_memory_facts(s.memory_facts.clone())
         .with_effect_store(s.effects.clone())
         .with_chat_store(s.chats.clone())
@@ -2463,6 +2479,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
     changed |= crate::turns::queue::tick_steer(s, tx);
+    // Settings → Agent Slider: a name saves after its pause, and one still waiting is saved
+    // when the page goes.
+    changed |= aiden_feature_models::slider_settings::tick(s, tx);
     changed |= crate::turns::tick_text_streaming(s, tx);
     // `useMarkChatRead`: the open chat reads as seen while the window shows.
     if crate::read_marks::tick(s, tx.window_visible()) {

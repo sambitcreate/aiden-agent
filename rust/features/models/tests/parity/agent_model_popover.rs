@@ -372,3 +372,17 @@ fn agent_slider_syncs_its_thumb_element_and_focuses_on_track_press() {
     h.rt.pointer_up(track[0] + 10.0, cy);
     h.settle();
 }
+
+/// Radix `PopoverTrigger`: the closed trigger says it opens a dialog (`aria-haspopup="dialog"`)
+/// and is not expanded. (React's open trigger stays exposed, `modal = false`; Rune's modal popover
+/// hides it, a known Rune gap, so the open state is not asserted here.)
+#[test]
+fn the_trigger_announces_its_dialog_popup() {
+    let closed = mount_at(Some(slider()), ("acme", "mid-model", None));
+    let node = crate::a11y_node(&closed, TRIGGER_KEY).expect("the trigger");
+    assert_eq!(node["hasPopup"], "dialog", "{node}");
+    assert!(!node.to_string().contains("\"expanded\""), "closed: {node}");
+
+    let open = open_at(Some(slider()), ("acme", "mid-model", None));
+    assert!(crate::a11y_node(&open, aiden_feature_models::popover::POPOVER_KEY).is_some());
+}

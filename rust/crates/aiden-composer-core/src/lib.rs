@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_slider;
+pub mod agent_slider_editor;
 pub mod ask_user_question;
 pub mod attach;
 pub mod compaction_command;

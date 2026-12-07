@@ -18,6 +18,41 @@ const TARGET_EDGE: u32 = 64;
 const MAX_SOURCE_EDGE: u32 = 8_192;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
+thread_local! {
+    /// Decoded artwork by its base64 text: a view asks for it every frame, a provider has one.
+    static DECODED: std::cell::RefCell<std::collections::HashMap<String, Option<rune::Pixels>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// `ProviderIcon`'s `<img src={providerArtworkDataUrl(artwork)}>`: the artwork's pixels when it
+/// satisfies the display contract ([`normalize_provider_artwork`]) and decodes; cached per payload.
+pub fn provider_artwork_pixels(value: &Value) -> Option<rune::Pixels> {
+    let valid = normalize_provider_artwork(value)?;
+    let data = valid.get("dataBase64").and_then(Value::as_str)?.to_owned();
+    DECODED.with(|cache| {
+        if let Some(hit) = cache.borrow().get(&data) {
+            return hit.clone();
+        }
+        let decoded = BASE64
+            .decode(&data)
+            .ok()
+            .and_then(|bytes| image::load_from_memory_with_format(&bytes, ImageFormat::Png).ok())
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let pixels = rune::Pixels::new();
+                pixels.set(rgba.width(), rgba.height(), rgba.into_raw());
+                pixels
+            });
+        let mut cache = cache.borrow_mut();
+        // Artwork is per provider and bounded; drop everything if stale payloads pile up.
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(data, decoded.clone());
+        decoded
+    })
+}
+
 fn make_artwork_value(data_base64: String) -> Value {
     let mut obj = Object::new();
     obj.insert("mimeType", Value::from("image/png"));

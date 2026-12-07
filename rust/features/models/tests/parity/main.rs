@@ -5,7 +5,10 @@
 
 mod agent_model_popover;
 mod agent_slider_commands;
+mod agent_slider_settings;
+mod model_hover_details;
 mod model_picker;
+mod reasoning_visibility_control;
 mod thinking_control;
 
 use aiden_rune_test::Harness;

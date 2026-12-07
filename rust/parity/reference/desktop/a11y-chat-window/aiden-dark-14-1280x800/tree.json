@@ -418,6 +418,21 @@
                                           "children": []
                                         },
                                         {
+                                          "role": "switch",
+                                          "name": "Hide local model reasoning",
+                                          "states": [
+                                            "checked"
+                                          ],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Reasoning",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        },
+                                        {
                                           "role": "button",
                                           "name": "Selected model: Aiden E2E Vision. Choose a model.",
                                           "states": [],

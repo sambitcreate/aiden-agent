@@ -704,6 +704,11 @@ impl App {
 
     /// Effective thinking level for the current selection, or `None` when the model exposes no
     /// thinking levels (a hidden selector must never leak a previously remembered level).
+    ///
+    /// `turnThinkingLevel` over chat-pane.tsx's four families: the chat's own level when the model
+    /// offers it, else the level saved for this model (`googleThinkingByModel`,
+    /// `codexThinkingByModel`, `anthropicThinkingByModel`, `providerThinkingByModel`), normalized
+    /// to the offered levels (`normalize*ThinkingLevel`: the family default when none is saved).
     pub fn effective_thinking_level(&self, requested: Option<&str>) -> Option<String> {
         let (_, cfg) = self.active_thinking_levels();
         if cfg.levels.is_empty() {
@@ -714,12 +719,129 @@ impl App {
         {
             return Some(level.to_owned());
         }
-        cfg.default_level.map(str::to_owned)
+        let sel = aiden_feature_models::ModelsHost::model_selection(self);
+        self.saved_model_thinking_level(&sel.provider_id, &sel.model, &cfg.levels)
+            .or(cfg.default_level)
+            .map(str::to_owned)
+    }
+
+    /// The level saved for `model` in its family's per-model map, when the model offers it.
+    pub fn saved_model_thinking_level(
+        &self,
+        provider_id: &str,
+        model: &str,
+        levels: &[&'static str],
+    ) -> Option<&'static str> {
+        let extra = &self.settings.as_ref()?.extra;
+        let stored = match thinking_family(provider_id) {
+            ThinkingFamily::Provider => extra.get("providerThinkingByModel")?.get(provider_id)?.get(model),
+            family => extra.get(family.settings_key())?.get(model),
+        }?
+        .as_str()?;
+        levels.iter().copied().find(|l| *l == stored)
+    }
+
+    /// chat-pane.tsx `change*Thinking` + `saveThinkingSetting`: saves `level` as `model`'s own in
+    /// its family's map (`settings:set{Google,Codex,Anthropic,Provider}Thinking`), then clears the
+    /// chat's own level (`clearOwnThinkingLevel`) so the saved one applies.
+    pub fn change_model_thinking_level(&mut self, level: &str) {
+        let sel = aiden_feature_models::ModelsHost::model_selection(self);
+        if sel.model.is_empty() {
+            return;
+        }
+        let config = &self.services.config;
+        let saved = match thinking_family(&sel.provider_id) {
+            ThinkingFamily::Google => config.set_google_thinking_level(&sel.model, level),
+            ThinkingFamily::Codex => config.set_codex_thinking_level(&sel.model, level),
+            ThinkingFamily::Anthropic => config.set_anthropic_thinking_level(&sel.model, level),
+            ThinkingFamily::Provider => config.set_provider_thinking_level(&sel.provider_id, &sel.model, level),
+        };
+        if let Err(err) = saved {
+            let copy = match thinking_family(&sel.provider_id) {
+                ThinkingFamily::Google => "Couldn't save the Gemini thinking level.",
+                ThinkingFamily::Codex => "Couldn't save the Codex thinking level.",
+                ThinkingFamily::Anthropic => "Couldn't save the Claude thinking level.",
+                ThinkingFamily::Provider => "Couldn't save this model's thinking level.",
+            };
+            self.toast_error_now(copy, Some(&err.to_string()));
+            return;
+        }
+        if let Ok(settings) = self.services.settings.get() {
+            self.settings = Some(settings);
+        }
+        if sel.thinking_level.is_none() {
+            return;
+        }
+        if let Some((chat_id, _)) = self.open_chat_owning_model() {
+            if let Err(err) =
+                self.services.chats.set_chat_model_selection(&chat_id, &sel.provider_id, &sel.model, None, Some(None))
+            {
+                self.toast_error_now("This chat's thinking level could not be changed.", Some(&err.to_string()));
+            }
+            return;
+        }
+        self.providers.selection.thinking_level = None;
+        self.save_selection();
+    }
+
+    /// chat-pane.tsx `localReasoningVisibilitySupported`: the selected provider runs locally
+    /// (`isLocalProviderDeployment`).
+    pub fn selected_provider_is_local(&self) -> bool {
+        let sel = aiden_feature_models::ModelsHost::model_selection(self);
+        self.providers.list.iter().find(|p| p.id == sel.provider_id).is_some_and(|p| {
+            aiden_provider_prefs::helpers::is_local_provider_deployment(p.deployment.as_deref(), Some(&p.base_url))
+        })
+    }
+
+    /// chat-pane.tsx `changeLocalReasoningVisibility`: saves `showLocalModelReasoning` and keeps
+    /// the chat's own thinking level (presentation only).
+    pub fn change_local_reasoning_visibility(&mut self, visible: bool) {
+        if !self.selected_provider_is_local() {
+            return;
+        }
+        let mut patch = Object::new();
+        patch.insert("showLocalModelReasoning", Value::from(visible));
+        if let Err(err) = self.services.settings.set(&Value::Object(patch)) {
+            self.toast_error_now("Couldn't save the local reasoning visibility.", Some(&err.to_string()));
+            return;
+        }
+        if let Ok(settings) = self.services.settings.get() {
+            self.settings = Some(settings);
+        }
     }
 
     /// A new Providers request id.
     pub fn next_request_id(&mut self) -> u64 {
         self.providers.next_request_id()
+    }
+}
+
+/// Which of chat-pane.tsx's thinking families a provider's models save their level in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThinkingFamily {
+    Google,
+    Codex,
+    Anthropic,
+    Provider,
+}
+
+impl ThinkingFamily {
+    const fn settings_key(self) -> &'static str {
+        match self {
+            Self::Google => "googleThinkingByModel",
+            Self::Codex => "codexThinkingByModel",
+            Self::Anthropic => "anthropicThinkingByModel",
+            Self::Provider => "providerThinkingByModel",
+        }
+    }
+}
+
+fn thinking_family(provider_id: &str) -> ThinkingFamily {
+    match provider_id {
+        aiden_shared::google_provider::GOOGLE_PROVIDER_ID => ThinkingFamily::Google,
+        aiden_provider_prefs::composer_thinking_levels::OPENAI_CODEX_PROVIDER_ID => ThinkingFamily::Codex,
+        "anthropic" => ThinkingFamily::Anthropic,
+        _ => ThinkingFamily::Provider,
     }
 }
 

@@ -3,6 +3,7 @@
 //! Settings the way `config-store-core.ts` does; the kernel gets its two step handlers here.
 
 use aiden_composer_core::agent_slider as slider_core;
+use aiden_feature_models::slider_settings::{SliderSettingsHost, SliderSettingsUi};
 use aiden_feature_models::{ModelSelection, ModelsHost, ModelsUi};
 use aiden_json::Value;
 use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
@@ -52,8 +53,16 @@ fn wire_settings(settings: &AgentSliderSettings) -> slider_core::AgentSliderSett
 
 /// `publicSettings`' slider projection: the validated portable `agentSlider`, if any.
 pub fn load_agent_slider(stores: &aiden_config::PortableConfigStores) -> Option<AgentSliderSettings> {
+    load_agent_slider_state(stores).0
+}
+
+/// The slider, and whether `config.json` holds one that can't be read (`agentSliderUnreadable`:
+/// present but invalid, `null` included, so the composer shows the model list only).
+pub fn load_agent_slider_state(stores: &aiden_config::PortableConfigStores) -> (Option<AgentSliderSettings>, bool) {
     let stored = stores.portable.load().ok().and_then(|document| document.get("agentSlider").cloned());
-    stored.as_ref().and_then(slider_core::normalize_agent_slider).map(|s| view_settings(&s))
+    let slider = stored.as_ref().and_then(slider_core::normalize_agent_slider).map(|s| view_settings(&s));
+    let unreadable = stored.is_some() && slider.is_none();
+    (slider, unreadable)
 }
 
 /// `settings:setAgentSlider` (`seed`: `settings:seedAgentSlider`): validate the whole slider,
@@ -118,7 +127,7 @@ pub fn seed_agent_slider(
 impl App {
     /// `publicSettings`' slider projection: the validated portable `agentSlider`, if any.
     pub fn reload_agent_slider(&mut self) {
-        self.agent_slider = load_agent_slider(&self.services.stores);
+        (self.agent_slider, self.agent_slider_unreadable) = load_agent_slider_state(&self.services.stores);
     }
 
     /// `chatOwnsModel` (`chat-pane.tsx:634`): an open, non-draft, non-bot chat with at least one
@@ -274,6 +283,7 @@ impl ModelsHost for App {
     }
     fn save_agent_slider(&mut self, next: AgentSliderSettings) -> Result<(), String> {
         self.agent_slider = persist_agent_slider(&self.services.stores, &next, false)?;
+        self.agent_slider_unreadable = false;
         Ok(())
     }
     fn seed_agent_slider(
@@ -292,7 +302,112 @@ impl ModelsHost for App {
     fn open_settings_section(&mut self, section: &str) {
         App::navigate(self, Route::Settings { section: Some(section.to_owned()) });
     }
+    fn provider_artwork(&self, artwork: &Value) -> Option<rune::Pixels> {
+        crate::providers::artwork::provider_artwork_pixels(artwork)
+    }
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
+    }
+}
+
+/// Settings → Agent Slider (`agent-slider-settings.tsx`).
+pub(super) fn agent_slider_page(
+    s: &App,
+    _section: aiden_settings_core::SettingsSection,
+    look: &aiden_feature_settings::Look,
+) -> rune::El {
+    let look = aiden_feature_models::Look { p: look.p, t: look.t, m: look.m };
+    aiden_feature_models::slider_settings::page(s, &look)
+}
+
+/// The Agent Slider toast's Undo (`action.onClick`).
+pub const AGENT_SLIDER_UNDO_TOAST_ACTION: &str = "agent-slider-undo";
+
+/// A toast action the Agent Slider page owns; `true` when handled.
+pub fn slider_toast_action(app: &mut App, action_id: &str) -> bool {
+    if action_id != AGENT_SLIDER_UNDO_TOAST_ACTION {
+        return false;
+    }
+    aiden_feature_models::slider_settings::undo_from_toast(app);
+    true
+}
+
+impl SliderSettingsHost for App {
+    fn slider_settings_ui(&self) -> &SliderSettingsUi {
+        &self.slider_settings_ui
+    }
+    fn slider_settings_ui_mut(&mut self) -> &mut SliderSettingsUi {
+        &mut self.slider_settings_ui
+    }
+    fn agent_slider_unreadable(&self) -> bool {
+        self.agent_slider_unreadable
+    }
+    fn new_chat_selection(&self) -> Option<ModelSelection> {
+        let selection = &self.providers.selection;
+        (!selection.provider_id.is_empty() && !selection.model.is_empty()).then(|| ModelSelection {
+            provider_id: selection.provider_id.clone(),
+            model: selection.model.clone(),
+            thinking_level: selection.thinking_level.clone(),
+        })
+    }
+    fn slider_action_toast(&mut self, text: &str, undo: bool) {
+        let now = self.now() as f64;
+        if let Some(id) = self.slider_action_toast.take() {
+            self.toasts.dismiss(id, now);
+        }
+        let spec = aiden_ui::toast::ToastSpec {
+            title: text.to_owned(),
+            action: undo.then(|| aiden_ui::toast::ToastAction {
+                label: "Undo".to_owned(),
+                id: AGENT_SLIDER_UNDO_TOAST_ACTION.to_owned(),
+            }),
+            ..aiden_ui::toast::ToastSpec::default()
+        };
+        self.slider_action_toast = Some(self.toasts.push(spec, crate::app::toast_height(false), now));
+    }
+    fn dismiss_slider_action_toast(&mut self) {
+        if let Some(id) = self.slider_action_toast.take() {
+            let now = self.now() as f64;
+            self.toasts.dismiss(id, now);
+        }
+    }
+    fn slider_settings_shown(&self) -> bool {
+        matches!(self.route(), Route::Settings { .. })
+            && self.settings_ui.section == aiden_settings_core::SettingsSection::AgentSlider
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
+
+    use super::{load_agent_slider_state, seed_agent_slider};
+
+    fn stores_with(config: &str) -> (tempfile::TempDir, PortableConfigStores) {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = ConfigRoots {
+            portable: temp.path().join("aiden"),
+            user_data: temp.path().join("userData"),
+            home: temp.path().join("home"),
+        };
+        for dir in [&roots.portable, &roots.user_data, &roots.home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(roots.portable.join("config.json"), config).unwrap();
+        (temp, PortableConfigStores::new(roots, StoreHooks::default()))
+    }
+
+    /// config-store-core.ts `publicSettings`: a hand-edited `"agentSlider": null` is present but
+    /// unreadable (`document.agentSlider !== undefined`), so the page offers Replace; a seed
+    /// (Set up) never writes over it.
+    #[test]
+    fn a_null_agent_slider_reads_as_unreadable_and_is_never_seeded_over() {
+        let (_temp, stores) = stores_with(r#"{"providers":[],"agentSlider":null}"#);
+        assert_eq!(load_agent_slider_state(&stores), (None, true));
+        assert_eq!(seed_agent_slider(&stores, "acme", "m", None, &[]), Ok(None));
+        assert_eq!(load_agent_slider_state(&stores), (None, true));
+
+        let (_temp, absent) = stores_with(r#"{"providers":[]}"#);
+        assert_eq!(load_agent_slider_state(&absent), (None, false), "no slider is not unreadable");
     }
 }

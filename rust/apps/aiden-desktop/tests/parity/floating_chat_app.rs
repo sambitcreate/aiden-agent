@@ -992,3 +992,16 @@ fn stop_restores_only_the_first_queued_follow_up_and_preserves_typed_draft() {
     assert_eq!(h2.state().state.input.text, "Already typing");
     assert!(h2.state().state.queued_messages.is_empty());
 }
+
+/// floating-composer.tsx's top row: on the starter, Expand to Aiden sits to the right of the
+/// input on its row, not among the bottom row's model and send controls.
+#[test]
+fn the_starter_expand_button_shares_the_input_row() {
+    let h = mount(FakeQuickChatHost::new());
+    let [ix, iy, iw, _] = h.by_key(INPUT_KEY).expect("input").info.rect;
+    let [ex, ey, _, eh] = h.by_key(EXPAND_STARTER_KEY).expect("expand").info.rect;
+    let [_, sy, _, _] = h.by_key(SEND_BTN_KEY).expect("send").info.rect;
+    assert!(ex >= ix + iw, "right of the input: input ends {}, expand at {ex}", ix + iw);
+    assert!((ey - iy).abs() < 1.0, "top-aligned with the input: input {iy}, expand {ey}");
+    assert!(ey + eh <= sy, "above the action row: expand ends {}, send at {sy}", ey + eh);
+}

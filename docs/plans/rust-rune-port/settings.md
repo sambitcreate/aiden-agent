@@ -398,7 +398,7 @@ Settings pages (`renderer/components/settings/`, 58 files; test counts in parent
 | `shortcut-settings.test.tsx` (5) | V | `tests/shortcuts.rs` | v0.1 read-only (2), editing M2 |
 | `provider-editor.test.tsx` (1), `provider-model-visibility.test.tsx` (3), `providers-catalog-update.test.tsx` (4), `custom-model-options.test.tsx` (3) | V+I | providers-owned crates (providers.md) render inside Settings | M2 |
 | `sidebar-view-picker.test.tsx` (8), `links-settings.test.tsx` (8), `quick-chat-settings.test.tsx` (2) | V | `tests/appearance_*.rs` | M2 |
-| `agent-slider-settings.test.tsx` (17) | V+I | `tests/agent_slider.rs` | M2 |
+| `agent-slider-settings.test.tsx` (17) | V+I | `rust/features/models/tests/parity/agent_slider_settings.rs` (the page lives in `aiden-feature-models::slider_settings`; e2e `agent_slider_settings.rs`) | v0.2 |
 | `limits-settings.test.tsx` (21), `compaction-budget-settings.test.tsx` (8) | V+I | `tests/limits.rs` | M2 |
 | `approval-rules-settings.test.tsx` (13), `app-control-settings.test.tsx` (3) | V+I | `tests/approval_rules.rs`, `tests/app_controls.rs` | M2 |
 | `memory-settings.test.tsx` (4), `skills-settings.test.tsx` (8) | V+I | `tests/memory.rs`, `tests/skills.rs` | M2 |

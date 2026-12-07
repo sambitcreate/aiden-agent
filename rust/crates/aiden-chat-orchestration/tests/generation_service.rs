@@ -1556,3 +1556,70 @@ async fn a_journal_that_cannot_answer_synchronously_keeps_the_live_state_prompt(
         "without a journaled head there is nothing to update"
     );
 }
+
+struct LocalModels(Model);
+impl ModelCatalog for LocalModels {
+    fn resolve(&self, _provider_id: &str, _model: &str) -> Option<(Model, Deployment)> {
+        Some((self.0.clone(), Deployment::Local))
+    }
+}
+
+/// `llm-client.ts` reads `showLocalModelReasoning` from settings at each turn, so switching
+/// the composer's reasoning visibility applies to the next local turn without a restart.
+#[tokio::test(start_paused = true)]
+async fn a_local_turn_reads_reasoning_visibility_when_it_starts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let thinking = |answer: &str| {
+        let mut message = text_reply(answer);
+        message.content.insert(0, aiden_pi_ai::faux::faux_thinking("Weighing it."));
+        FauxStep::Reply(message)
+    };
+    let model = FauxModel::new(vec![thinking("One."), thinking("Two.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let visible = Arc::new(AtomicBool::new(false));
+    let probe = visible.clone();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(LocalModels(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(AskForCommands),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: Some(true),
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_show_local_model_reasoning(Arc::new(move || Some(probe.load(Ordering::SeqCst))));
+    let rig = Rig {
+        model,
+        commands: service.start(),
+        events: mpsc::unbounded_channel().1,
+        limits: Arc::default(),
+        _data: data,
+    };
+    let mut turn = async |stream: &str, text: &str| {
+        rig.start(stream, "chat-1", text).await.unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let body = events.recv().await.unwrap().body;
+            let done = matches!(body, GenerationEventBody::Done(_) | GenerationEventBody::Error { .. });
+            seen.push(body);
+            if done {
+                return seen;
+            }
+        }
+    };
+    let reasoned =
+        |seen: &[GenerationEventBody]| seen.iter().any(|b| matches!(b, GenerationEventBody::ReasoningDelta { .. }));
+
+    assert!(!reasoned(&turn("s1", "first").await), "hidden while the setting is off");
+    visible.store(true, Ordering::SeqCst);
+    assert!(reasoned(&turn("s2", "second").await), "the next turn reads the setting again");
+}

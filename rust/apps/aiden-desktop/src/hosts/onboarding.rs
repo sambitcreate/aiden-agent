@@ -98,6 +98,23 @@ impl OnboardingHost for App {
         self.save_selection();
         self.sync();
     }
+    fn seed_agent_slider_for_model(&mut self, provider_id: &str, model: &str) {
+        // A fresh provider read, never the cached list: the connection was made a moment ago.
+        let providers = crate::providers::load_providers(&self.services.stores, &|_| true).unwrap_or_default();
+        let provider = providers.iter().find(|p| p.id == provider_id);
+        // `models:info` for this model, read now through the offline reader (no network).
+        let reasoning = provider.and_then(|provider| {
+            crate::providers::model_info(&self.services.provider_services, std::slice::from_ref(provider))
+                .remove(provider_id)?
+                .remove(model)?
+                .reasoning
+        });
+        let levels =
+            aiden_provider_prefs::composer_thinking_levels::composer_thinking_levels(provider, model, reasoning).levels;
+        if let Ok(seeded) = super::models::seed_agent_slider(&self.services.stores, provider_id, model, None, &levels) {
+            self.agent_slider = seeded;
+        }
+    }
     fn provider_chooser(&self) -> Option<ChooserView<Self>> {
         Some(chooser)
     }

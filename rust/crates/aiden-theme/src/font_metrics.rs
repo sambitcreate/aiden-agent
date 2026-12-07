@@ -14,6 +14,9 @@ use std::cell::Cell;
 /// (measured from the macOS Electron references at UI size 14).
 pub const SYSTEM_FONT_INLINE_BLOCK_DESCENT: f32 = 5.0;
 
+/// The macOS system UI face (`SFNS.ttf`, `hhea`): units per em, ascent, descent.
+pub const SYSTEM_FONT_METRICS: FontMetrics = FontMetrics { units_per_em: 2048, ascent: 1980, descent: 432 };
+
 /// Vertical metrics of a pinned UI face, in font units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FontMetrics {
@@ -88,6 +91,17 @@ pub fn pinned_ui_font() -> Option<FontMetrics> {
 #[must_use]
 pub fn inline_block_descent(font_size: f32, line_height: f32) -> f32 {
     pinned_ui_font().map_or(SYSTEM_FONT_INLINE_BLOCK_DESCENT, |m| m.inline_block_descent(font_size, line_height))
+}
+
+/// Where the baseline sits below the top of a `line-height: 1` (`leading-none`) box of the UI
+/// font at `font_size`: half the (negative) leading plus the ascent, `size · (1 + a − d) / 2`.
+/// An `inline-flex` box's baseline is its first line's, so this places an initial tile on the
+/// line it sits in.
+#[must_use]
+pub fn leading_none_baseline(font_size: f32) -> f32 {
+    let m = pinned_ui_font().unwrap_or(SYSTEM_FONT_METRICS);
+    let em = f32::from(m.units_per_em);
+    font_size * (1.0 + m.ascent as f32 / em - m.descent as f32 / em) / 2.0
 }
 
 fn be_u16(data: &[u8], at: usize) -> Option<u16> {

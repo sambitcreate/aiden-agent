@@ -7,12 +7,11 @@ section 10 v0.2 row ships (owner decision 2026-12-06). `cargo xtask parity check
 reports `0 errors, 0 warnings`; the gate is cumulative (tests.md §3.6), and `cargo xtask ci` now
 gates on `--milestone v0.2` (`GATE_MILESTONE` in `rust/xtask/src/main.rs`).
 
-- Ledger (2,025 entries): `500` ported, `4` partial, `1485` pending, `36` not-applicable;
+- Ledger (2,025 entries): `505` ported, `4` partial, `1480` pending, `36` not-applicable;
   `0` pending or partial at v0.1/v0.2. The 4 partial rows are v0.3/later
   (`assistant/mcp-tool`, `mcp-dependents`, `skills-settings`, `chat-metadata-update`).
-  TS cases ported: `5142/23777`. `parity check --strict --milestone v0.2` (the CI
-  `rust-parity` job) reports 2 `stale-port` errors on `diagnostic-health` and
-  `diagnostic-support` (TS file changed since `33efd057c`); see "Resume here".
+  TS cases ported: `5174/23777`. `parity check --strict --milestone v0.2` (the CI
+  `rust-parity` job) reports `0 errors, 0 warnings` (2026-12-07).
 - v0.1 (2026-12-06): desktop shell, sidebar, chat top bar, transcript, composer
   (Queue/Steer, approvals, mentions, history, context meter), `No workspace` chats, Settings
   (Appearance, Approvals, Shortcuts, Providers with OS key stores and manual catalogs, usage-data
@@ -68,6 +67,12 @@ gates on `--milestone v0.2` (`GATE_MILESTONE` in `rust/xtask/src/main.rs`).
     (`interrupted-waits.json`), sticky activity headers.
   - **Diagnostics:** `diagnostic-health` store, diagnostic support (status, export, delete,
     Crashpad dump pruning), `diagnostic-ref-salt`, the full diagnostics contract.
+  - **Model picker and Agent Slider** (after wave D): provider artwork and initial tiles in the
+    trigger, rows and detail card; the thinking level saved per model (`*ThinkingByModel`, the
+    chat's own level cleared); the local-model reasoning switch, read per turn; Quick Chat's
+    Expand in the input row; Settings → Agent Slider (`aiden-feature-models::slider_settings`,
+    the pure edits in `aiden-composer-core::agent_slider_editor`) saving to `config.json`, and
+    onboarding's provider step seeding the slider (`seedAgentSliderForModel`).
   - **Infra:** Linux pixel and rect goldens in the `rust/tools/linux` container with the pinned
     Liberation font, `cargo xtask aiden-rules`, `parity check --strict` on PRs, Rust CI jobs
     (`docs/ci.md`).
@@ -98,6 +103,11 @@ gates on `--milestone v0.2` (`GATE_MILESTONE` in `rust/xtask/src/main.rs`).
   O(1) (`R-G-polish`); models list thinking-level rows hidden at opacity 0 keep 28 pt (check
   Electron first).
 - The goal reminder is not passed to the frozen head's state request (goals are v0.3).
+- Model picker (`R-model-picker-34`): React's model popover is non-modal (Radix `modal = false`), so
+  its open trigger stays exposed; Rune has no dismissible non-modal layer, so the Rune popover is a
+  `dialog` modal that hides it. The reasoning switch keeps its ink on hover (no Rune hover text
+  colour). Rune's combobox opens on Space and ArrowDown but not Enter (Radix `Select` also opens on
+  Enter). `settings-model-picker.spec.ts` waits on unported Settings sections.
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed

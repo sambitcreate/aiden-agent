@@ -65,6 +65,10 @@ pub struct Harness<S: 'static> {
     now_ms: f64,
     viewport: (f32, f32),
     scale: f32,
+    /// The GPU and renderer every [`Harness::snap`] draws with. Rune uploads only the glyph
+    /// atlas and image regions that changed since the last upload, so a second renderer would
+    /// draw every glyph and icon the first one received as empty: one renderer per harness.
+    gpu: Option<Box<(rune::render::Gpu, rune::render::Renderer)>>,
 }
 
 impl<S: 'static> Harness<S> {
@@ -84,7 +88,7 @@ impl<S: 'static> Harness<S> {
         let mut rt = Runtime::new(state, view, viewport, Env::new(dark, scale));
         rt.set_system_reduced_motion(false);
         rt.frame(0.0);
-        Self { rt, now_ms: 0.0, viewport, scale }
+        Self { rt, now_ms: 0.0, viewport, scale, gpu: None }
     }
 
     /// Mounts under the golden render contract (master plan 5.4): the contract's device scale
@@ -403,10 +407,14 @@ impl<S: 'static> Harness<S> {
     /// fill their root with the opaque window base (`Pal::window_base`). `None` when no GPU is available under
     /// `RUNE_ALLOW_NO_GPU=1` (one line is printed).
     pub fn snap(&mut self) -> Option<Snap> {
-        let gpu = rune::render::Gpu::test_headless()?;
+        if self.gpu.is_none() {
+            let gpu = rune::render::Gpu::test_headless()?;
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            self.gpu = Some(Box::new((gpu, renderer)));
+        }
+        let (gpu, renderer) = self.gpu.as_deref_mut()?;
         let (w, h) = self.viewport;
         let (pw, ph) = ((w * self.scale).round() as u32, (h * self.scale).round() as u32);
-        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
         let target = rune::render::Offscreen::new(&gpu.device, pw, ph);
         renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut self.rt);
         Some(Snap { width: pw, height: ph, rgba: target.read(&gpu.device) })
@@ -484,6 +492,22 @@ mod tests {
         let dark = Harness::mount_golden((), dark_view, (1280.0, 800.0), true);
         assert_eq!(dark.rt.env.scale, RENDER_SCALE);
         assert_base(&dark, true);
+    }
+
+    fn text_view(_: &(), _: &mut Cx<()>) -> El {
+        rune::el().fill(crate::golden::base(false)).w_full().h_full().child(rune::text("Balanced"))
+    }
+
+    /// A golden check renders after the test's own debugging snap: the second render must still
+    /// carry every glyph (a fresh renderer gets only the atlas regions changed since the first).
+    #[test]
+    fn a_second_snap_draws_the_same_text_as_the_first() {
+        let mut h = Harness::mount_golden((), text_view, (120.0, 40.0), false);
+        let Some(first) = h.snap() else { return };
+        let background = first.rgba[..4].to_vec();
+        assert!(first.rgba.chunks(4).any(|px| px != background.as_slice()), "the first snap draws the text");
+        let second = h.snap().unwrap();
+        assert!(second.rgba == first.rgba, "the second snap draws what the first drew");
     }
 
     #[test]

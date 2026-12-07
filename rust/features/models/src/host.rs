@@ -135,6 +135,11 @@ pub trait ModelsHost: AppEnv + AppFeedback {
     fn wide_window(&self) -> bool {
         true
     }
+    /// `ProviderIcon`'s custom artwork (`providerArtwork`, `{ mimeType, dataBase64 }`) decoded for
+    /// drawing; `None` draws the provider's logo or initial instead.
+    fn provider_artwork(&self, _artwork: &Value) -> Option<rune::Pixels> {
+        None
+    }
     /// The viewport (points), for popover sizing.
     fn viewport(&self) -> (f32, f32) {
         (1280.0, 900.0)

@@ -2110,8 +2110,10 @@ fn a_new_chat_pick_without_a_level_clears_the_saved_level() {
     assert_eq!(saved(&app), None, "the same model without a level clears the saved level");
 }
 
-/// `select` (chat-pane.tsx): in a chat that owns its model, the thinking control changes that
-/// chat's own level and leaves the app's new-chat level alone.
+/// chat-pane.tsx `changeProviderThinking`: in a chat that owns its model, the thinking control
+/// saves the level for that model (`providerThinkingByModel`) and clears the chat's own level
+/// (`clearOwnThinkingLevel`, `select(provider, model, null)` on the chat), so the chat runs at the
+/// model's level; the app's new-chat level is left alone.
 #[test]
 fn a_thinking_change_in_a_chat_changes_only_that_chat() {
     let mut app = launched_with_models(2);
@@ -2142,8 +2144,103 @@ fn a_thinking_change_in_a_chat_changes_only_that_chat() {
     app.wait_until("the chat shows its new level", |a| a.has_state("radio", "Thinking: high effort", "checked"));
 
     let chat = app.state().services.chats.get(&chat_id).expect("read chat").expect("chat");
-    assert_eq!(chat.get("thinkingLevel"), Some(&json!("high")), "the chat keeps the level as its own");
+    assert!(
+        chat.get("thinkingLevel").is_none_or(|v| v.is_null()),
+        "the chat's own level clears: {:?}",
+        chat.get("thinkingLevel")
+    );
+    let by_model = app.state().services.settings.get_raw().ok().and_then(|v| v.get("providerThinkingByModel").cloned());
+    assert_eq!(by_model, Some(json!({ provider.clone(): { model.clone(): "high" } })), "the level is the model's");
+    assert_eq!(app.state().effective_thinking_level(None).as_deref(), Some("high"), "the chat's turns run at it");
     let saved = app.state().services.settings.get_raw().ok().and_then(|v| v.get("lastThinkingLevel").cloned());
     assert_eq!(saved, Some(json!("low")), "the new-chat level is unchanged");
     assert_eq!(app.state().providers.selection.thinking_level.as_deref(), Some("low"), "new chats still start on low");
+}
+
+/// chat-pane.tsx: the composer shows `ownLevelIn(levels) ?? <family>ThinkingLevel`, the level
+/// saved for the model. A new chat on that model, without a level of its own, restores it, and
+/// its turn asks for it (`turnThinkingLevel`).
+#[test]
+fn a_new_chat_on_a_model_restores_the_level_saved_for_it() {
+    let mut app = launched_with_models(2);
+    let (provider, models) = lm_studio_models(&app);
+    let (model, other) = (models[0].clone(), models[1].clone());
+    make_reasoning_model(&mut app, &provider, &model);
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_stop(s, &p, &m, Some("low")));
+    app.pump();
+    app.wait_until("the effort control shows low", |a| a.has_state("radio", "Thinking: low effort", "checked"));
+
+    // The radiogroup's arrow keys (thinking-control.tsx `onKeyDown`): Low → High.
+    app.h.focus(&aiden_feature_models::thinking::radio_key("composer-thinking", "low"));
+    app.pump();
+    app.press("ArrowDown");
+    app.pump();
+    app.wait_until("the control shows high", |a| a.has_state("radio", "Thinking: high effort", "checked"));
+    assert_eq!(app.state().providers.selection.thinking_level, None, "the new chat's own level cleared");
+    let saved = app.state().services.settings.get_raw().ok().and_then(|v| v.get("lastThinkingLevel").cloned());
+    assert!(saved.as_ref().is_none_or(|v| v.is_null()), "the new-chat default carries no level of its own: {saved:?}");
+
+    // Away to another model and back from the list (a list pick sends no level).
+    let (p, o) = (provider.clone(), other.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_model(s, &p, &o));
+    app.pump();
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_model(s, &p, &m));
+    app.pump();
+    app.wait_until("the model's saved level is back", |a| a.has_state("radio", "Thinking: high effort", "checked"));
+    assert_eq!(app.state().effective_thinking_level(None).as_deref(), Some("high"), "the new chat's turn asks for it");
+}
+
+/// chat-pane.tsx `thinkingControl`: a local model without effort levels, and a local slider stop
+/// that sets its own effort, show the reasoning switch in the effort control's place; flipping it
+/// saves `showLocalModelReasoning` and keeps the selection's own level.
+#[test]
+fn a_local_model_without_effort_levels_offers_the_reasoning_switch() {
+    let mut app = launched_with_models(2);
+    let (provider, models) = lm_studio_models(&app);
+    let model = models[0].clone();
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_model(s, &p, &m));
+    app.pump();
+    app.wait_until("the switch shows for a local model", |a| {
+        a.has_state("switch", "Hide local model reasoning", "checked")
+    });
+    assert!(app.h.by_key("composer-thinking").is_none(), "no effort levels to offer");
+
+    app.click_role("switch", "Hide local model reasoning");
+    app.wait_until("the switch turns off", |a| a.role("switch", "Show local model reasoning").is_some());
+    let saved = app.state().services.settings.get_raw().ok().and_then(|v| v.get("showLocalModelReasoning").cloned());
+    assert_eq!(saved, Some(json!(false)));
+
+    // A stop with its own effort on a local reasoning model: the stop is the control, the switch
+    // stays.
+    make_reasoning_model(&mut app, &provider, &model);
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| {
+        use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
+        let stop = |id: &str, label: &str, level: &str| AgentSliderStop {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            provider_id: Some(p.clone()),
+            model: Some(m.clone()),
+            thinking_level: Some(level.to_owned()),
+        };
+        let slider = AgentSliderSettings {
+            stops: vec![
+                stop("stop_fast", "Fast", "low"),
+                stop("stop_high", "Deep", "high"),
+                stop("stop_max", "Max", "max"),
+            ],
+            home_stop_id: "stop_high".to_owned(),
+        };
+        aiden_feature_models::ModelsHost::save_agent_slider(s, slider).expect("save slider");
+        aiden_feature_models::ModelsHost::choose_stop(s, &p, &m, Some("high"));
+    });
+    app.pump();
+    app.wait_until("the stop hides the effort control", |a| a.h.by_key("composer-thinking").is_none());
+    assert!(app.role("switch", "Show local model reasoning").is_some(), "the local switch stays on a stop");
+    app.click_role("switch", "Show local model reasoning");
+    app.wait_until("the switch turns on", |a| a.role("switch", "Hide local model reasoning").is_some());
+    assert_eq!(app.state().providers.selection.thinking_level.as_deref(), Some("high"), "the stop keeps its effort");
 }

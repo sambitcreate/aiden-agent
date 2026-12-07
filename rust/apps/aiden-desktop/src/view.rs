@@ -411,7 +411,7 @@ fn toasts(s: &App) -> Option<El> {
     let (p, t, m) = kit(s);
     let on_action: aiden_ui::components::ToastActionHandler<App> =
         std::rc::Rc::new(|s: &mut App, id, action: &str, _: &mut rune::Tx| {
-            if !crate::dock_badge::toast_action(s, action) {
+            if !crate::dock_badge::toast_action(s, action) && !crate::hosts::models::slider_toast_action(s, action) {
                 crate::image_actions::toast_action(s, action);
             }
             let now = s.now() as f64;

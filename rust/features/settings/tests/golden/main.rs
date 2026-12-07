@@ -71,6 +71,7 @@ fn reference_app(host: &mut FakeSettingsHost) {
     host.capabilities = SettingsCapabilities {
         ported: SectionSet::of(&[
             SettingsSection::Providers,
+            SettingsSection::AgentSlider,
             SettingsSection::Limits,
             SettingsSection::Skills,
             SettingsSection::Mcp,

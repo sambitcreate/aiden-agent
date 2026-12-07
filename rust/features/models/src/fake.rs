@@ -11,6 +11,19 @@ use aiden_provider_prefs::types::Provider;
 
 use crate::host::{ModelSelection, ModelsHost, ModelsUi};
 use crate::popover::BotModelHost;
+use crate::slider_settings::{SliderSave, SliderSettingsHost, SliderSettingsUi};
+
+/// How the fake answers one Settings → Agent Slider save (`settleSave`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SavePlan {
+    /// Main keeps it.
+    #[default]
+    Keep,
+    /// Main refuses it ("The disk is full.").
+    Refuse,
+    /// Main answers when the test calls [`FakeModelsHost::resolve_held_save`].
+    Hold,
+}
 
 /// A toast the surfaces raised.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +63,8 @@ pub struct FakeModelsHost {
     pub platform: Platform,
     pub viewport: (f32, f32),
     pub wide: bool,
+    /// What `provider_artwork` decodes any provider artwork to (`None`: no artwork drawn).
+    pub artwork: Option<rune::Pixels>,
     // Records.
     pub writes: Vec<FakeWrite>,
     pub picks: Vec<(String, String)>,
@@ -58,6 +73,22 @@ pub struct FakeModelsHost {
     pub sections: Vec<String>,
     pub toasts: Vec<FakeToast>,
     pub warnings: Vec<String>,
+    // Settings → Agent Slider.
+    pub slider_settings: SliderSettingsUi,
+    /// `agentSliderUnreadable`.
+    pub unreadable: bool,
+    /// `readModelSelection` (localStorage's new-chat model).
+    pub new_chat: Option<ModelSelection>,
+    /// How each `settings:setAgentSlider` call is answered, by index (missing: keep).
+    pub save_plan: Vec<SavePlan>,
+    /// Every `settings:setAgentSlider` call, kept or not (`saves`).
+    pub slider_saves: Vec<AgentSliderSettings>,
+    /// A save waiting for [`Self::resolve_held_save`].
+    pub held: Option<AgentSliderSettings>,
+    /// The action toast (`id: "agent-slider-action"`) and whether it offers Undo.
+    pub action_toast: Option<(String, bool)>,
+    /// Seeds handed out by `new_stop_id`.
+    pub next_stop: u32,
 }
 
 impl Default for FakeModelsHost {
@@ -79,6 +110,7 @@ impl Default for FakeModelsHost {
             platform: Platform::MacOs,
             viewport: (1280.0, 900.0),
             wide: true,
+            artwork: None,
             writes: Vec::new(),
             picks: Vec::new(),
             stops: Vec::new(),
@@ -86,6 +118,14 @@ impl Default for FakeModelsHost {
             sections: Vec::new(),
             toasts: Vec::new(),
             warnings: Vec::new(),
+            slider_settings: SliderSettingsUi::default(),
+            unreadable: false,
+            new_chat: None,
+            save_plan: Vec::new(),
+            slider_saves: Vec::new(),
+            held: None,
+            action_toast: None,
+            next_stop: 0,
         }
     }
 }
@@ -99,6 +139,17 @@ impl FakeModelsHost {
     /// Pinned-model writes, in order.
     pub fn pinned_writes(&self) -> Vec<Vec<String>> {
         self.writes.iter().filter_map(|w| if let FakeWrite::Pinned(v) = w { Some(v.clone()) } else { None }).collect()
+    }
+
+    /// Main answers the held save: `keep` saves it, otherwise main refuses it.
+    pub fn resolve_held_save(&mut self, keep: bool) -> Result<(), String> {
+        let Some(next) = self.held.take() else { return Err("No save is held.".to_owned()) };
+        if !keep {
+            return Err("The disk is full.".to_owned());
+        }
+        self.unreadable = false;
+        self.slider = Some(next);
+        Ok(())
     }
 
     /// Recent-model writes, in order.
@@ -166,6 +217,9 @@ impl AppFeedback for FakeModelsHost {
 }
 
 impl ModelsHost for FakeModelsHost {
+    fn provider_artwork(&self, _artwork: &Value) -> Option<rune::Pixels> {
+        self.artwork.clone()
+    }
     fn models_ui(&self) -> &ModelsUi {
         &self.ui
     }
@@ -262,14 +316,19 @@ impl ModelsHost for FakeModelsHost {
             levels: levels.iter().map(|l| (*l).to_owned()).collect(),
         });
         if self.slider.is_none() {
-            self.slider = Some(AgentSliderSettings {
-                stops: vec![
-                    stop("seed-low", "Choose a model", None, None),
-                    stop("seed-home", "Balanced", Some((provider_id, model)), thinking_level),
-                    stop("seed-high", "Choose a model", None, None),
-                ],
-                home_stop_id: "seed-home".to_owned(),
-            });
+            // The desktop's seed (`seedAgentSlider`), with predictable stop ids.
+            let selection = aiden_composer_core::agent_slider::AgentSliderSeedSelection {
+                provider_id: provider_id.to_owned(),
+                model: model.to_owned(),
+                thinking_level: thinking_level.map(str::to_owned),
+            };
+            let mut n = 0;
+            let seeded = aiden_composer_core::agent_slider::seed_agent_slider(&selection, levels, || {
+                n += 1;
+                format!("seed-{n}")
+            })
+            .map_err(|error| error.0)?;
+            self.slider = Some(crate::slider_settings::from_core(&seeded));
         }
         Ok(())
     }
@@ -303,5 +362,62 @@ impl BotModelHost for FakeModelsHost {
     fn set_bot_model(&mut self, provider_id: &str, model: &str) {
         self.bot_picks.push((provider_id.to_owned(), model.to_owned()));
         self.bot = (provider_id.to_owned(), model.to_owned());
+    }
+}
+
+impl SliderSettingsHost for FakeModelsHost {
+    fn slider_settings_ui(&self) -> &SliderSettingsUi {
+        &self.slider_settings
+    }
+
+    fn slider_settings_ui_mut(&mut self) -> &mut SliderSettingsUi {
+        &mut self.slider_settings
+    }
+
+    fn agent_slider_unreadable(&self) -> bool {
+        self.unreadable
+    }
+
+    fn new_chat_selection(&self) -> Option<ModelSelection> {
+        self.new_chat.clone()
+    }
+
+    fn begin_agent_slider_save(&mut self, next: AgentSliderSettings) -> SliderSave {
+        let plan = self.save_plan.get(self.slider_saves.len()).copied().unwrap_or_default();
+        self.slider_saves.push(next.clone());
+        match plan {
+            SavePlan::Keep => {
+                self.unreadable = false;
+                self.writes.push(FakeWrite::Slider(next.clone()));
+                self.slider = Some(next);
+                SliderSave::Done(Ok(()))
+            }
+            SavePlan::Refuse => SliderSave::Done(Err("The disk is full.".to_owned())),
+            SavePlan::Hold => {
+                self.held = Some(next);
+                SliderSave::Pending
+            }
+        }
+    }
+
+    fn replace_agent_slider(&mut self, next: AgentSliderSettings) -> Result<(), String> {
+        match self.begin_agent_slider_save(next) {
+            SliderSave::Done(result) => result,
+            SliderSave::Pending => Ok(()),
+        }
+    }
+
+    fn new_stop_id(&mut self) -> String {
+        self.next_stop += 1;
+        format!("new-{}", self.next_stop)
+    }
+
+    fn slider_action_toast(&mut self, text: &str, undo: bool) {
+        self.toasts.push(FakeToast::Info(text.to_owned()));
+        self.action_toast = Some((text.to_owned(), undo));
+    }
+
+    fn dismiss_slider_action_toast(&mut self) {
+        self.action_toast = None;
     }
 }

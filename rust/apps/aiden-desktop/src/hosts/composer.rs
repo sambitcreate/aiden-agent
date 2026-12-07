@@ -338,16 +338,32 @@ impl ComposerHost for App {
                 Some(aiden_feature_models::popover::agent_model_popover(self, &look))
             }
             ComposerSlot::ThinkingControl => {
-                // `stopSetsEffort`: on a slider stop with its own effort, the stop is the control.
-                if aiden_feature_models::popover::stop_sets_effort(self) {
-                    return None;
-                }
-                let (Some(provider_label), cfg) = self.active_thinking_levels() else {
-                    return None;
+                // chat-pane.tsx `thinkingControl`: on a slider stop with its own effort the stop
+                // is the control, and a local model keeps only its reasoning switch; a local
+                // model without effort levels gets the switch too.
+                let local = self.selected_provider_is_local();
+                let busy = self.open_chat_id().is_some_and(|id| self.turns.live.contains_key(id));
+                let reasoning_switch = || {
+                    aiden_feature_models::thinking::reasoning_visibility_control(
+                        "composer-reasoning-visibility",
+                        self.settings
+                            .as_ref()
+                            .and_then(|s| s.extra.get("showLocalModelReasoning"))
+                            .and_then(Value::as_bool)
+                            != Some(false),
+                        busy,
+                        |app: &mut App, visible| app.change_local_reasoning_visibility(visible),
+                        p,
+                        t,
+                    )
                 };
-                if cfg.levels.is_empty() {
-                    return None;
+                if aiden_feature_models::popover::stop_sets_effort(self) {
+                    return local.then(reasoning_switch);
                 }
+                let (provider_label, cfg) = self.active_thinking_levels();
+                let Some(provider_label) = provider_label.filter(|_| !cfg.levels.is_empty()) else {
+                    return local.then(reasoning_switch);
+                };
                 let sel = aiden_feature_models::ModelsHost::model_selection(self);
                 let level = self
                     .effective_thinking_level(sel.thinking_level.as_deref())
@@ -361,7 +377,6 @@ impl ComposerHost for App {
                     .and_then(|p| p.metadata(&sel.model))
                     .and_then(|m| m.thinking_can_disable)
                     .unwrap_or(true);
-                let busy = self.open_chat_id().is_some_and(|id| self.turns.live.contains_key(id));
                 Some(aiden_feature_models::thinking::thinking_control(
                     aiden_feature_models::thinking::ThinkingProps {
                         key: "composer-thinking",
@@ -371,29 +386,10 @@ impl ComposerHost for App {
                         disabled: busy,
                         disabled_reason: None,
                         provider_label: &provider_label,
-                        on_change: |app: &mut App, next| {
-                            // `select` (chat-pane.tsx): a chat that owns its model keeps the level
-                            // as its own (`chats:setModel`); only a new chat moves the app's
-                            // new-chat level (`hostNewChatPatch`).
-                            if let Some((chat_id, _)) = app.open_chat_owning_model() {
-                                let sel = aiden_feature_models::ModelsHost::model_selection(app);
-                                if let Err(err) = app.services.chats.set_chat_model_selection(
-                                    &chat_id,
-                                    &sel.provider_id,
-                                    &sel.model,
-                                    None,
-                                    Some(Some(next)),
-                                ) {
-                                    app.toast_error_now(
-                                        "This chat's thinking level could not be changed.",
-                                        Some(&err.to_string()),
-                                    );
-                                }
-                                return;
-                            }
-                            app.providers.selection.thinking_level = Some(next.to_owned());
-                            app.save_selection();
-                        },
+                        // chat-pane.tsx `change*Thinking`: the level is saved for this model and
+                        // the chat's own level clears, so the model's level applies here and to
+                        // every new chat on it.
+                        on_change: |app: &mut App, next| app.change_model_thinking_level(next),
                         ui: |app: &mut App| &mut app.models_ui.thinking,
                     },
                     &self.models_ui.thinking,

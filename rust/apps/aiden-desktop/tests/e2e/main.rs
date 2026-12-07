@@ -8,6 +8,7 @@
 
 mod accessibility;
 mod agent_flows;
+mod agent_slider_settings;
 mod app_controls;
 mod approval_auto;
 mod approval_rules_settings;

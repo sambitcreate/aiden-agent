@@ -727,6 +727,9 @@ macro_rules! impl_quick_chat_models_host {
             fn on_popover_open_change(&mut self, open: bool) {
                 $crate::quick_chat::state::model_popover_open_changed(self, open);
             }
+            fn provider_artwork(&self, artwork: &::aiden_json::Value) -> Option<::rune::Pixels> {
+                $crate::providers::artwork::provider_artwork_pixels(artwork)
+            }
             fn show_details(&self) -> bool {
                 false
             }

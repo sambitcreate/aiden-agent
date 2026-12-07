@@ -216,6 +216,8 @@ pub fn next<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
                     ui.ready_provider_id = Some(connected.id.clone());
                     ui.saving = false;
                     host.persist_model_selection(&connected.id, &connected.model);
+                    // First run: build the Agent Slider around the model just connected.
+                    host.seed_agent_slider_for_model(&connected.id, &connected.model);
                     go_to(host, 2, tx);
                 }
                 Err(message) => {

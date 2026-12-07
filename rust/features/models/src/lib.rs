@@ -13,6 +13,8 @@ pub mod format;
 pub mod host;
 pub mod list;
 pub mod popover;
+pub mod slider;
+pub mod slider_settings;
 pub mod text_match;
 pub mod thinking;
 

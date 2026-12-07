@@ -7,8 +7,7 @@ use aiden_keymap::accelerator::{KeyboardPlatform, aria_key_shortcut_for_platform
 use aiden_provider_prefs::agent_slider_view::{
     AgentSliderComposerState, AgentSliderInventory, AgentSliderLabels, AgentSliderPosition, AgentSliderSelection,
     AgentSliderSettings, AgentSliderStopView, InventoryProvider, StandardRules, agent_slider_position,
-    agent_slider_stop_sets_effort, agent_slider_stop_views, agent_slider_value_text, edge_agent_slider_stop,
-    effort_label, home_stop_index, step_agent_slider_stop,
+    agent_slider_stop_sets_effort, agent_slider_stop_views, effort_label, home_stop_index, step_agent_slider_stop,
 };
 use aiden_provider_prefs::composer_thinking_levels::composer_thinking_levels;
 use aiden_provider_prefs::model_picker_data::{
@@ -19,9 +18,13 @@ use aiden_ui::components::button::{Size, Variant, look};
 use aiden_ui::{FocusExt, Pal, ShapeExt};
 use rune::{Align, El, Key, KeyEvent, Side, Tx, col, el, icon, row, text};
 
+use std::rc::Rc;
+
 use crate::Look;
 use crate::host::{ModelSelection, ModelsHost, PopoverView};
+use crate::list::MarkInk;
 use crate::list::{ListProps, detail_card, filter_key, model_entries, model_list, record_recent, row_key};
+use crate::slider::{AgentSliderProps, agent_slider};
 
 /// `OTHER_MODELS_SHORTCUT`.
 pub const OTHER_MODELS_SHORTCUT: &str = "Command+L";
@@ -122,15 +125,24 @@ fn trigger_el<H: ModelsHost + 'static>(
     info: &TriggerInfo,
     open: bool,
     toggle: fn(&mut H, &mut Tx),
+    artwork: Option<rune::Pixels>,
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let mut b = ghost(key.to_owned(), info.aria_label.clone(), open, p).gap(6.0).min_w(0.0).max_w(224.0).expanded(open);
+    // Radix `PopoverTrigger`: `aria-haspopup="dialog"` and `aria-expanded`. React's popover is
+    // non-modal (Radix `modal = false`), so its open trigger stays exposed with `aria-controls`;
+    // Rune has no dismissible non-modal layer, and its `dialog` modal hides the open trigger.
+    let mut b = ghost(key.to_owned(), info.aria_label.clone(), open, p)
+        .gap(6.0)
+        .min_w(0.0)
+        .max_w(224.0)
+        .expanded(open)
+        .has_popup(rune::HasPopup::Dialog);
     if let Some(title) = &info.title {
         b = b.help(title.clone());
     }
     if let Some(s) = &info.selected {
-        b = b.child(crate::list::provider_mark_for(s, 16.0, p));
+        b = b.child(crate::list::provider_mark(s, 16.0, look.t.ui_font_size, MarkInk::tertiary(p), artwork, p));
     }
     b = b.child(text(info.label.clone()).font(t.button).color(p.text).truncate().min_w(0.0));
     if info.disabled {
@@ -157,14 +169,25 @@ fn popover_frame<H: ModelsHost + 'static>(
     for s in Pal::shadows(p.elevation.popover) {
         surface = surface.box_shadow(s);
     }
+    // React's `PopoverContent` keeps `shadow-popover` from the menu content class: tailwind-merge
+    // does not know the theme's `shadow-popover` as a shadow, so the story's `shadow-none` never
+    // replaces it. The transparent content box (rounded like every popover) therefore casts the
+    // popover elevation around the panel and the details card together. CSS paints a box shadow
+    // only outside its box; Rune leaves a box's middle clear of its shadows when the box has a
+    // translucent fill, so the content takes the least one (alpha 1/1000 draws nothing at 8 bits).
     let mut content = row()
         .key(key.to_owned())
         .role("dialog")
         .items_start()
         .gap(8.0)
+        .radius(RADII.popover)
+        .fill(rune::Color::TRANSPARENT.alpha(0.001))
         .anchored(anchor.to_owned(), Side::Top, Align::End, 8.0)
         .modal_tx(true, move |s: &mut H, tx| dismiss(s, tx))
         .child(surface);
+    for s in Pal::shadows(p.elevation.popover) {
+        content = content.box_shadow(s);
+    }
     if let Some(k) = keys {
         content = content.on_key(move |s: &mut H, ev, tx| k(s, ev, tx));
     }
@@ -450,31 +473,6 @@ fn popover_keys<H: ModelsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-fn thumb_keys<H: ModelsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some((_, views, position)) = slider_state(s) else { return false };
-    let target = match &ev.key {
-        Key::Right | Key::Up | Key::PageUp => step_agent_slider_stop(&views, &position, 1),
-        Key::Left | Key::Down | Key::PageDown => step_agent_slider_stop(&views, &position, -1),
-        Key::Home => edge_agent_slider_stop(&views, true),
-        Key::End => edge_agent_slider_stop(&views, false),
-        Key::Text(c)
-            if c.chars().count() == 1 && !c.trim().is_empty() && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt =>
-        {
-            let c = c.clone();
-            show_list(s, PopoverView::List, &c, tx);
-            return true;
-        }
-        _ => return false,
-    };
-    if s.generation_busy() {
-        return true;
-    }
-    if let Some(t) = target.filter(|t| Some(*t) != position.stop_index) {
-        select_stop(s, t);
-    }
-    true
-}
-
 fn press_stop<H: ModelsHost>(s: &mut H, index: usize, tx: &mut Tx) {
     if s.generation_busy() {
         return;
@@ -489,202 +487,32 @@ fn press_stop<H: ModelsHost>(s: &mut H, index: usize, tx: &mut Tx) {
     }
 }
 
-const THUMB: f32 = 28.0;
-const INSET: f32 = 2.0;
 /// The track's width inside the popover (`w-[20rem]` less `px-1.5` and `mx-1`).
 const TRACK_W: f32 = 320.0 - 12.0 - 8.0;
 
-fn stop_fraction(index: usize, count: usize) -> f32 {
-    if count <= 1 { 0.0 } else { index as f32 / (count - 1) as f32 }
-}
-
 fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
+    let p = &look.p;
+    let t = &look.t;
     let platform = KeyboardPlatform::from_host(host.platform());
     let busy = host.generation_busy();
     let mut body = col().pt(10.0).pb(6.0);
     if let Some((slider, views, position)) = slider_state(host) {
-        let count = views.len();
-        let drag_stop = host.models_ui().popover.drag_stop;
-        let display_pos = if let Some(idx) = drag_stop.filter(|&i| i < count) {
-            AgentSliderPosition { stop_index: Some(idx), thumb_index: idx, custom: false }
-        } else {
-            position
+        let props = AgentSliderProps {
+            views: views.clone(),
+            position,
+            home_index: home_stop_index(&slider),
+            custom_detail: custom_detail(host),
+            disabled: busy,
+            disabled_reason: Some(BUSY_REASON.to_owned()),
+            drag: host.models_ui().popover.drag_stop,
+            drag_mut: |s: &mut H| &mut s.models_ui_mut().popover.drag_stop,
+            track_w: TRACK_W,
+            on_track_width: None,
+            on_select_stop: Rc::new(|s: &mut H, index, _tx: &mut Tx| select_stop(s, index)),
+            on_unavailable_stop: Rc::new(|s: &mut H, index, tx: &mut Tx| press_stop(s, index, tx)),
+            on_type_to_search: Rc::new(|s: &mut H, c: &str, tx: &mut Tx| show_list(s, PopoverView::List, c, tx)),
         };
-        let home = home_stop_index(&slider);
-        let custom = custom_detail(host);
-        let shown = if display_pos.custom { None } else { display_pos.stop_index.and_then(|i| views.get(i)) };
-        let heading = shown.map_or_else(|| "Custom".to_owned(), |v| v.label.clone());
-        let detail = match shown {
-            Some(v) if v.available => [v.model_label.clone(), v.effort_label.clone()]
-                .into_iter()
-                .flatten()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
-            Some(v) => v.reason_text.clone().unwrap_or_default(),
-            None => custom.clone(),
-        };
-        let home_view = views.get(home);
-        let reset_label = format!("Reset to {}", home_view.map_or("the home stop", |v| v.label.as_str()));
-        let reset_disabled =
-            busy || !home_view.is_some_and(|v| v.available) || (!position.custom && position.stop_index == Some(home));
-        let mut reset = ghost("agent-slider-reset", reset_label.clone(), false, p)
-            .size(28.0, 28.0)
-            .px(0.0)
-            .justify_center()
-            .help(reset_label);
-        reset = reset.child(icon(&aiden_icons::lucide::ROTATE_CCW, 16.0).color(p.text));
-        reset = if reset_disabled {
-            reset.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true)
-        } else {
-            reset.on_press(move |s: &mut H| select_stop(s, home))
-        };
-        let header = row()
-            .items_center()
-            .gap(4.0)
-            .child(el().w(28.0))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .items_center()
-                    .a11y_hidden()
-                    .child(text(heading).font(t.large_strong).color(p.text).truncate())
-                    .child(text(detail).font(t.small).color(p.text2).truncate()),
-            )
-            .child(reset);
-        let fraction = stop_fraction(display_pos.thumb_index, count);
-        let usable = TRACK_W - THUMB - INSET * 2.0;
-        let handle_drag = move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx, offset_x: f32, down_stop: Option<usize>| {
-            if s.generation_busy() {
-                return;
-            }
-            let stop_at_x = |track_x: f32| -> usize {
-                if count <= 1 {
-                    return 0;
-                }
-                let t = ((track_x - (INSET + THUMB / 2.0)) / usable).clamp(0.0, 1.0);
-                (t * (count - 1) as f32).round() as usize
-            };
-            match d.phase {
-                rune::Phase::Down => {
-                    tx.focus(THUMB_KEY, false);
-                    let idx = down_stop.unwrap_or_else(|| stop_at_x(offset_x + d.x));
-                    s.models_ui_mut().popover.drag_stop = Some(idx);
-                }
-                rune::Phase::Move => {
-                    if s.models_ui().popover.drag_stop.is_some() {
-                        let idx = stop_at_x(offset_x + d.x);
-                        if let Some((_, views, _)) = slider_state(s) {
-                            let target = if views.get(idx).is_some_and(|v| v.available) {
-                                idx
-                            } else {
-                                views
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, v)| v.available)
-                                    .min_by_key(|(i, _)| i.abs_diff(idx))
-                                    .map(|(i, _)| i)
-                                    .unwrap_or(idx)
-                            };
-                            s.models_ui_mut().popover.drag_stop = Some(target);
-                        }
-                    }
-                }
-                rune::Phase::Up => {
-                    if let Some(idx) = s.models_ui_mut().popover.drag_stop.take()
-                        && !d.cancelled()
-                    {
-                        press_stop(s, idx, tx);
-                    }
-                }
-            }
-        };
-        let mut track =
-            el().key("agent-slider-track").mx(4.0).mt(12.0).h(32.0).w(TRACK_W).radius(RADII.pill).fill(p.control);
-        track = if busy {
-            track.opacity(aiden_ui::components::DISABLED_OPACITY)
-        } else {
-            track.hover_fill(p.control_hover).on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
-                handle_drag(s, d, tx, 0.0, None);
-            })
-        };
-        if !display_pos.custom {
-            track = track.child(
-                el().pin(Some(0.0), Some(0.0), None, Some(0.0))
-                    .w(THUMB + INSET * 2.0 + usable * fraction)
-                    .radius(RADII.pill)
-                    .fill(p.fill_accent.rest),
-            );
-        }
-        for (index, view) in views.iter().enumerate() {
-            let lit = !display_pos.custom && view.available && index <= display_pos.thumb_index;
-            let centre = INSET + THUMB / 2.0 + usable * stop_fraction(index, count);
-            let size = if view.available { 6.0 } else { 8.0 };
-            let mut dot = el()
-                .pin(Some(centre - size / 2.0), Some(16.0 - size / 2.0), None, None)
-                .size(size, size)
-                .radius(RADII.pill);
-            dot = if !view.available {
-                dot.border(1.5, p.text4)
-            } else if lit {
-                dot.fill(p.fill_accent.foreground.alpha(p.fill_accent.foreground.a * 0.6))
-            } else {
-                dot.fill(p.text4.alpha(p.text4.a * 0.5))
-            };
-            track = track.child(dot);
-            let half = if count > 1 { usable / (count - 1) as f32 / 2.0 } else { TRACK_W / 2.0 };
-            let left = (centre - half).max(0.0);
-            let width = ((centre + half).min(TRACK_W) - left).max(0.0);
-            // `aria-hidden` click targets: the thumb is the slider's only accessible part.
-            let mut target = el()
-                .key(format!("agent-slider-stop-{index}"))
-                .pin(Some(left), Some(0.0), None, Some(0.0))
-                .w(width)
-                .a11y_hidden();
-            if !view.available {
-                target = target.help(format!("{}: {}", view.label, view.reason_text.clone().unwrap_or_default()));
-            }
-            track = track.child(target.on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
-                handle_drag(s, d, tx, left, Some(index));
-            }));
-        }
-        let value_text = agent_slider_value_text(&views, &display_pos, &custom);
-        let thumb_left = INSET + usable * fraction;
-        let mut thumb = el()
-            .key(THUMB_KEY)
-            .role("slider")
-            .label("Agent Slider")
-            .orientation(rune::Orientation::Horizontal)
-            .range_value((display_pos.thumb_index + 1) as f64, 1.0, count as f64)
-            .a11y_value(value_text)
-            .aria_disabled(busy)
-            .focusable(true)
-            .pin(Some(thumb_left), Some(INSET), None, None)
-            .size(THUMB, THUMB)
-            .radius(RADII.pill)
-            .focus_default(p)
-            .on_key(move |s: &mut H, ev, tx| thumb_keys(s, ev, tx));
-        if !busy {
-            let thumb_idx = display_pos.thumb_index;
-            thumb = thumb.on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
-                handle_drag(s, d, tx, thumb_left, Some(thumb_idx));
-            });
-        }
-        thumb = if display_pos.custom {
-            thumb.border(2.0, p.text4)
-        } else {
-            let mut th = thumb.fill(p.fill_accent.foreground);
-            for sh in Pal::shadows(p.elevation.control) {
-                th = th.box_shadow(sh);
-            }
-            th
-        };
-        if busy {
-            thumb = thumb.description(BUSY_REASON);
-        }
-        body = body.child(col().px(6.0).pt(4.0).child(header).child(track.child(thumb)));
+        body = body.child(agent_slider(props, look));
         if views.iter().any(|v| !v.available) {
             let mut list = col()
                 .key("agent-slider-unavailable")
@@ -769,6 +597,7 @@ fn list_props_popover<H: ModelsHost + 'static>() -> ListProps<H> {
         label: "Chat model",
         filter_label: "Filter chat models",
         placeholder: "Filter models…",
+        label_for: None,
     }
 }
 
@@ -821,7 +650,9 @@ pub fn agent_model_popover<H: ModelsHost + 'static>(host: &H, look: &Look) -> El
     });
     let info = trigger_info(&all, &visible, &sel.provider_id, &sel.model, on_stop.as_deref(), host.generation_busy());
     let ui = &host.models_ui().popover;
-    let trigger = trigger_el(TRIGGER_KEY, &info, ui.open, toggle_popover::<H>, look);
+    let artwork =
+        info.selected.as_ref().and_then(|e| e.provider_artwork.as_ref()).and_then(|a| host.provider_artwork(a));
+    let trigger = trigger_el(TRIGGER_KEY, &info, ui.open, toggle_popover::<H>, artwork, look);
     if !ui.open {
         return trigger;
     }
@@ -839,7 +670,15 @@ pub fn agent_model_popover<H: ModelsHost + 'static>(host: &H, look: &Look) -> El
                 .or_else(|| visible.first());
             let siblings = model_siblings(&visible);
             let also = entry.and_then(|e| also_via_label(siblings.get(&e.value).map(Vec::as_slice)));
-            detail_card(entry, also.as_deref(), host.model_catalog().is_none(), vh, &look.p, &look.t)
+            detail_card(
+                entry,
+                also.as_deref(),
+                host.model_catalog().is_none(),
+                vh,
+                entry.and_then(|e| e.provider_artwork.as_ref()).and_then(|a| host.provider_artwork(a)),
+                &look.p,
+                &look.t,
+            )
         })
         .flatten();
     let frame = popover_frame(
@@ -923,6 +762,7 @@ fn picker_list_props<H: BotModelHost + 'static>() -> ListProps<H> {
         label: "Chat model",
         filter_label: "Filter chat models",
         placeholder: "Filter models…",
+        label_for: None,
     }
 }
 
@@ -932,7 +772,9 @@ pub fn model_picker<H: BotModelHost + 'static>(host: &H, look: &Look) -> El {
     let (provider_id, model) = host.bot_model();
     let info = trigger_info(&all, &visible, &provider_id, &model, None, host.bot_model_disabled());
     let ui = &host.models_ui().picker;
-    let trigger = trigger_el(PICKER_TRIGGER_KEY, &info, ui.open, toggle_picker::<H>, look);
+    let artwork =
+        info.selected.as_ref().and_then(|e| e.provider_artwork.as_ref()).and_then(|a| host.provider_artwork(a));
+    let trigger = trigger_el(PICKER_TRIGGER_KEY, &info, ui.open, toggle_picker::<H>, artwork, look);
     if !ui.open {
         return trigger;
     }
@@ -949,7 +791,15 @@ pub fn model_picker<H: BotModelHost + 'static>(host: &H, look: &Look) -> El {
                 .or_else(|| visible.first());
             let siblings = model_siblings(&visible);
             let also = entry.and_then(|e| also_via_label(siblings.get(&e.value).map(Vec::as_slice)));
-            detail_card(entry, also.as_deref(), host.model_catalog().is_none(), vh, &look.p, &look.t)
+            detail_card(
+                entry,
+                also.as_deref(),
+                host.model_catalog().is_none(),
+                vh,
+                entry.and_then(|e| e.provider_artwork.as_ref()).and_then(|a| host.provider_artwork(a)),
+                &look.p,
+                &look.t,
+            )
         })
         .flatten();
     let frame = popover_frame(

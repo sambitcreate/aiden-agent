@@ -603,6 +603,7 @@ dependencies = [
 name = "aiden-feature-models"
 version = "0.1.0"
 dependencies = [
+ "aiden-composer-core",
  "aiden-core",
  "aiden-icons",
  "aiden-json",

@@ -223,8 +223,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/agent_slider_settings.rs"
+    ],
+    "reason": "All 17 TS cases on the FakeModelsHost (Settings → Agent Slider in aiden-feature-models slider_settings.rs, registered by the desktop for SettingsPageId::AgentSlider). The TS IPC server's settleSave is the fake's save_plan (keep, refuse, or hold until the test answers); the 500 ms name pause runs on the fake clock through tick (the host's poll); the sonner action toast is the host's one action toast with its Undo.",
+    "portedAgainst": {
+      "commit": "224ae7598",
+      "sha256": "4a5a69f51f9a6ff6e3e5e22057319f4f08b52438785e34d7c9afbf39628eb083"
+    }
   },
   {
     "ts": "renderer/components/settings/app-control-settings.test.tsx",
@@ -819,8 +827,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/agent_slider_settings.rs"
+    ],
+    "reason": "The one TS case on AppHarness. The second ready model comes from the fake LM Studio catalog (Options.catalog) rather than providers:save + reload; onboarding's provider step seeds Fast / Balanced / Smart (seedAgentSliderForModel, ported with this row). The model trigger's aria-label is read by key under the open popover, as Playwright reads the attribute.",
+    "portedAgainst": {
+      "commit": "224ae7598",
+      "sha256": "99092c70b60961fe690ab89c0d579084931110e5a1277e1757638ebe9529172c"
+    }
   },
   {
     "ts": "tests/e2e/aiden-mcp-settings.spec.ts",

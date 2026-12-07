@@ -120,6 +120,7 @@ fn picker_props() -> aiden_feature_models::list::ListProps<FakeModelsHost> {
         label: "Chat model",
         filter_label: "Filter chat models",
         placeholder: "Filter models…",
+        label_for: None,
     }
 }
 

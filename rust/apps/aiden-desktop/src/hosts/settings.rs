@@ -18,6 +18,7 @@ thread_local! {
     static REGISTRY: &'static PageRegistry<App> = {
         let mut registry = PageRegistry::new();
         registry.register(SettingsPageId::Providers, providers_page);
+        registry.register(SettingsPageId::AgentSlider, super::models::agent_slider_page);
         registry.register(SettingsPageId::Limits, limits_page);
         registry.register(SettingsPageId::Memory, memory_page);
         Box::leak(Box::new(registry))
@@ -968,11 +969,12 @@ fn memory_page(
     aiden_feature_settings::memory::page(s, look)
 }
 
-/// The v0.1 sections plus Context & Limits, Skills, Connectors, Web Search, Memory, and Remote Access (v0.2), still hiding unported pages (D10).
+/// The v0.1 sections plus Agent Slider, Context & Limits, Skills, Connectors, Web Search, Memory, and Remote Access (v0.2), still hiding unported pages (D10).
 pub fn settings_capabilities() -> SettingsCapabilities {
     SettingsCapabilities {
         ported: aiden_settings_core::SectionSet::of(&[
             aiden_settings_core::SettingsSection::Providers,
+            aiden_settings_core::SettingsSection::AgentSlider,
             aiden_settings_core::SettingsSection::Limits,
             aiden_settings_core::SettingsSection::Skills,
             aiden_settings_core::SettingsSection::Mcp,

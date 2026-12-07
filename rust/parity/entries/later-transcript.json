@@ -346,8 +346,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/reasoning_visibility_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "224ae7598",
+      "sha256": "bc314f41a78dc1eccc51b1b7cedad526a817ee135899c6ba26824fdeeb9e4cb7"
+    },
+    "reason": "Ported with the composer's local reasoning switch (features/models thinking::reasoning_visibility_control), which the desktop shows for a local stop or a local model without effort levels and which turns read per turn."
   },
   {
     "ts": "renderer/components/subagent-composer-pill.test.tsx",
@@ -378,8 +386,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/agent_slider_editor.rs"
+    ],
+    "portedAgainst": {
+      "commit": "224ae7598",
+      "sha256": "8111e6c4f90c017b54185ad090ab5af1ea79e2c3706487eaf698c64a8d2f69de"
+    },
+    "reason": "All 9 cases ported against aiden-composer-core agent_slider_editor, the pure edits Settings → Agent Slider (aiden-feature-models slider_settings) runs."
   },
   {
     "ts": "renderer/lib/chat-activity.test.ts",

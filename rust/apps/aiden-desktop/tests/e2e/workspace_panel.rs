@@ -489,6 +489,25 @@ fn the_environment_panel_mounts_no_subagents_panel_when_the_capability_is_off() 
     assert!(app.h.by_key("environment-subagents-panel").is_none());
 }
 
+/// Settings → Appearance from the Settings nav. Playwright's click scrolls the target into
+/// view first, so the button is scrolled into view before it is clicked.
+fn open_appearance(app: &mut AppHarness) {
+    fn appearance(app: &AppHarness) -> aiden_rune_test::Node {
+        let nav = app.role("navigation", "Settings").expect("Settings nav");
+        app.within(&nav.info.path, "button")
+            .into_iter()
+            .find(|n| n.name() == Some("Appearance"))
+            .expect("Appearance nav button")
+    }
+    if let Some(key) = appearance(app).info.key.clone() {
+        app.h.update(|_, tx| tx.scroll_into_view(key));
+        app.pump();
+    }
+    let node = appearance(app);
+    app.h.click_node(&node);
+    app.pump();
+}
+
 /// ts: context is available with the composer meter hidden and preference survives restart
 #[test]
 fn context_is_available_with_the_composer_meter_hidden_and_preference_survives_restart() {
@@ -500,14 +519,7 @@ fn context_is_available_with_the_composer_meter_hidden_and_preference_survives_r
     });
 
     app.click_button("Settings");
-    let nav = app.role("navigation", "Settings").expect("Settings nav");
-    let appearance = app
-        .within(&nav.info.path, "button")
-        .into_iter()
-        .find(|n| n.name() == Some("Appearance"))
-        .expect("Appearance nav button");
-    app.h.click_node(&appearance);
-    app.pump();
+    open_appearance(&mut app);
 
     let pref = app.role("switch", "Show context usage in composer").expect("context meter switch");
     assert!(app.has_state("switch", "Show context usage in composer", "checked"));
@@ -558,14 +570,7 @@ fn context_is_available_with_the_composer_meter_hidden_and_preference_survives_r
         "composer context meter stays hidden after relaunch"
     );
     app.click_button("Settings");
-    let nav = app.role("navigation", "Settings").expect("Settings nav");
-    let appearance = app
-        .within(&nav.info.path, "button")
-        .into_iter()
-        .find(|n| n.name() == Some("Appearance"))
-        .expect("Appearance nav button");
-    app.h.click_node(&appearance);
-    app.pump();
+    open_appearance(&mut app);
     assert!(app.role("switch", "Show context usage in composer").is_some());
     assert!(!app.has_state("switch", "Show context usage in composer", "checked"));
 }

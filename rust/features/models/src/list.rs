@@ -269,6 +269,9 @@ pub struct ListProps<H: 'static> {
     /// `aria-labelledby` wins, so the field is named by [`Self::label`].
     pub filter_label: &'static str,
     pub placeholder: &'static str,
+    /// A label built from the host (`label={`Model for ${stopName}`}` with the matching section
+    /// `aria-label`), in place of [`Self::label`] and the section's "Models".
+    pub label_for: Option<fn(&H) -> String>,
 }
 
 impl<H> Clone for ListProps<H> {
@@ -412,27 +415,112 @@ pub fn search_changed_reveal<H: ModelsHost>(s: &mut H, props: &ListProps<H>, tx:
     }
 }
 
+/// `ProviderIcon` as the list rows and the trigger draw it (`className="size-4 text-tertiary"`),
+/// without custom artwork.
 pub fn provider_mark_for(entry: &ModelEntry, size: f32, p: &Pal) -> El {
+    provider_mark(entry, size, 14.0, MarkInk::tertiary(p), None, p)
+}
+
+/// The inks a `ProviderIcon` takes where it sits: a mono mark paints `currentColor`, while the
+/// initial tile (`MarkInitial`) sets `text-secondary` itself unless the caller's class replaces it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkInk {
+    pub mark: rune::Color,
+    pub initial: rune::Color,
+}
+
+impl MarkInk {
+    /// `className="… text-tertiary"` (list rows, the trigger): tailwind-merge drops the tile's own
+    /// `text-secondary` for it, so both inks are tertiary.
+    pub fn tertiary(p: &Pal) -> Self {
+        Self { mark: p.text3, initial: p.text3 }
+    }
+
+    /// Inside `<span className="text-tertiary">` (the detail card): the mark inherits tertiary,
+    /// the tile keeps its own secondary.
+    pub fn inherited_tertiary(p: &Pal) -> Self {
+        Self { mark: p.text3, initial: p.text2 }
+    }
+}
+
+/// The initial tile's letter in `MarkInitial`: `text-[0.62em] font-semibold leading-none`, the em
+/// being the font size the tile inherits (not the tile's own size).
+const INITIAL_EM: f32 = 0.62;
+
+/// `ProviderIcon`: custom artwork (`artwork`, decoded by the host) keeps its own pixels; else the
+/// provider's logo (multicolour, or a mono mark in `ink.mark`); else the initial tile.
+/// `font_size` is the inherited font size the tile's letter scales from.
+pub fn provider_mark(
+    entry: &ModelEntry,
+    size: f32,
+    font_size: f32,
+    ink: MarkInk,
+    artwork: Option<rune::Pixels>,
+    p: &Pal,
+) -> El {
+    if let Some(pixels) = artwork {
+        return aiden_ui::components::marks::custom_provider_artwork(&pixels, size);
+    }
     let slug =
         aiden_provider_prefs::pi_provider_display::resolve_provider_icon_slug(&entry.provider_id, Some(&entry.model));
-    slug.and_then(|slug| aiden_ui::components::marks::provider_icon(slug, size, p)).unwrap_or_else(|| {
-        let initial: String =
-            entry.provider_label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        el().size(size, size)
-            .radius(size * 0.28)
-            .fill(p.control)
-            .items_center()
-            .justify_center()
-            .child(text(initial).font(rune::TextStyle::new(size * 0.62, 600.0)).color(p.text2))
-    })
+    if let Some(slug) = slug
+        && let Some(logo) = aiden_icons::provider_logo(slug)
+    {
+        let mark = icon(&logo.icon, size);
+        return if logo.multicolor { mark } else { mark.color(ink.mark) };
+    }
+    let initial: String = entry
+        .provider_label
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_owned());
+    let em = font_size * INITIAL_EM;
+    el().size(size, size).radius(size * 0.28).fill(p.control).items_center().justify_center().child(
+        text(initial).font(rune::TextStyle { line_height: em, ..rune::TextStyle::new(em, 600.0) }).color(ink.initial),
+    )
+}
+
+/// How far below its `mt-0.5` the detail card's 16 pt mark sits. The mark's `<span>` is a block
+/// whose one line box (`leading` 1.5 of the UI font) holds the `ProviderIcon` on its baseline: an
+/// image or mono mark sits there by its bottom edge, the initial tile (`inline-flex`) by its
+/// letter's baseline, which lies lower in the line.
+fn card_mark_drop(entry: &ModelEntry, artwork: bool, t: &Type) -> f32 {
+    const SIZE: f32 = 16.0;
+    let line_height = t.ui_font_size * 1.5;
+    let baseline = line_height - aiden_theme::font_metrics::inline_block_descent(t.ui_font_size, line_height);
+    let mark_baseline = if draws_initial(entry, artwork) {
+        let em = t.ui_font_size * INITIAL_EM;
+        (SIZE - em) / 2.0 + aiden_theme::font_metrics::leading_none_baseline(em)
+    } else {
+        SIZE
+    };
+    (baseline - mark_baseline).max(0.0)
+}
+
+/// Whether `entry` draws as the initial tile (no artwork, no logo).
+fn draws_initial(entry: &ModelEntry, artwork: bool) -> bool {
+    !artwork
+        && aiden_provider_prefs::pi_provider_display::resolve_provider_icon_slug(&entry.provider_id, Some(&entry.model))
+            .and_then(aiden_icons::provider_logo)
+            .is_none()
 }
 
 struct RowCtx<'a> {
+    /// Decodes a row's custom provider artwork (`ModelsHost::provider_artwork`).
+    artwork: &'a dyn Fn(&aiden_json::Value) -> Option<rune::Pixels>,
     list_key: &'a str,
     selected: &'a str,
     preview: Option<&'a str>,
     pinned: &'a [String],
     platform: KeyboardPlatform,
+}
+
+impl RowCtx<'_> {
+    fn artwork(&self, entry: &ModelEntry) -> Option<rune::Pixels> {
+        entry.provider_artwork.as_ref().and_then(|a| (self.artwork)(a))
+    }
 }
 
 fn model_row<H: ModelsHost + 'static>(
@@ -485,7 +573,7 @@ fn model_row<H: ModelsHost + 'static>(
         .radius(RADII.menu)
         .hover_group()
         .fill(if on { p.list_selection } else { aiden_ui::pal::CLEAR })
-        .child(provider_mark_for(entry, 16.0, p))
+        .child(provider_mark(entry, 16.0, t.ui_font_size, MarkInk::tertiary(p), cx.artwork(entry), p))
         .child(
             col().grow(1.0).min_w(0.0).child(label).child(
                 text(format!("{}{}", entry.provider_label, deployment_suffix(entry)))
@@ -524,7 +612,10 @@ pub fn model_list<H: ModelsHost + 'static>(
     let model = list_model(&entries, &selected, ui, &prefs, true);
     let preview = model.effective_preview(ui.preview.as_deref());
     let platform = KeyboardPlatform::from_host(host.platform());
+    let artwork = |a: &aiden_json::Value| host.provider_artwork(a);
+    let dynamic_label = props.label_for.map(|f| f(host));
     let cx = RowCtx {
+        artwork: &artwork,
         list_key: props.key,
         selected: &selected,
         preview: preview.as_deref(),
@@ -542,7 +633,7 @@ pub fn model_list<H: ModelsHost + 'static>(
             text_input(&ui.search, t.regular)
                 .key(filter_key(props.key))
                 .role("combobox")
-                .label(props.label)
+                .label(dynamic_label.clone().unwrap_or_else(|| props.label.to_owned()))
                 .expanded(true)
                 .single_line()
                 .placeholder(props.placeholder, p.text2)
@@ -641,7 +732,7 @@ pub fn model_list<H: ModelsHost + 'static>(
         );
     section = match labelled_by {
         Some(k) => section.labelled_by(k.to_owned()),
-        None => section.label("Models"),
+        None => section.label(dynamic_label.unwrap_or_else(|| "Models".to_owned())),
     };
     section
 }
@@ -656,6 +747,7 @@ pub fn detail_card(
     also_via: Option<&str>,
     metadata_loading: bool,
     vh: f32,
+    artwork: Option<rune::Pixels>,
     p: &Pal,
     t: &Type,
 ) -> Option<El> {
@@ -713,7 +805,14 @@ pub fn detail_card(
                 .items_start()
                 .gap(8.0)
                 .min_w(0.0)
-                .child(el().mt(2.0).child(provider_mark_for(entry, 16.0, p)))
+                .child(el().mt(2.0 + card_mark_drop(entry, artwork.is_some(), t)).child(provider_mark(
+                    entry,
+                    16.0,
+                    t.ui_font_size,
+                    MarkInk::inherited_tertiary(p),
+                    artwork,
+                    p,
+                )))
                 .child(head),
         );
     if caps.is_empty() && rows.is_empty() {

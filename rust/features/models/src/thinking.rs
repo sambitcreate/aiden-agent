@@ -188,3 +188,45 @@ pub fn thinking_control<S: 'static>(props: ThinkingProps<'_, S>, ui: &ThinkingUi
     }
     el().key(key.to_owned()).w(72.0).h(32.0).child(group)
 }
+
+/// `ReasoningVisibilityControl` (renderer/components/reasoning-visibility-control.tsx): the
+/// composer's switch for a local model's reasoning, shown where a local stop or model has no
+/// effort levels. It changes presentation only.
+pub fn reasoning_visibility_control<S: 'static>(
+    key: &str,
+    visible: bool,
+    disabled: bool,
+    on_change: fn(&mut S, bool),
+    p: &Pal,
+    t: &Type,
+) -> El {
+    use aiden_ui::ShapeExt;
+    let label = if visible { "Hide local model reasoning" } else { "Show local model reasoning" };
+    let ink = if visible { p.text2 } else { p.text3 };
+    let glyph = if visible { &aiden_icons::lucide::EYE } else { &aiden_icons::lucide::EYE_OFF };
+    let mut switch = rune::row()
+        .key(key.to_owned())
+        .role("switch")
+        .label(label)
+        .checked(visible)
+        .help(format!("{label}. This changes presentation only; the model's reasoning effort is unchanged."))
+        .min_h(28.0)
+        .items_center()
+        .gap(6.0)
+        .px(8.0)
+        .py(2.0)
+        .button_shape()
+        .fill(p.control.alpha(p.control.a * 0.5))
+        .child(rune::icon(glyph, 14.0).color(ink))
+        .child(text("Reasoning").font(t.small).color(ink).nowrap());
+    if disabled {
+        switch = switch.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
+    } else {
+        switch = switch
+            .focusable(true)
+            .hover_fill(p.list_hover)
+            .focus_fill(p.list_selection)
+            .on_press(move |s: &mut S| on_change(s, !visible));
+    }
+    switch
+}

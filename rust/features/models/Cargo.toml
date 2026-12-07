@@ -17,6 +17,7 @@ aiden-keymap.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-provider-prefs.workspace = true
+aiden-composer-core.workspace = true
 aiden-shared.workspace = true
 regex.workspace = true
 icu_normalizer.workspace = true

@@ -545,6 +545,7 @@ struct PendingApproval {
 }
 
 type ChatDeletingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+type ReasoningVisibilityProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
 
 struct Inner {
     deps: ServiceDeps,
@@ -554,6 +555,7 @@ struct Inner {
     chat_store: Mutex<Option<Arc<ChatStore>>>,
     owed_turns: Mutex<Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>>,
     is_chat_deleting: Mutex<Option<ChatDeletingProbe>>,
+    show_local_model_reasoning: Mutex<Option<ReasoningVisibilityProbe>>,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
@@ -593,6 +595,7 @@ impl GenerationService {
             chat_store: Mutex::new(None),
             owed_turns: Mutex::new(None),
             is_chat_deleting: Mutex::new(None),
+            show_local_model_reasoning: Mutex::new(None),
             on_person_wrote: Mutex::new(None),
             admission: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
@@ -684,6 +687,13 @@ impl GenerationService {
     /// Registers a probe identifying chats currently being deleted (blocks run-input admission).
     pub fn with_is_chat_deleting(self, probe: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
         *lock(&self.0.is_chat_deleting) = Some(probe);
+        self
+    }
+
+    /// Reads `showLocalModelReasoning` at each turn's start instead of the fixed
+    /// [`ServiceDeps::show_local_model_reasoning`], as TS reads settings per turn.
+    pub fn with_show_local_model_reasoning(self, probe: Arc<dyn Fn() -> Option<bool> + Send + Sync>) -> Self {
+        *lock(&self.0.show_local_model_reasoning) = Some(probe);
         self
     }
 
@@ -1084,7 +1094,9 @@ impl GenerationService {
             extras,
         );
         let accepts_images = model.accepts_images();
-        let expose = should_expose_reasoning(deployment, deps.show_local_model_reasoning);
+        let show_local =
+            lock(&self.0.show_local_model_reasoning).clone().map_or(deps.show_local_model_reasoning, |probe| probe());
+        let expose = should_expose_reasoning(deployment, show_local);
         let projector = Arc::new(Projector::new(
             self.0.deps.sink.clone(),
             owner.clone(),
