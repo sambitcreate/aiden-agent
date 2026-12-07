@@ -2052,12 +2052,8 @@
       "reason": "ci.yml apple job and release.yml run the CUA-S1 form-fill Swift package tests."
     },
     {
-      "script": "test:e2e",
-      "reason": "release.yml runs the deterministic Playwright Electron E2E gate (ci.yml shards it via scripts/ci-e2e-shards.mjs)."
-    },
-    {
       "script": "test:e2e:diagnostics:production",
-      "reason": "release.yml verifies the production-profile diagnostics support workflow."
+      "reason": "release.yml macos-e2e-diagnostics job verifies the production-profile diagnostics support workflow."
     },
     {
       "script": "test:e2e:diagnostics:production:run",
@@ -2116,8 +2112,20 @@
       "reason": "Local timing budget benchmark for main/services/create-images/run-ledger.perf.test.ts."
     },
     {
+      "script": "test:e2e",
+      "reason": "Local full-suite Electron E2E command; both ci.yml and release.yml shard the deterministic E2E gate via scripts/ci-e2e-shards.mjs."
+    },
+    {
+      "script": "test:e2e:follow-through",
+      "reason": "Single-spec local Electron E2E shortcut; tests/e2e/follow-through-lifecycle.spec.ts runs in ci.yml and release.yml via scripts/ci-e2e-shards.mjs."
+    },
+    {
       "script": "test:e2e:list",
       "reason": "Developer inspection helper that lists Playwright specs without executing tests."
+    },
+    {
+      "script": "test:e2e:workspace-panel",
+      "reason": "Single-spec local Electron E2E shortcut; tests/e2e/workspace-panel.spec.ts runs in ci.yml and release.yml via scripts/ci-e2e-shards.mjs."
     },
     {
       "script": "test:e2e:live:lmstudio",

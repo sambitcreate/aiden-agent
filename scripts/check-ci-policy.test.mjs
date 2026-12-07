@@ -1295,29 +1295,60 @@ test("Pullfrog uses immutable action source and frozen local runtime with OIDC",
 
 test("every release build and publisher requires main even on manual dispatch", async () => {
   const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
-  const required = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
-  for (const name of ["release", "linux-release", "publish"]) assert.equal(jobs[name].if, required);
-  const releaseSteps = jobs.release.steps;
-  const nativeTestsIndex = releaseSteps.findIndex((step) => step.run === "npm run test:native");
-  const formFillIndex = releaseSteps.findIndex(
+  const mainEnabled = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
+  const mainPublish =
+    "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";
+  assert.equal(jobs.prepare.if, mainEnabled);
+  for (const name of [
+    "macos-build",
+    "unit",
+    "apple",
+    "macos-e2e",
+    "macos-e2e-diagnostics",
+    "release",
+    "linux-release",
+    "publish",
+  ]) {
+    assert.equal(jobs[name].if, mainPublish, `release.yml:${name} must require main and publish`);
+  }
+  assert.deepEqual([jobs.release.needs].flat().toSorted(), [
+    "apple",
+    "macos-build",
+    "macos-e2e",
+    "macos-e2e-diagnostics",
+    "prepare",
+    "unit",
+  ]);
+  const appleSteps = jobs.apple.steps;
+  const nativeTestsIndex = appleSteps.findIndex((step) => step.run === "npm run test:native");
+  const formFillIndex = appleSteps.findIndex(
     (step) => step.run === "npm run test:form-fill:native",
-  );
-  const e2eIndex = releaseSteps.findIndex((step) => step.run === "npm run test:e2e");
-  const workerSmokeIndex = releaseSteps.findIndex(
-    (step) => step.run === "npm run test:subagent-worker-smoke:run",
   );
   assert.ok(
     nativeTestsIndex >= 0 && formFillIndex > nativeTestsIndex,
-    "release must run CUA-S1 form-fill Swift tests",
+    "release apple job must run CUA-S1 form-fill Swift tests",
+  );
+  assert.equal(appleSteps[formFillIndex]["continue-on-error"], undefined);
+
+  const e2eStep = jobs["macos-e2e"].steps.find((step) =>
+    String(step.run ?? "").includes("node scripts/ci-e2e-shards.mjs"),
+  );
+  assert.ok(e2eStep, "release macos-e2e job must run sharded Electron E2E");
+  assert.equal(e2eStep["continue-on-error"], undefined);
+
+  const diagSteps = jobs["macos-e2e-diagnostics"].steps;
+  const workerSmokeIndex = diagSteps.findIndex(
+    (step) => step.run === "npm run test:subagent-worker-smoke:run",
+  );
+  const prodDiagIndex = diagSteps.findIndex(
+    (step) => step.run === "npm run test:e2e:diagnostics:production",
   );
   assert.ok(
-    e2eIndex >= 0 && workerSmokeIndex > e2eIndex,
-    "release must run subagent worker smoke after Electron E2E builds bundles",
+    workerSmokeIndex >= 0 && prodDiagIndex > workerSmokeIndex,
+    "release macos-e2e-diagnostics job must run subagent worker smoke and production diagnostics",
   );
-  for (const index of [formFillIndex, workerSmokeIndex]) {
-    assert.equal(releaseSteps[index].if, "${{ steps.version.outputs.publish == 'true' }}");
-    assert.equal(releaseSteps[index]["continue-on-error"], undefined);
-  }
+  assert.equal(diagSteps[workerSmokeIndex]["continue-on-error"], undefined);
+  assert.equal(diagSteps[prodDiagIndex]["continue-on-error"], undefined);
 });
 
 test("server-bundle workflow runs CLI tests on a keyless bundle before building and packing the keyed tarball", async () => {
@@ -1560,7 +1591,7 @@ function assertReleaseStagingAndPublishPolicy(raw) {
   );
 
   const publishSteps = jobs.publish.steps;
-  assert.deepEqual([jobs.publish.needs].flat().toSorted(), ["linux-release", "release"]);
+  assert.deepEqual([jobs.publish.needs].flat().toSorted(), ["linux-release", "prepare", "release"]);
   const downloads = publishSteps.filter((step) =>
     String(step.uses ?? "").startsWith("actions/download-artifact@"),
   );
@@ -1831,7 +1862,7 @@ function assertMacosReleaseProvenance(workflow) {
   const macJob = workflowJob(workflow, "release");
   assert.match(
     macJob,
-    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main'(?: && needs\.prepare\.outputs\.publish == 'true')? \}\}$/mu,
     "Non-main dispatches must not build or attest macOS releases",
   );
   assertJobPermissions(
@@ -1887,7 +1918,7 @@ function assertLinuxReleaseProvenance(workflow) {
   const linuxJob = workflowJob(workflow, "linux-release");
   assert.match(
     linuxJob,
-    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main'(?: && needs\.prepare\.outputs\.publish == 'true')? \}\}$/mu,
     "Non-main dispatches must not bypass provenance by skipping attestation",
   );
   assertJobPermissions(
@@ -1942,7 +1973,7 @@ function assertPublishReleaseProvenance(workflow) {
   const publishJob = workflowJob(workflow, "publish");
   assert.match(
     publishJob,
-    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main'(?: && needs\.prepare\.outputs\.publish == 'true')? \}\}$/mu,
     "Non-main dispatches must not publish releases",
   );
   assertJobPermissions(
@@ -2611,7 +2642,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     );
   }
 
-  const releaseTypeCheckStep = releaseWorkflow.jobs.release.steps.find(
+  const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
     (step) => step.name === "Verify TypeScript",
   );
   assert.ok(releaseTypeCheckStep, "release.yml must include Verify TypeScript step");
@@ -3002,7 +3033,11 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "ci.yml:verify",
     "linux-installers.yml:build",
     "release.yml:linux-release",
+    "release.yml:macos-build",
+    "release.yml:macos-e2e",
+    "release.yml:macos-e2e-diagnostics",
     "release.yml:release",
+    "release.yml:unit",
   ]);
   assert.deepEqual(packagingJobs.toSorted(), [
     "ci.yml:linux",
@@ -3015,10 +3050,8 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   const releaseJobs = parsed.get("release.yml").doc.jobs;
   const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
 
-  // Playwright Chromium cache in release.yml as well as ci.yml unit.
-  const releasePlaywright = releaseJobs.release.steps.find(
-    (step) => step.id === "playwright-cache",
-  );
+  // Playwright Chromium cache in release.yml unit as well as ci.yml unit.
+  const releasePlaywright = releaseJobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(releasePlaywright?.uses, CACHE_ACTION);
   assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
 
@@ -3042,12 +3075,12 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.match(fedoraCargo.with.key, /fedora-44/u);
   assert.doesNotMatch(ubuntuCargo.with.key, /fedora-44/u);
 
-  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml release.
+  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml unit.
   for (const [label, job] of [
     ["server-bundle", parsed.get("server-bundle.yml").doc.jobs.bundle],
     ["ci-static", ciJobs.static],
     ["ci-unit", ciJobs.unit],
-    ["release", releaseJobs.release],
+    ["release-unit", releaseJobs.unit],
   ]) {
     const setupNode = job.steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
     assert.match(
@@ -3810,27 +3843,32 @@ function assertFailureReceiptWorkflowPolicy({ ciWorkflow, releaseWorkflow }) {
     assert.ok(receiptCommands >= 1, `${workflowName} must build sanitized failure receipts`);
   }
 
-  const releaseSteps = parse(releaseWorkflow).jobs.release.steps;
-  const e2eStep = releaseSteps.find((step) => step.name === "Run deterministic Electron E2E gate");
-  const diagStep = releaseSteps.find(
+  const parsedRelease = parse(releaseWorkflow);
+  const e2eJobSteps = parsedRelease.jobs["macos-e2e"]?.steps ?? [];
+  const diagJobSteps = parsedRelease.jobs["macos-e2e-diagnostics"]?.steps ?? [];
+  const e2eStep = e2eJobSteps.find((step) => step.name === "Run deterministic Electron E2E gate");
+  const diagStep = diagJobSteps.find(
     (step) => step.name === "Verify production-profile diagnostics support workflow",
   );
   assert.ok(e2eStep?.id, "release.yml E2E gate must declare a step id");
   assert.ok(diagStep?.id, "release.yml production diagnostics E2E gate must declare a step id");
 
-  const expectedOutcomeGate = `(steps.${e2eStep.id}.outcome == 'failure' || steps.${diagStep.id}.outcome == 'failure')`;
-  for (const stepName of [
-    "Build sanitized E2E failure receipt",
-    "Upload sanitized E2E failure receipt",
+  for (const [jobLabel, jobSteps, stepId] of [
+    ["macos-e2e", e2eJobSteps, e2eStep.id],
+    ["macos-e2e-diagnostics", diagJobSteps, diagStep.id],
   ]) {
-    const step = releaseSteps.find((entry) => entry.name === stepName);
-    assert.ok(step?.if, `release.yml ${stepName} must have an if condition`);
-    assert.ok(
-      step.if.includes("failure()") &&
-        step.if.includes("steps.version.outputs.publish == 'true'") &&
-        step.if.includes(expectedOutcomeGate),
-      `release.yml ${stepName} must gate on E2E step failure outcomes`,
-    );
+    const expectedOutcomeGate = `steps.${stepId}.outcome == 'failure'`;
+    for (const stepName of [
+      "Build sanitized E2E failure receipt",
+      "Upload sanitized E2E failure receipt",
+    ]) {
+      const step = jobSteps.find((entry) => entry.name === stepName);
+      assert.ok(step?.if, `release.yml:${jobLabel} ${stepName} must have an if condition`);
+      assert.ok(
+        step.if.includes("failure()") && step.if.includes(expectedOutcomeGate),
+        `release.yml:${jobLabel} ${stepName} must gate on E2E step failure outcome`,
+      );
+    }
   }
 }
 
@@ -3866,8 +3904,8 @@ test("workflow failure receipts require explicit details argument and gate relea
       (s) => s,
       (s) =>
         s.replace(
-          "- name: Upload sanitized E2E failure receipt\n        if: ${{ failure() && steps.version.outputs.publish == 'true' && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure') }}",
-          "- name: Upload sanitized E2E failure receipt\n        if: ${{ failure() && steps.version.outputs.publish == 'true' }}",
+          "- name: Upload sanitized E2E failure receipt\n        if: ${{ failure() && steps.e2e.outcome == 'failure' }}",
+          "- name: Upload sanitized E2E failure receipt\n        if: ${{ failure() }}",
         ),
     ],
   ]) {
