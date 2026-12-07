@@ -147,6 +147,7 @@ jobs:
         include:
           - lane: core-git
             runner: ubuntu-24.04
+            chromium: true
           - lane: runtime-subagents
             runner: ubuntu-24.04
           - lane: renderer-other
@@ -200,12 +201,18 @@ jobs:
         if: ${{ matrix.chromium == true }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/Library/Caches/ms-playwright
+          path: |
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install Playwright Chromium for Generative UI containment
         if: ${{ matrix.chromium == true && steps.playwright-cache.outputs.cache-hit != 'true' }}
         run: npx playwright install chromium
+
+      - name: Install Playwright Chromium system dependencies
+        if: ${{ matrix.chromium == true && runner.os == 'Linux' }}
+        run: npx playwright install-deps chromium
 
       - name: Run assigned regression tests and prerequisites
         env:
