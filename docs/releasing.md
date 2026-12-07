@@ -118,7 +118,7 @@ SLSA v1 build provenance using GitHub's OIDC identity and uploads it to the
 repository's attestation API with `create-storage-record: false` and
 `push-to-registry: false`, adding no separately managed signing key.
 
-Across the three `release.yml` jobs, all 14 GitHub Release assets carry SLSA v1
+Across the three packaging and publishing `release.yml` jobs (`release`, `linux-release`, and `publish`), all 14 GitHub Release assets carry SLSA v1
 provenance:
 
 - **`release` (`macos-26`)**: attests `Aiden-Agent-Beta-<version>-arm64.dmg`,

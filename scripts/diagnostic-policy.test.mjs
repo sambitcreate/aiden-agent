@@ -191,7 +191,7 @@ test("release runs signed packaged diagnostics acceptance before publication", (
 test("release installs Chromium before JavaScript containment tests", () => {
   const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
   const install = release.indexOf("run: npx playwright install chromium");
-  const testSuite = release.indexOf("run: npm test");
+  const testSuite = release.indexOf("run: node scripts/run-ci-tests.mjs --lane");
   assert.ok(install >= 0 && testSuite > install);
 });
 
@@ -259,20 +259,29 @@ function assertDesktopWorkflowDiagnosticsPolicy({ ciSource, releaseSource }) {
     /- name: Verify production-profile diagnostics support workflow\n\s+id:\s*([A-Za-z0-9_-]+)/u,
   )?.[1];
   assert.ok(e2eGateId && prodDiagId, "release.yml must assign step IDs to both Electron E2E steps");
-  const expectedGate = `(steps.${e2eGateId}.outcome == 'failure' || steps.${prodDiagId}.outcome == 'failure')`;
 
-  for (const stepName of [
-    "Build sanitized E2E failure receipt",
-    "Upload sanitized E2E failure receipt",
+  for (const [jobName, stepId] of [
+    ["macos-e2e", e2eGateId],
+    ["macos-e2e-diagnostics", prodDiagId],
   ]) {
-    const stepBlock = releaseSource.match(
-      new RegExp(`- name: ${stepName}\\n([\\s\\S]*?)(?=\\n\\s*- name:|$)`, "u"),
+    const jobBlock = releaseSource.match(
+      new RegExp(`(?:^|\\n) {2}${jobName}:\\n([\\s\\S]*?)(?=\\n {2}[A-Za-z0-9_-]+:\\n|$)`, "u"),
     )?.[1];
-    assert.ok(stepBlock, `release.yml missing step: ${stepName}`);
-    assert.ok(
-      stepBlock.includes(expectedGate),
-      `release.yml ${stepName} must be gated on ${expectedGate}`,
-    );
+    assert.ok(jobBlock, `release.yml missing job: ${jobName}`);
+    const expectedGate = `steps.${stepId}.outcome == 'failure'`;
+    for (const stepName of [
+      "Build sanitized E2E failure receipt",
+      "Upload sanitized E2E failure receipt",
+    ]) {
+      const stepBlock = jobBlock.match(
+        new RegExp(`- name: ${stepName}\\n([\\s\\S]*?)(?=\\n\\s*- name:|$)`, "u"),
+      )?.[1];
+      assert.ok(stepBlock, `release.yml:${jobName} missing step: ${stepName}`);
+      assert.ok(
+        stepBlock.includes(expectedGate),
+        `release.yml:${jobName} ${stepName} must be gated on ${expectedGate}`,
+      );
+    }
   }
 }
 
@@ -308,11 +317,7 @@ test("desktop workflows upload only fixed sanitized receipts, pass 4 receipt arg
     [
       "ungated E2E receipt in release.yml",
       (s) => s,
-      (s) =>
-        s.replace(
-          " && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure')",
-          "",
-        ),
+      (s) => s.replace(" && steps.e2e.outcome == 'failure'", ""),
     ],
   ]) {
     assert.throws(

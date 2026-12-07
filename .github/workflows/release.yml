@@ -21,14 +21,359 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  # Check once on Ubuntu whether the declared package.json version is unpublished
+  # so normal main merges between releases consume zero macOS or Linux release runners.
+  prepare:
+    name: Resolve declared release version
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+
+      - name: Resolve the declared release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_version="$(node -p "require('./package.json').version")"
+          base_tag_match="$(git ls-remote --tags origin "refs/tags/v${base_version}")"
+          base_tag_exists=false
+          if [[ -n "$base_tag_match" ]]; then
+            base_tag_exists=true
+          fi
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output --announce-existing
+
+  # Build macOS production bundles and native helpers once to feed the sharded E2E jobs,
+  # and run static, consumer, diagnostics, and branding verification in the same job.
+  macos-build:
+    name: macOS release build and static checks
+    needs: prepare
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    outputs:
+      artifact-name: ${{ steps.bundle.outputs.name }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      # Advisory: lists models pi.dev offers that the pinned Pi catalog doesn't
+      # bundle, in the job summary and as warnings. It never blocks a release.
+      - name: Check built-in model lists against the live catalogs
+        continue-on-error: true
+        timeout-minutes: 3
+        run: npm run models:check
+
+      - name: Verify Homebrew and website release consumers
+        run: npm run release:check-consumers
+
+      - name: Verify TypeScript
+        run: npm run type-check
+
+      - name: Verify E2E TypeScript
+        run: npm run type-check:e2e
+
+      - name: Verify formatting
+        run: npm run format:check
+
+      - name: Verify lint
+        run: npm run lint
+
+      - name: Verify diagnostics privacy and storage contracts
+        run: npm run test:diagnostics
+
+      - name: Verify branding, updater, and release policy
+        run: npm run test:branding
+
+      - name: Build production bundles once
+        run: npm run build
+
+      - name: Build required macOS native helpers
+        run: npm run build:native
+
+      - name: Package production bundles and native helpers
+        id: bundle
+        run: |
+          tar -cf "$RUNNER_TEMP/release-desktop-build.tar" build
+          echo "name=release-desktop-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload production build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ runner.temp }}/release-desktop-build.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Run the four unit-test lanes on separate runners (matching ci.yml) to avoid
+  # 3-vCPU contention flakes on a single macOS VM.
+  unit:
+    name: Desktop release tests (${{ matrix.lane }})
+    needs: prepare
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: core-git
+            runner: ubuntu-24.04
+          - lane: runtime-subagents
+            runner: ubuntu-24.04
+          - lane: renderer-other
+            runner: ubuntu-24.04
+          - lane: macos
+            runner: macos-26
+            chromium: true
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/cli/package-lock.json
+
+      - name: Install Linux test dependencies
+        if: ${{ runner.os == 'Linux' }}
+        run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev gnome-keyring dbus-x11
+
+      - name: Restore Cargo cache
+        if: ${{ matrix.lane == 'macos' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/computer-use-broker-test
+          key: cargo-computer-use-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/computer-use-broker/rust-toolchain.toml', 'native/computer-use-broker/Cargo.lock') }}
+          restore-keys: |
+            cargo-computer-use-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Restore Playwright Chromium cache
+        id: playwright-cache
+        if: ${{ matrix.chromium == true }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium for Generative UI containment
+        if: ${{ matrix.chromium == true && steps.playwright-cache.outputs.cache-hit != 'true' }}
+        run: npx playwright install chromium
+
+      - name: Run assigned regression tests and prerequisites
+        env:
+          AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
+        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary
+
+  apple:
+    name: Apple native Swift tests
+    needs: prepare
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+
+      - name: Run Apple Foundation Models tests
+        run: npm run test:native
+
+      - name: Run CUA-S1 form-fill Swift tests
+        run: npm run test:form-fill:native
+
+  macos-e2e:
+    name: macOS release E2E (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [prepare, macos-build]
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+
+      - name: Restore recorded E2E spec timings
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: test-results/e2e-spec-timings.json
+          key: e2e-spec-timings-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            e2e-spec-timings-v1-${{ github.sha }}-
+            e2e-spec-timings-v1-
+          enableCrossOsArchive: true
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Download production build
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: ${{ needs.macos-build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/release-desktop-build
+
+      - name: Restore production build
+        run: tar -xf "$RUNNER_TEMP/release-desktop-build/release-desktop-build.tar"
+
+      - name: Run deterministic Electron E2E gate
+        id: e2e
+        env:
+          AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
+          AIDEN_E2E_TIMINGS_PLATFORM: darwin
+          AIDEN_E2E_RUNNER: macos
+        run: node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Build sanitized E2E failure receipt
+        if: ${{ failure() && steps.e2e.outcome == 'failure' }}
+        run: npm run diagnostics:failure-receipt -- test-results/e2e-safe-receipt.json electron-e2e test-failed test-results/safe-test-details.json
+
+      - name: Upload sanitized E2E failure receipt
+        if: ${{ failure() && steps.e2e.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: playwright-e2e-release-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: test-results/e2e-safe-receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-e2e-diagnostics:
+    name: macOS release worker smoke and production diagnostics
+    needs: [prepare, macos-build]
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Download production build
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: ${{ needs.macos-build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/release-desktop-build
+
+      - name: Restore production build
+        run: tar -xf "$RUNNER_TEMP/release-desktop-build/release-desktop-build.tar"
+
+      - name: Verify subagent inference worker in pinned Electron
+        run: npm run test:subagent-worker-smoke:run
+
+      - name: Verify production-profile diagnostics support workflow
+        id: e2e_diagnostics
+        run: npm run test:e2e:diagnostics:production
+
+      - name: Build sanitized E2E failure receipt
+        if: ${{ failure() && steps.e2e_diagnostics.outcome == 'failure' }}
+        run: npm run diagnostics:failure-receipt -- test-results/e2e-safe-receipt.json electron-e2e test-failed test-results/safe-test-details.json
+
+      - name: Upload sanitized E2E failure receipt
+        if: ${{ failure() && steps.e2e_diagnostics.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: playwright-e2e-release-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/e2e-safe-receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs:
+      - prepare
+      - macos-build
+      - unit
+      - apple
+      - macos-e2e
+      - macos-e2e-diagnostics
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
     permissions:
       contents: read
       id-token: write
       attestations: write
     runs-on: macos-26
-    timeout-minutes: 240
+    timeout-minutes: 60
     environment: release
     outputs:
       artifact-name: ${{ steps.artifact.outputs.name }}
@@ -43,9 +388,6 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            packages/cli/package-lock.json
 
       - name: Resolve the declared release version
         id: version
@@ -86,7 +428,6 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            build/computer-use-broker-test
             build/computer-use-broker-cargo
           key: cargo-computer-use-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/computer-use-broker/rust-toolchain.toml', 'native/computer-use-broker/Cargo.lock') }}
           restore-keys: |
@@ -96,91 +437,6 @@ jobs:
       - name: Install locked dependencies
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm ci
-
-      - name: Restore Playwright Chromium cache
-        id: playwright-cache
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/Library/Caches/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Playwright Chromium for Generative UI containment
-        if: ${{ steps.version.outputs.publish == 'true' && steps.playwright-cache.outputs.cache-hit != 'true' }}
-        run: npx playwright install chromium
-
-      # Advisory: lists models pi.dev offers that the pinned Pi catalog doesn't
-      # bundle, in the job summary and as warnings. It never blocks a release.
-      - name: Check built-in model lists against the live catalogs
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        run: npm run models:check
-
-      - name: Verify Homebrew and website release consumers
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run release:check-consumers
-
-      - name: Verify TypeScript
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run type-check
-
-      - name: Verify formatting
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run format:check
-
-      - name: Verify lint
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run lint
-
-      - name: Verify diagnostics privacy and storage contracts
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:diagnostics
-
-      - name: Verify branding, updater, and release policy
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:branding
-
-      - name: Run JavaScript, TypeScript, and Computer Use tests
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        env:
-          AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
-        run: npm test
-
-      - name: Run Apple Foundation Models tests
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:native
-
-      - name: Run CUA-S1 form-fill Swift tests
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:form-fill:native
-
-      - name: Run deterministic Electron E2E gate
-        id: e2e
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:e2e
-
-      - name: Verify subagent inference worker in pinned Electron
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:subagent-worker-smoke:run
-
-      - name: Verify production-profile diagnostics support workflow
-        id: e2e_diagnostics
-        if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run test:e2e:diagnostics:production
-
-      - name: Build sanitized E2E failure receipt
-        if: ${{ failure() && steps.version.outputs.publish == 'true' && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure') }}
-        run: npm run diagnostics:failure-receipt -- test-results/e2e-safe-receipt.json electron-e2e test-failed test-results/safe-test-details.json
-
-      - name: Upload sanitized E2E failure receipt
-        if: ${{ failure() && steps.version.outputs.publish == 'true' && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure') }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: playwright-e2e-release-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-results/e2e-safe-receipt.json
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Prepare App Store Connect key
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -270,7 +526,8 @@ jobs:
 
   linux-release:
     # Manual dispatches from other refs must not publish unattested Linux assets.
-    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    needs: prepare
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -454,13 +711,14 @@ jobs:
           retention-days: 2
 
   publish:
-    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
     permissions:
       contents: write
       id-token: write
       attestations: write
     name: Publish verified desktop release
     needs:
+      - prepare
       - release
       - linux-release
     runs-on: ubuntu-24.04
