@@ -415,3 +415,303 @@ fn e2e_recording_a_shortcut_releases_the_quick_chat_global_shortcut_until_it_end
     assert!(!app.state().menu.recording_suspended(), "Escape ends the recording");
     assert_eq!(claimed(&app), Some(true), "Quick Chat's global shortcut is claimed again");
 }
+
+/// LM Studio with `count` discovered chat models, onboarded.
+fn launch_with_models(count: usize) -> (AppHarness, String, Vec<String>) {
+    let catalog = (0..count).map(|i| format!("Aiden E2E Model {i:02}")).collect();
+    let opts = Options { catalog: Some(catalog), ..Options::default().with_workspace("Aiden E2E workspace") };
+    let mut app = AppHarness::launch(opts);
+    app.finish_lm_studio_onboarding();
+    let provider = app.state().providers.selection.provider_id.clone();
+    let models = app.state().providers.list.iter().find(|p| p.id == provider).map(|p| p.models.clone()).unwrap();
+    (app, provider, models)
+}
+
+/// The Other models row for `model` in Quick Chat's picker.
+fn qc_row_key(provider: &str, model: &str) -> String {
+    aiden_feature_models::list::row_key(
+        aiden_feature_models::popover::LIST_KEY,
+        &aiden_provider_prefs::model_picker_data::encode_selection(provider, model),
+    )
+}
+
+/// The main window's saved new-chat model (`lastProviderId` / `lastModel`).
+fn saved_new_chat_model(app: &AppHarness) -> (Option<Value>, Option<Value>) {
+    let raw = app.state().services.settings.get_raw().ok();
+    let get = |key: &str| {
+        raw.as_ref().and_then(|v| v.get(key)).map(|v| serde_json::to_value(v).expect("settings value json"))
+    };
+    (get("lastProviderId"), get("lastModel"))
+}
+
+/// `key`'s rect in the Quick Chat window, read even while an open popover makes it inert.
+/// Opens Quick Chat's model popover and lets the window settle at its `starter-popover` size.
+fn open_qc_model_popover(app: &mut AppHarness) {
+    assert!(app.quick_chat.click(aiden_feature_models::popover::TRIGGER_KEY), "the model trigger opens the popover");
+    app.wait_until("Quick Chat grows to its popover size", |a| {
+        let (w, h) = a.quick_chat.viewport();
+        (w, h)
+            == (
+                QUICK_CHAT_STAGE_SIZES_STARTER_POPOVER.width as f32,
+                QUICK_CHAT_STAGE_SIZES_STARTER_POPOVER.height as f32,
+            )
+    });
+    app.pump();
+}
+
+fn qc_rect(app: &AppHarness, key: &str) -> [f32; 4] {
+    app.quick_chat
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+        .unwrap_or_else(|| panic!("`{key}` in Quick Chat"))
+        .target
+}
+
+/// `FloatingComposer` reuses `AgentModelPopover` (`showDetails={false}`): Quick Chat opens the
+/// main window's Agent Slider popover above its trigger (side top, align end), with Other models
+/// and its filter but no detail card. A pick there is Quick Chat's own: the main window's
+/// new-chat model stays.
+#[test]
+fn quick_chat_picker_is_the_agent_slider_popover_and_keeps_its_pick_local() {
+    use aiden_feature_models::popover::{OTHER_MODELS_KEY, POPOVER_KEY, THUMB_KEY, TRIGGER_KEY};
+    let (mut app, provider, models) = launch_with_models(3);
+    let main_before = app.state().providers.selection.clone();
+    let saved_before = saved_new_chat_model(&app);
+    open_quick_chat(&mut app);
+    let start = app.quick_chat_state().selected_model.clone();
+    assert_eq!((start.provider_id.as_str(), start.model.as_str()), (provider.as_str(), main_before.model.as_str()));
+    let target = models.iter().find(|m| **m != start.model).cloned().expect("another model");
+    // The main window's picker lists the same entries Quick Chat's does.
+    let target_label = aiden_feature_models::list::model_entries(app.state())
+        .0
+        .into_iter()
+        .find(|e| e.provider_id == provider && e.model == target)
+        .map(|e| e.label)
+        .expect("the target's entry");
+    let other = models.iter().find(|m| **m != target).cloned().expect("a model the filter hides");
+
+    open_qc_model_popover(&mut app);
+    assert!(app.quick_chat.by_role("dialog", "Choose agent").is_some(), "the Choose agent popover opens");
+    assert!(app.quick_chat.by_role("slider", "Agent Slider").is_some(), "the first open seeds the Agent Slider");
+    assert!(app.quick_chat.by_key(THUMB_KEY).is_some_and(|n| n.info.focused), "the slider's thumb takes focus");
+    assert!(app.quick_chat.by_key(OTHER_MODELS_KEY).is_some(), "Other models is offered");
+    // The starter window grows to `starter-popover` while the popover is open.
+    assert_eq!(app.quick_chat_state().window_mode, QuickChatWindowMode::StarterPopover);
+    let bounds = app.quick_chat.state().bounds.expect("bounds");
+    assert_eq!(
+        (bounds.width, bounds.height),
+        (QUICK_CHAT_STAGE_SIZES_STARTER_POPOVER.width, QUICK_CHAT_STAGE_SIZES_STARTER_POPOVER.height)
+    );
+    // `side="top" align="end"`: above the trigger, right edges aligned, inside the window.
+    let [tx, ty, tw, _] = qc_rect(&app, TRIGGER_KEY);
+    let [px, py, pw, ph] = qc_rect(&app, POPOVER_KEY);
+    assert!(py + ph <= ty + 0.5, "the popover sits above its trigger: {:?} vs {:?}", [px, py, pw, ph], [tx, ty, tw]);
+    assert!(
+        (px + pw - (tx + tw)).abs() <= 1.0,
+        "the popover right edge meets the trigger: {:?} vs {:?}",
+        [px, py, pw, ph],
+        [tx, ty, tw]
+    );
+    let (vw, _) = app.quick_chat.viewport();
+    assert!(px >= 0.0 && py >= 0.0 && px + pw <= vw + 0.5, "the popover stays inside the window");
+    // The seeded slider is saved where the main window reads it (portable `config.json`).
+    app.pump();
+    assert!(app.state().agent_slider.is_some(), "the main window reads the slider Quick Chat seeded");
+
+    // Other models (⌘L), filtered, with no detail card in Quick Chat.
+    app.quick_chat.press("mod+l");
+    app.pump();
+    assert!(app.quick_chat.by_role("heading", "Other models").is_some(), "⌘L shows Other models");
+    assert!(app.quick_chat.by_key("model-detail-card").is_none(), "Quick Chat shows no detail card");
+    app.quick_chat.type_text(&target_label);
+    app.pump();
+    assert!(app.quick_chat.by_key(&qc_row_key(&provider, &target)).is_some(), "the filter finds the model");
+    assert!(app.quick_chat.by_key(&qc_row_key(&provider, &other)).is_none(), "the filter hides the rest");
+    assert!(app.quick_chat.click(&qc_row_key(&provider, &target)));
+    app.pump();
+
+    assert!(app.quick_chat.by_key(POPOVER_KEY).is_none(), "a pick closes the popover");
+    assert_eq!(app.quick_chat_state().window_mode, QuickChatWindowMode::Starter, "the window shrinks back");
+    let picked = app.quick_chat_state().selected_model.clone();
+    assert_eq!((picked.provider_id.as_str(), picked.model.as_str()), (provider.as_str(), target.as_str()));
+    let trigger = app.quick_chat.by_key(TRIGGER_KEY).expect("trigger");
+    assert!(
+        trigger.name().is_some_and(|n| n.starts_with(&format!("Selected model: {target_label}"))),
+        "the trigger names the picked model: {:?}",
+        trigger.name()
+    );
+    // The main window's new-chat model is untouched.
+    let main_after = app.state().providers.selection.clone();
+    assert_eq!((main_after.provider_id, main_after.model), (main_before.provider_id, main_before.model));
+    assert_eq!(saved_new_chat_model(&app), saved_before, "lastProviderId / lastModel stay");
+}
+
+/// A stop without a model, fixed from Quick Chat's popover, saves to the slider the main
+/// window's popover reads, and Quick Chat moves to that stop.
+#[test]
+fn a_stop_fixed_in_quick_chat_reaches_the_main_window_slider() {
+    use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
+    let (mut app, provider, models) = launch_with_models(3);
+    let main_before = app.state().providers.selection.clone();
+    let (p, m, models_2) = (provider.clone(), models[0].clone(), models[2].clone());
+    app.h.update(move |s, _| {
+        let slider = AgentSliderSettings {
+            stops: vec![
+                AgentSliderStop {
+                    id: "stop_fast".to_owned(),
+                    label: "Fast".to_owned(),
+                    provider_id: Some(p.clone()),
+                    model: Some(m),
+                    thinking_level: None,
+                },
+                AgentSliderStop {
+                    id: "stop_deep".to_owned(),
+                    label: "Deep".to_owned(),
+                    provider_id: Some(p.clone()),
+                    model: Some(models_2.clone()),
+                    thinking_level: None,
+                },
+                AgentSliderStop {
+                    id: "stop_spare".to_owned(),
+                    label: "Spare".to_owned(),
+                    provider_id: None,
+                    model: None,
+                    thinking_level: None,
+                },
+            ],
+            home_stop_id: "stop_fast".to_owned(),
+        };
+        aiden_feature_models::ModelsHost::save_agent_slider(s, slider).expect("save slider");
+    });
+    app.pump();
+    open_quick_chat(&mut app);
+
+    open_qc_model_popover(&mut app);
+    assert!(app.quick_chat.by_role("list", "Stops without a model to run").is_some());
+    assert!(app.quick_chat.click("agent-stop-reassign-stop_spare"));
+    app.pump();
+    assert!(app.quick_chat.by_role("heading", "Choose a model for Spare").is_some());
+    assert!(app.quick_chat.click(&qc_row_key(&provider, &models[1])));
+    app.pump();
+
+    let stop = app
+        .state()
+        .agent_slider
+        .as_ref()
+        .and_then(|s| s.stops.iter().find(|s| s.id == "stop_spare").cloned())
+        .expect("the main window's slider has the stop");
+    assert_eq!(
+        (stop.provider_id.as_deref(), stop.model.as_deref()),
+        (Some(provider.as_str()), Some(models[1].as_str())),
+        "the stop's model reached the main window's slider"
+    );
+    let picked = app.quick_chat_state().selected_model.clone();
+    assert_eq!(picked.model, models[1], "Quick Chat moves to the fixed stop");
+    assert!(
+        app.quick_chat
+            .by_key(aiden_feature_models::popover::TRIGGER_KEY)
+            .and_then(|n| n.name().map(str::to_owned))
+            .is_some_and(|n| n.contains("Spare on the Agent Slider")),
+        "the trigger names the stop"
+    );
+    assert_eq!(app.state().providers.selection.model, main_before.model, "the main window's pick stays");
+}
+
+/// Quick Chat's Agent Slider step shortcuts (⌥⌘] / ⌥⌘[ unless rebound) move its own pick to the
+/// neighbouring stop, read from the main window's bindings; the main window's pick stays.
+#[test]
+fn agent_slider_shortcuts_step_quick_chats_own_pick() {
+    use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
+    let (mut app, provider, models) = launch_with_models(3);
+    let main_before = app.state().providers.selection.clone();
+    let first = main_before.model.clone();
+    let rest: Vec<String> = models.iter().filter(|m| **m != first).cloned().collect();
+    let order = [first.clone(), rest[0].clone(), rest[1].clone()];
+    let p = provider.clone();
+    let stops_order = order.clone();
+    app.h.update(move |s, _| {
+        let stops = ["stop_a", "stop_b", "stop_c"]
+            .iter()
+            .zip(stops_order.iter())
+            .map(|(id, model)| AgentSliderStop {
+                id: (*id).to_owned(),
+                label: (*id).to_owned(),
+                provider_id: Some(p.clone()),
+                model: Some(model.clone()),
+                thinking_level: None,
+            })
+            .collect();
+        let slider = AgentSliderSettings { stops, home_stop_id: "stop_a".to_owned() };
+        aiden_feature_models::ModelsHost::save_agent_slider(s, slider).expect("save slider");
+    });
+    app.pump();
+    let next = app.state().bindings().get(CommandId::AgentSliderNext).map(str::to_owned).expect("a next binding");
+    let previous =
+        app.state().bindings().get(CommandId::AgentSliderPrevious).map(str::to_owned).expect("a previous binding");
+    // `Command+Alt+]` → the harness chord `mod+alt+]`.
+    let chord = |accelerator: &str| {
+        accelerator
+            .split('+')
+            .map(|part| match part.to_ascii_lowercase().as_str() {
+                "command" | "cmd" | "commandorcontrol" | "cmdorctrl" => "mod".to_owned(),
+                "alt" | "option" => "alt".to_owned(),
+                "control" | "ctrl" => "ctrl".to_owned(),
+                "shift" => "shift".to_owned(),
+                _ => part.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    open_quick_chat(&mut app);
+    assert_eq!(app.quick_chat_state().selected_model.model, order[0]);
+
+    app.quick_chat.press(&chord(&next));
+    app.pump();
+    assert_eq!(app.quick_chat_state().selected_model.model, order[1], "{next} steps to the next stop");
+    app.quick_chat.press(&chord(&next));
+    app.pump();
+    assert_eq!(app.quick_chat_state().selected_model.model, order[2]);
+    app.quick_chat.press(&chord(&previous));
+    app.pump();
+    assert_eq!(app.quick_chat_state().selected_model.model, order[1], "{previous} steps back");
+    assert_eq!(app.state().providers.selection.model, main_before.model, "the main window's pick stays");
+}
+
+/// `resolveVisibleModelSelection`: when the saved new-chat model is hidden in Settings, Quick
+/// Chat starts on a visible model, and its Other models list leaves the hidden one out.
+#[test]
+fn quick_chat_never_starts_on_a_model_hidden_in_settings() {
+    let (mut app, provider, models) = launch_with_models(3);
+    let saved = app.state().providers.selection.model.clone();
+    let hidden_map = aiden_json::json!({ provider.clone(): [saved.clone()] });
+    app.h.update(move |s, _| {
+        s.services
+            .stores
+            .settings
+            .mutate(|document| {
+                if let Some(settings) = document
+                    .as_object_mut()
+                    .and_then(|root| root.get_mut("settings"))
+                    .and_then(aiden_json::Value::as_object_mut)
+                {
+                    settings.insert("hiddenModelsByProvider", hidden_map.clone());
+                }
+                Ok(())
+            })
+            .expect("hide the saved model");
+        s.reload_settings();
+    });
+    app.pump();
+    open_quick_chat(&mut app);
+    let start = app.quick_chat_state().selected_model.clone();
+    assert_eq!(start.provider_id, provider);
+    assert_ne!(start.model, saved, "Quick Chat does not start on the hidden model");
+    assert!(models.contains(&start.model), "it starts on a visible model");
+
+    open_qc_model_popover(&mut app);
+    app.quick_chat.press("mod+l");
+    app.pump();
+    assert!(app.quick_chat.by_key(&qc_row_key(&provider, &start.model)).is_some(), "a visible model is listed");
+    assert!(app.quick_chat.by_key(&qc_row_key(&provider, &saved)).is_none(), "the hidden model is not listed");
+}

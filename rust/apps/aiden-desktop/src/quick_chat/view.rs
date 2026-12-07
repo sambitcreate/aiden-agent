@@ -10,11 +10,12 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, ShapeExt, Type, pal::to_shadow};
 use rune::{El, Key, Tx, col, el, icon, row, text, text_input};
 
+use aiden_feature_models::ModelsHost;
+
 use crate::quick_chat::state::{
-    QuickChatHost, QuickChatStage, QuickChatTargetMode, QuickChatWorkspace, active_slider_stop,
-    handle_attach_workspace, handle_discard, handle_expand, handle_new_chat, handle_pick_attachments,
-    handle_promote_ephemeral, handle_send, handle_stop, reassign_slider_stop, select_agent_slider_stop,
-    step_agent_slider, toggle_model_popover, toggle_target_popover,
+    QuickChatHost, QuickChatStage, QuickChatTargetMode, QuickChatWorkspace, handle_attach_workspace, handle_discard,
+    handle_expand, handle_new_chat, handle_pick_attachments, handle_promote_ephemeral, handle_send, handle_stop,
+    toggle_target_popover,
 };
 
 /// Element keys matching React `data-testid` attributes.
@@ -38,9 +39,10 @@ pub const SAVE_BTN_KEY: &str = "quick-chat-save-btn";
 pub const ATTACH_WORKSPACE_BTN_KEY: &str = "quick-chat-attach-workspace-btn";
 pub const DISCARD_BTN_KEY: &str = "quick-chat-discard-btn";
 pub const ATTACHED_WORKSPACE_KEY: &str = "quick-chat-attached-workspace";
-pub const MODEL_TRIGGER_KEY: &str = "quick-chat-model-trigger";
-pub const MODEL_DIALOG_KEY: &str = "quick-chat-model-dialog";
-pub const AGENT_SLIDER_KEY: &str = "quick-chat-agent-slider";
+/// The shared `AgentModelPopover`'s trigger, dialog and slider thumb.
+pub const MODEL_TRIGGER_KEY: &str = aiden_feature_models::popover::TRIGGER_KEY;
+pub const MODEL_DIALOG_KEY: &str = aiden_feature_models::popover::POPOVER_KEY;
+pub const AGENT_SLIDER_KEY: &str = aiden_feature_models::popover::THUMB_KEY;
 pub const ATTACH_DIALOG_KEY: &str = "quick-chat-attach-dialog";
 
 fn target_chip_label(mode: &QuickChatTargetMode, workspaces: &[QuickChatWorkspace]) -> String {
@@ -68,7 +70,7 @@ fn with_popover_shadow(mut node: El, p: &Pal) -> El {
 }
 
 /// Top-level `FloatingChatApp` view.
-pub fn floating_chat_view<H: QuickChatHost>(host: &H) -> El {
+pub fn floating_chat_view<H: QuickChatHost + ModelsHost>(host: &H) -> El {
     let st = host.qc_state();
     let (p, t, m) = host.qc_look();
     match st.stage {
@@ -77,7 +79,7 @@ pub fn floating_chat_view<H: QuickChatHost>(host: &H) -> El {
     }
 }
 
-fn starter_stage<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
+fn starter_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
     let mut stage =
         col().key(STAGE_STARTER_KEY).w_full().h_full().items_center().justify_end().px(56.0).pt(40.0).pb(68.0);
 
@@ -85,15 +87,12 @@ fn starter_stage<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -
     if let Some(popover) = target_popover(host, p, t, reduced) {
         stage = stage.child(popover);
     }
-    if let Some(popover) = model_popover(host, p, t, reduced) {
-        stage = stage.child(popover);
-    }
 
     let bar = el().key(STARTER_BAR_KEY).w_full().max_w(512.0).child(floating_composer(host, true, p, t, reduced));
     stage.child(bar)
 }
 
-fn modal_stage<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
+fn modal_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
     let st = host.qc_state();
     let workspaces = host.qc_workspaces();
     let chat = st.chat.as_ref();
@@ -263,9 +262,6 @@ fn modal_stage<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> 
                 .child(clear_btn),
         );
     }
-    if let Some(popover) = model_popover(host, p, t, reduced) {
-        footer = footer.child(popover);
-    }
     footer = footer.child(floating_composer(host, false, p, t, reduced));
 
     let mut card = with_dialog_shadow(
@@ -399,11 +395,15 @@ fn modal_stage<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> 
     col().key(STAGE_MODAL_KEY).w_full().h_full().items_center().justify_end().px(56.0).pt(40.0).pb(68.0).child(card)
 }
 
-fn floating_composer<H: QuickChatHost>(host: &H, is_starter: bool, p: &Pal, t: &Type, reduced: bool) -> El {
+fn floating_composer<H: QuickChatHost + ModelsHost>(
+    host: &H,
+    is_starter: bool,
+    p: &Pal,
+    t: &Type,
+    reduced: bool,
+) -> El {
     let st = host.qc_state();
     let workspaces = host.qc_workspaces();
-    let providers = host.qc_providers();
-    let settings = host.qc_settings();
 
     let mut shell = with_dialog_shadow(
         col()
@@ -449,14 +449,14 @@ fn floating_composer<H: QuickChatHost>(host: &H, is_starter: bool, p: &Pal, t: &
     if st.input_focused {
         input = input.autofocus();
     }
-    let input = input.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, _tx: &mut Tx| {
+    let input = input.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
         if ev.key == Key::Enter && !ev.mods.shift {
             handle_send(s);
             return true;
         }
         if ev.key == Key::Escape {
-            if s.qc_state().model_popover_open {
-                toggle_model_popover(s);
+            if s.qc_state().model_popover_open() {
+                aiden_feature_models::popover::set_popover_open(s, false, tx);
             } else if s.qc_state().target_popover_open {
                 toggle_target_popover(s);
             } else {
@@ -468,7 +468,7 @@ fn floating_composer<H: QuickChatHost>(host: &H, is_starter: bool, p: &Pal, t: &
     });
     shell = shell.child(input);
 
-    // Bottom toolbar row: [+] [target chip (starter only)] [model/slider trigger] ... [expand (starter only)] [send/stop]
+    // Bottom toolbar row: [+] [target chip (starter only)] ... [model trigger] [expand (starter only)] [send/stop]
     let attach_btn = Button::new(ATTACH_BTN_KEY, "Attach files")
         .variant(Variant::Transparent)
         .size(Size::Small)
@@ -504,28 +504,12 @@ fn floating_composer<H: QuickChatHost>(host: &H, is_starter: bool, p: &Pal, t: &
         left_controls = left_controls.child(chip);
     }
 
-    // Model / Agent Slider trigger
-    let has_usable_model = providers.iter().any(|pr| pr.is_usable());
-    let model_disabled = !has_usable_model || st.sending;
-    let model_label = if let Some(slider) = &settings.agent_slider {
-        let stop_label = active_slider_stop(slider, &st.selected_model)
-            .map_or_else(|| "Agent Slider".to_owned(), |(_, stop)| stop.label);
-        format!("{stop_label} on the Agent Slider")
-    } else if !st.selected_model.model.is_empty() {
-        format!("Selected model: {}", st.selected_model.model)
-    } else {
-        "Selected model: None".to_owned()
-    };
-    let model_btn = Button::new(MODEL_TRIGGER_KEY, model_label)
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .disabled(model_disabled)
-        .reduced(reduced)
-        .on_press(|s: &mut H, _| toggle_model_popover(s))
-        .build(p, t);
-    left_controls = left_controls.child(model_btn);
-
-    let mut right_controls = row().items_center().gap(6.0);
+    // `AgentModelPopover` (`showDetails={false}`): the main window's trigger, Agent Slider,
+    // Other models and stop reassignment, over Quick Chat's own pick.
+    let look = aiden_feature_models::Look { p: *p, t: *t, m: aiden_ui::Motion::new(reduced) };
+    // It leads the right-hand group (`justify-end`), so the popover's end edge meets it.
+    let model_btn = aiden_feature_models::popover::agent_model_popover(host, &look);
+    let mut right_controls = row().items_center().justify_end().gap(6.0).min_w(0.0).child(model_btn);
     if is_starter {
         let expand_btn = Button::new(EXPAND_STARTER_KEY, "Expand to Aiden")
             .variant(Variant::Transparent)
@@ -567,7 +551,7 @@ fn floating_composer<H: QuickChatHost>(host: &H, is_starter: bool, p: &Pal, t: &
     shell.child(toolbar)
 }
 
-fn target_popover<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> Option<El> {
+fn target_popover<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> Option<El> {
     if !host.qc_state().target_popover_open {
         return None;
     }
@@ -627,134 +611,4 @@ fn target_popover<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) 
         );
     }
     Some(pop)
-}
-
-fn model_popover<H: QuickChatHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> Option<El> {
-    let st = host.qc_state();
-    if !st.model_popover_open {
-        return None;
-    }
-    let settings = host.qc_settings();
-    let providers = host.qc_providers();
-
-    let mut dlg = with_popover_shadow(
-        col()
-            .key(MODEL_DIALOG_KEY)
-            .role("dialog")
-            .label("Choose agent")
-            .w(320.0)
-            .radius(RADII.popover)
-            .fill(p.popover)
-            .padding(12.0)
-            .gap(8.0)
-            .mb(8.0),
-        p,
-    );
-
-    if let Some(slider) = &settings.agent_slider {
-        if let Some(stop_id) = &st.reassign_stop_id {
-            let stop_label =
-                slider.stops.iter().find(|s| s.id == *stop_id).map_or_else(|| stop_id.clone(), |s| s.label.clone());
-            dlg = dlg.child(
-                text(format!("Choose a model for {stop_label}"))
-                    .role("heading")
-                    .level(3)
-                    .font(t.small_strong)
-                    .color(p.text),
-            );
-            for prov in providers.iter().filter(|pr| pr.is_usable()) {
-                for model in &prov.models {
-                    let sid = stop_id.clone();
-                    let pid = prov.id.clone();
-                    let mid = model.clone();
-                    dlg = dlg.child(
-                        el().key(format!("qc-reassign-opt-{pid}-{mid}"))
-                            .role("option")
-                            .label(mid.clone())
-                            .focusable(true)
-                            .radius(RADII.control)
-                            .px(10.0)
-                            .py(6.0)
-                            .hover_fill(p.list_hover)
-                            .focus_ring(2.0, 2.0, p.focus_ring)
-                            .on_press(move |s: &mut H| {
-                                reassign_slider_stop(s, &sid, pid.clone(), mid.clone());
-                            })
-                            .child(text(model.clone()).font(t.small).color(p.text)),
-                    );
-                }
-            }
-        } else {
-            let slider_el = el()
-                .key(AGENT_SLIDER_KEY)
-                .role("slider")
-                .label("Agent Slider")
-                .focusable(true)
-                .radius(RADII.control)
-                .fill(p.well)
-                .px(10.0)
-                .py(8.0)
-                .focus_ring(2.0, 2.0, p.focus_ring)
-                .on_key(|s: &mut H, ev: &rune::KeyEvent, _tx: &mut Tx| match ev.key {
-                    Key::Left => {
-                        step_agent_slider(s, -1);
-                        true
-                    }
-                    Key::Right => {
-                        step_agent_slider(s, 1);
-                        true
-                    }
-                    Key::Escape => {
-                        s.qc_state_mut().model_popover_open = false;
-                        s.qc_state_mut().reassign_stop_id = None;
-                        true
-                    }
-                    _ => false,
-                })
-                .child(text("Agent Slider").font(t.small_strong).color(p.text));
-            dlg = dlg.child(slider_el);
-
-            let unassigned: Vec<_> =
-                slider.stops.iter().filter(|s| s.provider_id.is_none() || s.model.is_none()).collect();
-            if !unassigned.is_empty() {
-                let mut fixes =
-                    col().key("qc-unassigned-stops").role("list").label("Stops without a model to run").gap(4.0);
-                for stop in unassigned {
-                    let sid = stop.id.clone();
-                    let label = stop.label.clone();
-                    fixes = fixes.child(
-                        Button::new(format!("qc-fix-stop-{sid}"), label)
-                            .variant(Variant::Muted)
-                            .size(Size::Small)
-                            .reduced(reduced)
-                            .on_press(move |s: &mut H, _| {
-                                s.qc_state_mut().reassign_stop_id = Some(sid.clone());
-                            })
-                            .build(p, t),
-                    );
-                }
-                dlg = dlg.child(fixes);
-            }
-        }
-    } else {
-        for prov in providers.iter().filter(|pr| pr.is_usable()) {
-            for model in &prov.models {
-                let pid = prov.id.clone();
-                let mid = model.clone();
-                dlg = dlg.child(
-                    Button::new(format!("qc-model-{pid}-{mid}"), mid.clone())
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .reduced(reduced)
-                        .on_press(move |s: &mut H, _| {
-                            select_agent_slider_stop(s, pid.clone(), mid.clone(), None);
-                            toggle_model_popover(s);
-                        })
-                        .build(p, t),
-                );
-            }
-        }
-    }
-
-    Some(dlg)
 }

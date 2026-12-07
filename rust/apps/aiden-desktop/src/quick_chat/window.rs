@@ -39,9 +39,9 @@ use crate::app::{App, AppPaths};
 use crate::quick_chat::desktop_wiring::{chat_from_store_object, quick_chat_window_options};
 use crate::quick_chat::state::{
     CreateFirstMessageReq, FloatingChatState, PendingModelSaveOutcome, PendingSliderSaveOutcome, QuickChatAgentSlider,
-    QuickChatAttachment, QuickChatChat, QuickChatHost, QuickChatProvider, QuickChatSettingsData, QuickChatWorkspace,
-    StartGenerationReq, StartGenerationResult, drain_queued_follow_up, expand_request_to_json, on_handoff_complete,
-    on_quick_chat_hidden, on_quick_chat_opened, sync_from_host,
+    QuickChatAttachment, QuickChatChat, QuickChatHost, QuickChatModels, QuickChatProvider, QuickChatSettingsData,
+    QuickChatWorkspace, StartGenerationReq, StartGenerationResult, drain_queued_follow_up, expand_request_to_json,
+    on_handoff_complete, on_quick_chat_hidden, on_quick_chat_opened, quick_chat_slider, slider_view, sync_from_host,
 };
 
 /// Window key for the Quick Chat secondary Rune window (`--window quick-chat`).
@@ -68,6 +68,10 @@ pub struct LiveTurnMirror {
 pub struct QuickChatSnapshot {
     pub settings: QuickChatSettingsData,
     pub providers: Vec<QuickChatProvider>,
+    /// The main window's model picker data, for Quick Chat's `AgentModelPopover`.
+    pub models: QuickChatModels,
+    /// The effective `agentSlider.previous` / `agentSlider.next` accelerators.
+    pub slider_shortcuts: [Option<String>; 2],
     pub workspaces: Vec<QuickChatWorkspace>,
     pub look: Option<(Pal, Type, Motion)>,
     pub now: i64,
@@ -107,6 +111,12 @@ pub enum QuickChatMainCommand {
     ReloadChats,
     ReloadWorkspaces,
     ReloadAgentSlider,
+    /// Pinned or recent models changed in Quick Chat's picker.
+    ReloadSettings,
+    /// `quickChat:openSettings(section)`: show Settings on that section in the main window.
+    OpenSettings {
+        section: String,
+    },
     ToastError {
         message: String,
     },
@@ -279,12 +289,25 @@ impl QuickChatBridge {
     /// `next.generation` is ignored (the bridge bumps it on change); a `next.look` of `None`
     /// keeps the current look.
     pub fn push_snapshot(&self, next: QuickChatSnapshot) {
-        let QuickChatSnapshot { settings, providers, workspaces, look, now, live_turns, turn_errors, .. } = next;
+        let QuickChatSnapshot {
+            settings,
+            providers,
+            models,
+            slider_shortcuts,
+            workspaces,
+            look,
+            now,
+            live_turns,
+            turn_errors,
+            ..
+        } = next;
         let wake_handle = {
             let mut g = self.lock();
             let look = look.or(g.snapshot.look);
             let changed = g.snapshot.settings != settings
                 || g.snapshot.providers != providers
+                || g.snapshot.models != models
+                || g.snapshot.slider_shortcuts != slider_shortcuts
                 || g.snapshot.workspaces != workspaces
                 || g.snapshot.live_turns != live_turns
                 || g.snapshot.turn_errors != turn_errors
@@ -301,6 +324,8 @@ impl QuickChatBridge {
             if changed {
                 g.snapshot.settings = settings;
                 g.snapshot.providers = providers;
+                g.snapshot.models = models;
+                g.snapshot.slider_shortcuts = slider_shortcuts;
                 g.snapshot.workspaces = workspaces;
                 g.snapshot.look = look;
                 g.snapshot.live_turns = live_turns;
@@ -314,6 +339,12 @@ impl QuickChatBridge {
         if let Some(h) = wake_handle {
             h.wake();
         }
+    }
+
+    /// Applies a write Quick Chat just made to the mirrored snapshot, so the window reads it back
+    /// before the main `App` pushes its next snapshot.
+    fn update_snapshot(&self, apply: impl FnOnce(&mut QuickChatSnapshot)) {
+        apply(&mut self.lock().snapshot);
     }
 
     /// Reads the current snapshot.
@@ -397,6 +428,8 @@ pub struct QuickChatWindow {
     pub bridge: Arc<QuickChatBridge>,
     /// Last applied logical bounds of this window (`compute_quick_chat_initial_bounds` / transition).
     pub bounds: Option<RectBounds>,
+    /// The model popover's data, refreshed from the bridge snapshot (boxed, as `models_ui` is).
+    pub models: Box<QuickChatModels>,
     last_generation: u64,
     turn_seen_live: bool,
     pending_turn_start: bool,
@@ -408,6 +441,7 @@ impl QuickChatWindow {
     pub fn new(bridge: Arc<QuickChatBridge>) -> Self {
         Self {
             state: FloatingChatState::default(),
+            models: Box::new(bridge.snapshot().models),
             bridge,
             bounds: None,
             last_generation: 0,
@@ -566,6 +600,16 @@ impl QuickChatWindow {
         dirty
     }
 
+    /// `settings:set({ pinnedModels | recentModels })` on the shared settings store.
+    fn save_model_preference(&self, key: &str, models: &[String]) -> Result<(), String> {
+        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
+        let mut patch = Object::new();
+        patch.insert(key, Value::Array(models.iter().map(|m| Value::from(m.as_str())).collect()));
+        rt.stores.patch_settings(patch).map_err(|e| e.to_string())?;
+        self.bridge.send_to_main(QuickChatMainCommand::ReloadSettings, false);
+        Ok(())
+    }
+
     fn finish_turn_from_store(&mut self, chat_id: &str, turn_error: Option<&String>) {
         self.turn_seen_live = false;
         self.pending_turn_start = false;
@@ -686,6 +730,12 @@ pub fn on_close(qc: &mut QuickChatWindow, _tx: &mut Tx) {
 
 /// `AppSpec::on_key` for [`QuickChatWindow`]: Escape closes popovers/dialogs or hides Quick Chat.
 pub fn on_key(qc: &mut QuickChatWindow, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(direction) = agent_slider_shortcut(qc, ev, tx) {
+        // ⌥⌘[ / ⌥⌘] unless rebound: the neighbouring stop that can run, nothing while a reply
+        // runs or a send is in flight (`agentSliderStepTarget`).
+        aiden_feature_models::popover::step_agent_slider(qc, direction);
+        return true;
+    }
     if ev.key == Key::Escape {
         if qc.state.attach_dialog_open {
             qc.state.attach_dialog_open = false;
@@ -695,9 +745,12 @@ pub fn on_key(qc: &mut QuickChatWindow, ev: &KeyEvent, tx: &mut Tx) -> bool {
             qc.state.status_menu_open = false;
             return true;
         }
-        if qc.state.target_popover_open || qc.state.model_popover_open {
+        if qc.state.models_ui.popover.open {
+            aiden_feature_models::popover::set_popover_open(qc, false, tx);
+            return true;
+        }
+        if qc.state.target_popover_open {
             qc.state.target_popover_open = false;
-            qc.state.model_popover_open = false;
             if qc.state.window_mode == QuickChatWindowMode::StarterPopover {
                 qc.apply_mode(QuickChatWindowMode::Starter);
             }
@@ -709,6 +762,28 @@ pub fn on_key(qc: &mut QuickChatWindow, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     false
+}
+
+/// The Agent Slider step shortcuts (`agentSlider.next` / `.previous`): Quick Chat has no command
+/// system, so it matches the main window's effective bindings itself.
+fn agent_slider_shortcut(qc: &QuickChatWindow, ev: &KeyEvent, tx: &Tx) -> Option<isize> {
+    let platform = aiden_core::Platform::current();
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, platform);
+    if dom.repeat {
+        return None;
+    }
+    let keyboard = aiden_keymap::accelerator::KeyboardPlatform::from_host(platform);
+    let [previous, next] = qc.bridge.snapshot().slider_shortcuts;
+    let matches = |accelerator: &Option<String>| {
+        accelerator.as_deref().is_some_and(|a| aiden_keymap::accelerator::matches_accelerator(&dom.event, a, keyboard))
+    };
+    if matches(&next) {
+        Some(1)
+    } else if matches(&previous) {
+        Some(-1)
+    } else {
+        None
+    }
 }
 
 /// Returns the default `WindowOptions::launcher_panel()` configuration for verification/tests.
@@ -947,40 +1022,17 @@ impl QuickChatHost for QuickChatWindow {
         let Some(rt) = self.bridge.runtime() else {
             return PendingSliderSaveOutcome::Immediate(Err("Aiden is still starting.".to_owned()));
         };
-        let stops: Vec<Value> = slider
-            .stops
-            .iter()
-            .map(|s| {
-                let mut o = Object::new();
-                o.insert("id", s.id.clone().into());
-                o.insert("label", s.label.clone().into());
-                if let Some(p) = &s.provider_id {
-                    o.insert("providerId", p.clone().into());
-                }
-                if let Some(m) = &s.model {
-                    o.insert("model", m.clone().into());
-                }
-                if let Some(l) = &s.thinking_level {
-                    o.insert("thinkingLevel", l.clone().into());
-                }
-                Value::Object(o)
-            })
-            .collect();
-        let mut patch = Object::new();
-        patch.insert(
-            "agentSlider",
-            json!({
-                "version": 1,
-                "homeStopId": slider.home_stop_id,
-                "stops": stops,
-            }),
-        );
-        match rt.stores.patch_settings(patch) {
-            Ok(_) => {
+        // `settings:setAgentSlider`: the portable `config.json` the main window reads too.
+        match crate::hosts::models::persist_agent_slider(&rt.stores, &slider_view(&slider), false) {
+            Ok(saved) => {
+                self.bridge.update_snapshot(|snap| {
+                    snap.settings.agent_slider = saved.as_ref().map(quick_chat_slider);
+                    snap.models.slider.clone_from(&saved);
+                });
                 self.bridge.send_to_main(QuickChatMainCommand::ReloadAgentSlider, false);
-                PendingSliderSaveOutcome::Immediate(Ok(slider))
+                PendingSliderSaveOutcome::Immediate(Ok(saved.as_ref().map_or(slider, quick_chat_slider)))
             }
-            Err(e) => PendingSliderSaveOutcome::Immediate(Err(e.to_string())),
+            Err(e) => PendingSliderSaveOutcome::Immediate(Err(e)),
         }
     }
 
@@ -1024,6 +1076,54 @@ impl QuickChatHost for QuickChatWindow {
         Vec::new()
     }
 
+    fn qc_models(&self) -> &QuickChatModels {
+        &self.models
+    }
+
+    fn qc_refresh_models(&mut self) {
+        *self.models = self.bridge.snapshot().models;
+    }
+
+    fn qc_save_pinned_models(&mut self, pinned: Vec<String>) -> Result<Vec<String>, String> {
+        self.save_model_preference("pinnedModels", &pinned)?;
+        self.bridge.update_snapshot(|snap| snap.models.preferences.pinned_models.clone_from(&pinned));
+        Ok(pinned)
+    }
+
+    fn qc_save_recent_models(&mut self, recent: Vec<String>) -> Result<(), String> {
+        self.save_model_preference("recentModels", &recent)?;
+        self.bridge.update_snapshot(|snap| snap.models.preferences.recent_models = recent);
+        Ok(())
+    }
+
+    fn qc_open_settings(&mut self, section: &str) {
+        // `quickChat:openSettings`: hide Quick Chat, then Settings opens in the main window.
+        self.hide_window(None);
+        self.bridge.send_to_main(QuickChatMainCommand::OpenSettings { section: section.to_owned() }, true);
+    }
+
+    fn qc_toast_error(&mut self, message: &str) {
+        self.bridge.send_to_main(QuickChatMainCommand::ToastError { message: message.to_owned() }, false);
+    }
+
+    fn qc_platform(&self) -> aiden_core::Platform {
+        aiden_core::Platform::current()
+    }
+
+    fn qc_now_ms(&self) -> i64 {
+        self.bridge.now()
+    }
+
+    fn qc_viewport(&self) -> (f32, f32) {
+        match self.bounds {
+            Some(b) => (b.width as f32, b.height as f32),
+            None => {
+                let size = self.state.window_mode.stage_size();
+                (size.width as f32, size.height as f32)
+            }
+        }
+    }
+
     fn qc_open_attachment_picker(&mut self, tx: &mut Tx) -> bool {
         tx.open_files(
             rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
@@ -1054,6 +1154,8 @@ impl QuickChatHost for QuickChatWindow {
         true
     }
 }
+
+crate::impl_quick_chat_models_host!(QuickChatWindow);
 
 /// Drains pending Quick Chat commands on the main [`App`] and pushes a fresh snapshot to the bridge.
 pub fn sync_main_bridge(s: &mut App) {
@@ -1113,6 +1215,14 @@ pub fn sync_main_bridge(s: &mut App) {
                 s.reload_agent_slider();
                 s.sync();
             }
+            QuickChatMainCommand::ReloadSettings => {
+                s.reload_settings();
+                s.sync();
+            }
+            QuickChatMainCommand::OpenSettings { section } => {
+                s.navigate(Route::Settings { section: Some(section) });
+                s.sync();
+            }
             QuickChatMainCommand::ToastError { message } => {
                 s.toast_error_now(&message, None);
             }
@@ -1129,9 +1239,25 @@ pub fn sync_main_bridge(s: &mut App) {
         .collect();
     let turn_errors: BTreeMap<String, String> =
         s.turns.turn_errors.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let models = {
+        use aiden_feature_models::ModelsHost;
+        QuickChatModels {
+            providers: s.model_providers().to_vec(),
+            catalog: s.model_catalog().cloned(),
+            hidden: s.hidden_models().cloned(),
+            slider: s.agent_slider().cloned(),
+            preferences: s.model_preferences(),
+            settings_loaded: s.settings_loaded(),
+        }
+    };
     s.quick_chat_bridge.push_snapshot(QuickChatSnapshot {
         settings: s.qc_settings(),
         providers: s.qc_providers(),
+        models,
+        slider_shortcuts: [
+            s.bindings().get(aiden_keymap::CommandId::AgentSliderPrevious).map(str::to_owned),
+            s.bindings().get(aiden_keymap::CommandId::AgentSliderNext).map(str::to_owned),
+        ],
         workspaces: s.qc_workspaces(),
         look: Some(s.qc_look()),
         now: s.now(),

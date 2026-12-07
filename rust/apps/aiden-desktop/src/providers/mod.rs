@@ -66,6 +66,9 @@ pub struct ProvidersState {
     /// The Providers requests whose worker has not answered yet.
     pub requests: HashMap<u64, ProvidersRequest>,
     next_request: u64,
+    /// A `--scene`'s in-memory chat models (never written to the profile), listed again after
+    /// every reload so a launch catalog pass does not drop the model the scene selected.
+    pub scene_models: Option<(Provider, Vec<String>)>,
 }
 
 impl ProvidersState {
@@ -593,6 +596,18 @@ impl App {
                         provider.connector_key_sharing = Some(true);
                     }
                 }
+                if let Some((scene, models)) = &self.providers.scene_models {
+                    if !list.iter().any(|p| p.id == scene.id) {
+                        list.push(scene.clone());
+                    }
+                    if let Some(provider) = list.iter_mut().find(|p| p.id == scene.id) {
+                        for model in models {
+                            if !provider.models.contains(model) {
+                                provider.models.push(model.clone());
+                            }
+                        }
+                    }
+                }
                 self.providers.load_error = None;
                 self.services.providers.set(list.clone());
                 self.providers.models_info = Some(model_info(&self.services.provider_services, &list));
@@ -643,9 +658,11 @@ impl App {
         let mut patch = Object::new();
         patch.insert("lastProviderId", Value::from(self.providers.selection.provider_id.as_str()));
         patch.insert("lastModel", Value::from(self.providers.selection.model.as_str()));
-        if let Some(level) = &self.providers.selection.thinking_level {
-            patch.insert("lastThinkingLevel", Value::from(level.as_str()));
-        }
+        // `hostNewChatPatch`: a pick without a level clears the saved one (`null`).
+        patch.insert(
+            "lastThinkingLevel",
+            self.providers.selection.thinking_level.as_deref().map_or(Value::Null, Value::from),
+        );
         if let Err(e) = self.services.settings.set(&Value::Object(patch)) {
             self.toast_error_now("The model choice could not be saved.", Some(&e.to_string()));
         }

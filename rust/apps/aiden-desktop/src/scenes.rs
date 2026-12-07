@@ -27,15 +27,18 @@ const SCENE_MODEL: &str = "aiden-e2e-vision";
 /// over a throwaway `--profile-dir`) has no LM Studio provider yet; the scene lists one in memory
 /// so its render matches the golden's.
 fn with_model(s: &mut App) {
+    let scene_provider = aiden_provider_prefs::types::Provider {
+        id: SCENE_PROVIDER.to_owned(),
+        kind: "openai".to_owned(),
+        label: "LM Studio (local)".to_owned(),
+        base_url: "http://127.0.0.1:1234/v1".to_owned(),
+        deployment: Some("local".to_owned()),
+        ..aiden_provider_prefs::types::Provider::default()
+    };
+    // Kept across reloads: the launch pi.dev pass rereads the provider list moments after launch.
+    s.providers.scene_models = Some((scene_provider.clone(), vec![SCENE_MODEL.to_owned()]));
     if !s.providers.list.iter().any(|p| p.id == SCENE_PROVIDER) {
-        s.providers.list.push(aiden_provider_prefs::types::Provider {
-            id: SCENE_PROVIDER.to_owned(),
-            kind: "openai".to_owned(),
-            label: "LM Studio (local)".to_owned(),
-            base_url: "http://127.0.0.1:1234/v1".to_owned(),
-            deployment: Some("local".to_owned()),
-            ..aiden_provider_prefs::types::Provider::default()
-        });
+        s.providers.list.push(scene_provider);
     }
     if let Some(provider) = s.providers.list.iter_mut().find(|p| p.id == SCENE_PROVIDER)
         && !provider.models.iter().any(|m| m == SCENE_MODEL)
@@ -152,3 +155,36 @@ pub const SCENES: &[(&str, Scene)] = &[
     ("settings-appearance", settings_appearance),
     ("onboarding", onboarding),
 ];
+
+#[cfg(test)]
+mod tests {
+    use aiden_core::{EnvSnapshot, Platform};
+    use tempfile::TempDir;
+
+    use super::{SCENE_MODEL, SCENE_PROVIDER, SCENES};
+    use crate::app::App;
+    use crate::launch::{bootstrap, launch_env, test_profile};
+
+    /// A `--scene` render's chat model stays listed when the launch pi.dev pass rereads the
+    /// provider list, so the composer keeps the scene's model instead of "Model unavailable".
+    #[test]
+    fn chat_scenes_keep_their_model_across_a_provider_reload() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_profile(temp.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        bootstrap(&paths).unwrap();
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let mut app = App::new(paths, env);
+        let scene = SCENES.iter().find(|(name, _)| *name == "chat-history").map(|(_, scene)| *scene).unwrap();
+        scene(&mut app);
+        app.reload_providers();
+        let listed =
+            app.providers.list.iter().any(|p| p.id == SCENE_PROVIDER && p.models.iter().any(|m| m == SCENE_MODEL));
+        assert!(listed, "the scene's model is still listed after a reload");
+        assert_eq!(app.providers.selection.provider_id, SCENE_PROVIDER);
+        assert_eq!(app.providers.selection.model, SCENE_MODEL);
+        let (all, _) = aiden_feature_models::list::model_entries(&app);
+        let info = aiden_feature_models::popover::trigger_info(&all, &all, SCENE_PROVIDER, SCENE_MODEL, None, false);
+        assert_ne!(info.label, "Model unavailable");
+    }
+}

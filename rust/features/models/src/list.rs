@@ -403,6 +403,15 @@ pub fn search_changed<H: ModelsHost>(s: &mut H, props: &ListProps<H>) {
     ui.count_changed_ms = now;
 }
 
+/// [`search_changed`], then cmdk's reveal: selecting the first row (`selectFirstItem`) scrolls it
+/// into view, so the highlighted match is never left scrolled out of sight.
+pub fn search_changed_reveal<H: ModelsHost>(s: &mut H, props: &ListProps<H>, tx: &mut Tx) {
+    search_changed(s, props);
+    if let Some(first) = (props.ui)(s).preview.clone().filter(|v| v != SHOW_MORE_MODELS) {
+        tx.scroll_into_view(row_key(props.key, &first));
+    }
+}
+
 pub fn provider_mark_for(entry: &ModelEntry, size: f32, p: &Pal) -> El {
     let slug =
         aiden_provider_prefs::pi_provider_display::resolve_provider_icon_slug(&entry.provider_id, Some(&entry.model));
@@ -542,7 +551,7 @@ pub fn model_list<H: ModelsHost + 'static>(
                 .grow(1.0)
                 .min_w(0.0)
                 .on_edit(move |s: &mut H| &mut (props.ui_mut)(s).search)
-                .on_input_change(move |s: &mut H, _| search_changed(s, &props))
+                .on_input_change(move |s: &mut H, tx| search_changed_reveal(s, &props, tx))
                 .on_input_key(move |s: &mut H, ev, tx| list_key(s, &props, ev, tx)),
         );
     let mut list = col()

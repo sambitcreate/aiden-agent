@@ -1,7 +1,12 @@
 //! Floating Quick Chat state machine and host trait (`renderer/quick-chat/floating-chat-app.tsx`
 //! and `floating-composer.tsx`).
 
+use aiden_feature_models::{ModelSelection, ModelsUi};
 use aiden_json::{Value, json};
+use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
+use aiden_provider_prefs::model_picker_data::InfoByProvider;
+use aiden_provider_prefs::model_preferences::ModelPreferences;
+use aiden_provider_prefs::types::Provider;
 use aiden_shell_core::quick_chat::{
     HandoffQueuedMessage, QuickChatDefaultPersistence, QuickChatExpandRequest, QuickChatExpandResult,
     QuickChatHandoffCompletePayload, QuickChatWindowMode,
@@ -263,8 +268,9 @@ pub struct FloatingChatState {
     pub stream_frame_dirty: bool,
     pub error: Option<String>,
     pub target_popover_open: bool,
-    pub model_popover_open: bool,
-    pub reassign_stop_id: Option<String>,
+    /// The shared Agent Slider popover's state (`AgentModelPopover`, `showDetails={false}`).
+    /// Boxed: the main window's harness holds this state inline, deep in layout recursion.
+    pub models_ui: Box<ModelsUi>,
     pub status_menu_open: bool,
     pub attach_dialog_open: bool,
     pub promoting: bool,
@@ -301,8 +307,7 @@ impl Default for FloatingChatState {
             stream_frame_dirty: false,
             error: None,
             target_popover_open: false,
-            model_popover_open: false,
-            reassign_stop_id: None,
+            models_ui: Box::default(),
             status_menu_open: false,
             attach_dialog_open: false,
             promoting: false,
@@ -316,6 +321,12 @@ impl Default for FloatingChatState {
 }
 
 impl FloatingChatState {
+    /// The model popover is open.
+    #[must_use]
+    pub fn model_popover_open(&self) -> bool {
+        self.models_ui.popover.open
+    }
+
     /// Whether a stream is currently running in Quick Chat.
     #[must_use]
     pub fn is_generating(&self) -> bool {
@@ -328,6 +339,59 @@ impl FloatingChatState {
         let has_content = !self.input.text.trim().is_empty() || !self.attachments.is_empty();
         let has_model = !self.selected_model.provider_id.is_empty() && !self.selected_model.model.is_empty();
         has_content && has_model && !self.sending && !self.selection_saving
+    }
+}
+
+/// What the shared model popover reads in Quick Chat: the same providers, catalog, hidden
+/// models, Agent Slider and pinned/recent models as the main window's composer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QuickChatModels {
+    pub providers: Vec<Provider>,
+    /// `useProvidersModelInfo`: `None` while it loads.
+    pub catalog: Option<InfoByProvider>,
+    /// `hiddenModelsByProvider`.
+    pub hidden: Option<Value>,
+    pub slider: Option<AgentSliderSettings>,
+    pub preferences: ModelPreferences,
+    /// `settings !== undefined`.
+    pub settings_loaded: bool,
+}
+
+/// The popover's slider settings from Quick Chat's.
+#[must_use]
+pub fn slider_view(slider: &QuickChatAgentSlider) -> AgentSliderSettings {
+    AgentSliderSettings {
+        stops: slider
+            .stops
+            .iter()
+            .map(|s| AgentSliderStop {
+                id: s.id.clone(),
+                label: s.label.clone(),
+                provider_id: s.provider_id.clone(),
+                model: s.model.clone(),
+                thinking_level: s.thinking_level.clone(),
+            })
+            .collect(),
+        home_stop_id: slider.home_stop_id.clone(),
+    }
+}
+
+/// Quick Chat's slider settings from the popover's.
+#[must_use]
+pub fn quick_chat_slider(slider: &AgentSliderSettings) -> QuickChatAgentSlider {
+    QuickChatAgentSlider {
+        home_stop_id: slider.home_stop_id.clone(),
+        stops: slider
+            .stops
+            .iter()
+            .map(|s| QuickChatAgentSliderStop {
+                id: s.id.clone(),
+                label: s.label.clone(),
+                provider_id: s.provider_id.clone(),
+                model: s.model.clone(),
+                thinking_level: s.thinking_level.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -372,6 +436,305 @@ pub trait QuickChatHost: 'static {
     fn qc_open_attachment_picker(&mut self, _tx: &mut rune::Tx) -> bool {
         false
     }
+    /// The model popover's data (providers, catalog, slider, pinned and recent models). A host
+    /// that draws the popover keeps its own; the default (nothing) suits a host that only feeds
+    /// Quick Chat's data, as the main `App` does.
+    fn qc_models(&self) -> &QuickChatModels {
+        static NONE: std::sync::LazyLock<QuickChatModels> = std::sync::LazyLock::new(QuickChatModels::default);
+        &NONE
+    }
+    /// Rereads [`Self::qc_models`] after the host's data changed (a slider save, a settings change).
+    fn qc_refresh_models(&mut self) {}
+    /// `settings:set({ pinnedModels })`.
+    fn qc_save_pinned_models(&mut self, pinned: Vec<String>) -> Result<Vec<String>, String> {
+        Ok(pinned)
+    }
+    /// `settings:set({ recentModels })`.
+    fn qc_save_recent_models(&mut self, _recent: Vec<String>) -> Result<(), String> {
+        Ok(())
+    }
+    /// `quickChatApi.openSettings(section)`.
+    fn qc_open_settings(&mut self, _section: &str) {}
+    /// `toast.error` (shown in the main window).
+    fn qc_toast_error(&mut self, _message: &str) {}
+    /// The platform, for shortcut labels.
+    fn qc_platform(&self) -> aiden_core::Platform {
+        aiden_core::Platform::MacOs
+    }
+    /// The clock (ms).
+    fn qc_now_ms(&self) -> i64 {
+        0
+    }
+    /// The window's size, for popover sizing.
+    fn qc_viewport(&self) -> (f32, f32) {
+        (640.0, 720.0)
+    }
+}
+
+/// `isGenerating || sending`: the model trigger and picks wait.
+#[must_use]
+pub fn models_busy<H: QuickChatHost>(host: &H) -> bool {
+    let st = host.qc_state();
+    st.is_generating() || st.sending
+}
+
+/// The popover's pick: Quick Chat's own selection, never the main window's.
+#[must_use]
+pub fn models_selection<H: QuickChatHost>(host: &H) -> ModelSelection {
+    let sel = &host.qc_state().selected_model;
+    ModelSelection {
+        provider_id: sel.provider_id.clone(),
+        model: sel.model.clone(),
+        thinking_level: sel.thinking_level.clone(),
+    }
+}
+
+/// `onModelChange` → `applySelection(providerId, model)`: a model from the list. Before the first
+/// send the pick stays local (it never moves the main window's new-chat model); once the chat
+/// exists, `chats:setModel` with no level keeps the chat's level only while the model stays.
+pub fn choose_list_model<H: QuickChatHost>(host: &mut H, provider_id: &str, model: &str) {
+    if host.qc_state().sending {
+        return;
+    }
+    let selection =
+        QuickChatSelection { provider_id: provider_id.to_owned(), model: model.to_owned(), thinking_level: None };
+    host.qc_state_mut().model_touched = true;
+    host.qc_state_mut().selected_model = selection.clone();
+    let Some(chat) = host.qc_state().chat.clone() else { return };
+    let kept = (chat.provider_id == provider_id && chat.model == model).then_some(chat.thinking_level).flatten();
+    match host.qc_set_chat_model(&chat.id, provider_id, model, kept.as_deref()) {
+        PendingModelSaveOutcome::Immediate(result) => finish_model_save(host, result),
+        PendingModelSaveOutcome::Pending => host.qc_state_mut().pending_model_save = Some(selection),
+    }
+}
+
+/// `settings:setAgentSlider` from the popover.
+pub fn save_models_slider<H: QuickChatHost>(host: &mut H, next: &AgentSliderSettings) -> Result<(), String> {
+    let result = match host.qc_set_agent_slider(quick_chat_slider(next)) {
+        PendingSliderSaveOutcome::Immediate(result) => result.map(|_| ()),
+        PendingSliderSaveOutcome::Pending => Ok(()),
+    };
+    host.qc_refresh_models();
+    result
+}
+
+/// `seedAgentSliderIfAbsent` from Quick Chat's popover: the first-run slider around its pick.
+pub fn seed_models_slider<H: QuickChatHost>(
+    host: &mut H,
+    provider_id: &str,
+    model: &str,
+    thinking_level: Option<&str>,
+    levels: &[&'static str],
+) -> Result<(), String> {
+    if host.qc_models().slider.is_some() {
+        return Ok(());
+    }
+    let selection = aiden_composer_core::agent_slider::AgentSliderSeedSelection {
+        provider_id: provider_id.to_owned(),
+        model: model.to_owned(),
+        thinking_level: thinking_level.map(str::to_owned),
+    };
+    let seeded = aiden_composer_core::agent_slider::seed_agent_slider(
+        &selection,
+        levels,
+        aiden_composer_core::agent_slider::random_stop_id,
+    )
+    .map_err(|error| error.0)?;
+    let view = AgentSliderSettings {
+        stops: seeded
+            .stops
+            .iter()
+            .map(|s| AgentSliderStop {
+                id: s.id.clone(),
+                label: s.label.clone(),
+                provider_id: s.provider_id.clone(),
+                model: s.model.clone(),
+                thinking_level: s.thinking_level.clone(),
+            })
+            .collect(),
+        home_stop_id: seeded.home_stop_id.clone(),
+    };
+    save_models_slider(host, &view)
+}
+
+/// The popover's stop reassignment: save the slider, then (once the save lands) move the pick
+/// to the stop. Send waits on `selection_saving` meanwhile (`onSavingChange`).
+pub fn reassign_models_stop<H: QuickChatHost>(
+    host: &mut H,
+    next: &AgentSliderSettings,
+    provider_id: &str,
+    model: &str,
+    thinking_level: Option<&str>,
+) -> Result<(), String> {
+    let stop_id = next
+        .stops
+        .iter()
+        .find(|s| {
+            s.provider_id.as_deref() == Some(provider_id)
+                && s.model.as_deref() == Some(model)
+                && s.thinking_level.as_deref() == thinking_level
+        })
+        .map(|s| s.id.clone())
+        .unwrap_or_default();
+    host.qc_state_mut().selection_saving = true;
+    host.qc_state_mut().pending_stop_reassignment = Some(PendingStopReassignment {
+        stop_id,
+        provider_id: provider_id.to_owned(),
+        model: model.to_owned(),
+        thinking_level: thinking_level.map(str::to_owned),
+    });
+    let outcome = host.qc_set_agent_slider(quick_chat_slider(next));
+    host.qc_refresh_models();
+    match outcome {
+        PendingSliderSaveOutcome::Immediate(result) => {
+            let error = result.as_ref().err().cloned();
+            finish_slider_reassignment(host, result);
+            error.map_or(Ok(()), Err)
+        }
+        PendingSliderSaveOutcome::Pending => Ok(()),
+    }
+}
+
+/// `onOpenChange` of the model popover (`reportPopover`): the starter window grows to
+/// `starter-popover` while a picker is open and shrinks back once none is.
+pub fn model_popover_open_changed<H: QuickChatHost>(host: &mut H, open: bool) {
+    if host.qc_state().stage != QuickChatStage::Starter {
+        return;
+    }
+    if open {
+        host.qc_state_mut().target_popover_open = false;
+        host.qc_state_mut().starter_popover_active = true;
+        host.qc_state_mut().window_mode = QuickChatWindowMode::StarterPopover;
+        host.qc_set_mode(QuickChatWindowMode::StarterPopover);
+    } else if !host.qc_state().target_popover_open {
+        host.qc_state_mut().starter_popover_active = false;
+        host.qc_state_mut().window_mode = QuickChatWindowMode::Starter;
+        host.qc_set_mode(QuickChatWindowMode::Starter);
+    }
+}
+
+/// Closes the model popover without moving focus (`closeSignal`, a target-chip open).
+pub fn close_model_popover<H: QuickChatHost>(host: &mut H) {
+    let ui = &mut host.qc_state_mut().models_ui.popover;
+    ui.open = false;
+    ui.view = aiden_feature_models::PopoverView::Slider;
+    ui.list.preview = None;
+}
+
+/// Implements `AppEnv`, `AppFeedback` and `ModelsHost` for a [`QuickChatHost`], so Quick Chat
+/// draws the main window's `AgentModelPopover` over its own selection (`floating-composer.tsx`).
+#[macro_export]
+macro_rules! impl_quick_chat_models_host {
+    ($ty:ty) => {
+        impl ::aiden_kernel::host::AppEnv for $ty {
+            fn now_ms(&self) -> i64 {
+                $crate::quick_chat::state::QuickChatHost::qc_now_ms(self)
+            }
+            fn platform(&self) -> ::aiden_core::Platform {
+                $crate::quick_chat::state::QuickChatHost::qc_platform(self)
+            }
+            fn reduced_motion(&self) -> bool {
+                $crate::quick_chat::state::QuickChatHost::qc_look(self).2.reduced
+            }
+        }
+        impl ::aiden_kernel::host::AppFeedback for $ty {
+            fn toast(&mut self, title: &str, _description: Option<&str>) {
+                $crate::quick_chat::state::QuickChatHost::qc_toast_error(self, title);
+            }
+            fn toast_error(&mut self, title: &str, _description: Option<&str>) {
+                $crate::quick_chat::state::QuickChatHost::qc_toast_error(self, title);
+            }
+        }
+        impl ::aiden_feature_models::ModelsHost for $ty {
+            fn models_ui(&self) -> &::aiden_feature_models::ModelsUi {
+                &$crate::quick_chat::state::QuickChatHost::qc_state(self).models_ui
+            }
+            fn models_ui_mut(&mut self) -> &mut ::aiden_feature_models::ModelsUi {
+                &mut $crate::quick_chat::state::QuickChatHost::qc_state_mut(self).models_ui
+            }
+            fn model_providers(&self) -> &[::aiden_provider_prefs::types::Provider] {
+                &$crate::quick_chat::state::QuickChatHost::qc_models(self).providers
+            }
+            fn model_catalog(&self) -> Option<&::aiden_provider_prefs::model_picker_data::InfoByProvider> {
+                $crate::quick_chat::state::QuickChatHost::qc_models(self).catalog.as_ref()
+            }
+            fn hidden_models(&self) -> Option<&::aiden_json::Value> {
+                $crate::quick_chat::state::QuickChatHost::qc_models(self).hidden.as_ref()
+            }
+            fn model_preferences(&self) -> ::aiden_provider_prefs::model_preferences::ModelPreferences {
+                $crate::quick_chat::state::QuickChatHost::qc_models(self).preferences.clone()
+            }
+            fn save_pinned_models(&mut self, pinned: Vec<String>) -> Result<Vec<String>, String> {
+                let saved = $crate::quick_chat::state::QuickChatHost::qc_save_pinned_models(self, pinned)?;
+                $crate::quick_chat::state::QuickChatHost::qc_refresh_models(self);
+                Ok(saved)
+            }
+            fn save_recent_models(&mut self, recent: Vec<String>) -> Result<(), String> {
+                $crate::quick_chat::state::QuickChatHost::qc_save_recent_models(self, recent)?;
+                $crate::quick_chat::state::QuickChatHost::qc_refresh_models(self);
+                Ok(())
+            }
+            fn model_selection(&self) -> ::aiden_feature_models::ModelSelection {
+                $crate::quick_chat::state::models_selection(self)
+            }
+            fn choose_model(&mut self, provider_id: &str, model: &str) {
+                $crate::quick_chat::state::choose_list_model(self, provider_id, model);
+            }
+            fn choose_stop(&mut self, provider_id: &str, model: &str, thinking_level: Option<&str>) {
+                $crate::quick_chat::state::select_agent_slider_stop(
+                    self,
+                    provider_id.to_owned(),
+                    model.to_owned(),
+                    thinking_level.map(str::to_owned),
+                );
+            }
+            fn reassign_stop(
+                &mut self,
+                next: ::aiden_provider_prefs::agent_slider_view::AgentSliderSettings,
+                provider_id: &str,
+                model: &str,
+                thinking_level: Option<&str>,
+            ) -> Result<(), String> {
+                $crate::quick_chat::state::reassign_models_stop(self, &next, provider_id, model, thinking_level)
+            }
+            fn agent_slider(&self) -> Option<&::aiden_provider_prefs::agent_slider_view::AgentSliderSettings> {
+                $crate::quick_chat::state::QuickChatHost::qc_models(self).slider.as_ref()
+            }
+            fn settings_loaded(&self) -> bool {
+                $crate::quick_chat::state::QuickChatHost::qc_models(self).settings_loaded
+            }
+            fn save_agent_slider(
+                &mut self,
+                next: ::aiden_provider_prefs::agent_slider_view::AgentSliderSettings,
+            ) -> Result<(), String> {
+                $crate::quick_chat::state::save_models_slider(self, &next)
+            }
+            fn seed_agent_slider(
+                &mut self,
+                provider_id: &str,
+                model: &str,
+                thinking_level: Option<&str>,
+                levels: &[&'static str],
+            ) -> Result<(), String> {
+                $crate::quick_chat::state::seed_models_slider(self, provider_id, model, thinking_level, levels)
+            }
+            fn generation_busy(&self) -> bool {
+                $crate::quick_chat::state::models_busy(self)
+            }
+            fn open_settings_section(&mut self, section: &str) {
+                $crate::quick_chat::state::QuickChatHost::qc_open_settings(self, section);
+            }
+            fn on_popover_open_change(&mut self, open: bool) {
+                $crate::quick_chat::state::model_popover_open_changed(self, open);
+            }
+            fn show_details(&self) -> bool {
+                false
+            }
+            fn viewport(&self) -> (f32, f32) {
+                $crate::quick_chat::state::QuickChatHost::qc_viewport(self)
+            }
+        }
+    };
 }
 
 /// Resolve the default target mode from settings and workspaces (`resolveDefaultTargetMode`).
@@ -400,6 +763,7 @@ pub fn resolve_default_target_mode(
 
 /// Synchronize default target mode and initial model from host settings/providers/workspaces.
 pub fn sync_from_host<H: QuickChatHost>(host: &mut H) {
+    host.qc_refresh_models();
     let settings = host.qc_settings();
     let workspaces = host.qc_workspaces();
     let providers = host.qc_providers();
@@ -413,16 +777,35 @@ pub fn sync_from_host<H: QuickChatHost>(host: &mut H) {
         // Resolve from saved provider/model if usable, else first usable provider/model.
         let saved_pid = settings.last_provider_id.as_deref().unwrap_or("");
         let saved_model = settings.last_model.as_deref().unwrap_or("");
-        let resolved = providers
-            .iter()
-            .find(|p| p.id == saved_pid && p.is_usable() && p.models.iter().any(|m| m == saved_model))
-            .map(|p| (p.id.clone(), saved_model.to_owned(), settings.last_thinking_level.clone()))
-            .or_else(|| {
-                providers
-                    .iter()
-                    .find(|p| p.is_usable())
-                    .and_then(|p| p.models.first().map(|m| (p.id.clone(), m.clone(), None)))
-            });
+        let models = host.qc_models();
+        // `resolveVisibleModelSelection`: the saved new-chat model unless it is gone or hidden,
+        // else a usable provider's default or first visible model.
+        let visible = (!models.providers.is_empty()).then(|| {
+            let saved = aiden_provider_prefs::model_selection::ModelSelection::new(saved_pid, saved_model);
+            aiden_provider_prefs::model_selection::resolve_visible_model_selection(
+                &saved,
+                Some(&models.providers),
+                models.hidden.as_ref(),
+            )
+            .map(|r| {
+                let same = r.provider_id == saved_pid && r.model == saved_model;
+                (r.provider_id, r.model, if same { settings.last_thinking_level.clone() } else { None })
+            })
+        });
+        let resolved = if let Some(visible) = visible {
+            visible
+        } else {
+            providers
+                .iter()
+                .find(|p| p.id == saved_pid && p.is_usable() && p.models.iter().any(|m| m == saved_model))
+                .map(|p| (p.id.clone(), saved_model.to_owned(), settings.last_thinking_level.clone()))
+                .or_else(|| {
+                    providers
+                        .iter()
+                        .find(|p| p.is_usable())
+                        .and_then(|p| p.models.first().map(|m| (p.id.clone(), m.clone(), None)))
+                })
+        };
         if let Some((provider_id, model, thinking_level)) = resolved {
             host.qc_state_mut().selected_model = QuickChatSelection { provider_id, model, thinking_level };
         }
@@ -452,15 +835,15 @@ pub fn active_slider_stop(
 
 /// Dismiss any open starter popovers (`dismissStarterPopovers`).
 pub fn dismiss_starter_popovers<H: QuickChatHost>(host: &mut H, sync_main_mode: bool) {
-    let st = host.qc_state_mut();
+    let st = host.qc_state();
     if st.stage != QuickChatStage::Starter {
         return;
     }
-    let had_active = st.starter_popover_active || st.target_popover_open || st.model_popover_open;
+    let had_active = st.starter_popover_active || st.target_popover_open || st.models_ui.popover.open;
+    close_model_popover(host);
+    let st = host.qc_state_mut();
     st.starter_popover_active = false;
     st.target_popover_open = false;
-    st.model_popover_open = false;
-    st.reassign_stop_id = None;
     if sync_main_mode && had_active {
         st.window_mode = QuickChatWindowMode::Starter;
         host.qc_set_mode(QuickChatWindowMode::Starter);
@@ -499,8 +882,7 @@ pub fn reset_to_starter<H: QuickChatHost>(host: &mut H, cancel_active: bool) {
 pub fn toggle_target_popover<H: QuickChatHost>(host: &mut H) {
     let opening = !host.qc_state().target_popover_open;
     if opening {
-        host.qc_state_mut().model_popover_open = false;
-        host.qc_state_mut().reassign_stop_id = None;
+        close_model_popover(host);
         host.qc_state_mut().target_popover_open = true;
         if host.qc_state().stage == QuickChatStage::Starter {
             host.qc_state_mut().starter_popover_active = true;
@@ -509,32 +891,7 @@ pub fn toggle_target_popover<H: QuickChatHost>(host: &mut H) {
         }
     } else {
         host.qc_state_mut().target_popover_open = false;
-        if host.qc_state().stage == QuickChatStage::Starter && !host.qc_state().model_popover_open {
-            host.qc_state_mut().starter_popover_active = false;
-            host.qc_state_mut().window_mode = QuickChatWindowMode::Starter;
-            host.qc_set_mode(QuickChatWindowMode::Starter);
-        }
-    }
-}
-
-/// Open/close the model / Agent Slider popover.
-pub fn toggle_model_popover<H: QuickChatHost>(host: &mut H) {
-    if host.qc_state().sending {
-        return;
-    }
-    let opening = !host.qc_state().model_popover_open;
-    if opening {
-        host.qc_state_mut().target_popover_open = false;
-        host.qc_state_mut().model_popover_open = true;
-        if host.qc_state().stage == QuickChatStage::Starter {
-            host.qc_state_mut().starter_popover_active = true;
-            host.qc_state_mut().window_mode = QuickChatWindowMode::StarterPopover;
-            host.qc_set_mode(QuickChatWindowMode::StarterPopover);
-        }
-    } else {
-        host.qc_state_mut().model_popover_open = false;
-        host.qc_state_mut().reassign_stop_id = None;
-        if host.qc_state().stage == QuickChatStage::Starter && !host.qc_state().target_popover_open {
+        if host.qc_state().stage == QuickChatStage::Starter && !host.qc_state().model_popover_open() {
             host.qc_state_mut().starter_popover_active = false;
             host.qc_state_mut().window_mode = QuickChatWindowMode::Starter;
             host.qc_set_mode(QuickChatWindowMode::Starter);
@@ -722,31 +1079,6 @@ pub fn finish_model_save<H: QuickChatHost>(host: &mut H, result: Result<QuickCha
     }
 }
 
-/// Reassign an unassigned Agent Slider stop (e.g. "Spare") to `(provider_id, model)`.
-pub fn reassign_slider_stop<H: QuickChatHost>(host: &mut H, stop_id: &str, provider_id: String, model: String) {
-    let Some(mut slider) = host.qc_settings().agent_slider else {
-        return;
-    };
-    let Some(stop) = slider.stops.iter_mut().find(|s| s.id == stop_id) else {
-        return;
-    };
-    stop.provider_id = Some(provider_id.clone());
-    stop.model = Some(model.clone());
-    let level = stop.thinking_level.clone();
-    host.qc_state_mut().reassign_stop_id = None;
-    host.qc_state_mut().selection_saving = true;
-    host.qc_state_mut().pending_stop_reassignment = Some(PendingStopReassignment {
-        stop_id: stop_id.to_owned(),
-        provider_id: provider_id.clone(),
-        model: model.clone(),
-        thinking_level: level.clone(),
-    });
-    match host.qc_set_agent_slider(slider) {
-        PendingSliderSaveOutcome::Immediate(res) => finish_slider_reassignment(host, res),
-        PendingSliderSaveOutcome::Pending => {}
-    }
-}
-
 /// Complete a held `settings:setAgentSlider` save from stop reassignment.
 pub fn finish_slider_reassignment<H: QuickChatHost>(host: &mut H, result: Result<QuickChatAgentSlider, String>) {
     let pending = host.qc_state_mut().pending_stop_reassignment.take();
@@ -852,6 +1184,8 @@ fn send_now<H: QuickChatHost>(host: &mut H) {
 
             // Morph to modal mode before persisting (rolls back on error).
             let prev_stage = host.qc_state().stage;
+            // The starter's composer (and its open model popover) unmounts; the modal's is new.
+            close_model_popover(host);
             host.qc_state_mut().stage = QuickChatStage::Modal;
             host.qc_state_mut().window_mode = QuickChatWindowMode::Modal;
             host.qc_set_mode(QuickChatWindowMode::Modal);

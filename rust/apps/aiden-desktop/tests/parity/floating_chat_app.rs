@@ -3,10 +3,11 @@
 use aiden_desktop::quick_chat::state::{
     ChatMetadataUpdate, CreateFirstMessageReq, FloatingChatState, PendingModelSaveOutcome, PendingSliderSaveOutcome,
     QuickChatAgentSlider, QuickChatAgentSliderStop, QuickChatAttachment, QuickChatChat, QuickChatHost,
-    QuickChatMessage, QuickChatProvider, QuickChatSettingsData, QuickChatWorkspace, StartGenerationReq,
-    StartGenerationResult, apply_chat_metadata_update, finish_model_save, finish_slider_reassignment,
-    flush_stream_frame, on_chat_delta, on_chat_done, on_chat_metadata_updated, on_handoff_complete,
-    on_quick_chat_hidden, on_quick_chat_opened, on_settings_controls_changed, sync_from_host,
+    QuickChatMessage, QuickChatModels, QuickChatProvider, QuickChatSettingsData, QuickChatWorkspace,
+    StartGenerationReq, StartGenerationResult, apply_chat_metadata_update, finish_model_save,
+    finish_slider_reassignment, flush_stream_frame, on_chat_delta, on_chat_done, on_chat_metadata_updated,
+    on_handoff_complete, on_quick_chat_hidden, on_quick_chat_opened, on_settings_controls_changed, slider_view,
+    sync_from_host,
 };
 use aiden_desktop::quick_chat::view::{
     AGENT_SLIDER_KEY, ATTACH_BTN_KEY, DISCARD_BTN_KEY, EXPAND_MODAL_KEY, EXPAND_STARTER_KEY, INPUT_KEY, MINI_MODAL_KEY,
@@ -54,6 +55,7 @@ struct FakeQuickChatHost {
     hold_model_save: bool,
     refuse_model_save: bool,
     hold_slider_save: bool,
+    models: QuickChatModels,
 }
 
 impl FakeQuickChatHost {
@@ -100,6 +102,7 @@ impl FakeQuickChatHost {
             hold_model_save: false,
             refuse_model_save: false,
             hold_slider_save: false,
+            models: QuickChatModels::default(),
         };
         sync_from_host(&mut host);
         host
@@ -285,7 +288,35 @@ impl QuickChatHost for FakeQuickChatHost {
     fn qc_pick_attachments(&mut self) -> Vec<QuickChatAttachment> {
         self.picked_attachments.clone()
     }
+    fn qc_models(&self) -> &QuickChatModels {
+        &self.models
+    }
+    fn qc_refresh_models(&mut self) {
+        // The same providers and slider, as the main window's picker reads them.
+        self.models = QuickChatModels {
+            providers: self
+                .providers
+                .iter()
+                .map(|p| aiden_provider_prefs::types::Provider {
+                    id: p.id.clone(),
+                    kind: "openai".to_owned(),
+                    label: p.label.clone(),
+                    models: p.models.clone(),
+                    needs_key: p.needs_key,
+                    has_key: p.has_key,
+                    ..Default::default()
+                })
+                .collect(),
+            catalog: Some(Default::default()),
+            hidden: None,
+            slider: self.settings.agent_slider.as_ref().map(slider_view),
+            preferences: Default::default(),
+            settings_loaded: true,
+        };
+    }
 }
+
+aiden_desktop::impl_quick_chat_models_host!(FakeQuickChatHost);
 
 fn mount(host: FakeQuickChatHost) -> Harness<FakeQuickChatHost> {
     fn view(s: &FakeQuickChatHost, _cx: &mut Cx<FakeQuickChatHost>) -> El {
@@ -296,6 +327,29 @@ fn mount(host: FakeQuickChatHost) -> Harness<FakeQuickChatHost> {
 
 fn all_text(h: &Harness<FakeQuickChatHost>) -> String {
     h.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ")
+}
+
+/// `trigger.getAttribute("aria-label")`: the model trigger's name, read even while the open
+/// popover makes the rest of the window inert.
+fn trigger_label(h: &Harness<FakeQuickChatHost>) -> String {
+    h.elements()
+        .into_iter()
+        .find(|e| {
+            e.key.as_deref().is_some_and(|k| k == MODEL_TRIGGER_KEY || k.ends_with(&format!("/{MODEL_TRIGGER_KEY}")))
+        })
+        .and_then(|e| e.label)
+        .expect("the model trigger")
+}
+
+/// `fireEvent.click(sendButton)`. jsdom's click reaches Send while the Agent Slider popover stays
+/// open; a Rune popover holds pointer input until it closes, so with the popover open this runs
+/// the Send button's own handler and leaves the popover open, as the TS test does.
+fn click_send(h: &mut Harness<FakeQuickChatHost>) {
+    if h.state().state.models_ui.popover.open {
+        h.update(|s, _| aiden_desktop::quick_chat::state::handle_send(s));
+    } else {
+        assert!(h.click(SEND_BTN_KEY));
+    }
 }
 
 fn set_input(h: &mut Harness<FakeQuickChatHost>, text: &str) {
@@ -721,16 +775,16 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
     let mut h = mount(host);
 
     // Open Agent Slider and step right to Deep (thinkingLevel: "high").
-    assert!(h.by_key(MODEL_TRIGGER_KEY).unwrap().name().unwrap().contains("Quick on the Agent Slider"));
+    assert!(trigger_label(&h).contains("Quick on the Agent Slider"));
     assert!(h.click(MODEL_TRIGGER_KEY));
     assert!(h.by_role("slider", "Agent Slider").is_some());
     h.focus(AGENT_SLIDER_KEY);
     h.press("ArrowRight");
-    assert!(h.by_key(MODEL_TRIGGER_KEY).unwrap().name().unwrap().contains("Deep on the Agent Slider"));
+    assert!(trigger_label(&h).contains("Deep on the Agent Slider"));
 
     // Send first message -> carries thinkingLevel: "high" on both create and start.
     set_input(&mut h, "Think hard");
-    assert!(h.click(SEND_BTN_KEY));
+    click_send(&mut h);
     let create = h
         .state()
         .calls
@@ -755,7 +809,7 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
 
     // Finish turn, then step left to Quick -> saves chats:setModel with thinking_level = None.
     h.update(|s, _| on_chat_done(s, &start.stream_id, "Done."));
-    assert!(h.by_key(MODEL_TRIGGER_KEY).unwrap().name().unwrap().contains("Deep on the Agent Slider"));
+    assert!(trigger_label(&h).contains("Deep on the Agent Slider"));
     if h.by_key(AGENT_SLIDER_KEY).is_none() {
         assert!(h.click(MODEL_TRIGGER_KEY));
     }
@@ -765,7 +819,7 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
         c,
         Call::SetChatModel(id, p, m, None) if id == &chat_id && p == "lmstudio" && m == "local-model"
     )));
-    assert!(h.by_key(MODEL_TRIGGER_KEY).unwrap().name().unwrap().contains("Quick on the Agent Slider"));
+    assert!(trigger_label(&h).contains("Quick on the Agent Slider"));
 
     // Main reconciled the chat's level -> slider follows what ran.
     h.update(|s, _| {
@@ -781,7 +835,7 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
             },
         );
     });
-    assert!(h.by_key(MODEL_TRIGGER_KEY).unwrap().name().unwrap().contains("Deep on the Agent Slider"));
+    assert!(trigger_label(&h).contains("Deep on the Agent Slider"));
 
     // Hold chats:setModel save: Send waits for the pick's save, second pick cannot overtake,
     // trigger is disabled while sending, Escape closes popover.
@@ -792,15 +846,18 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
     h.focus(AGENT_SLIDER_KEY);
     h.press("ArrowLeft");
     set_input(&mut h, "Now quickly");
-    assert!(h.click(SEND_BTN_KEY));
+    click_send(&mut h);
     assert!(!h.state().calls.iter().any(|c| matches!(c, Call::AppendMessage(_, _))));
     let saves_before_late = h.state().calls.iter().filter(|c| matches!(c, Call::SetChatModel(..))).count();
     h.focus(AGENT_SLIDER_KEY);
     h.press("ArrowRight");
     assert_eq!(h.state().calls.iter().filter(|c| matches!(c, Call::SetChatModel(..))).count(), saves_before_late);
-    assert!(is_disabled(&h, MODEL_TRIGGER_KEY));
+    assert!(trigger_label(&h).contains("Quick on the Agent Slider"));
     h.press("Escape");
     assert!(h.by_key(AGENT_SLIDER_KEY).is_none());
+    // The open dialog keeps the trigger out of the accessibility tree; with it closed (the send
+    // still held) the trigger reads disabled.
+    assert!(is_disabled(&h, MODEL_TRIGGER_KEY));
 
     // Release held model save -> follow-up runs on Quick (no thinking_level).
     h.update(|s, _| {
@@ -828,7 +885,7 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
     assert!(h.click(MODEL_TRIGGER_KEY));
     h.focus(AGENT_SLIDER_KEY);
     h.press("ArrowRight");
-    assert!(h.by_key(MODEL_TRIGGER_KEY).unwrap().name().unwrap().contains("Quick on the Agent Slider"));
+    assert!(trigger_label(&h).contains("Quick on the Agent Slider"));
 
     // Stop reassignment held: Send is disabled and Enter waits until slider save finishes.
     h.update(|s, _| {
@@ -838,9 +895,14 @@ fn agent_slider_stop_picked_in_quick_chat_sends_effort_with_first_message_turn_a
     if h.by_key(AGENT_SLIDER_KEY).is_none() {
         assert!(h.click(MODEL_TRIGGER_KEY));
     }
-    assert!(h.click("qc-fix-stop-spare"));
-    assert!(all_text(&h).contains("Choose a model for Spare"));
-    assert!(h.click("qc-reassign-opt-lmstudio-local-model"));
+    assert!(h.by_role("list", "Stops without a model to run").is_some());
+    assert!(h.click("agent-stop-reassign-spare"));
+    assert!(h.by_role("heading", "Choose a model for Spare").is_some());
+    let first_option = aiden_feature_models::list::row_key(
+        aiden_feature_models::popover::LIST_KEY,
+        &aiden_provider_prefs::model_picker_data::encode_selection("lmstudio", "local-model"),
+    );
+    assert!(h.click(&first_option));
     assert!(h.state().calls.iter().any(|c| matches!(c, Call::SetAgentSlider(_))));
     let appends_before = h.state().calls.iter().filter(|c| matches!(c, Call::AppendMessage(_, _))).count();
     let saves_before_reassign = h.state().calls.iter().filter(|c| matches!(c, Call::SetChatModel(..))).count();

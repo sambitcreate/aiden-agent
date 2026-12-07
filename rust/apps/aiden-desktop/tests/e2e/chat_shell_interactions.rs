@@ -1911,3 +1911,239 @@ fn command_palette_retry_fallback_follows_errors_and_recovery() {
         app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
     }
 }
+
+/// LM Studio with `count` discovered chat models, onboarded.
+fn launched_with_models(count: usize) -> AppHarness {
+    let catalog = (0..count).map(|i| format!("Aiden E2E Model {i:02}")).collect();
+    let opts = Options { catalog: Some(catalog), ..Options::default().with_workspace("Aiden E2E workspace") };
+    let mut app = AppHarness::launch(opts);
+    app.finish_lm_studio_onboarding();
+    app
+}
+
+/// The selected provider's model ids, in list order.
+fn lm_studio_models(app: &AppHarness) -> (String, Vec<String>) {
+    let state = app.state();
+    let provider = state.providers.selection.provider_id.clone();
+    let models = state.providers.list.iter().find(|p| p.id == provider).map(|p| p.models.clone()).unwrap_or_default();
+    (provider, models)
+}
+
+fn value(provider: &str, model: &str) -> String {
+    aiden_provider_prefs::model_picker_data::encode_selection(provider, model)
+}
+
+/// The Other models list's row for `model`.
+fn picker_row_key(provider: &str, model: &str) -> String {
+    aiden_feature_models::list::row_key(aiden_feature_models::popover::LIST_KEY, &value(provider, model))
+}
+
+/// The row lies wholly inside the list's scroll viewport.
+fn row_in_list_view(app: &AppHarness, row_key: &str) -> bool {
+    let list_key = format!("{}-list", aiden_feature_models::popover::LIST_KEY);
+    let (Some(list), Some(row)) = (app.h.by_key(&list_key), app.h.by_key(row_key)) else { return false };
+    let ([_, list_y, _, list_h], [_, row_y, _, row_h]) = (list.info.rect, row.info.rect);
+    row_y >= list_y - 0.5 && row_y + row_h <= list_y + list_h + 0.5
+}
+
+fn open_other_models(app: &mut AppHarness) {
+    app.click_key(aiden_feature_models::popover::TRIGGER_KEY);
+    app.wait_until("model popover opens", |a| a.h.by_key(aiden_feature_models::popover::OTHER_MODELS_KEY).is_some());
+    // ⌘L, so the pointer stays on the trigger rather than over the rows the list draws.
+    app.press("mod+l");
+    app.wait_until("Other models list shows", |a| a.role("heading", "Other models").is_some());
+}
+
+/// Picks `model` for new chats and opens Other models on it.
+fn open_other_models_on(app: &mut AppHarness, provider: &str, model: &str) {
+    let (provider, model) = (provider.to_owned(), model.to_owned());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_model(s, &provider, &model));
+    app.pump();
+    open_other_models(app);
+}
+
+/// cmdk scrolls its selected row into view when the list mounts: Other models opens on the
+/// current model highlighted and visible even when it sits below the first rows.
+#[test]
+fn other_models_opens_scrolled_to_the_current_model() {
+    let mut app = launched_with_models(30);
+    let (provider, models) = lm_studio_models(&app);
+    assert!(models.len() >= 30, "the catalog lists every model: {models:?}");
+    let last = models.last().cloned().expect("a model");
+    open_other_models_on(&mut app, &provider, &last);
+    let key = picker_row_key(&provider, &last);
+    app.wait_until("the current model's row is scrolled into the list", |a| row_in_list_view(a, &key));
+    assert_eq!(
+        app.state().models_ui.popover.list.preview,
+        Some(value(&provider, &last)),
+        "the current model is the highlighted row"
+    );
+    assert!(
+        !row_in_list_view(&app, &picker_row_key(&provider, &models[0])),
+        "the list scrolled away from its top to reveal the current model"
+    );
+}
+
+/// cmdk selects the first match when the filter changes and scrolls it into view.
+#[test]
+fn filtering_other_models_reveals_the_first_match() {
+    let mut app = launched_with_models(30);
+    let (provider, models) = lm_studio_models(&app);
+    let last = models.last().cloned().expect("a model");
+    open_other_models_on(&mut app, &provider, &last);
+    let last_key = picker_row_key(&provider, &last);
+    app.wait_until("scrolled to the current model", |a| row_in_list_view(a, &last_key));
+    let target = models[1].clone();
+    app.type_text(&target);
+    let key = picker_row_key(&provider, &target);
+    app.wait_until("the first match is scrolled into view", |a| row_in_list_view(a, &key));
+    assert_eq!(
+        app.state().models_ui.popover.list.preview,
+        Some(value(&provider, &target)),
+        "the first match is highlighted"
+    );
+}
+
+/// `visibleModelEntries`: a model hidden in Settings leaves the Other models list.
+#[test]
+fn models_hidden_in_settings_leave_the_other_models_list() {
+    let mut app = launched_with_models(3);
+    let (provider, models) = lm_studio_models(&app);
+    let (shown, hidden) = (models[0].clone(), models[1].clone());
+    // A profile the Electron app wrote with a model hidden in Settings → Providers.
+    let hidden_map = json!({ provider.clone(): [hidden.clone()] });
+    app.h.update(move |s, _| {
+        s.services
+            .stores
+            .settings
+            .mutate(|document| {
+                if let Some(settings) =
+                    document.as_object_mut().and_then(|root| root.get_mut("settings")).and_then(Value::as_object_mut)
+                {
+                    settings.insert("hiddenModelsByProvider", hidden_map.clone());
+                }
+                Ok(())
+            })
+            .expect("hide a model");
+        s.reload_settings();
+    });
+    app.pump();
+    open_other_models(&mut app);
+    assert!(app.h.by_key(&picker_row_key(&provider, &shown)).is_some(), "a visible model is listed");
+    assert!(app.h.by_key(&picker_row_key(&provider, &hidden)).is_none(), "the hidden model is not listed");
+}
+
+/// Gives `model` its own effort levels (Settings → Providers → model options: GLM / vLLM).
+fn make_reasoning_model(app: &mut AppHarness, provider: &str, model: &str) {
+    let (p, m) = (provider.to_owned(), model.to_owned());
+    app.h.update(move |s, _| {
+        let current = s.providers.list.iter().find(|x| x.id == p).cloned().expect("LM Studio");
+        let mut record = aiden_json::to_value(&current).expect("provider json");
+        let options = json!({ "reasoning": true, "effortControl": "glm" });
+        let entry = record
+            .as_object_mut()
+            .and_then(|o| o.get_mut("modelMetadata"))
+            .and_then(Value::as_object_mut)
+            .and_then(|by_model| by_model.get_mut(&m))
+            .and_then(Value::as_object_mut)
+            .expect("discovered model metadata");
+        entry.insert("overrides", options);
+        let next: aiden_provider_prefs::types::Provider = aiden_json::from_value(record).expect("provider");
+        aiden_desktop::providers::save_provider(&s.services.stores, &next).expect("save provider");
+        s.reload_providers();
+    });
+}
+
+/// `agentSliderStopSetsEffort`: on a stop that sets its own effort the stop is the control, so
+/// the composer's effort control hides; a pick from the list (Custom) shows it again.
+#[test]
+fn a_slider_stop_with_its_own_effort_hides_the_effort_control() {
+    let mut app = launched_with_models(2);
+    let (provider, models) = lm_studio_models(&app);
+    let model = models[0].clone();
+    make_reasoning_model(&mut app, &provider, &model);
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_model(s, &p, &m));
+    app.pump();
+    app.wait_until("the effort control shows for a reasoning model", |a| a.h.by_key("composer-thinking").is_some());
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| {
+        use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
+        let stop = |id: &str, label: &str, level: Option<&str>| AgentSliderStop {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            provider_id: Some(p.clone()),
+            model: Some(m.clone()),
+            thinking_level: level.map(str::to_owned),
+        };
+        let slider = AgentSliderSettings {
+            stops: vec![
+                stop("stop_fast", "Fast", Some("low")),
+                stop("stop_high", "Deep", Some("high")),
+                stop("stop_max", "Max", Some("max")),
+            ],
+            home_stop_id: "stop_high".to_owned(),
+        };
+        aiden_feature_models::ModelsHost::save_agent_slider(s, slider).expect("save slider");
+        aiden_feature_models::ModelsHost::choose_stop(s, &p, &m, Some("high"));
+    });
+    app.pump();
+    app.wait_until("on the stop, the effort control hides", |a| a.h.by_key("composer-thinking").is_none());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_model(s, &provider, &model));
+    app.pump();
+    app.wait_until("Custom shows the effort control again", |a| a.h.by_key("composer-thinking").is_some());
+}
+
+/// `hostNewChatPatch`: a new-chat pick without a level clears the saved `lastThinkingLevel`.
+#[test]
+fn a_new_chat_pick_without_a_level_clears_the_saved_level() {
+    let mut app = launched_with_models(2);
+    let (provider, models) = lm_studio_models(&app);
+    let model = models[0].clone();
+    let saved = |app: &AppHarness| {
+        app.state().services.settings.get_raw().ok().and_then(|v| v.get("lastThinkingLevel").cloned())
+    };
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_stop(s, &p, &m, Some("high")));
+    assert_eq!(saved(&app), Some(json!("high")));
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_stop(s, &provider, &model, None));
+    assert_eq!(saved(&app), None, "the same model without a level clears the saved level");
+}
+
+/// `select` (chat-pane.tsx): in a chat that owns its model, the thinking control changes that
+/// chat's own level and leaves the app's new-chat level alone.
+#[test]
+fn a_thinking_change_in_a_chat_changes_only_that_chat() {
+    let mut app = launched_with_models(2);
+    let (provider, models) = lm_studio_models(&app);
+    let model = models[0].clone();
+    make_reasoning_model(&mut app, &provider, &model);
+    let (p, m) = (provider.clone(), model.clone());
+    app.h.update(move |s, _| aiden_feature_models::ModelsHost::choose_stop(s, &p, &m, Some("low")));
+    app.pump();
+    let workspace = active_workspace_id(&app);
+    let chat_id = seed_chats(&mut app, &workspace, &[("chat-thinking", "Thinking chat", "Hello")]).remove(0);
+    app.state()
+        .services
+        .chats
+        .set_chat_model_selection(&chat_id, &provider, &model, None, Some(Some("low")))
+        .expect("the chat runs on the reasoning model");
+    let id = chat_id.clone();
+    app.h.update(move |s, _| s.navigate(aiden_shell_core::route::Route::Chat { chat_id: id }));
+    app.pump();
+    app.wait_until("the chat's effort control shows", |a| a.has_state("radio", "Thinking: low effort", "checked"));
+
+    let high = aiden_feature_models::thinking::radio_key("composer-thinking", "high");
+    app.h.hover("composer-thinking");
+    app.h.focus(&high);
+    app.h.advance(500.0);
+    app.pump();
+    app.click_key(&high);
+    app.wait_until("the chat shows its new level", |a| a.has_state("radio", "Thinking: high effort", "checked"));
+
+    let chat = app.state().services.chats.get(&chat_id).expect("read chat").expect("chat");
+    assert_eq!(chat.get("thinkingLevel"), Some(&json!("high")), "the chat keeps the level as its own");
+    let saved = app.state().services.settings.get_raw().ok().and_then(|v| v.get("lastThinkingLevel").cloned());
+    assert_eq!(saved, Some(json!("low")), "the new-chat level is unchanged");
+    assert_eq!(app.state().providers.selection.thinking_level.as_deref(), Some("low"), "new chats still start on low");
+}

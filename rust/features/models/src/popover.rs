@@ -5,9 +5,10 @@
 
 use aiden_keymap::accelerator::{KeyboardPlatform, aria_key_shortcut_for_platform, pretty_accelerator_for_platform};
 use aiden_provider_prefs::agent_slider_view::{
-    AgentSliderInventory, AgentSliderLabels, AgentSliderPosition, AgentSliderSelection, AgentSliderSettings,
-    AgentSliderStopView, InventoryProvider, StandardRules, agent_slider_position, agent_slider_stop_views,
-    agent_slider_value_text, edge_agent_slider_stop, effort_label, home_stop_index, step_agent_slider_stop,
+    AgentSliderComposerState, AgentSliderInventory, AgentSliderLabels, AgentSliderPosition, AgentSliderSelection,
+    AgentSliderSettings, AgentSliderStopView, InventoryProvider, StandardRules, agent_slider_position,
+    agent_slider_stop_sets_effort, agent_slider_stop_views, agent_slider_value_text, edge_agent_slider_stop,
+    effort_label, home_stop_index, step_agent_slider_stop,
 };
 use aiden_provider_prefs::composer_thinking_levels::composer_thinking_levels;
 use aiden_provider_prefs::model_picker_data::{
@@ -20,7 +21,7 @@ use rune::{Align, El, Key, KeyEvent, Side, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::{ModelSelection, ModelsHost, PopoverView};
-use crate::list::{ListProps, detail_card, filter_key, model_entries, model_list, record_recent};
+use crate::list::{ListProps, detail_card, filter_key, model_entries, model_list, record_recent, row_key};
 
 /// `OTHER_MODELS_SHORTCUT`.
 pub const OTHER_MODELS_SHORTCUT: &str = "Command+L";
@@ -224,6 +225,13 @@ pub fn slider_state<H: ModelsHost>(
     Some((slider, views, position))
 }
 
+/// `agentSliderStopSetsEffort` for the current pick: the chat sits on a stop that sets the
+/// effort, so the composer's effort control hides.
+pub fn stop_sets_effort<H: ModelsHost>(host: &H) -> bool {
+    let state = slider_state(host).map(|(_, views, position)| AgentSliderComposerState { views, position });
+    agent_slider_stop_sets_effort(state.as_ref())
+}
+
 fn selected_value(sel: &ModelSelection) -> String {
     if sel.provider_id.is_empty() || sel.model.is_empty() {
         String::new()
@@ -260,7 +268,12 @@ fn set_popover_open_with<H: ModelsHost>(s: &mut H, open: bool, keyboard: bool, t
     let sel = s.model_selection();
     let value = selected_value(&sel);
     let ui = &mut s.models_ui_mut().popover;
+    let changed = ui.open != open;
     ui.open = open;
+    if changed {
+        s.on_popover_open_change(open);
+    }
+    let ui = &mut s.models_ui_mut().popover;
     if open {
         ui.view = PopoverView::Slider;
         ui.list.reset("", (!value.is_empty()).then_some(value));
@@ -317,10 +330,16 @@ pub fn show_list<H: ModelsHost>(s: &mut H, view: PopoverView, seed: &str, tx: &m
     let sel = s.model_selection();
     let value = selected_value(&sel);
     let first = model_entries(s).1.first().map(|e| e.value.clone());
+    let preview = if value.is_empty() { first } else { Some(value) };
     let ui = &mut s.models_ui_mut().popover;
     ui.view = view;
-    ui.list.reset(seed, if value.is_empty() { first } else { Some(value) });
+    ui.list.reset(seed, preview.clone());
     tx.focus(filter_key(LIST_KEY), true);
+    // cmdk scrolls its selected row into view when the list mounts, so the current model shows
+    // highlighted even when it sits below the first rows.
+    if let Some(value) = preview {
+        tx.scroll_into_view(row_key(LIST_KEY, &value));
+    }
 }
 
 /// `backToSlider`.
@@ -393,12 +412,11 @@ fn reassign<H: ModelsHost>(s: &mut H, entry: ModelEntry, tx: &mut Tx) {
         }
     }
     s.models_ui_mut().popover.saving = true;
-    let saved = s.save_agent_slider(next);
+    let saved = s.reassign_stop(next, &entry.provider_id, &entry.model, level.as_deref());
     s.models_ui_mut().popover.saving = false;
     match saved {
         Ok(()) => {
             record_recent(s, &entry.value);
-            s.choose_stop(&entry.provider_id, &entry.model, level.as_deref());
             set_popover_open(s, false, tx);
         }
         Err(e) => s.toast_error(if e.is_empty() { "Couldn’t save the slider stop." } else { &e }, None),
@@ -810,7 +828,7 @@ pub fn agent_model_popover<H: ModelsHost + 'static>(host: &H, look: &Look) -> El
     let list = ui.view != PopoverView::Slider;
     let (vw, vh) = host.viewport();
     let panel = if list { list_view(host, look) } else { slider_view(host, look) };
-    let card = (list && host.wide_window())
+    let card = (list && host.show_details() && host.wide_window())
         .then(|| {
             let preview = ui.list.preview.clone();
             let value = selected_value(&sel);
@@ -865,8 +883,12 @@ pub fn set_picker_open<H: BotModelHost>(s: &mut H, open: bool, tx: &mut Tx) {
     let ui = &mut s.models_ui_mut().picker;
     ui.open = open;
     if open {
-        ui.list.reset("", (!value.is_empty()).then_some(value));
+        ui.list.reset("", (!value.is_empty()).then(|| value.clone()));
         tx.focus(filter_key(PICKER_LIST_KEY), true);
+        // cmdk reveals the selected row on mount.
+        if !value.is_empty() {
+            tx.scroll_into_view(row_key(PICKER_LIST_KEY, &value));
+        }
     } else {
         ui.list.preview = None;
         tx.focus(PICKER_TRIGGER_KEY, false);

@@ -22,9 +22,8 @@ use crate::app::App;
 use crate::hosts::kit;
 use crate::quick_chat::state::{
     CreateFirstMessageReq, FloatingChatState, PendingModelSaveOutcome, PendingSliderSaveOutcome, QuickChatAgentSlider,
-    QuickChatAgentSliderStop, QuickChatAttachment, QuickChatChat, QuickChatHost, QuickChatMessage, QuickChatProvider,
-    QuickChatSettingsData, QuickChatWorkspace, StartGenerationReq, StartGenerationResult, expand_request_to_json,
-    on_handoff_complete,
+    QuickChatAttachment, QuickChatChat, QuickChatHost, QuickChatMessage, QuickChatProvider, QuickChatSettingsData,
+    QuickChatWorkspace, StartGenerationReq, StartGenerationResult, expand_request_to_json, on_handoff_complete,
 };
 
 /// Parse a `ChatStore` JSON `Object` into a [`QuickChatChat`].
@@ -123,27 +122,8 @@ impl QuickChatHost for App {
             .or(Some(QuickChatDefaultPersistence::Ephemeral));
         let keep_open =
             app.as_ref().and_then(|s| s.extra.get("quickChatKeepOpenOnBlur")).and_then(Value::as_bool) != Some(false);
-        let agent_slider =
-            app.as_ref().and_then(|s| s.extra.get("agentSlider")).and_then(Value::as_object).map(|obj| {
-                let home_stop_id = obj.get("homeStopId").and_then(Value::as_str).unwrap_or("quick").to_owned();
-                let stops = obj
-                    .get("stops")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_object)
-                            .map(|st| QuickChatAgentSliderStop {
-                                id: st.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                                label: st.get("label").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                                provider_id: st.get("providerId").and_then(Value::as_str).map(str::to_owned),
-                                model: st.get("model").and_then(Value::as_str).map(str::to_owned),
-                                thinking_level: st.get("thinkingLevel").and_then(Value::as_str).map(str::to_owned),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                QuickChatAgentSlider { home_stop_id, stops }
-            });
+        // `publicSettings.agentSlider`: the portable slider the main window's popover uses.
+        let agent_slider = self.agent_slider.as_ref().map(crate::quick_chat::state::quick_chat_slider);
         QuickChatSettingsData {
             last_provider_id: app.as_ref().and_then(|s| s.last_provider_id.clone()),
             last_model: app.as_ref().and_then(|s| s.last_model.clone()),
@@ -385,40 +365,10 @@ impl QuickChatHost for App {
     }
 
     fn qc_set_agent_slider(&mut self, slider: QuickChatAgentSlider) -> PendingSliderSaveOutcome {
-        let stops: Vec<Value> = slider
-            .stops
-            .iter()
-            .map(|s| {
-                let mut o = Object::new();
-                o.insert("id", s.id.clone().into());
-                o.insert("label", s.label.clone().into());
-                if let Some(p) = &s.provider_id {
-                    o.insert("providerId", p.clone().into());
-                }
-                if let Some(m) = &s.model {
-                    o.insert("model", m.clone().into());
-                }
-                if let Some(l) = &s.thinking_level {
-                    o.insert("thinkingLevel", l.clone().into());
-                }
-                Value::Object(o)
-            })
-            .collect();
-        let mut patch = Object::new();
-        patch.insert(
-            "agentSlider",
-            json!({
-                "version": 1,
-                "homeStopId": slider.home_stop_id,
-                "stops": stops,
-            }),
-        );
-        match self.services.stores.patch_settings(patch) {
-            Ok(_) => {
-                self.reload_agent_slider();
-                PendingSliderSaveOutcome::Immediate(Ok(slider))
-            }
-            Err(e) => PendingSliderSaveOutcome::Immediate(Err(e.to_string())),
+        let view = crate::quick_chat::state::slider_view(&slider);
+        match aiden_feature_models::ModelsHost::save_agent_slider(self, view) {
+            Ok(()) => PendingSliderSaveOutcome::Immediate(Ok(slider)),
+            Err(e) => PendingSliderSaveOutcome::Immediate(Err(e)),
         }
     }
 

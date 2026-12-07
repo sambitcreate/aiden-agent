@@ -338,6 +338,10 @@ impl ComposerHost for App {
                 Some(aiden_feature_models::popover::agent_model_popover(self, &look))
             }
             ComposerSlot::ThinkingControl => {
+                // `stopSetsEffort`: on a slider stop with its own effort, the stop is the control.
+                if aiden_feature_models::popover::stop_sets_effort(self) {
+                    return None;
+                }
                 let (Some(provider_label), cfg) = self.active_thinking_levels() else {
                     return None;
                 };
@@ -368,7 +372,10 @@ impl ComposerHost for App {
                         disabled_reason: None,
                         provider_label: &provider_label,
                         on_change: |app: &mut App, next| {
-                            if let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
+                            // `select` (chat-pane.tsx): a chat that owns its model keeps the level
+                            // as its own (`chats:setModel`); only a new chat moves the app's
+                            // new-chat level (`hostNewChatPatch`).
+                            if let Some((chat_id, _)) = app.open_chat_owning_model() {
                                 let sel = aiden_feature_models::ModelsHost::model_selection(app);
                                 if let Err(err) = app.services.chats.set_chat_model_selection(
                                     &chat_id,
@@ -382,6 +389,7 @@ impl ComposerHost for App {
                                         Some(&err.to_string()),
                                     );
                                 }
+                                return;
                             }
                             app.providers.selection.thinking_level = Some(next.to_owned());
                             app.save_selection();

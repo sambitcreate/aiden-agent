@@ -50,55 +50,80 @@ fn wire_settings(settings: &AgentSliderSettings) -> slider_core::AgentSliderSett
     }
 }
 
+/// `publicSettings`' slider projection: the validated portable `agentSlider`, if any.
+pub fn load_agent_slider(stores: &aiden_config::PortableConfigStores) -> Option<AgentSliderSettings> {
+    let stored = stores.portable.load().ok().and_then(|document| document.get("agentSlider").cloned());
+    stored.as_ref().and_then(slider_core::normalize_agent_slider).map(|s| view_settings(&s))
+}
+
+/// `settings:setAgentSlider` (`seed`: `settings:seedAgentSlider`): validate the whole slider,
+/// resolve stop providers through the aliases in the same portable write, then reread. A seed
+/// writes only while `config.json` holds no `agentSlider` at all, so a malformed hand edit
+/// (which reads back as no slider) is never overwritten. The main window and Quick Chat both
+/// save through here, so each reads the other's slider back from `config.json`.
+pub fn persist_agent_slider(
+    stores: &aiden_config::PortableConfigStores,
+    next: &AgentSliderSettings,
+    seed: bool,
+) -> Result<Option<AgentSliderSettings>, String> {
+    let wire = wire_settings(next);
+    let validated = slider_core::parse_agent_slider_patch(&wire.to_value()).map_err(|error| error.0)?;
+    stores
+        .portable
+        .mutate(|document| {
+            let Some(root) = document.as_object_mut() else {
+                return Err(aiden_fs::StoreError::other("config.json is not an object"));
+            };
+            if seed && root.contains_key("agentSlider") {
+                return Ok(());
+            }
+            let aliases = root.get("providerIdAliases").and_then(aiden_json::Value::as_object).cloned();
+            let mut resolved = validated.clone();
+            for stop in &mut resolved.stops {
+                if let Some(id) = stop.provider_id.as_deref().filter(|id| !id.is_empty()) {
+                    let next = aliases
+                        .as_ref()
+                        .and_then(|aliases| aiden_config::guards::resolve_provider_alias(aliases, id))
+                        .or_else(|| {
+                            aiden_shared::google_provider::migrate_legacy_pi_provider_id(Some(id)).map(str::to_owned)
+                        });
+                    stop.provider_id = next.or(stop.provider_id.take());
+                }
+            }
+            root.insert("agentSlider".to_owned(), resolved.to_value());
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(load_agent_slider(stores))
+}
+
+/// `seedAgentSliderIfAbsent`: the first-run slider around this pick, saved only while none is.
+pub fn seed_agent_slider(
+    stores: &aiden_config::PortableConfigStores,
+    provider_id: &str,
+    model: &str,
+    thinking_level: Option<&str>,
+    levels: &[&'static str],
+) -> Result<Option<AgentSliderSettings>, String> {
+    let selection = slider_core::AgentSliderSeedSelection {
+        provider_id: provider_id.to_owned(),
+        model: model.to_owned(),
+        thinking_level: thinking_level.map(str::to_owned),
+    };
+    let seeded =
+        slider_core::seed_agent_slider(&selection, levels, slider_core::random_stop_id).map_err(|error| error.0)?;
+    persist_agent_slider(stores, &view_settings(&seeded), true)
+}
+
 impl App {
     /// `publicSettings`' slider projection: the validated portable `agentSlider`, if any.
     pub fn reload_agent_slider(&mut self) {
-        let stored =
-            self.services.stores.portable.load().ok().and_then(|document| document.get("agentSlider").cloned());
-        self.agent_slider = stored.as_ref().and_then(slider_core::normalize_agent_slider).map(|s| view_settings(&s));
+        self.agent_slider = load_agent_slider(&self.services.stores);
     }
 
-    /// `settings:setAgentSlider` (`seed`: `settings:seedAgentSlider`): validate the whole slider,
-    /// resolve stop providers through the aliases in the same portable write, then reread. A seed
-    /// writes only while `config.json` holds no `agentSlider` at all, so a malformed hand edit
-    /// (which reads back as no slider) is never overwritten.
-    fn persist_agent_slider(&mut self, next: &AgentSliderSettings, seed: bool) -> Result<(), String> {
-        let wire = wire_settings(next);
-        let validated = slider_core::parse_agent_slider_patch(&wire.to_value()).map_err(|error| error.0)?;
-        self.services
-            .stores
-            .portable
-            .mutate(|document| {
-                let Some(root) = document.as_object_mut() else {
-                    return Err(aiden_fs::StoreError::other("config.json is not an object"));
-                };
-                if seed && root.contains_key("agentSlider") {
-                    return Ok(());
-                }
-                let aliases = root.get("providerIdAliases").and_then(aiden_json::Value::as_object).cloned();
-                let mut resolved = validated.clone();
-                for stop in &mut resolved.stops {
-                    if let Some(id) = stop.provider_id.as_deref().filter(|id| !id.is_empty()) {
-                        let next = aliases
-                            .as_ref()
-                            .and_then(|aliases| aiden_config::guards::resolve_provider_alias(aliases, id))
-                            .or_else(|| {
-                                aiden_shared::google_provider::migrate_legacy_pi_provider_id(Some(id))
-                                    .map(str::to_owned)
-                            });
-                        stop.provider_id = next.or(stop.provider_id.take());
-                    }
-                }
-                root.insert("agentSlider".to_owned(), resolved.to_value());
-                Ok(())
-            })
-            .map_err(|error| error.to_string())?;
-        self.reload_agent_slider();
-        Ok(())
-    }
     /// `chatOwnsModel` (`chat-pane.tsx:634`): an open, non-draft, non-bot chat with at least one
     /// message owns its model selection rather than following the app's new-chat model.
-    fn open_chat_owning_model(&self) -> Option<(String, ChatModel)> {
+    pub(crate) fn open_chat_owning_model(&self) -> Option<(String, ChatModel)> {
         let chat_id = self.open_chat_id()?;
         let chat = self.services.chats.get(chat_id).ok().flatten()?;
         if chat.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
@@ -160,6 +185,26 @@ impl ModelsHost for App {
     }
     fn model_catalog(&self) -> Option<&InfoByProvider> {
         self.providers.models_info.as_ref()
+    }
+    fn hidden_models(&self) -> Option<&Value> {
+        self.settings.as_ref().and_then(|settings| settings.extra.get("hiddenModelsByProvider"))
+    }
+    fn settings_loaded(&self) -> bool {
+        self.settings.is_some()
+    }
+    fn settings_blocked_reason(&self) -> Option<String> {
+        // `settingsBlockedReason` (chat-pane.tsx): Git work or the open file's edits hold Settings.
+        if self.environment_ui.git_busy {
+            Some("Wait for the current Git operation to finish".to_owned())
+        } else if self.environment_ui.file_dirty {
+            Some("Save or discard the open file's edits first".to_owned())
+        } else {
+            None
+        }
+    }
+    fn wide_window(&self) -> bool {
+        // `useExternalModelDetails`: `(min-width: 620px)`.
+        App::viewport(self).0 >= 620.0
     }
     fn model_preferences(&self) -> ModelPreferences {
         let stored = self.services.settings.get_raw().ok();
@@ -228,7 +273,8 @@ impl ModelsHost for App {
         self.agent_slider.as_ref()
     }
     fn save_agent_slider(&mut self, next: AgentSliderSettings) -> Result<(), String> {
-        self.persist_agent_slider(&next, false)
+        self.agent_slider = persist_agent_slider(&self.services.stores, &next, false)?;
+        Ok(())
     }
     fn seed_agent_slider(
         &mut self,
@@ -237,14 +283,8 @@ impl ModelsHost for App {
         thinking_level: Option<&str>,
         levels: &[&'static str],
     ) -> Result<(), String> {
-        let selection = slider_core::AgentSliderSeedSelection {
-            provider_id: provider_id.to_owned(),
-            model: model.to_owned(),
-            thinking_level: thinking_level.map(str::to_owned),
-        };
-        let seeded =
-            slider_core::seed_agent_slider(&selection, levels, slider_core::random_stop_id).map_err(|error| error.0)?;
-        self.persist_agent_slider(&view_settings(&seeded), true)
+        self.agent_slider = seed_agent_slider(&self.services.stores, provider_id, model, thinking_level, levels)?;
+        Ok(())
     }
     fn generation_busy(&self) -> bool {
         self.open_chat_busy()

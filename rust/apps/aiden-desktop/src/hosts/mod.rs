@@ -7,7 +7,7 @@ pub(crate) mod approval_rules;
 mod approvals;
 pub(crate) mod composer;
 pub(crate) mod mcp_controls;
-mod models;
+pub(crate) mod models;
 mod onboarding;
 mod providers;
 mod settings;

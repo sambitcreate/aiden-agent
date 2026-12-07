@@ -63,7 +63,11 @@ impl<'a> Cascade<'a> {
         if let Some(v) = self.tokens.and_then(|t| t.get(name)) {
             return Some(v);
         }
-        lookup(static_block(self.scheme), name).or_else(|| lookup(THEME_INLINE, name))
+        // `:root.dark` matches `<html>` together with `:root`, so a property only `:root` declares
+        // (`--text-match`, `--focus-ring`, the Bot avatar colours) still applies in dark.
+        lookup(static_block(self.scheme), name)
+            .or_else(|| lookup(STATIC_LIGHT, name))
+            .or_else(|| lookup(THEME_INLINE, name))
     }
 
     /// The value of `name` with every whole-value `var(--x)` followed.
@@ -163,6 +167,18 @@ mod tests {
         let c = Cascade::fallback(Scheme::Light);
         assert_eq!(c.value("--color-match"), lookup(STATIC_LIGHT, "--accent-text"));
         assert_eq!(var_target("calc(var(--ui-font-size) + 2px)"), None);
+    }
+
+    #[test]
+    fn dark_inherits_root_only_properties() {
+        // `:root { --text-match: var(--accent-text) }` applies under `:root.dark` too, resolving
+        // through the dark accent; before, dark search matches painted transparent.
+        let c = Cascade::fallback(Scheme::Dark);
+        assert_eq!(c.value("--text-match"), lookup(STATIC_DARK, "--accent-text"));
+        assert!(c.color("--color-match").is_some_and(|rgba| rgba.a > 0.0));
+        assert_eq!(c.value("--bot-avatar-lilac"), lookup(STATIC_LIGHT, "--bot-avatar-lilac"));
+        // A property both blocks declare keeps the dark value.
+        assert_eq!(c.value("--text-primary"), lookup(STATIC_DARK, "--text-primary"));
     }
 
     #[test]

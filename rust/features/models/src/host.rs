@@ -84,6 +84,20 @@ pub trait ModelsHost: AppEnv + AppFeedback {
     fn choose_model(&mut self, provider_id: &str, model: &str);
     /// `onSelectStop`: a stop's model and effort (no level clears the chat's own).
     fn choose_stop(&mut self, provider_id: &str, model: &str, thinking_level: Option<&str>);
+    /// `onSelectStop` after a stop's reassignment saved (`onSavingChange` brackets the save):
+    /// saves `next`, then moves the chat to the reassigned stop. A host whose save answers later
+    /// (Quick Chat's `selectionSaving`) holds the move until it lands.
+    fn reassign_stop(
+        &mut self,
+        next: AgentSliderSettings,
+        provider_id: &str,
+        model: &str,
+        thinking_level: Option<&str>,
+    ) -> Result<(), String> {
+        self.save_agent_slider(next)?;
+        self.choose_stop(provider_id, model, thinking_level);
+        Ok(())
+    }
     /// The saved slider, absent until seeded.
     fn agent_slider(&self) -> Option<&AgentSliderSettings>;
     /// Settings have loaded, so an absent slider really is absent.
@@ -111,6 +125,12 @@ pub trait ModelsHost: AppEnv + AppFeedback {
     }
     /// Opens a Settings section (`agentSlider`).
     fn open_settings_section(&mut self, section: &str);
+    /// `onOpenChange`: the composer popover opened or closed.
+    fn on_popover_open_change(&mut self, _open: bool) {}
+    /// `showDetails`: the Other models list may show its detail card (Quick Chat passes `false`).
+    fn show_details(&self) -> bool {
+        true
+    }
     /// The window is wide enough for the detail card (`min-width: 620px`).
     fn wide_window(&self) -> bool {
         true
