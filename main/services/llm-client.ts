@@ -150,6 +150,7 @@ import {
 import { generationGitContext } from "./generation-git-context.js";
 import { configStore } from "./config-store.js";
 import { chatStore } from "./chat-store.js";
+import { createChatMcpAppsExtension, mcpAppsTurnNoteForChat } from "./mcp-apps-main.js";
 import { reconcileTurnThinkingLevel } from "./chat-thinking-level-reconcile.js";
 import { generationModelMeta } from "./chat-model-selection-meta.js";
 import { botStore } from "./bot-store.js";
@@ -4051,6 +4052,17 @@ async function prepareGeneration(
     generationExtensions.push(generativeUiRuntime.extension);
     visualizeGuideOffered = true;
   }
+  // MCP Apps render below the MCP tool call that declared one, in desktop
+  // chats only. The extension adds no tools or prompt, so the prefix holds.
+  const mcpAppsExtension =
+    !botContext &&
+    !assistantMode &&
+    rendererOwner &&
+    options.usageSource === "chat" &&
+    options.interactionSurface !== "telegram"
+      ? createChatMcpAppsExtension({ chatId: params.chatId, generationId: streamId, signal })
+      : undefined;
+  if (mcpAppsExtension) generationExtensions.push(mcpAppsExtension);
   if (offerWorkspaceArtifacts && workspace) {
     // Gated by offerWorkspaceArtifacts above. Pages use the same markup as
     // render_ui, so the markup guide comes with them even while Inline
@@ -4792,6 +4804,7 @@ async function prepareGeneration(
     imagePlacements,
     displayedUiVisuals,
     uiVisualPlacements,
+    mcpAppsExtension,
     supportsImages,
     thinkingLevel,
     computerUse,
@@ -5250,6 +5263,7 @@ export const llmClient = {
       imagePlacements,
       displayedUiVisuals,
       uiVisualPlacements,
+      mcpAppsExtension,
       supportsImages,
       thinkingLevel,
       computerUse,
@@ -5566,6 +5580,7 @@ export const llmClient = {
     htmlArtifactPlacements.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
     uiVisualPlacements.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
     imagePlacements.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
+    mcpAppsExtension?.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
     // Drafts only stream when render_artifact can run this turn (not when
     // visuals are Off, for surfaces that never get the tool, or in an On
     // request turn without /visualize, which refuses the call).
@@ -6583,6 +6598,9 @@ export const llmClient = {
         currentPromptMessage && effectiveCurrentUser?.notice === undefined
           ? (goalTurnHooks().kickoff(params.chatId) ?? "")
           : "";
+      // Context MCP apps set since the model last heard from them rides this prompt.
+      const mcpAppsNote =
+        currentPromptMessage && mcpAppsExtension ? await mcpAppsTurnNoteForChat(params.chatId) : "";
       turnFollowingMessages = currentPromptMessage
         ? [
             ...(hookTurnContext
@@ -6597,6 +6615,7 @@ export const llmClient = {
                   advisorTurnNote,
                   formFillNote,
                   mcpServersSection.turnNote,
+                  mcpAppsNote,
                 ],
                 currentPromptMessage.timestamp,
               ),

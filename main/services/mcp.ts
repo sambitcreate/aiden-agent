@@ -115,6 +115,12 @@ import type {
 } from "./subagents/subagent-mcp-read.js";
 import { mcpConfigurationLeases } from "./mcp-config-lease.js";
 import { createMcpRemoteTransport } from "./mcp-remote-transport.js";
+import { recordMcpAppCall } from "./mcp-apps-ledger.js";
+import {
+  mcpAppToolUi,
+  mcpAppToolVisibleToModel,
+  type McpAppToolInfo,
+} from "../../renderer/shared/mcp-apps.js";
 import { MAX_MCP_RESPONSE_BYTES } from "./mcp-fetch-policy.js";
 import { normalizeMcpToolInputSchema } from "./mcp-tool-schema.js";
 import { mcpRemoteToolDescriptor, tagMcpAgentTool } from "./mcp-agent-tool-descriptor.js";
@@ -222,7 +228,39 @@ interface McpToolInfo {
   description?: string;
   inputSchema?: unknown;
   outputSchema?: unknown;
+  annotations?: unknown;
   execution?: unknown;
+  _meta?: unknown;
+}
+
+/** One app's requests to its own server, after the reply that showed it. */
+export interface McpAppServerPort {
+  /** The tool as the server lists it now, or undefined when it no longer offers it. */
+  tool(name: string): McpToolInfo | undefined;
+  call(name: string, args: Record<string, unknown>): Promise<unknown>;
+  read(uri: string): Promise<unknown>;
+}
+
+/** The tool as an app's host context describes it: bounded display fields and its input schema. */
+function mcpAppToolInfo(tool: McpToolInfo): McpAppToolInfo {
+  const text = (value: unknown, limit: number) =>
+    typeof value === "string" && value.trim() ? value.slice(0, limit) : undefined;
+  const title = text(tool.title, 1024);
+  const description = text(tool.description, 4096);
+  const schema = tool.inputSchema;
+  const inputSchema =
+    schema &&
+    typeof schema === "object" &&
+    !Array.isArray(schema) &&
+    JSON.stringify(schema).length <= 64 * 1024
+      ? (schema as Record<string, unknown>)
+      : undefined;
+  return {
+    name: tool.name,
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    ...(inputSchema ? { inputSchema } : {}),
+  };
 }
 
 function subagentMcpAbortReason(signal: AbortSignal): Error {
@@ -427,7 +465,7 @@ class McpManager {
       connect: async () => {
         const client = await this.clients.getOrConnect(
           server.id,
-          () => createMcpClient(AIDEN_MCP_CLIENT_NAME),
+          () => createMcpClient(AIDEN_MCP_CLIENT_NAME, undefined, { apps: true }),
           async (client, connectionIsCurrent, onClosed) => {
             // A closed client's inventory is never reused, even by a waiter that
             // still holds the client.
@@ -941,7 +979,7 @@ class McpManager {
           },
         },
         create: () => {
-          const client = createMcpClient(AIDEN_MCP_CLIENT_NAME);
+          const client = createMcpClient(AIDEN_MCP_CLIENT_NAME, undefined, { apps: true });
           this.toolInventories.watch(client);
           return client;
         },
@@ -1146,9 +1184,12 @@ class McpManager {
             }),
           }),
         ]
-      : mcpToolsOfferedToModel(server, tools).map(
-          (t): AgentTool =>
-            tagMcpAgentTool(
+      : mcpToolsOfferedToModel(server, tools)
+          // An MCP App's app-only tools are for the app, never the model.
+          .filter((t) => mcpAppToolVisibleToModel(t._meta))
+          .map((t): AgentTool => {
+            const appUi = mcpAppToolUi(t._meta);
+            return tagMcpAgentTool(
               markMcpAgentTool(
                 markToolOutputSource({
                   name: toolNames.get(t.name)!,
@@ -1165,21 +1206,38 @@ class McpManager {
                     return executeMcpAgentTool(async () => {
                       lease.assertCurrent();
                       signal?.throwIfAborted();
-                      return client.callTool(
-                        {
-                          name: t.name,
-                          arguments: (args ?? {}) as Record<string, unknown>,
-                        },
+                      const callArgs = (args ?? {}) as Record<string, unknown>;
+                      const result = await client.callTool(
+                        { name: t.name, arguments: callArgs },
                         { signal, timeoutMs: MCP_TOOL_CALL_TIMEOUT_MS },
                       );
+                      // The chat's MCP Apps extension renders it, when the chat has one.
+                      if (appUi)
+                        recordMcpAppCall(_id, {
+                          serverId: server.id,
+                          serverName: server.name,
+                          resourceUri: appUi.resourceUri,
+                          tool: mcpAppToolInfo(t),
+                          args: callArgs,
+                          result,
+                          readResource: (readSignal) =>
+                            client.readResource(
+                              { uri: appUi.resourceUri },
+                              {
+                                signal: AbortSignal.any([lease.signal, readSignal]),
+                                timeoutMs: MCP_DISCOVERY_DEADLINES.listMs,
+                              },
+                            ),
+                        });
+                      return result;
                     });
                   },
                 }),
                 { serverId: server.id, toolName: t.name },
               ),
               t,
-            ),
-        );
+            );
+          });
     const instructions = snapshotMcpServerInstructions(
       server,
       resourceTool ? [...agentTools, resourceTool] : agentTools,
@@ -1199,6 +1257,61 @@ class McpManager {
     const built: BuiltMcpTools = Object.freeze({ tools: Object.freeze(agentTools), discovery });
     if (cachedClient) this.built.set(server.id, dependencies, () => leaseIsCurrent(lease), built);
     return withResources(built);
+  }
+
+  /**
+   * Requests an MCP App makes to its own server after the reply that showed
+   * it: the cached connection and inventory, guarded like the model's calls.
+   * Provider-authenticated and Composio servers need a live attended turn, so
+   * their apps cannot reach the server from here.
+   */
+  async withMcpAppServer<T>(
+    server: McpServer,
+    signal: AbortSignal,
+    use: (port: McpAppServerPort) => Promise<T>,
+  ): Promise<T> {
+    if (this.closed) throw new Error("MCP connections are shut down.");
+    if (server.authProvider || isComposioServiceServer(server))
+      throw new Error("This connector's apps can't reach their server from Aiden yet.");
+    const lease = mcpConfigurationLeases.acquire(server.id);
+    const currentSignal = AbortSignal.any([signal, lease.signal]);
+    return withConfiguredMcp(
+      server.id,
+      mcpRuntimeConnectionSnapshot(server),
+      async () => {
+        const generation = this.connectionGeneration(server.id);
+        const client = await this.ensureConnected(server, generation);
+        const inventory = await this.cachedInventory(server, generation, client, currentSignal);
+        lease.assertCurrent();
+        return use({
+          tool: (name) => inventory.tools.find((tool) => tool.name === name),
+          call: (name, args) =>
+            this.withLiveClient(server, generation, client, (live) => {
+              lease.assertCurrent();
+              return guardedMcpToolCall(
+                inventory.guard,
+                live,
+                { name, arguments: args },
+                {
+                  signal: currentSignal,
+                  timeoutMs: MCP_TOOL_CALL_TIMEOUT_MS,
+                  outputSchema: "advisory",
+                },
+              );
+            }),
+          read: (uri) =>
+            this.withLiveClient(server, generation, client, (live) => {
+              lease.assertCurrent();
+              return readMcpResource(
+                live,
+                { uri },
+                { signal: currentSignal, timeoutMs: MCP_DISCOVERY_DEADLINES.listMs },
+              );
+            }),
+        });
+      },
+      () => !currentSignal.aborted,
+    );
   }
 
   /**

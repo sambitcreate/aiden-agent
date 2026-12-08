@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import { MCP_APP_LIMITS } from "../../renderer/shared/mcp-apps.js";
+import {
+  createMcpAppStore,
+  McpAppStoreUnavailableError,
+  type McpAppAddInput,
+} from "./mcp-apps-store.js";
+
+async function tempStore(t: test.TestContext) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-apps-store-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  return { root, store: createMcpAppStore(() => root) };
+}
+
+function app(overrides: Partial<McpAppAddInput> = {}): McpAppAddInput {
+  return {
+    generationId: "gen-1",
+    toolCallId: "call-1",
+    serverId: "server-a",
+    serverName: "Weather",
+    resourceUri: "ui://weather/forecast",
+    tool: { name: "forecast", title: "Forecast" },
+    toolInput: { city: "Paris" },
+    toolResult: { content: [{ type: "text", text: "Sunny" }] },
+    csp: { connectDomains: [], resourceDomains: [] },
+    html: "<p>forecast</p>",
+    ...overrides,
+  };
+}
+
+test("apps persist per chat in a private file and replace the app at the same call", async (t) => {
+  const { root, store } = await tempStore(t);
+  const first = await store.add("chat-1", app());
+  const again = await store.add("chat-1", app({ html: "<p>v2</p>" }));
+  await store.add("chat-1", app({ toolCallId: "call-2" }));
+  const index = await store.list("chat-1");
+  assert.equal(index.length, 2);
+  assert.notEqual(first.id, again.id);
+  assert.equal((await store.get("chat-1", again.id)).html, "<p>v2</p>");
+  await assert.rejects(store.get("chat-1", first.id), /no longer available/);
+  assert.deepEqual(await store.list("chat-2"), []);
+
+  const [name] = await fs.readdir(root);
+  assert.match(name!, /^[0-9a-f]{64}\.json$/);
+  const stat = await fs.stat(path.join(root, name!));
+  assert.equal(stat.mode & 0o777, 0o600);
+  // The chat id is not the file name.
+  assert.equal(name!.includes("chat-1"), false);
+});
+
+test("a file this build does not understand is refused and never overwritten", async (t) => {
+  const { root, store } = await tempStore(t);
+  await store.add("chat-1", app());
+  const [name] = await fs.readdir(root);
+  const file = path.join(root, name!);
+  const future = JSON.stringify({ version: 2, chatId: "chat-1", apps: [], documents: {} });
+  await fs.writeFile(file, future);
+  await assert.rejects(store.list("chat-1"), McpAppStoreUnavailableError);
+  await assert.rejects(
+    store.add("chat-1", app({ toolCallId: "call-9" })),
+    McpAppStoreUnavailableError,
+  );
+  assert.equal(await fs.readFile(file, "utf8"), future);
+
+  // A tampered document no longer matches its hash.
+  const { store: other, root: otherRoot } = await tempStore(t);
+  await other.add("chat-1", app());
+  const [otherName] = await fs.readdir(otherRoot);
+  const parsed = JSON.parse(await fs.readFile(path.join(otherRoot, otherName!), "utf8"));
+  const sha = Object.keys(parsed.documents)[0];
+  parsed.documents[sha] = "<script>evil()</script>";
+  await fs.writeFile(path.join(otherRoot, otherName!), JSON.stringify(parsed));
+  await assert.rejects(other.list("chat-1"), McpAppStoreUnavailableError);
+});
+
+test("per-chat caps refuse more apps than the limit", async (t) => {
+  const { store } = await tempStore(t);
+  for (let index = 0; index < MCP_APP_LIMITS.appsPerChat; index += 1)
+    await store.add("chat-1", app({ toolCallId: `call-${index}` }));
+  await assert.rejects(store.add("chat-1", app({ toolCallId: "one-more" })), /apps/i);
+});
+
+test("model context is delivered once per change, newest first, and clearing is reported", async (t) => {
+  const { store } = await tempStore(t);
+  const older = await store.add("chat-1", app({ toolCallId: "call-1", serverName: "Older" }));
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  const newer = await store.add("chat-1", app({ toolCallId: "call-2", serverName: "Newer" }));
+  assert.deepEqual(await store.takeModelContextUpdates("chat-1"), []);
+
+  await store.setModelContext("chat-1", older.id, "Picked Paris");
+  await store.setModelContext("chat-1", newer.id, "Picked Rome");
+  assert.deepEqual(
+    (await store.takeModelContextUpdates("chat-1")).map((update) => update.text),
+    ["Picked Rome", "Picked Paris"],
+  );
+  assert.deepEqual(await store.takeModelContextUpdates("chat-1"), []);
+
+  // The same text again is not news; clearing is.
+  await store.setModelContext("chat-1", older.id, "Picked Paris");
+  assert.deepEqual(await store.takeModelContextUpdates("chat-1"), []);
+  await store.setModelContext("chat-1", older.id, null);
+  assert.deepEqual(await store.takeModelContextUpdates("chat-1"), [
+    { serverName: "Older", title: "Forecast" },
+  ]);
+  await assert.rejects(
+    store.setModelContext("chat-1", older.id, "x".repeat(MCP_APP_LIMITS.modelContextBytes + 1)),
+    /too large/,
+  );
+});
+
+test("sweep removes the apps of chats that no longer exist", async (t) => {
+  const { store } = await tempStore(t);
+  await store.add("kept", app());
+  await store.add("gone", app());
+  assert.equal(await store.sweep(async (chatId) => chatId === "kept"), 1);
+  assert.equal((await store.list("kept")).length, 1);
+  assert.deepEqual(await store.list("gone"), []);
+});

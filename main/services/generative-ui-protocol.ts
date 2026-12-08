@@ -6,6 +6,7 @@ import {
 } from "../../renderer/shared/generative-ui.js";
 import { readGenerativeUiHostLibrary } from "./generative-ui-host-libraries.js";
 import { generativeUiPreviewResponse } from "./generative-ui-preview-store.js";
+import { mcpAppDocumentResponse } from "./mcp-apps-document.js";
 
 export {
   openGenerativeUiDraftStream,
@@ -46,7 +47,7 @@ export async function generativeUiProtocolResponse(request: Request): Promise<Re
     });
   }
   const token = generativeUiPreviewTokenFromUrl(request.url);
-  if (!token) return notFound();
+  if (!token) return mcpAppDocumentResponse(request.url) ?? notFound();
   return generativeUiPreviewResponse(token) ?? notFound();
 }
 

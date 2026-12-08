@@ -193,6 +193,8 @@
         "main/services/mcp-presets.test.ts",
         "main/services/mcp-remote-transport.test.ts",
         "main/services/mcp-resources.test.ts",
+        "main/services/mcp-apps-core.test.ts",
+        "main/services/mcp-apps-store.test.ts",
         "main/services/mcp-server-instructions.test.ts",
         "main/services/mcp-status.test.ts",
         "main/services/mcp-stdio-transport.test.ts",
@@ -1787,7 +1789,10 @@
         "renderer/design/component-snapshots.test.tsx",
         "renderer/design/nodes/component-node.test.tsx",
         "renderer/design/component-card-picker.test.tsx",
-        "renderer/design/design-toolbar.test.tsx"
+        "renderer/design/design-toolbar.test.tsx",
+        "renderer/shared/mcp-apps.test.ts",
+        "renderer/lib/mcp-app-host.test.ts",
+        "renderer/components/mcp-app-frame.test.tsx"
       ],
       "preserved": ["ios-release-policy", "cli-package"]
     },

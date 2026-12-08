@@ -1,0 +1,130 @@
+// IPC for MCP Apps. Only the active main document may call these; the app's
+// frame never reaches them directly. Its messages arrive through the
+// renderer's host bridge, which has already checked their source and shape,
+// and every input is checked again here.
+import { writeFile } from "node:fs/promises";
+import { BrowserWindow, dialog, type IpcMainInvokeEvent } from "electron";
+import { handleIpc } from "../platform.js";
+import { isRecord } from "../shared/guards.js";
+import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
+import { McpAppStoreUnavailableError } from "../services/mcp-apps-store.js";
+import { mcpAppRequests, mcpAppStore } from "../services/mcp-apps-main.js";
+import {
+  parseMcpAppDownload,
+  parseMcpAppResourceRead,
+  parseMcpAppToolCall,
+} from "../../renderer/shared/mcp-apps.js";
+
+function input(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || Array.isArray(value)) throw new Error("Invalid MCP app request.");
+  return value;
+}
+
+function chatId(value: Record<string, unknown>): string {
+  const id = value.chatId;
+  if (typeof id !== "string" || id.length === 0 || id.length > 512)
+    throw new Error("Invalid chat id.");
+  return id;
+}
+
+function appId(value: Record<string, unknown>): string {
+  const id = value.appId;
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/u.test(id)) throw new Error("Invalid app id.");
+  return id;
+}
+
+function owner(event: IpcMainInvokeEvent) {
+  return rendererDocumentOwner(
+    event,
+    () => new Error("MCP apps require the active application document."),
+  );
+}
+
+/** Abort the request when the document that asked goes away. */
+async function whileOwned<T>(
+  event: IpcMainInvokeEvent,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const current = owner(event);
+  const controller = new AbortController();
+  const stop = current.onInvalidated(() => controller.abort());
+  try {
+    return await run(controller.signal);
+  } finally {
+    stop();
+  }
+}
+
+export function registerMcpAppHandlers(): void {
+  handleIpc("mcp:apps:list", async (event, raw: unknown) => {
+    owner(event);
+    try {
+      return await mcpAppStore().list(chatId(input(raw)));
+    } catch (error) {
+      if (error instanceof McpAppStoreUnavailableError) return [];
+      throw error;
+    }
+  });
+
+  handleIpc("mcp:apps:open", async (event, raw: unknown) => {
+    owner(event);
+    const request = input(raw);
+    return mcpAppRequests().open(chatId(request), appId(request));
+  });
+
+  handleIpc("mcp:apps:callTool", (event, raw: unknown) =>
+    whileOwned(event, (signal) => {
+      const request = input(raw);
+      const call = parseMcpAppToolCall(request);
+      if (!call) throw new Error("tools/call needs a tool name and object arguments.");
+      return mcpAppRequests().callTool(
+        chatId(request),
+        appId(request),
+        { ...call, confirmed: request.confirmed === true },
+        signal,
+      );
+    }),
+  );
+
+  handleIpc("mcp:apps:readResource", (event, raw: unknown) =>
+    whileOwned(event, (signal) => {
+      const request = input(raw);
+      const uri = parseMcpAppResourceRead(request);
+      if (!uri) throw new Error("resources/read needs a uri.");
+      return mcpAppRequests().readResource(chatId(request), appId(request), uri, signal);
+    }),
+  );
+
+  handleIpc("mcp:apps:updateModelContext", async (event, raw: unknown) => {
+    owner(event);
+    const request = input(raw);
+    const params = request.params;
+    if (!isRecord(params) || Array.isArray(params)) throw new Error("Invalid model context.");
+    await mcpAppRequests().updateModelContext(chatId(request), appId(request), params);
+  });
+
+  /** Files the person chose to save from an app: each through the system save panel. */
+  handleIpc("mcp:apps:download", async (event, raw: unknown) => {
+    const current = owner(event);
+    const request = input(raw);
+    // The app must still exist in this chat.
+    await mcpAppStore().get(chatId(request), appId(request));
+    const files = parseMcpAppDownload(isRecord(request.params) ? request.params : {});
+    if (!files) throw new Error("The app's download is not an embedded file within the limit.");
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
+    let saved = 0;
+    for (const file of files) {
+      if (current.isDestroyed()) break;
+      const result = await dialog.showSaveDialog(parent, {
+        title: "Save file from app",
+        defaultPath: file.name,
+        properties: ["createDirectory", "showOverwriteConfirmation"],
+      });
+      if (result.canceled || !result.filePath) continue;
+      await writeFile(result.filePath, Buffer.from(file.base64, "base64"));
+      saved += 1;
+    }
+    return { saved };
+  });
+}

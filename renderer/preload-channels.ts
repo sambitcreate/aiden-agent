@@ -77,6 +77,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "assistant-live:event",
   "chat:approval",
   "chat:artifact",
+  /** An MCP App was stored for a chat: `{ chatId }`. */
+  "mcp:apps:changed",
   "chat:context-pressure",
   "chat:delta",
   "chat:done",
