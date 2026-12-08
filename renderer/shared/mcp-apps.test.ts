@@ -14,7 +14,6 @@ import {
   mcpAppToolCallableByApp,
   mcpAppToolUi,
   mcpAppToolVisibleToModel,
-  mcpToolIsReadOnly,
   normalizeMcpAppModelContext,
   parseMcpAppDomains,
   parseMcpAppDownload,
@@ -37,14 +36,11 @@ test("a tool's app is found from the nested and the deprecated flat meta key", (
   assert.equal(mcpAppToolUi(undefined), undefined);
 });
 
-test("visibility decides who may call a tool; read-only needs the annotation", () => {
+test("visibility decides who may call a tool", () => {
   assert.equal(mcpAppToolVisibleToModel({ ui: { resourceUri: URI, visibility: ["app"] } }), false);
   assert.equal(mcpAppToolVisibleToModel({ ui: { resourceUri: URI } }), true);
   assert.equal(mcpAppToolCallableByApp({ ui: { resourceUri: URI, visibility: ["model"] } }), false);
   assert.equal(mcpAppToolCallableByApp({ ui: { resourceUri: URI } }), true);
-  assert.equal(mcpToolIsReadOnly({ readOnlyHint: true }), true);
-  assert.equal(mcpToolIsReadOnly({ readOnlyHint: "yes" }), false);
-  assert.equal(mcpToolIsReadOnly(undefined), false);
 });
 
 test("declared domains keep only https/wss origins that cannot widen the policy", () => {
@@ -64,6 +60,47 @@ test("declared domains keep only https/wss origins that cannot widen the policy"
   );
   const many = Array.from({ length: 40 }, (_, index) => `https://h${index}.example.com`);
   assert.equal(parseMcpAppDomains(many).length, MCP_APP_LIMITS.domains);
+});
+
+test("declared domains never reach this computer, the local network, or a whole suffix", () => {
+  const refused = [
+    "https://127.0.0.1",
+    "https://10.0.0.8:8443",
+    "https://192.168.1.1",
+    "https://[::1]",
+    "https://[fe80::1]:443",
+    "https://0x7f000001",
+    "https://2130706433",
+    "https://localhost",
+    "https://localhost:3000",
+    "https://app.localhost",
+    "https://printer.local",
+    "https://db.internal",
+    "https://router.lan",
+    "https://nas.home.arpa",
+    "https://intranet",
+    "https://*.com",
+    "https://*.co.uk",
+    "https://co.uk",
+    "https://*.local",
+    "https://*.internal",
+    "https://-bad.example.com",
+  ];
+  assert.deepEqual(parseMcpAppDomains(refused), []);
+  assert.deepEqual(
+    parseMcpAppDomains([
+      "https://api.weather.com",
+      "https://*.weather.com",
+      "https://*.bbc.co.uk",
+      "wss://live.example.org:8443",
+    ]),
+    [
+      "https://api.weather.com",
+      "https://*.weather.com",
+      "https://*.bbc.co.uk",
+      "wss://live.example.org:8443",
+    ],
+  );
 });
 
 test("a ui:// resource must match the URI, the MIME type, and the size cap", () => {

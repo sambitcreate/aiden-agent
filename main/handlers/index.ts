@@ -320,6 +320,8 @@ const MCP_APP_CHANNELS = [
   "mcp:apps:list",
   "mcp:apps:open",
   "mcp:apps:callTool",
+  "mcp:apps:confirmTool",
+  "mcp:apps:dismissTool",
   "mcp:apps:readResource",
   "mcp:apps:updateModelContext",
   "mcp:apps:download",

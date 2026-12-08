@@ -1,7 +1,9 @@
 // MCP Apps in the transcript: the app an MCP tool declared, shown below that
-// tool call's row in a sandboxed frame. Every effect the app asks for (a tool
-// that is not read-only, a message, a link, full screen, a download) waits on
-// Aiden's own UI here; see docs/mcp/mcp-apps.md.
+// tool call's row in a sandboxed frame. Only an app from the turn running now
+// mounts on its own; one in a reopened chat waits behind a card. Every effect
+// the app asks for (a tool Aiden's approval policy would ask about, a message,
+// a link, full screen, a download) waits on Aiden's own UI here; see
+// docs/mcp/mcp-apps.md.
 import * as React from "react";
 import { AppWindow, Download, Maximize2, MessageSquare, Wrench, X } from "lucide-react";
 import {
@@ -46,6 +48,8 @@ export function McpAppsTranscriptProvider({
   followUpBusy,
   children,
 }: McpAppsTranscript & { children: React.ReactNode }) {
+  // Listed as the chat opens, so an app the next turn shows counts as live.
+  React.useEffect(() => subscribeIndex(chatId, () => undefined), [chatId]);
   const value = React.useMemo(
     () => ({ chatId, onPrompt, followUpBusy }),
     [chatId, followUpBusy, onPrompt],
@@ -58,21 +62,41 @@ export function McpAppsTranscriptProvider({
 const indexCache = new Map<string, readonly McpAppIndexEntryV1[]>();
 const indexListeners = new Map<string, Set<() => void>>();
 const indexLoads = new Map<string, Promise<void>>();
+const indexStale = new Set<string>();
+/** App ids an open chat had when it was last listed. */
+const knownApps = new Map<string, Set<string>>();
+/**
+ * Apps that appeared while their chat was open: the live turn's, which mount
+ * on their own. Anything else (a reopened chat, a chat that changed while the
+ * person was elsewhere) waits for a click before it runs or reaches the network.
+ */
+const liveApps = new Set<string>();
+/** Apps the person opened, so scrolling them away and back keeps them running. */
+const openedApps = new Set<string>();
 let notificationsBound = false;
 
 function loadIndex(chatId: string): Promise<void> {
   const running = indexLoads.get(chatId);
-  if (running) return running;
+  if (running) {
+    // A change landed mid-load: list again once this load settles.
+    indexStale.add(chatId);
+    return running;
+  }
   const load = Promise.resolve()
     .then(() => mcpAppsApi.list(chatId))
     .then((entries) => {
-      indexCache.set(chatId, Array.isArray(entries) ? entries : []);
+      const list = Array.isArray(entries) ? entries : [];
+      const known = knownApps.get(chatId);
+      if (known) for (const entry of list) if (!known.has(entry.id)) liveApps.add(entry.id);
+      knownApps.set(chatId, new Set(list.map((entry) => entry.id)));
+      indexCache.set(chatId, list);
     })
     .catch(() => {
-      indexCache.set(chatId, []);
+      if (!indexCache.has(chatId)) indexCache.set(chatId, []);
     })
     .finally(() => {
       indexLoads.delete(chatId);
+      if (indexStale.delete(chatId)) void loadIndex(chatId);
       for (const listener of indexListeners.get(chatId) ?? []) listener();
     });
   indexLoads.set(chatId, load);
@@ -84,25 +108,44 @@ function bindNotifications(): void {
   notificationsBound = true;
   mcpAppsApi.onChanged((event) => {
     if (typeof event?.chatId !== "string") return;
-    if (indexListeners.get(event.chatId)?.size) void loadIndex(event.chatId);
-    else indexCache.delete(event.chatId);
+    if (indexListeners.get(event.chatId)?.size) {
+      void loadIndex(event.chatId);
+      return;
+    }
+    // Changed while nobody looked: whatever it shows next time is stored, not live.
+    indexCache.delete(event.chatId);
+    knownApps.delete(event.chatId);
   });
+}
+
+/** Forget every chat's apps and listeners; tests start from a cold renderer. */
+export function resetMcpAppsForTests(): void {
+  indexCache.clear();
+  indexListeners.clear();
+  indexLoads.clear();
+  indexStale.clear();
+  knownApps.clear();
+  liveApps.clear();
+  openedApps.clear();
+  notificationsBound = false;
+}
+
+function subscribeIndex(chatId: string, listener: () => void): () => void {
+  bindNotifications();
+  let listeners = indexListeners.get(chatId);
+  if (!listeners) indexListeners.set(chatId, (listeners = new Set()));
+  listeners.add(listener);
+  if (!indexCache.has(chatId)) void loadIndex(chatId);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 const EMPTY_INDEX: readonly McpAppIndexEntryV1[] = [];
 
 function useMcpAppIndex(chatId: string): readonly McpAppIndexEntryV1[] {
   const subscribe = React.useCallback(
-    (listener: () => void) => {
-      bindNotifications();
-      let listeners = indexListeners.get(chatId);
-      if (!listeners) indexListeners.set(chatId, (listeners = new Set()));
-      listeners.add(listener);
-      if (!indexCache.has(chatId)) void loadIndex(chatId);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    (listener: () => void) => subscribeIndex(chatId, listener),
     [chatId],
   );
   return React.useSyncExternalStore(
@@ -155,18 +198,26 @@ function McpAppsForCalls({
 // ---------------------------------------------------------------------------
 // One app
 
-/** What the app asked for that waits on the person, one at a time. */
-type McpAppAsk =
+/**
+ * What the app asked for that waits on the person, one at a time: a second
+ * ask while one shows is refused, never swapped in under the person's cursor.
+ */
+type McpAppAskRequest =
   | {
       kind: "tool";
       approval: McpAppToolApproval;
-      name: string;
-      args: Record<string, unknown>;
       settle(result: Promise<Record<string, unknown>>): void;
     }
   | { kind: "message"; text: string; settle(sent: boolean): void }
   | { kind: "fullscreen" }
   | { kind: "download"; count: number; params: Record<string, unknown>; settle(ok: boolean): void };
+
+type McpAppAsk = McpAppAskRequest & { id: number };
+
+/** How long an ask's confirming button stays off after it appears. */
+export const MCP_APP_ASK_ARM_MS = 1000;
+
+const BUSY = "Another request from this app is waiting for the person.";
 
 function settleAsk(ask: McpAppAsk | null): void {
   if (!ask) return;
@@ -188,13 +239,21 @@ function McpAppFrameImpl({
   entry: McpAppIndexEntryV1;
   transcript: McpAppsTranscript;
 }) {
-  // Inline visuals off: the app waits behind a card until the person opens it.
-  const [opened, setOpened] = React.useState(() => readCachedAppearance()?.inlineVisuals !== "off");
+  // Only the live turn's app mounts on its own, and not with inline visuals
+  // off; a stored one waits behind a card until the person opens it.
+  const [opened, setOpened] = React.useState(
+    () =>
+      openedApps.has(entry.id) ||
+      (liveApps.has(entry.id) && readCachedAppearance()?.inlineVisuals !== "off"),
+  );
   const [loaded, setLoaded] = React.useState<{ src: string; view: McpAppViewV1 } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [height, setHeight] = React.useState(MCP_APP_DEFAULT_HEIGHT);
   const [expanded, setExpanded] = React.useState(false);
   const [ask, setAsk] = React.useState<McpAppAsk | null>(null);
+  const [armedAskId, setArmedAskId] = React.useState<number | null>(null);
+  const armedAskIdRef = React.useRef<number | null>(null);
+  const askSeqRef = React.useRef(0);
   const [guestFocused, setGuestFocused] = React.useState(false);
   const askRef = React.useRef<McpAppAsk | null>(null);
   const frameRef = React.useRef<HTMLIFrameElement | null>(null);
@@ -215,15 +274,56 @@ function McpAppFrameImpl({
     transcriptRef.current = transcript;
   }, [transcript]);
 
-  const replaceAsk = React.useCallback((next: McpAppAsk | null) => {
-    settleAsk(askRef.current);
-    askRef.current = next;
-    setAsk(next);
+  /** Shows an ask, or refuses it (false) while another one waits. */
+  const offerAsk = React.useCallback((next: McpAppAskRequest): boolean => {
+    if (askRef.current) return false;
+    askSeqRef.current += 1;
+    const shown = { ...next, id: askSeqRef.current } as McpAppAsk;
+    askRef.current = shown;
+    armedAskIdRef.current = null;
+    setArmedAskId(null);
+    setAsk(shown);
+    return true;
   }, []);
   const clearAsk = React.useCallback(() => {
     askRef.current = null;
+    armedAskIdRef.current = null;
+    setArmedAskId(null);
     setAsk(null);
   }, []);
+  /** The ask the person is answering, if it is still the one on screen and armed. */
+  const takeAsk = React.useCallback(
+    (id: number, armed: boolean): McpAppAsk | null => {
+      const current = askRef.current;
+      if (!current || current.id !== id) return null;
+      if (armed && armedAskIdRef.current !== id) return null;
+      clearAsk();
+      return current;
+    },
+    [clearAsk],
+  );
+  const declineAsk = React.useCallback(
+    (id: number) => {
+      const current = takeAsk(id, false);
+      if (current?.kind === "tool")
+        void mcpAppsApi
+          .dismissTool(chatId, entry.id, current.approval.approvalId)
+          .catch(() => undefined);
+      settleAsk(current);
+    },
+    [chatId, entry.id, takeAsk],
+  );
+
+  // A new ask's confirming button waits a moment, so a click meant for
+  // something else never lands on it.
+  React.useEffect(() => {
+    if (!ask) return;
+    const timer = setTimeout(() => {
+      armedAskIdRef.current = ask.id;
+      setArmedAskId(ask.id);
+    }, MCP_APP_ASK_ARM_MS);
+    return () => clearTimeout(timer);
+  }, [ask]);
 
   React.useEffect(() => {
     if (!opened) return;
@@ -266,17 +366,21 @@ function McpAppFrameImpl({
       post: (message) => frameRef.current?.contentWindow?.postMessage(message, "*"),
       hostContext,
       callTool: async (name, args) => {
-        const outcome = await mcpAppsApi.callTool(chatId, entry.id, name, args, false);
+        if (askRef.current) throw new McpAppRefusal(BUSY);
+        const outcome = await mcpAppsApi.callTool(chatId, entry.id, name, args);
         if (outcome.status === "result") return outcome.result;
-        // Not read-only: Aiden's approval card asks the person first.
+        // Aiden's approval policy would ask: its card asks the person first.
         return new Promise<Record<string, unknown>>((resolve, reject) => {
-          replaceAsk({
+          const shown = offerAsk({
             kind: "tool",
             approval: outcome.approval,
-            name,
-            args,
             settle: (result) => void result.then(resolve, reject),
           });
+          if (shown) return;
+          void mcpAppsApi
+            .dismissTool(chatId, entry.id, outcome.approval.approvalId)
+            .catch(() => undefined);
+          reject(new McpAppRefusal(BUSY));
         });
       },
       readResource: (uri) => mcpAppsApi.readResource(chatId, entry.id, uri),
@@ -295,18 +399,20 @@ function McpAppFrameImpl({
           return Promise.reject(new McpAppRefusal("The message was not offered to the person."));
         lastMessageAtRef.current = performance.now();
         return new Promise<void>((resolve, reject) => {
-          replaceAsk({
+          const shown = offerAsk({
             kind: "message",
             text: decision.text,
             settle: (sent) =>
               sent ? resolve() : reject(new McpAppRefusal("The person dismissed the message.")),
           });
+          if (!shown) reject(new McpAppRefusal(BUSY));
         });
       },
       updateModelContext: (params) => mcpAppsApi.updateModelContext(chatId, entry.id, params),
       requestDisplayMode: async (mode) => {
         // Full screen waits on the person's click; the app hears through host context.
-        if (mode === "fullscreen" && !expandedRef.current) replaceAsk({ kind: "fullscreen" });
+        if (mode === "fullscreen" && !expandedRef.current && !offerAsk({ kind: "fullscreen" }))
+          throw new McpAppRefusal(BUSY);
         if (mode === "inline" && expandedRef.current) setExpanded(false);
         return expandedRef.current ? "fullscreen" : "inline";
       },
@@ -317,18 +423,23 @@ function McpAppFrameImpl({
             new McpAppRefusal("Only embedded files within Aiden's size limit can be saved."),
           );
         return new Promise<void>((resolve, reject) => {
-          replaceAsk({
+          const shown = offerAsk({
             kind: "download",
             count: files.length,
             params,
             settle: (ok) => (ok ? resolve() : reject(new McpAppRefusal("The person declined."))),
           });
+          if (!shown) reject(new McpAppRefusal(BUSY));
         });
       },
       onSize: ({ height: next }) => {
         if (next !== undefined) setHeight(clampMcpAppHeight(next));
       },
-      onRequestTeardown: () => setOpened(false),
+      onRequestTeardown: () => {
+        openedApps.delete(entry.id);
+        liveApps.delete(entry.id);
+        setOpened(false);
+      },
     });
     hostRef.current = host;
     const receive = (event: MessageEvent) => {
@@ -357,11 +468,10 @@ function McpAppFrameImpl({
       resize?.disconnect();
       host.dispose();
       hostRef.current = null;
-      settleAsk(askRef.current);
-      askRef.current = null;
-      setAsk(null);
+      const waiting = askRef.current;
+      if (waiting) declineAsk(waiting.id);
     };
-  }, [chatId, entry.id, loaded, replaceAsk]);
+  }, [chatId, declineAsk, entry.id, loaded, offerAsk]);
 
   React.useEffect(() => {
     expandedRef.current = expanded;
@@ -410,41 +520,55 @@ function McpAppFrameImpl({
     };
   }, []);
 
-  const allowTool = React.useCallback(() => {
-    const current = askRef.current;
-    if (current?.kind !== "tool") return;
-    clearAsk();
-    current.settle(
-      mcpAppsApi
-        .callTool(chatId, entry.id, current.name, current.args, true)
-        .then((outcome) =>
-          outcome.status === "result"
-            ? outcome.result
-            : Promise.reject(new McpAppRefusal("The tool still needs approval.")),
-        ),
-    );
-  }, [chatId, clearAsk, entry.id]);
+  // Each confirming button answers only the ask it was drawn for.
+  const allowTool = React.useCallback(
+    (id: number) => {
+      const current = takeAsk(id, true);
+      if (current?.kind !== "tool") return;
+      current.settle(
+        mcpAppsApi
+          .confirmTool(chatId, entry.id, current.approval.approvalId)
+          .then((outcome) =>
+            outcome.status === "result"
+              ? outcome.result
+              : Promise.reject(new McpAppRefusal("The tool still needs approval.")),
+          ),
+      );
+    },
+    [chatId, entry.id, takeAsk],
+  );
 
-  const sendMessage = React.useCallback(() => {
-    const current = askRef.current;
-    if (current?.kind !== "message") return;
-    clearAsk();
-    transcriptRef.current.onPrompt?.(current.text);
-    current.settle(true);
-  }, [clearAsk]);
+  const sendMessage = React.useCallback(
+    (id: number) => {
+      const current = takeAsk(id, true);
+      if (current?.kind !== "message") return;
+      transcriptRef.current.onPrompt?.(current.text);
+      current.settle(true);
+    },
+    [takeAsk],
+  );
 
-  const saveFiles = React.useCallback(() => {
-    const current = askRef.current;
-    if (current?.kind !== "download") return;
-    clearAsk();
-    void mcpAppsApi.download(chatId, entry.id, current.params).then(
-      (result) => current.settle(result.saved > 0),
-      (cause: unknown) => {
-        current.settle(false);
-        setError(cause instanceof Error ? cause.message : "Could not save the file.");
-      },
-    );
-  }, [chatId, clearAsk, entry.id]);
+  const goFullscreen = React.useCallback(
+    (id: number) => {
+      if (takeAsk(id, true)?.kind === "fullscreen") setExpanded(true);
+    },
+    [takeAsk],
+  );
+
+  const saveFiles = React.useCallback(
+    (id: number) => {
+      const current = takeAsk(id, true);
+      if (current?.kind !== "download") return;
+      void mcpAppsApi.download(chatId, entry.id, current.params).then(
+        (result) => current.settle(result.saved > 0),
+        (cause: unknown) => {
+          current.settle(false);
+          setError(cause instanceof Error ? cause.message : "Could not save the file.");
+        },
+      );
+    },
+    [chatId, entry.id, takeAsk],
+  );
 
   const appTitle = entry.title || entry.serverName;
 
@@ -461,7 +585,14 @@ function McpAppFrameImpl({
         <Text variant="small" color="secondary" className="min-w-0 flex-1 truncate">
           {appTitle} · {entry.serverName}
         </Text>
-        <Button size="small" variant="filled" onClick={() => setOpened(true)}>
+        <Button
+          size="small"
+          variant="filled"
+          onClick={() => {
+            openedApps.add(entry.id);
+            setOpened(true);
+          }}
+        >
           Open app
         </Button>
       </section>
@@ -543,9 +674,10 @@ function McpAppFrameImpl({
           actions={
             <ApprovalActions
               disabled={false}
-              onDeny={() => replaceAsk(null)}
+              onDeny={() => declineAsk(ask.id)}
               allowLabel="Run"
-              onAllow={allowTool}
+              allowDisabled={armedAskId !== ask.id}
+              onAllow={() => allowTool(ask.id)}
             />
           }
         >
@@ -554,7 +686,11 @@ function McpAppFrameImpl({
               {ask.approval.tool.description}
             </Text>
           ) : null}
-          <pre className="mt-3 max-h-48 overflow-auto rounded-card bg-well p-3 text-left font-mono text-mini text-secondary">
+          {/* Every argument, as main will send it: larger calls never reach a card. */}
+          <pre
+            className="mt-3 max-h-48 overflow-auto rounded-card bg-well p-3 text-left font-mono text-mini break-all whitespace-pre-wrap text-secondary"
+            data-mcp-app-arguments=""
+          >
             {ask.approval.arguments}
           </pre>
         </AskCard>
@@ -577,7 +713,11 @@ function McpAppFrameImpl({
             {ask.kind === "message" ? (
               <>
                 <span className="sr-only">Message suggested by {appTitle}: </span>
-                <span className="line-clamp-3 break-words" title={ask.text}>
+                {/* The whole message, as it would be sent: nothing clipped. */}
+                <span
+                  className="block max-h-48 overflow-auto break-words whitespace-pre-wrap"
+                  data-mcp-app-message=""
+                >
                   “{ask.text}”
                 </span>
               </>
@@ -590,15 +730,13 @@ function McpAppFrameImpl({
           <Button
             size="small"
             variant="accent"
-            onClick={
+            disabled={armedAskId !== ask.id}
+            onClick={() =>
               ask.kind === "message"
-                ? sendMessage
+                ? sendMessage(ask.id)
                 : ask.kind === "download"
-                  ? saveFiles
-                  : () => {
-                      clearAsk();
-                      setExpanded(true);
-                    }
+                  ? saveFiles(ask.id)
+                  : goFullscreen(ask.id)
             }
           >
             {ask.kind === "message"
@@ -614,7 +752,7 @@ function McpAppFrameImpl({
             size="small"
             variant="transparent"
             aria-label="Dismiss"
-            onClick={() => replaceAsk(null)}
+            onClick={() => declineAsk(ask.id)}
           >
             <X aria-hidden="true" />
           </Button>

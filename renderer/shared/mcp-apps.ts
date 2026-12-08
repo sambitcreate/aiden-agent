@@ -42,6 +42,11 @@ export const MCP_APP_LIMITS = Object.freeze({
   downloadBytes: 10 * 1024 * 1024,
   downloadFiles: 4,
   pendingRequests: 16,
+  /** Tool arguments an approval card shows; larger calls are refused, never cut. */
+  approvalArgumentChars: 4000,
+  /** `tools/call` requests one app may make in `toolCallWindowMs`. */
+  toolCalls: 20,
+  toolCallWindowMs: 10_000,
 });
 
 type JsonRpcId = string | number;
@@ -91,11 +96,6 @@ export function mcpAppToolCallableByApp(meta: unknown): boolean {
   return mcpAppToolVisibility(meta).includes("app");
 }
 
-/** Only a tool the server marks read-only runs without asking the person first. */
-export function mcpToolIsReadOnly(annotations: unknown): boolean {
-  return isRecord(annotations) && annotations.readOnlyHint === true;
-}
-
 // ---------------------------------------------------------------------------
 // Resource contents
 
@@ -119,7 +119,73 @@ export interface McpAppResource {
  * else (paths, quotes, spaces, `;`, bare `*`, `http:`) would widen or break
  * the policy, so it is dropped.
  */
-const DOMAIN_PATTERN = /^(?:https|wss):\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{1,5})?$/u;
+const DOMAIN_PATTERN = /^(https|wss):\/\/(\*\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::(\d{1,5}))?$/u;
+
+/**
+ * Top-level names that are never a public site: this computer, the local
+ * network, and reserved or private-use names (RFC 2606, 6761, 6762, 8375,
+ * ICANN's `.internal`), plus common home-router suffixes.
+ */
+const NON_PUBLIC_TOP_LEVELS: ReadonlySet<string> = new Set([
+  "localhost",
+  "local",
+  "internal",
+  "intranet",
+  "lan",
+  "home",
+  "corp",
+  "private",
+  "localdomain",
+  "test",
+  "example",
+  "invalid",
+  "arpa",
+  "onion",
+]);
+
+/**
+ * Second-level labels that, under a country code, form a public suffix
+ * (`co.uk`, `com.au`, `ac.jp`). Without a public-suffix list this is
+ * deliberately broad: such a pair is never a site, and a wildcard right above
+ * one would match every site there.
+ */
+const SHARED_SECOND_LEVELS: ReadonlySet<string> = new Set([
+  "ac",
+  "co",
+  "com",
+  "edu",
+  "gov",
+  "govt",
+  "gob",
+  "go",
+  "mil",
+  "net",
+  "ne",
+  "or",
+  "org",
+  "ltd",
+  "plc",
+  "sch",
+  "nic",
+]);
+
+/**
+ * Whether a declared host names a public site: at least two labels, an
+ * alphabetic top-level label (so no IPv4 literal or numeric host; IPv6
+ * literals never match the pattern), nothing local or reserved, and so a
+ * wildcard only below a registrable domain (`*.example.com`, never `*.com`
+ * or `*.co.uk`). Names that resolve to a private address are not caught here.
+ */
+function publicDomain(host: string): boolean {
+  const labels = host.split(".");
+  if (labels.length < 2) return false;
+  if (labels.some((label) => label.startsWith("-") || label.endsWith("-") || label.length > 63))
+    return false;
+  const top = labels[labels.length - 1]!;
+  if (!/^[a-z]{2,63}$/u.test(top) && !/^xn--[a-z0-9-]+$/u.test(top)) return false;
+  if (NON_PUBLIC_TOP_LEVELS.has(top) || labels.includes("localhost")) return false;
+  return !(labels.length === 2 && top.length === 2 && SHARED_SECOND_LEVELS.has(labels[0]!));
+}
 
 export function parseMcpAppDomains(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -127,7 +193,11 @@ export function parseMcpAppDomains(value: unknown): string[] {
   for (const entry of value) {
     if (typeof entry !== "string" || entry.length > MCP_APP_LIMITS.domainChars) continue;
     const domain = entry.toLowerCase();
-    if (!DOMAIN_PATTERN.test(domain) || domains.includes(domain)) continue;
+    const match = DOMAIN_PATTERN.exec(domain);
+    if (!match || domains.includes(domain)) continue;
+    const port = match[4] === undefined ? undefined : Number(match[4]);
+    if (port !== undefined && (port < 1 || port > 65535)) continue;
+    if (!publicDomain(match[3]!)) continue;
     domains.push(domain);
     if (domains.length >= MCP_APP_LIMITS.domains) break;
   }

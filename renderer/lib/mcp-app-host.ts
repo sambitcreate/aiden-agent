@@ -44,6 +44,8 @@ export interface McpAppHostOptions {
   downloadFile(params: Record<string, unknown>): Promise<void>;
   onSize(size: { width?: number; height?: number }): void;
   onRequestTeardown(): void;
+  /** Milliseconds for the `tools/call` rate limit; tests pass a fake clock. */
+  now?(): number;
 }
 
 export interface McpAppHost {
@@ -70,6 +72,17 @@ export function createMcpAppHost(options: McpAppHostOptions): McpAppHost {
   let appDisplayModes: readonly string[] | undefined;
   let nextHostId = 0;
   const hostRequests = new Map<string, () => void>();
+  const now = options.now ?? (() => performance.now());
+  const toolCallTimes: number[] = [];
+  /** A sliding window: an app can't flood its server or the person with calls. */
+  const admitToolCall = (): boolean => {
+    const at = now();
+    while (toolCallTimes.length && at - toolCallTimes[0]! >= MCP_APP_LIMITS.toolCallWindowMs)
+      toolCallTimes.shift();
+    if (toolCallTimes.length >= MCP_APP_LIMITS.toolCalls) return false;
+    toolCallTimes.push(at);
+    return true;
+  };
 
   const post = (message: unknown) => {
     if (!disposed) options.post(message);
@@ -155,6 +168,10 @@ export function createMcpAppHost(options: McpAppHostOptions): McpAppHost {
             MCP_APP_ERROR.invalidParams,
             "tools/call needs a tool name and object arguments.",
           );
+          return;
+        }
+        if (!admitToolCall()) {
+          fail(id, MCP_APP_ERROR.refused, "Too many tool calls; wait a moment.");
           return;
         }
         answer(id, () => options.callTool(call.name, call.arguments));

@@ -33,6 +33,13 @@ function appId(value: Record<string, unknown>): string {
   return id;
 }
 
+function approvalId(value: Record<string, unknown>): string {
+  const id = value.approvalId;
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/u.test(id))
+    throw new Error("Invalid approval id.");
+  return id;
+}
+
 function owner(event: IpcMainInvokeEvent) {
   return rendererDocumentOwner(
     event,
@@ -77,14 +84,28 @@ export function registerMcpAppHandlers(): void {
       const request = input(raw);
       const call = parseMcpAppToolCall(request);
       if (!call) throw new Error("tools/call needs a tool name and object arguments.");
-      return mcpAppRequests().callTool(
+      return mcpAppRequests().callTool(chatId(request), appId(request), call, signal);
+    }),
+  );
+
+  /** Run on Aiden's approval card: only the call that card showed, by its id. */
+  handleIpc("mcp:apps:confirmTool", (event, raw: unknown) =>
+    whileOwned(event, (signal) => {
+      const request = input(raw);
+      return mcpAppRequests().confirmTool(
         chatId(request),
         appId(request),
-        { ...call, confirmed: request.confirmed === true },
+        approvalId(request),
         signal,
       );
     }),
   );
+
+  handleIpc("mcp:apps:dismissTool", (event, raw: unknown) => {
+    owner(event);
+    const request = input(raw);
+    mcpAppRequests().dismissTool(appId(request), approvalId(request));
+  });
 
   handleIpc("mcp:apps:readResource", (event, raw: unknown) =>
     whileOwned(event, (signal) => {

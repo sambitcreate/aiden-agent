@@ -2,6 +2,7 @@ import { invoke, onNotification } from "./ipc-bridge";
 import type { McpAppIndexEntryV1, McpAppViewV1 } from "../shared/mcp-apps";
 
 export interface McpAppToolApproval {
+  approvalId: string;
   serverName: string;
   tool: { name: string; title?: string; description?: string };
   arguments: string;
@@ -15,20 +16,12 @@ export const mcpAppsApi = {
   list: (chatId: string) => invoke<McpAppIndexEntryV1[]>("mcp:apps:list", { chatId }),
   open: (chatId: string, appId: string) =>
     invoke<{ src: string; view: McpAppViewV1 }>("mcp:apps:open", { chatId, appId }),
-  callTool: (
-    chatId: string,
-    appId: string,
-    name: string,
-    args: Record<string, unknown>,
-    confirmed: boolean,
-  ) =>
-    invoke<McpAppToolCallOutcome>("mcp:apps:callTool", {
-      chatId,
-      appId,
-      name,
-      arguments: args,
-      confirmed,
-    }),
+  callTool: (chatId: string, appId: string, name: string, args: Record<string, unknown>) =>
+    invoke<McpAppToolCallOutcome>("mcp:apps:callTool", { chatId, appId, name, arguments: args }),
+  confirmTool: (chatId: string, appId: string, approvalId: string) =>
+    invoke<McpAppToolCallOutcome>("mcp:apps:confirmTool", { chatId, appId, approvalId }),
+  dismissTool: (chatId: string, appId: string, approvalId: string) =>
+    invoke<void>("mcp:apps:dismissTool", { chatId, appId, approvalId }),
   readResource: (chatId: string, appId: string, uri: string) =>
     invoke<unknown>("mcp:apps:readResource", { chatId, appId, uri }),
   updateModelContext: (chatId: string, appId: string, params: Record<string, unknown>) =>

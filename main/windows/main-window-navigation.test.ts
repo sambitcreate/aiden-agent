@@ -7,6 +7,7 @@ import test from "node:test";
 
 import type { DesignAppFrameEvent } from "../../renderer/shared/design-canvas/app-frame-events.ts";
 import { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame-registry.ts";
+import { mcpAppDocumentUrl } from "../../renderer/shared/mcp-apps.ts";
 import { installMainWindowNavigation, type NavigationContents } from "./main-window-navigation.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
@@ -109,12 +110,13 @@ function setup(options: { designLive: boolean; rendererOrigin?: string; withRegi
   const events: DesignAppFrameEvent[] = [];
   registry.onEvent((event) => events.push(event));
   const opened: string[] = [];
+  const warnings: string[] = [];
   const frames = new Map<number, FakeFrame>();
   const dispose = installMainWindowNavigation(contents as unknown as NavigationContents, {
     frameFromId: (processId, routingId) =>
       processId === 7 ? (frames.get(routingId - 1000) ?? null) : null,
     openExternal: (url) => opened.push(url),
-    warn: () => {},
+    warn: (message) => warnings.push(message),
     designLive: options.designLive,
     registry: () => (options.withRegistry === false ? null : registry),
     rendererOrigin: options.rendererOrigin ?? "file://",
@@ -134,6 +136,7 @@ function setup(options: { designLive: boolean; rendererOrigin?: string; withRegi
     registry,
     events,
     opened,
+    warnings,
     frames,
     dispose,
     placeAndAdmit,
@@ -170,6 +173,32 @@ test("flag off: a redirect in any frame is prevented and opened externally (toda
   );
   assert.equal(s.contents.redirect(s.contents.mainFrame, "https://example.org/", true), true);
   assert.deepEqual(s.opened, ["https://example.com/", "https://example.org/"]);
+});
+
+test("an MCP App frame showing its document never navigates anywhere else", () => {
+  for (const designLive of [false, true]) {
+    const s = setup({ designLive });
+    const document = mcpAppDocumentUrl("c".repeat(64));
+    const frame = s.contents.child(40);
+    frame.url = document;
+    for (const target of [
+      "https://evil.example/",
+      mcpAppDocumentUrl("d".repeat(64)),
+      "about:blank",
+      "data:text/html,<p>x</p>",
+    ])
+      assert.equal(s.contents.frameNavigate(frame, target), true, `${target} is refused`);
+    assert.deepEqual(s.opened, [], "never opened in the browser either");
+    assert.equal(
+      s.warnings.filter((warning) => warning.includes("MCP app frame")).length,
+      4,
+      "each refusal is logged",
+    );
+    // A frame that is not showing an app document is left to the other rules.
+    const other = s.contents.child(41, "about:blank");
+    s.contents.frameNavigate(other, document);
+    assert.equal(s.warnings.filter((warning) => warning.includes("MCP app frame")).length, 4);
+  }
 });
 
 test("flag off: the v1 design guard keeps a design frame on its host (G24)", () => {

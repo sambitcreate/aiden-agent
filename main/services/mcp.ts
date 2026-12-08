@@ -115,7 +115,8 @@ import type {
 } from "./subagents/subagent-mcp-read.js";
 import { mcpConfigurationLeases } from "./mcp-config-lease.js";
 import { createMcpRemoteTransport } from "./mcp-remote-transport.js";
-import { recordMcpAppCall } from "./mcp-apps-ledger.js";
+import { MCP_APP_CAPTURE_DETAIL, recordMcpAppCall } from "./mcp-apps-ledger.js";
+import { createMcpAppServerPort, type McpAppServerPortLike } from "./mcp-apps-server-port.js";
 import {
   mcpAppToolUi,
   mcpAppToolVisibleToModel,
@@ -231,14 +232,6 @@ interface McpToolInfo {
   annotations?: unknown;
   execution?: unknown;
   _meta?: unknown;
-}
-
-/** One app's requests to its own server, after the reply that showed it. */
-export interface McpAppServerPort {
-  /** The tool as the server lists it now, or undefined when it no longer offers it. */
-  tool(name: string): McpToolInfo | undefined;
-  call(name: string, args: Record<string, unknown>): Promise<unknown>;
-  read(uri: string): Promise<unknown>;
 }
 
 /** The tool as an app's host context describes it: bounded display fields and its input schema. */
@@ -1161,9 +1154,15 @@ class McpManager {
                 const current = await this.cachedInventory(server, generation, live, signal, true);
                 lease.assertCurrent();
                 signal?.throwIfAborted();
+                // An MCP App's app-only tools are for the app, never the model.
+                const offered = current.tools.filter((tool) =>
+                  mcpAppToolVisibleToModel(tool._meta),
+                );
                 return {
-                  tools: current.tools.map(mcpRemoteToolDescriptor),
+                  tools: offered.map(mcpRemoteToolDescriptor),
                   call: async (name, args, callSignal) => {
+                    if (!offered.some((tool) => tool.name === name))
+                      throw new Error(`The connector does not offer ${name} to Aiden.`);
                     await assertBotConnectorModelEffectCurrent();
                     lease.assertCurrent();
                     this.assertGeneration(server.id, generation);
@@ -1203,7 +1202,8 @@ class McpManager {
                     ),
                   ),
                   execute: async (_id, args, signal): Promise<AgentToolResult<null>> => {
-                    return executeMcpAgentTool(async () => {
+                    let appCapture: string | undefined;
+                    const shaped = await executeMcpAgentTool(async () => {
                       lease.assertCurrent();
                       signal?.throwIfAborted();
                       const callArgs = (args ?? {}) as Record<string, unknown>;
@@ -1211,9 +1211,10 @@ class McpManager {
                         { name: t.name, arguments: callArgs },
                         { signal, timeoutMs: MCP_TOOL_CALL_TIMEOUT_MS },
                       );
-                      // The chat's MCP Apps extension renders it, when the chat has one.
+                      // The chat's MCP Apps extension takes it by the token in
+                      // this result's details, when the chat has one.
                       if (appUi)
-                        recordMcpAppCall(_id, {
+                        appCapture = recordMcpAppCall({
                           serverId: server.id,
                           serverName: server.name,
                           resourceUri: appUi.resourceUri,
@@ -1231,6 +1232,12 @@ class McpManager {
                         });
                       return result;
                     });
+                    return appCapture
+                      ? ({
+                          ...shaped,
+                          details: { [MCP_APP_CAPTURE_DETAIL]: appCapture },
+                        } as unknown as AgentToolResult<null>)
+                      : shaped;
                   },
                 }),
                 { serverId: server.id, toolName: t.name },
@@ -1268,13 +1275,14 @@ class McpManager {
   async withMcpAppServer<T>(
     server: McpServer,
     signal: AbortSignal,
-    use: (port: McpAppServerPort) => Promise<T>,
+    use: (port: McpAppServerPortLike) => Promise<T>,
   ): Promise<T> {
     if (this.closed) throw new Error("MCP connections are shut down.");
     if (server.authProvider || isComposioServiceServer(server))
       throw new Error("This connector's apps can't reach their server from Aiden yet.");
     const lease = mcpConfigurationLeases.acquire(server.id);
     const currentSignal = AbortSignal.any([signal, lease.signal]);
+    const configured = await configuredMcpToolNamingServers([server]);
     return withConfiguredMcp(
       server.id,
       mcpRuntimeConnectionSnapshot(server),
@@ -1283,32 +1291,17 @@ class McpManager {
         const client = await this.ensureConnected(server, generation);
         const inventory = await this.cachedInventory(server, generation, client, currentSignal);
         lease.assertCurrent();
-        return use({
-          tool: (name) => inventory.tools.find((tool) => tool.name === name),
-          call: (name, args) =>
-            this.withLiveClient(server, generation, client, (live) => {
-              lease.assertCurrent();
-              return guardedMcpToolCall(
-                inventory.guard,
-                live,
-                { name, arguments: args },
-                {
-                  signal: currentSignal,
-                  timeoutMs: MCP_TOOL_CALL_TIMEOUT_MS,
-                  outputSchema: "advisory",
-                },
-              );
-            }),
-          read: (uri) =>
-            this.withLiveClient(server, generation, client, (live) => {
-              lease.assertCurrent();
-              return readMcpResource(
-                live,
-                { uri },
-                { signal: currentSignal, timeoutMs: MCP_DISCOVERY_DEADLINES.listMs },
-              );
-            }),
-        });
+        return use(
+          createMcpAppServerPort({
+            server,
+            configured,
+            tools: inventory.tools,
+            guard: inventory.guard,
+            withLive: (run) => this.withLiveClient(server, generation, client, run),
+            signal: currentSignal,
+            assertCurrent: () => lease.assertCurrent(),
+          }),
+        );
       },
       () => !currentSignal.aborted,
     );

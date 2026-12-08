@@ -139,6 +139,19 @@ test("requests in flight are capped", async () => {
   assert.equal(last?.error?.message, "Too many requests in flight.");
 });
 
+test("tool calls are rate limited per app over a sliding window", async () => {
+  let clock = 0;
+  const { initialize, request, calls } = harness({ now: () => clock });
+  await initialize();
+  for (let id = 1; id <= MCP_APP_LIMITS.toolCalls; id += 1)
+    assert.ok((await request(id, "tools/call", { name: "look", arguments: {} }))?.result);
+  const refused = await request(100, "tools/call", { name: "look", arguments: {} });
+  assert.equal(refused?.error?.code, MCP_APP_ERROR.refused);
+  assert.equal(calls.filter((call) => call === "tool:look").length, MCP_APP_LIMITS.toolCalls);
+  clock += MCP_APP_LIMITS.toolCallWindowMs;
+  assert.ok((await request(101, "tools/call", { name: "look", arguments: {} }))?.result);
+});
+
 test("display modes outside what the app declared are answered with the current mode", async () => {
   const { initialize, request, calls } = harness();
   await initialize();
