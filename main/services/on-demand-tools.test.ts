@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { getCurrentTools } from "@earendil-works/pi-ai";
+import { getCurrentTools, type JsonObject } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import {
   createFauxCore,
@@ -519,7 +519,7 @@ test("loading or calling a drawing tool also declares preview_visual from the ne
     onUiVisual: () => true,
   });
   const loading = createOnDemandTools([fixtureTool("read_file", "Read."), ...extension.tools!])!;
-  const declaredAfter = async (call: { name: string; arguments: Record<string, unknown> }) => {
+  const declaredAfter = async (call: { name: string; arguments: JsonObject }) => {
     const messages: AgentMessage[] = [
       { role: "user", content: "chart it", timestamp: 1 },
       fauxAssistantMessage([fauxToolCall(call.name, call.arguments)], { stopReason: "toolUse" }),
