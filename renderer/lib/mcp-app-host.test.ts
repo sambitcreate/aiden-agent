@@ -152,6 +152,53 @@ test("tool calls are rate limited per app over a sliding window", async () => {
   assert.ok((await request(101, "tools/call", { name: "look", arguments: {} }))?.result);
 });
 
+test("model context updates are rate limited and collapse into the latest write", async () => {
+  let clock = 0;
+  const written: unknown[] = [];
+  let release: (() => void) | undefined;
+  const { initialize, host, posted, settle } = harness({
+    now: () => clock,
+    updateModelContext: (params) => {
+      written.push(params.text);
+      return new Promise<void>((resolve) => (release = resolve));
+    },
+  });
+  await initialize();
+  for (let id = 1; id <= 4; id += 1)
+    host.receive({
+      jsonrpc: "2.0",
+      id,
+      method: "ui/update-model-context",
+      params: { text: `v${id}` },
+    });
+  await settle();
+  // The first write runs; v2 and v3 are superseded by v4 and never written.
+  assert.deepEqual(written, ["v1"]);
+  release?.();
+  await settle();
+  assert.deepEqual(written, ["v1", "v4"]);
+  release?.();
+  await settle();
+  for (let id = 1; id <= 4; id += 1)
+    assert.ok(posted.find((message) => message.id === id)?.result, `update ${id} answered`);
+
+  for (let id = 5; id <= MCP_APP_LIMITS.toolCalls; id += 1) {
+    host.receive({ jsonrpc: "2.0", id, method: "ui/update-model-context", params: { text: "x" } });
+    await settle();
+    release?.();
+    await settle();
+  }
+  host.receive({ jsonrpc: "2.0", id: 99, method: "ui/update-model-context", params: {} });
+  await settle();
+  assert.equal(posted.find((message) => message.id === 99)?.error?.code, MCP_APP_ERROR.refused);
+  clock += MCP_APP_LIMITS.toolCallWindowMs;
+  host.receive({ jsonrpc: "2.0", id: 100, method: "ui/update-model-context", params: {} });
+  await settle();
+  release?.();
+  await settle();
+  assert.ok(posted.find((message) => message.id === 100)?.result);
+});
+
 test("display modes outside what the app declared are answered with the current mode", async () => {
   const { initialize, request, calls } = harness();
   await initialize();

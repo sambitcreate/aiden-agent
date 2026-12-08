@@ -68,10 +68,28 @@ export function createChatMcpAppsExtension(options: {
 /** App context updates for the next turn's note; empty when there are none. */
 export async function mcpAppsTurnNoteForChat(chatId: string): Promise<string> {
   try {
-    return await mcpAppsTurnNote(mcpAppStore(), chatId);
+    const admitted = await admittedServers(chatId);
+    if (!admitted.size) return "";
+    return await mcpAppsTurnNote(mcpAppStore(), chatId, (serverId) => admitted.has(serverId));
   } catch {
     return "";
   }
+}
+
+/**
+ * Servers whose apps may still speak in this chat: set up, enabled, not
+ * hidden, and not turned off for its workspace; none in a Bot's chat.
+ */
+async function admittedServers(chatId: string): Promise<Set<string>> {
+  const meta = await chatStore.getMeta(chatId);
+  if (!meta || meta.botId) return new Set();
+  const workspace = meta.workspaceId ? await configStore.getWorkspace(meta.workspaceId) : undefined;
+  const off = new Set(workspace?.disabledMcpServerIds ?? []);
+  return new Set(
+    (await configStore.listMcpServers())
+      .filter((server) => server.enabled && server.exposure !== "hidden" && !off.has(server.id))
+      .map((server) => server.id),
+  );
 }
 
 /** The chat and its workspace, when an app in it may reach a server at all. */

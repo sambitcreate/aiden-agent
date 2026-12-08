@@ -9,6 +9,7 @@ import { isRecord } from "../shared/guards.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { McpAppStoreUnavailableError } from "../services/mcp-apps-store.js";
 import { mcpAppRequests, mcpAppStore } from "../services/mcp-apps-main.js";
+import { quarantineDownloadedFile } from "../services/download-quarantine.js";
 import {
   parseMcpAppDownload,
   parseMcpAppResourceRead,
@@ -144,6 +145,8 @@ export function registerMcpAppHandlers(): void {
       });
       if (result.canceled || !result.filePath) continue;
       await writeFile(result.filePath, Buffer.from(file.base64, "base64"));
+      // Gatekeeper checks it before it opens, as for a browser download.
+      await quarantineDownloadedFile(result.filePath);
       saved += 1;
     }
     return { saved };

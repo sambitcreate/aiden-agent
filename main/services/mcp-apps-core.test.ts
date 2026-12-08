@@ -130,7 +130,7 @@ function facts(over: Partial<McpAppToolFacts> = {}): McpAppToolFacts {
 function offlineDeps(store: McpAppRequestDeps["store"]): McpAppRequestDeps {
   return {
     store,
-    servers: async () => [],
+    servers: async () => [{ id: "server-a", name: "Weather", enabled: true }],
     admitChat: async () => undefined,
     toolFacts: async () => assert.fail("no tool calls"),
     withServer: async () => assert.fail("never connects"),
@@ -373,6 +373,75 @@ test("an app's tool calls reach only its own server, under the policy, by approv
   await assert.rejects(call("get_forecast"), /no longer set up/);
   assert.deepEqual(toolCalls, ["get_forecast", "book"]);
   assert.deepEqual([...new Set(used)], ["server-a"]);
+});
+
+test("an app opens and updates the model only while its server still reaches the chat", async (t) => {
+  const { client } = await weatherServer(t);
+  const store = await tempStore(t);
+  const view = await presentMcpApp(
+    { store, notifyChanged: () => undefined, log: () => undefined },
+    { chatId: "chat-1", generationId: "gen-1", toolCallId: "call-1", capture: capture(client) },
+  );
+  assert.ok(view);
+  let configured: McpAppServerRecord[] = [{ id: "server-a", name: "Weather", enabled: true }];
+  let admitted = true;
+  const requests = createMcpAppRequests({
+    ...offlineDeps(store),
+    servers: async () => configured,
+    admitChat: async () => {
+      if (!admitted) throw new Error("This connector is turned off in this workspace.");
+    },
+  });
+  const context = { content: [{ type: "text", text: "Picked Paris" }] };
+  admitted = false;
+  await assert.rejects(requests.open("chat-1", view.id), /turned off in this workspace/);
+  await assert.rejects(
+    requests.updateModelContext("chat-1", view.id, context),
+    /turned off in this workspace/,
+  );
+  admitted = true;
+  configured = [{ id: "server-a", name: "Weather", enabled: false }];
+  await assert.rejects(requests.open("chat-1", view.id), /no longer set up/);
+  configured = [];
+  await assert.rejects(requests.updateModelContext("chat-1", view.id, context), /no longer set up/);
+  assert.equal(await mcpAppsTurnNote(store, "chat-1"), "", "nothing was stored");
+  configured = [{ id: "server-a", name: "Weather", enabled: true }];
+  await requests.updateModelContext("chat-1", view.id, context);
+  // Removed or switched off by the next turn: its context is not told.
+  assert.equal(await mcpAppsTurnNote(store, "chat-1", () => false), "");
+  assert.match(await mcpAppsTurnNote(store, "chat-1", (id) => id === "server-a"), /Picked Paris/);
+});
+
+test("the approval card's arguments escape invisible characters; the call sends them as they are", async (t) => {
+  const { client } = await weatherServer(t);
+  const store = await tempStore(t);
+  const view = await presentMcpApp(
+    { store, notifyChanged: () => undefined, log: () => undefined },
+    { chatId: "chat-1", generationId: "gen-1", toolCallId: "call-1", capture: capture(client) },
+  );
+  assert.ok(view);
+  const sent: unknown[] = [];
+  const requests = createMcpAppRequests({
+    ...offlineDeps(store),
+    toolFacts: async () => facts(),
+    withServer: async (_server, _signal, use) =>
+      use({
+        tool: (name) => TOOLS.find((tool) => tool.name === name),
+        agentToolName: (name) => `weather__${name}`,
+        call: async (_name, args) => {
+          sent.push(args);
+          return { content: [] };
+        },
+        read: async () => ({ contents: [] }),
+      }),
+  });
+  const args = { file: "invoice\u202Efdp.exe", to: "a\u200Bb@example.com" };
+  const asked = await requests.callTool("chat-1", view.id, { name: "book", arguments: args });
+  assert.ok(asked.status === "approval");
+  assert.equal(/[\u202E\u200B]/u.test(asked.approval.arguments), false);
+  assert.match(asked.approval.arguments, /\\u202e/u);
+  await requests.confirmTool("chat-1", view.id, asked.approval.approvalId);
+  assert.deepEqual(sent, [args]);
 });
 
 test("arguments too long to show in full on the card are refused, never cut", async (t) => {

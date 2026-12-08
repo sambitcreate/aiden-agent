@@ -495,6 +495,91 @@ export interface McpAppDownloadFile {
   bytes: number;
 }
 
+/**
+ * Characters that change how text reads without showing themselves: format
+ * characters (bidi overrides and isolates, zero-width marks) and line or
+ * paragraph separators.
+ */
+const INVISIBLE_CHARACTERS = /[\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * JSON for the person to review: the same value, with every invisible
+ * character written as a `\uXXXX` escape so `U+202E` can't reorder what they read.
+ */
+export function mcpAppReviewJson(value: unknown): string {
+  const text = JSON.stringify(value, null, 2) ?? "{}";
+  return text.replace(INVISIBLE_CHARACTERS, (char) =>
+    Array.from(
+      { length: char.length },
+      (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, "0")}`,
+    ).join(""),
+  );
+}
+
+/**
+ * Extensions that run or open something when double-clicked on macOS,
+ * Windows or Linux. A saved file with one gets `.txt` added, so it opens as
+ * text; the person can still rename it.
+ */
+const ACTIVE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "app",
+  "action",
+  "applescript",
+  "bash",
+  "bat",
+  "bundle",
+  "cmd",
+  "com",
+  "command",
+  "configprofile",
+  "cpl",
+  "crx",
+  "csh",
+  "deb",
+  "desktop",
+  "dmg",
+  "dylib",
+  "exe",
+  "fileloc",
+  "hta",
+  "inetloc",
+  "jar",
+  "js",
+  "jse",
+  "kext",
+  "ksh",
+  "lnk",
+  "mobileconfig",
+  "mpkg",
+  "msi",
+  "osax",
+  "pkg",
+  "pl",
+  "plugin",
+  "prefpane",
+  "ps1",
+  "py",
+  "rb",
+  "reg",
+  "rpm",
+  "saver",
+  "scpt",
+  "scptd",
+  "scr",
+  "sh",
+  "shortcut",
+  "terminal",
+  "tool",
+  "url",
+  "vbs",
+  "webloc",
+  "workflow",
+  "wsf",
+  "xpi",
+  "zsh",
+  "appimage",
+]);
+
 function downloadName(name: unknown, uri: unknown): string {
   const raw =
     typeof name === "string" && name.trim()
@@ -502,16 +587,19 @@ function downloadName(name: unknown, uri: unknown): string {
       : typeof uri === "string"
         ? (uri.split(/[/?#]/u).filter(Boolean).pop() ?? "download")
         : "download";
-  const safe = Array.from(raw, (char) =>
+  const safe = Array.from(raw.replace(INVISIBLE_CHARACTERS, ""), (char) =>
     /[\\/:*?"<>|]/u.test(char) || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127
       ? "-"
       : char,
   )
     .join("")
     .replace(/^\.+/u, "")
+    .replace(/[.\s]+$/u, "")
     .trim()
     .slice(0, 120);
-  return safe || "download";
+  if (!safe) return "download";
+  const extension = /\.([^.]+)$/u.exec(safe)?.[1]?.toLowerCase();
+  return extension && ACTIVE_EXTENSIONS.has(extension) ? `${safe}.txt` : safe;
 }
 
 function base64ByteLength(value: string): number | undefined {

@@ -16,6 +16,7 @@ import {
   mcpAppToolVisibleToModel,
   normalizeMcpAppModelContext,
   parseMcpAppDomains,
+  mcpAppReviewJson,
   parseMcpAppDownload,
   parseMcpAppMessage,
   parseMcpAppOpenLink,
@@ -284,6 +285,33 @@ test("downloads take embedded files within the caps and sanitize their names", (
     }),
     undefined,
   );
+});
+
+test("download names lose invisible characters and never keep a runnable extension", () => {
+  const names = (...list: string[]) =>
+    parseMcpAppDownload({
+      contents: list.map((name) => ({ type: "resource", resource: { uri: "x", name, text: "a" } })),
+    })?.map((file) => file.name);
+  // U+202E would show `invoice‮fdp.terminal` as "invoicelanimret.pdf".
+  assert.deepEqual(names("invoice\u202Efdp.terminal", "re\u200Bport\u2066.pdf"), [
+    "invoicefdp.terminal.txt",
+    "report.pdf",
+  ]);
+  assert.deepEqual(names("Run.command", "x.APP", "link.webloc", "setup.pkg"), [
+    "Run.command.txt",
+    "x.APP.txt",
+    "link.webloc.txt",
+    "setup.pkg.txt",
+  ]);
+  assert.deepEqual(names("notes.txt. ", "photo.png"), ["notes.txt", "photo.png"]);
+});
+
+test("review JSON escapes invisible characters but means the same value", () => {
+  const value = { file: "invoice\u202Efdp.exe", note: "a\u200Bb", line: "x\u2028y" };
+  const shown = mcpAppReviewJson(value);
+  assert.equal(/[\u202E\u200B\u2028]/u.test(shown), false);
+  assert.match(shown, /invoice\\u202efdp\.exe/u);
+  assert.deepEqual(JSON.parse(shown), value);
 });
 
 test("host context maps Aiden tokens onto the spec's variables", () => {

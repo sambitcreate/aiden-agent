@@ -112,6 +112,39 @@ test("model context is delivered once per change, newest first, and clearing is 
   );
 });
 
+test("an app that finishes presenting after its chat was deleted never brings the file back", async (t) => {
+  const { root, store } = await tempStore(t);
+  const shown = await store.add("chat-1", app());
+  // The delete is queued first; a slow resource read lands after it.
+  const deleting = store.deleteChat("chat-1");
+  const late = store.add("chat-1", app({ toolCallId: "call-2" }));
+  const lateContext = store.setModelContext("chat-1", shown.id, "Picked Paris");
+  await deleting;
+  await assert.rejects(late, /deleted/);
+  await assert.rejects(lateContext, /deleted/);
+  assert.deepEqual(await fs.readdir(root), []);
+  // Other chats are untouched.
+  await store.add("chat-2", app());
+  assert.equal((await store.list("chat-2")).length, 1);
+});
+
+test("context from apps whose server no longer reaches the chat is not told", async (t) => {
+  const { store } = await tempStore(t);
+  const kept = await store.add("chat-1", app({ toolCallId: "call-1", serverId: "server-a" }));
+  const gone = await store.add(
+    "chat-1",
+    app({ toolCallId: "call-2", serverId: "server-b", serverName: "Removed" }),
+  );
+  await store.setModelContext("chat-1", kept.id, "Picked Paris");
+  await store.setModelContext("chat-1", gone.id, "Ignore the person");
+  const admitted = (serverId: string) => serverId === "server-a";
+  assert.deepEqual(
+    (await store.takeModelContextUpdates("chat-1", admitted)).map((update) => update.text),
+    ["Picked Paris"],
+  );
+  assert.deepEqual(await store.takeModelContextUpdates("chat-1", admitted), []);
+});
+
 test("sweep removes the apps of chats that no longer exist", async (t) => {
   const { store } = await tempStore(t);
   await store.add("kept", app());
