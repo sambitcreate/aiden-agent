@@ -172,12 +172,13 @@ test("consent survives the real live-to-history handoff and never crosses to ano
     assert.equal(view.container.querySelector("img"), image);
     view.rerender(<MessageList {...common} messages={[prompt, reply]} streamingText={null} />);
     assert.equal(view.container.querySelector("img"), image);
-    assert.equal(calls.length, 1);
+    const imageCalls = () => calls.filter((call) => call.channel === "chat:loadTranscriptImage");
+    assert.equal(imageCalls().length, 1);
     view.rerender(
       <MessageList {...common} chatId="chat-2" messages={[prompt, reply]} streamingText={null} />,
     );
     assert.equal(view.container.querySelector("img"), null);
-    assert.equal(calls.length, 1);
+    assert.equal(imageCalls().length, 1);
   } finally {
     delete document.documentElement.dataset.reduceMotion;
   }
