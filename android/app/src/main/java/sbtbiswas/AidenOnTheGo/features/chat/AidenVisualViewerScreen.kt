@@ -176,6 +176,8 @@ internal fun AidenVisualViewerScreen(
             is AidenVisualBridgeMessage.OpenUrl -> {
                 if (throttle.tryAcquire()) pendingUrl = message.url
             }
+            // Full screen, the page scrolls inside the viewer.
+            is AidenVisualBridgeMessage.Resize -> Unit
         }
         Unit
     }
@@ -262,74 +264,90 @@ internal fun AidenVisualViewerScreen(
         }
 
         pendingPrompt?.let { prompt ->
-            AlertDialog(
-                onDismissRequest = { pendingPrompt = null },
-                title = { Text(stringResource(R.string.chat_visual_prompt_title)) },
-                text = {
-                    Column(
-                        modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.chat_visual_prompt_body),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.secondary
-                        )
-                        Text(
-                            text = stringResource(R.string.chat_visual_prompt_quote, prompt),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.foreground
-                        )
-                    }
+            AidenVisualPromptDialog(
+                prompt = prompt,
+                onAdd = {
+                    pendingPrompt = null
+                    onAddToMessage?.invoke(prompt)
                 },
-                confirmButton = {
-                    AidenDialogConfirmButton(
-                        text = stringResource(R.string.chat_visual_prompt_add),
-                        onClick = {
-                            pendingPrompt = null
-                            onAddToMessage?.invoke(prompt)
-                        }
-                    )
-                },
-                dismissButton = {
-                    AidenDialogDismissButton(
-                        text = stringResource(R.string.chat_visual_prompt_dismiss),
-                        onClick = { pendingPrompt = null }
-                    )
-                },
-                shape = AidenShape.Dialog,
-                containerColor = palette.raised
+                onDismiss = { pendingPrompt = null }
             )
         }
 
         pendingUrl?.let { url ->
-            AlertDialog(
-                onDismissRequest = { pendingUrl = null },
-                title = { Text(stringResource(R.string.chat_visual_link_title)) },
-                text = {
-                    Text(
-                        text = url,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.secondary,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            AidenVisualLinkDialog(
+                url = url,
+                onOpen = {
+                    pendingUrl = null
+                    openAidenVisualLink(context, url)
                 },
-                confirmButton = {
-                    AidenDialogConfirmButton(
-                        text = stringResource(R.string.chat_visual_link_open),
-                        onClick = {
-                            pendingUrl = null
-                            openAidenVisualLink(context, url)
-                        }
-                    )
-                },
-                dismissButton = { AidenDialogDismissButton(onClick = { pendingUrl = null }) },
-                shape = AidenShape.Dialog,
-                containerColor = palette.raised
+                onDismiss = { pendingUrl = null }
             )
         }
     }
+}
+
+/**
+ * A follow-up a visual suggests, quoted for the person to add to the composer
+ * or dismiss. It is never sent by itself.
+ */
+@Composable
+internal fun AidenVisualPromptDialog(prompt: String, onAdd: () -> Unit, onDismiss: () -> Unit) {
+    val palette = AidenTheme.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_visual_prompt_title)) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_visual_prompt_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary
+                )
+                Text(
+                    text = stringResource(R.string.chat_visual_prompt_quote, prompt),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = palette.foreground
+                )
+            }
+        },
+        confirmButton = {
+            AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_prompt_add), onClick = onAdd)
+        },
+        dismissButton = {
+            AidenDialogDismissButton(text = stringResource(R.string.chat_visual_prompt_dismiss), onClick = onDismiss)
+        },
+        shape = AidenShape.Dialog,
+        containerColor = palette.raised
+    )
+}
+
+/** A link a visual asks to open; it opens in the browser only after the person agrees. */
+@Composable
+internal fun AidenVisualLinkDialog(url: String, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val palette = AidenTheme.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_visual_link_title)) },
+        text = {
+            Text(
+                text = url,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.secondary,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        confirmButton = {
+            AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_link_open), onClick = onOpen)
+        },
+        dismissButton = { AidenDialogDismissButton(onClick = onDismiss) },
+        shape = AidenShape.Dialog,
+        containerColor = palette.raised
+    )
 }
 
 @Composable
@@ -376,12 +394,18 @@ private fun AidenVisualViewerMessage(text: String, onRetry: () -> Unit) {
     }
 }
 
+/**
+ * The viewer page in a locked-down [WebView]. [inline] is a chat row's live
+ * visual: the row sizes it from the page's reported height, so it draws no
+ * scroll bars or overscroll glow of its own.
+ */
 @Composable
-private fun AidenVisualWebView(
+internal fun AidenVisualWebView(
     html: String,
     onMessage: (AidenVisualBridgeMessage) -> Unit,
     onRendererGone: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inline: Boolean = false
 ) {
     val currentOnMessage by rememberUpdatedState(onMessage)
     val currentOnRendererGone by rememberUpdatedState(onRendererGone)
@@ -392,6 +416,11 @@ private fun AidenVisualWebView(
     AndroidView(
         factory = { context ->
             createAidenVisualWebView(context, bridge) { currentOnRendererGone() }.also { webView ->
+                if (inline) {
+                    webView.isVerticalScrollBarEnabled = false
+                    webView.isHorizontalScrollBarEnabled = false
+                    webView.overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                }
                 // No base URL: the page gets an opaque origin and nothing to resolve against.
                 webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
             }
@@ -527,7 +556,7 @@ private class AidenVisualWebChromeClient : WebChromeClient() {
     }
 }
 
-private fun openAidenVisualLink(context: Context, url: String) {
+internal fun openAidenVisualLink(context: Context, url: String) {
     // Checked again here: only a confirmed https link without user info leaves the app.
     if (!AidenVisualBridgeMessage.isOpenableUrl(url)) return
     try {

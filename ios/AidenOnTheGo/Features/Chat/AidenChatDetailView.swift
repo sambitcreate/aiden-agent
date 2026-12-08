@@ -271,6 +271,8 @@ struct AidenChatDetailView: View {
     @State private var composerSession: AidenComposerSession
     @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: false)
     @State private var chatLoadEpoch = 0
+    /// Which visual rows may draw live at once (`AidenLiveVisualBudget`).
+    @State private var liveVisualSlots = AidenLiveVisualSlots()
     /// The message to scroll back to once a page of earlier messages is laid out.
     @State private var keptPlaceID: String?
     /// This screen's rows, as against those of the screen a fold replaces.
@@ -770,6 +772,7 @@ struct AidenChatDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 messageList(proxy)
+                    .environment(\.aidenLiveVisualSlots, liveVisualSlots)
                     .coordinateSpace(.named(AidenTranscriptRowSpace.name))
                     .background {
                         AidenChatScrollObserver(

@@ -159,39 +159,14 @@ struct AidenVisualViewer: View {
     }
 
     private func promptBar(_ prompt: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Suggested follow-up")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.secondary)
-            Text(prompt)
-                .font(.callout)
-                .foregroundStyle(palette.foreground)
-                .lineLimit(6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 12) {
-                Spacer(minLength: 0)
-                Button("Dismiss") { pendingPrompt = nil }
-                    .font(.callout)
-                    .foregroundStyle(palette.secondary)
-                    .frame(minHeight: 44)
-                Button {
-                    addToMessage(prompt)
-                } label: {
-                    Text("Add to message")
-                        .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                }
-                .buttonStyle(AidenSolidFillButtonStyle(shape: Capsule()))
-            }
-        }
-        .padding(14)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        AidenVisualPromptCard(
+            prompt: prompt,
+            onDismiss: { pendingPrompt = nil },
+            onAdd: { addToMessage(prompt) }
+        )
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Suggested follow-up")
     }
 
     private func addToMessage(_ prompt: String) {
@@ -210,6 +185,9 @@ struct AidenVisualViewer: View {
             pendingPrompt = text
         case .openURL(let url):
             pendingLink = url
+        case .resize:
+            // Full screen, the page scrolls inside the viewer.
+            return
         }
     }
 
@@ -232,15 +210,60 @@ struct AidenVisualViewer: View {
     }
 }
 
+// MARK: - Suggested follow-up
+
+/// A follow-up a visual suggests, quoted for the person to add to the
+/// composer or dismiss. Nothing is sent by itself.
+struct AidenVisualPromptCard: View {
+    @Environment(\.aidenPalette) private var palette
+    let prompt: String
+    let onDismiss: () -> Void
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Suggested follow-up")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.secondary)
+            Text(prompt)
+                .font(.callout)
+                .foregroundStyle(palette.foreground)
+                .lineLimit(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                Button("Dismiss", action: onDismiss)
+                    .font(.callout)
+                    .foregroundStyle(palette.secondary)
+                    .frame(minHeight: 44)
+                Button(action: onAdd) {
+                    Text("Add to message")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(AidenSolidFillButtonStyle(shape: Capsule()))
+            }
+        }
+        .padding(14)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Suggested follow-up")
+    }
+}
+
 // MARK: - Web view
 
 /// A `WKWebView` that loads one HTML string with no base URL, keeps nothing
 /// on disk, opens no windows, follows no links, and hears only main-frame
-/// `aidenVisual` messages.
-private struct AidenVisualWebView: UIViewRepresentable {
+/// `aidenVisual` messages. Inline in a chat row it does not scroll, so the
+/// transcript keeps the vertical drag; the row sizes it from the page's
+/// reported height.
+struct AidenVisualWebView: UIViewRepresentable {
     let html: String
     /// Changes whenever a new document should replace the loaded one.
     let documentID: Int
+    var isInline = false
     let onMessage: (AidenVisualViewerMessage) -> Void
     /// Called when the content process keeps dying and the page is given up.
     let onProcessFailure: () -> Void
@@ -273,6 +296,11 @@ private struct AidenVisualWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
+        if isInline {
+            webView.scrollView.isScrollEnabled = false
+            webView.scrollView.bounces = false
+            webView.scrollView.contentInsetAdjustmentBehavior = .never
+        }
         context.coordinator.load(html, documentID: documentID, in: webView)
         return webView
     }
@@ -296,7 +324,7 @@ private struct AidenVisualWebView: UIViewRepresentable {
 }
 
 @MainActor
-private final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onMessage: (AidenVisualViewerMessage) -> Void
     var onProcessFailure: () -> Void
     private(set) var loadedDocumentID: Int?

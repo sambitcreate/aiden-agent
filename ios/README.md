@@ -6,7 +6,7 @@ Choose **Add Computer** from any tab to pair your first computer. In the scanner
 
 Opening a chat already running on another device restores available reply text, reasoning and tool activity from a revision 58 host. The phone resumes live updates from the same point. Earlier hosts use their retained run events.
 
-An HTML visual whose snapshot is missing shows its title with **Open interactive** when the Mac offers the visual viewer (revision 35's `chat-visual-viewer-v1`), and the “Can't view on this device” card only when it doesn't.
+An HTML visual whose snapshot is missing shows its title with **Open interactive** when the Mac offers the visual viewer (revision 35's `chat-visual-viewer-v1`), and the “Can't view on this device” card only when it doesn't. When the Mac offers the viewer, a visual on screen also draws live in its row from that page: the snapshot (or a skeleton) holds its place until the page reports its height, then crossfades to it, with an expand button for full screen. At most two rows hold a live web view at a time; the rest show their snapshot (see "Phone visual viewer" in [`docs/aiden-remote-api-v1.md`](../docs/aiden-remote-api-v1.md)).
 
 If the selected computer is unavailable, choose **Switch connection** in the recovery panel to select another paired computer or pair another Aiden Agent. This remains available when a secure-identity failure prevents retrying.
 

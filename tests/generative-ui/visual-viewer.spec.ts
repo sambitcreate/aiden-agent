@@ -160,6 +160,47 @@ test("an HTML visual runs sandboxed with its inlined library, takes the phone's 
   expect(loaded.requests).toEqual([]);
 });
 
+test("the page reports its natural height before ready and again when the visual grows, for inline phone rows", async ({
+  page,
+}) => {
+  // A phone inline row is a short web view; the page must report what it needs.
+  await page.setViewportSize({ width: 360, height: 120 });
+  const html = `<div id="box" style="height: 300px"></div>
+<button id="grow" onclick="document.getElementById('box').style.height = '520px'">Grow</button>`;
+  const loaded = await openDocument(
+    page,
+    buildVisualViewerDocument(
+      { kind: "html", title: "Inline", html },
+      { scheme: "light", preset: "aiden" },
+      await viewerBundle(),
+      {},
+    ),
+  );
+  await expect.poll(loaded.messages).toContainEqual({ type: "ready" });
+  const atReady = await loaded.messages();
+  const readyIndex = atReady.findIndex((message) => message.type === "ready");
+  const heightsBeforeReady = atReady
+    .slice(0, readyIndex)
+    .filter((message) => message.type === "resize")
+    .map((message) => message.height as number);
+  expect(heightsBeforeReady.length).toBeGreaterThan(0);
+  const guestHeight = await page.evaluate(
+    () => document.querySelector("iframe")!.getBoundingClientRect().height,
+  );
+  const latestHeight = async () => {
+    const heights = (await loaded.messages()).filter((message) => message.type === "resize");
+    return heights[heights.length - 1]?.height;
+  };
+  // The guest's own height plus the page's 16 px padding above and below,
+  // not the 120 px viewport the page sits in.
+  await expect.poll(latestHeight).toBe(Math.ceil(guestHeight) + 32);
+  expect(guestHeight).toBeGreaterThan(300);
+
+  await page.frameLocator("iframe").locator("#grow").click();
+  await expect.poll(latestHeight).toBeGreaterThanOrEqual(Math.ceil(guestHeight) + 32 + 220);
+  expect(loaded.requests).toEqual([]);
+});
+
 test("tall visuals scroll on a phone-sized screen so below-the-fold actions stay reachable", async ({
   page,
 }) => {

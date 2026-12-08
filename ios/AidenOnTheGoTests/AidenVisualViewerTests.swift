@@ -268,6 +268,159 @@ final class AidenVisualViewerTests: XCTestCase {
         XCTAssertEqual(AidenVisualRowAction.resolve(viewerAvailable: false, hasSnapshot: false), .textOnly)
     }
 
+    // MARK: Inline live visuals
+
+    func testViewerReportsItsHeightAsAPositiveNumber() {
+        XCTAssertEqual(AidenVisualViewerMessage.parse(["type": "resize", "height": 412]), .resize(412))
+        XCTAssertEqual(AidenVisualViewerMessage.parse(["type": "resize", "height": 96.5]), .resize(96.5))
+        let ignored: [[String: Any]] = [
+            ["type": "resize"],
+            ["type": "resize", "height": "412"],
+            ["type": "resize", "height": true],
+            ["type": "resize", "height": 0],
+            ["type": "resize", "height": -20],
+            ["type": "resize", "height": Double.infinity],
+            ["type": "resize", "height": 2_000_000],
+        ]
+        for message in ignored {
+            XCTAssertNil(AidenVisualViewerMessage.parse(message), "\(message)")
+        }
+    }
+
+    func testInlineHeightStaysWithinTheDesktopsBounds() {
+        XCTAssertEqual(AidenInlineVisualHeight.clamp(10), 64)
+        XCTAssertEqual(AidenInlineVisualHeight.clamp(300.2), 301)
+        XCTAssertEqual(AidenInlineVisualHeight.clamp(20_000), 1_600)
+        XCTAssertNil(AidenInlineVisualHeight.clamp(.nan))
+    }
+
+    func testRowGoesLiveOnlyOnceThePageHasDrawnAndReportedItsHeight() {
+        var state = AidenInlineVisualState()
+        state.beginLoading()
+        state.documentLoaded()
+        XCTAssertEqual(state.phase, .rendering)
+        state.receive(.resize(2_400))
+        XCTAssertFalse(state.isLive, "A height alone keeps the snapshot until the page has drawn.")
+        state.receive(.ready)
+        XCTAssertTrue(state.isLive)
+        XCTAssertEqual(state.height, 1_600)
+        state.receive(.resize(320))
+        XCTAssertEqual(state.height, 320, "A live page keeps resizing its row.")
+
+        // Letting the page go keeps its height, so the snapshot holds the row's size.
+        state.release()
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertTrue(state.hasBeenLive)
+        XCTAssertEqual(state.height, 320)
+    }
+
+    func testAPageFromAnOlderMacThatReportsNoHeightKeepsTheSnapshot() {
+        var state = AidenInlineVisualState()
+        state.beginLoading()
+        state.documentLoaded()
+        state.receive(.ready)
+        XCTAssertEqual(state.phase, .unavailable)
+        // Unavailable is final for the row: a later slot doesn't try again.
+        state.release()
+        state.beginLoading()
+        XCTAssertEqual(state.phase, .unavailable)
+    }
+
+    func testAQuietPageIsShownIfItReportedAHeightAndGivenUpOtherwise() {
+        var sized = AidenInlineVisualState()
+        sized.beginLoading()
+        sized.documentLoaded()
+        sized.receive(.resize(200))
+        sized.renderTimedOut()
+        XCTAssertTrue(sized.isLive)
+
+        var silent = AidenInlineVisualState()
+        silent.beginLoading()
+        silent.documentLoaded()
+        silent.renderTimedOut()
+        XCTAssertEqual(silent.phase, .unavailable)
+
+        var failed = AidenInlineVisualState()
+        failed.beginLoading()
+        failed.documentFailed()
+        XCTAssertFalse(failed.isAvailable)
+    }
+
+    func testAHeightBeforeThePageLoadsIsIgnored() {
+        var state = AidenInlineVisualState()
+        state.receive(.resize(500))
+        state.beginLoading()
+        state.receive(.resize(500))
+        XCTAssertNil(state.height)
+        state.documentLoaded()
+        state.receive(.ready)
+        XCTAssertEqual(state.phase, .unavailable, "Only a height from this page counts.")
+    }
+
+    func testAtMostTwoRowsHoldALiveVisual() {
+        var budget = AidenLiveVisualBudget()
+        budget.setVisible("a", true)
+        budget.setVisible("b", true)
+        budget.setVisible("c", true)
+        XCTAssertTrue(budget.holdsSlot("a"))
+        XCTAssertTrue(budget.holdsSlot("b"))
+        XCTAssertFalse(budget.holdsSlot("c"), "Two on-screen holders keep their slots; the third waits.")
+        XCTAssertEqual(budget.waiting, ["c"])
+
+        // A holder scrolling away hands its slot to the row waiting on screen.
+        budget.setVisible("a", false)
+        XCTAssertFalse(budget.holdsSlot("a"))
+        XCTAssertTrue(budget.holdsSlot("c"))
+        XCTAssertEqual(budget.holders.count, 2)
+    }
+
+    func testAnOffScreenHolderKeepsItsPageUntilAVisibleRowNeedsTheSlot() {
+        var budget = AidenLiveVisualBudget()
+        budget.setVisible("a", true)
+        budget.setVisible("b", true)
+        budget.setVisible("a", false)
+        XCTAssertTrue(budget.holdsSlot("a"), "Nothing waits, so scrolling back redraws nothing.")
+        budget.setVisible("a", true)
+        XCTAssertTrue(budget.holdsSlot("a"))
+
+        // The least recently seen off-screen holder gives way first.
+        budget.setVisible("b", false)
+        budget.setVisible("a", false)
+        budget.setVisible("c", true)
+        XCTAssertFalse(budget.holdsSlot("b"))
+        XCTAssertTrue(budget.holdsSlot("a"))
+        XCTAssertTrue(budget.holdsSlot("c"))
+    }
+
+    func testARowLeavingTheTranscriptFreesItsSlotForAWaitingRow() {
+        var budget = AidenLiveVisualBudget(capacity: 1)
+        budget.setVisible("a", true)
+        budget.setVisible("b", true)
+        XCTAssertFalse(budget.holdsSlot("b"))
+        budget.remove("a")
+        XCTAssertTrue(budget.holdsSlot("b"))
+        budget.remove("b")
+        XCTAssertTrue(budget.holders.isEmpty)
+        XCTAssertTrue(budget.waiting.isEmpty)
+        // A removed row that comes back on screen asks again.
+        budget.setVisible("a", true)
+        XCTAssertTrue(budget.holdsSlot("a"))
+    }
+
+    @MainActor
+    func testSlotsRememberTheLastFewPagesPerAppearance() {
+        let slots = AidenLiveVisualSlots(capacity: 2, maximumDocuments: 2)
+        let light = AidenVisualViewerAppearance(scheme: .light, theme: .aiden)
+        let dark = AidenVisualViewerAppearance(scheme: .dark, theme: .aiden)
+        slots.remember("<p>a</p>", visualID: "a", appearance: light)
+        XCTAssertNil(slots.document(visualID: "a", appearance: dark))
+        slots.remember("<p>b</p>", visualID: "b", appearance: light)
+        XCTAssertEqual(slots.document(visualID: "a", appearance: light), "<p>a</p>")
+        slots.remember("<p>c</p>", visualID: "c", appearance: light)
+        XCTAssertNil(slots.document(visualID: "b", appearance: light), "The least recently used page goes first.")
+        XCTAssertEqual(slots.document(visualID: "a", appearance: light), "<p>a</p>")
+    }
+
     // MARK: Helpers
 
     private func makeKey(

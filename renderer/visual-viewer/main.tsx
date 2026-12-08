@@ -39,6 +39,30 @@ import {
 const MIN_GUEST_HEIGHT = 64;
 const MAX_GUEST_HEIGHT = 20_000;
 const CHART_WAIT_MS = 2500;
+/** The page's own padding around the visual, on every side. */
+const PAGE_PADDING = 16;
+
+/** The element whose height the page reports, while it is mounted. */
+let measuredContent: HTMLElement | null = null;
+let reportedHeight: number | undefined;
+
+/**
+ * Tells the host the page's natural height (the visual plus the page's
+ * padding), once per change. Phones size an inline web view with it.
+ */
+function reportHeight(): void {
+  if (!measuredContent) return;
+  const height = Math.ceil(measuredContent.getBoundingClientRect().height) + PAGE_PADDING * 2;
+  if (!Number.isFinite(height) || height === reportedHeight) return;
+  reportedHeight = height;
+  postVisualViewerMessage({ type: "resize", height });
+}
+
+/** `ready`, always after at least one height, so a host can tell this page reports one. */
+function announceReady(): void {
+  reportHeight();
+  postVisualViewerMessage({ type: "ready" });
+}
 
 function readPayload(): VisualViewerPayload | undefined {
   const element = document.getElementById(VISUAL_VIEWER_PAYLOAD_ELEMENT_ID);
@@ -86,7 +110,7 @@ function UiViewer({ payload }: { payload: Extract<VisualViewerPayload, { kind: "
         canvases.every((canvas) => canvas.dataset.chartReady === "true") ||
         Date.now() > deadline
       ) {
-        postVisualViewerMessage({ type: "ready" });
+        announceReady();
         return;
       }
       setTimeout(check, 50);
@@ -165,7 +189,7 @@ function HtmlViewer({ payload }: { payload: Extract<VisualViewerPayload, { kind:
   React.useEffect(() => {
     if (!themed || announced.current) return;
     announced.current = true;
-    postVisualViewerMessage({ type: "ready" });
+    announceReady();
   }, [themed]);
 
   return (
@@ -189,18 +213,34 @@ function HtmlViewer({ payload }: { payload: Extract<VisualViewerPayload, { kind:
 }
 
 function Viewer({ payload }: { payload: VisualViewerPayload }) {
+  const content = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const element = content.current;
+    if (!element) return;
+    measuredContent = element;
+    reportHeight();
+    const observer = new ResizeObserver(reportHeight);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      measuredContent = null;
+    };
+  }, []);
   return (
     <main
       aria-label={payload.title}
       style={{
         boxSizing: "border-box",
         minHeight: "100vh",
-        padding: "16px",
+        padding: `${PAGE_PADDING}px`,
         background: "var(--theme-canvas)",
       }}
       className="text-primary"
     >
-      {payload.kind === "ui" ? <UiViewer payload={payload} /> : <HtmlViewer payload={payload} />}
+      {/* Measured for the host; flow-root keeps the visual's margins inside it. */}
+      <div ref={content} style={{ display: "flow-root" }}>
+        {payload.kind === "ui" ? <UiViewer payload={payload} /> : <HtmlViewer payload={payload} />}
+      </div>
       <Toaster />
     </main>
   );

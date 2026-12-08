@@ -249,6 +249,15 @@ struct ContentView: View {
             if scenePhase == .active { inboxStore.start() }
             await scheduler.foregrounded()
         }
+        #if DEBUG
+        // `-AidenDemoLiveVisual` opens its chat itself, for screenshots without taps.
+        .task {
+            guard AidenDemoLiveVisual.isRequested else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            open(AidenDemoLiveVisual.navigationRequest)
+        }
+        #endif
         .onOpenURL { url in
             foregroundIntents.discardActions()
             guard let request = AidenDeepLink.request(from: url) else {
