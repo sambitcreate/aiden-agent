@@ -19,7 +19,7 @@ export function quarantineDownloadedFile(
   return new Promise((resolve) => {
     execFile(
       "/usr/bin/xattr",
-      ["-w", "com.apple.quarantine", quarantineValue(), filePath],
+      ["-w", "com.apple.quarantine", quarantineValue(), "--", filePath],
       { timeout: 5_000 },
       (error) => resolve(!error),
     );

@@ -74,11 +74,12 @@ export function registerMcpAppHandlers(): void {
     }
   });
 
-  handleIpc("mcp:apps:open", async (event, raw: unknown) => {
-    owner(event);
-    const request = input(raw);
-    return mcpAppRequests().open(chatId(request), appId(request));
-  });
+  handleIpc("mcp:apps:open", (event, raw: unknown) =>
+    whileOwned(event, (signal) => {
+      const request = input(raw);
+      return mcpAppRequests().open(chatId(request), appId(request), signal);
+    }),
+  );
 
   handleIpc("mcp:apps:callTool", (event, raw: unknown) =>
     whileOwned(event, (signal) => {
@@ -105,7 +106,7 @@ export function registerMcpAppHandlers(): void {
   handleIpc("mcp:apps:dismissTool", (event, raw: unknown) => {
     owner(event);
     const request = input(raw);
-    mcpAppRequests().dismissTool(appId(request), approvalId(request));
+    mcpAppRequests().dismissTool(chatId(request), appId(request), approvalId(request));
   });
 
   handleIpc("mcp:apps:readResource", (event, raw: unknown) =>

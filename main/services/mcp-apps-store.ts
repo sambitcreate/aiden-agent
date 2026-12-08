@@ -398,6 +398,8 @@ export function createMcpAppStore(rootDir: () => string, options: McpAppStoreOpt
               : { ...file.documents },
           apps,
         };
+        if (!parseRecord(record, next.documents))
+          throw new Error("The app's metadata is not valid.");
         const evicted = evicts ? evictOldest(next, record.id) : 0;
         if (next.apps.length > MCP_APP_LIMITS.appsPerChat)
           throw new Error("This chat already shows the most MCP apps it can keep.");
@@ -433,7 +435,7 @@ export function createMcpAppStore(rootDir: () => string, options: McpAppStoreOpt
       chatId: string,
       appId: string,
       resource: { html: string; csp: McpAppCsp; prefersBorder?: boolean },
-    ): Promise<McpAppRecordV1> {
+    ): Promise<{ record: McpAppRecordV1; html: string }> {
       if (Buffer.byteLength(resource.html, "utf8") > MCP_APP_LIMITS.htmlBytes)
         return Promise.reject(new Error("The app's document is too large."));
       return serial(chatId, async () => {
@@ -442,7 +444,10 @@ export function createMcpAppStore(rootDir: () => string, options: McpAppStoreOpt
         const index = file?.apps.findIndex((app) => app.id === appId) ?? -1;
         if (!file || index < 0) throw new Error("This app is no longer available.");
         const current = file.apps[index]!;
-        if (current.documentSha) return current;
+        if (current.documentSha) {
+          const existingHtml = file.documents[current.documentSha];
+          if (existingHtml !== undefined) return { record: current, html: existingHtml };
+        }
         const documentSha = sha256(resource.html);
         const record: McpAppRecordV1 = {
           ...current,
@@ -467,7 +472,7 @@ export function createMcpAppStore(rootDir: () => string, options: McpAppStoreOpt
           throw new Error("This chat's MCP apps use all the space they can keep.");
         await write(next);
         if (evicted > 0) options.onEvict?.(chatId, evicted);
-        return record;
+        return { record, html: resource.html };
       });
     },
 

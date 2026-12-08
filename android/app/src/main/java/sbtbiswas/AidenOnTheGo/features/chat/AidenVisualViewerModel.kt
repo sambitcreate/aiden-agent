@@ -99,8 +99,7 @@ object AidenVisualPromptDraft {
 
 /**
  * Native rate limit for prompts and links, matching the page's one per three
- * seconds. JavaScript interfaces are reachable from every frame of the page, so
- * native does not rely on the page's own bound.
+ * seconds. Native enforces its own bound rather than relying on the page.
  */
 class AidenVisualBridgeThrottle(
     private val intervalMillis: Long = 3_000L,

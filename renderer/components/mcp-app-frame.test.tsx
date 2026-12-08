@@ -385,3 +385,46 @@ test("a Bot app from an earlier use of a reused call id stays out of a later cal
   await tick();
   assert.equal(view.queryByRole("button", { name: "Open app" }), null);
 });
+
+test("request-teardown closes the frame, tears down the host, and re-opening fetches a fresh URL", async () => {
+  const { calls, view, frame } = await liveApp("chat-teardown");
+  const app = guest(frame);
+  await app.initialize();
+  await app.send({ jsonrpc: "2.0", method: "ui/notifications/request-teardown", params: {} });
+
+  const reopenBtn = await view.findByRole("button", { name: "Open app" });
+  assert.equal(view.container.querySelector("iframe"), null);
+  const opensBefore = calls.filter((call) => call.channel === "mcp:apps:open").length;
+  fireEvent.click(reopenBtn);
+  await waitFor(() => {
+    assert.equal(calls.filter((call) => call.channel === "mcp:apps:open").length, opensBefore + 1);
+    assert.ok(view.container.querySelector("iframe"));
+  });
+});
+
+test("ui/message is refused without showing a Send card when onPrompt is absent", async () => {
+  ipc(() => [entry]);
+  const view = render(
+    <McpAppsTranscriptProvider chatId="chat-readonly" followUpBusy={false}>
+      <McpAppSlot generationId="gen-1" steps={FINISHED} />
+    </McpAppsTranscriptProvider>,
+  );
+  fireEvent.click(await view.findByRole("button", { name: "Open app" }));
+  const frame = await waitFor(() => {
+    const el = view.container.querySelector("iframe");
+    assert.ok(el);
+    return el;
+  });
+  const app = guest(frame);
+  await app.initialize();
+  await app.send({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "ui/message",
+    params: { role: "user", content: [{ type: "text", text: "Hello from app" }] },
+  });
+  await waitFor(() => {
+    assert.ok(app.posted.find((msg) => msg.id === 2)?.error);
+  });
+  assert.equal(view.queryByRole("button", { name: "Send" }), null);
+});

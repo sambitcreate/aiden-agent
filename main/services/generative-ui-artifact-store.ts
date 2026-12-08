@@ -295,15 +295,20 @@ export class GenerativeUiArtifactStore {
       const last = this.heightWrittenAt.get(key);
       // A visual whose height keeps changing rewrites the file at most this often.
       if (last !== undefined && now - last < HEIGHT_WRITE_INTERVAL_MS) return false;
-      await this.heights.update((database) => {
-        database.heights = database.heights.filter(
-          (entry) => entry.chatId !== chatId || entry.mediaId !== mediaId,
-        );
-        database.heights.push({ chatId, mediaId, height });
-        if (database.heights.length > MAX_STORE_RECORDS) {
-          database.heights.splice(0, database.heights.length - MAX_STORE_RECORDS);
-        }
-      });
+      try {
+        await this.heights.update((database) => {
+          database.heights = database.heights.filter(
+            (entry) => entry.chatId !== chatId || entry.mediaId !== mediaId,
+          );
+          database.heights.push({ chatId, mediaId, height });
+          if (database.heights.length > MAX_STORE_RECORDS) {
+            database.heights.splice(0, database.heights.length - MAX_STORE_RECORDS);
+          }
+        });
+      } catch {
+        // Only a first-paint hint is lost.
+        return false;
+      }
       this.heightWrittenAt.delete(key);
       this.heightWrittenAt.set(key, now);
       if (this.heightWrittenAt.size > MAX_STORE_RECORDS) {
@@ -600,24 +605,37 @@ export class GenerativeUiArtifactStore {
       if (copies.length > 0) database.revision += 1;
       return copies;
     });
-    // A copied visual opens at its source's height too.
+    // A copied visual opens at its source's height too; serialized with deleteChat
+    // so a concurrent delete of the target never leaves orphaned height entries.
     const targetIds = new Map(
       [...wanted].map((id) => [id, remappedHtmlArtifactMediaId(targetChatId, id)]),
     );
-    await this.updateHeights((heights) => {
-      const added = heights
-        .filter((entry) => entry.chatId === sourceChatId && targetIds.has(entry.mediaId))
-        .map((entry) => ({
-          chatId: targetChatId,
-          mediaId: targetIds.get(entry.mediaId)!,
-          height: entry.height,
-        }));
-      if (added.length === 0) return heights;
-      const replaced = new Set(added.map((entry) => entry.mediaId));
-      return [
-        ...heights.filter((entry) => entry.chatId !== targetChatId || !replaced.has(entry.mediaId)),
-        ...added,
-      ];
+    await this.withHeightsLock(async () => {
+      const liveTargetIds = new Set(
+        (await this.data.load()).records
+          .filter((record) => record.chatId === targetChatId)
+          .map((record) => record.artifact.mediaId),
+      );
+      if (liveTargetIds.size === 0) return;
+      await this.updateHeights((heights) => {
+        const added = heights
+          .filter((entry) => {
+            if (entry.chatId !== sourceChatId) return false;
+            const mapped = targetIds.get(entry.mediaId);
+            return mapped !== undefined && liveTargetIds.has(mapped);
+          })
+          .map((entry) => ({
+            chatId: targetChatId,
+            mediaId: targetIds.get(entry.mediaId)!,
+            height: entry.height,
+          }));
+        if (added.length === 0) return heights;
+        const replaced = new Set(added.map((entry) => entry.mediaId));
+        return [
+          ...heights.filter((entry) => entry.chatId !== targetChatId || !replaced.has(entry.mediaId)),
+          ...added,
+        ];
+      });
     });
     return copies;
   }

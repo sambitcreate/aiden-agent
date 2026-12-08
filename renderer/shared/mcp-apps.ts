@@ -35,6 +35,8 @@ export const MCP_APP_LIMITS = Object.freeze({
   modelContextTurnBytes: 32 * 1024,
   /** One message from the frame. */
   messageBytes: 256 * 1024,
+  /** One `ui/download-file` message (base64 of `downloadBytes` plus envelope). */
+  downloadMessageBytes: Math.ceil((10 * 1024 * 1024 * 4) / 3) + 64 * 1024,
   messageChars: 4000,
   domains: 16,
   domainChars: 256,
@@ -469,7 +471,11 @@ function jsonSize(value: unknown): number {
 /** One JSON-RPC 2.0 message from the frame, or undefined for anything else. */
 export function parseMcpAppMessage(data: unknown): McpAppInbound | undefined {
   if (!isRecord(data) || data.jsonrpc !== "2.0") return undefined;
-  if (jsonSize(data) > MCP_APP_LIMITS.messageBytes) return undefined;
+  const limit =
+    data.method === "ui/download-file"
+      ? MCP_APP_LIMITS.downloadMessageBytes
+      : MCP_APP_LIMITS.messageBytes;
+  if (jsonSize(data) > limit) return undefined;
   if (data.params !== undefined && !isRecord(data.params)) return undefined;
   const params = (data.params as Record<string, unknown> | undefined) ?? {};
   if (typeof data.method === "string") {

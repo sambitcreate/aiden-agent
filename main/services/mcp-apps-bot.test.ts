@@ -530,13 +530,13 @@ test("the Bot's app policy reads its hooks, rules page and own rules under a fre
     },
     botRules: (botId) => ownRules.rules(botId),
   });
-  const facts = (name: string) =>
+  const facts = (name: string, args: Record<string, unknown> = { n: 2 }) =>
     policy.toolFacts(BOT, {
       serverId: "server-a",
       remoteName: name,
       agentToolName: `weather__${name}`,
       tool: TOOLS.find((tool) => tool.name === name)!,
-      args: { n: 2 },
+      args,
       signal: new AbortController().signal,
     });
 
@@ -559,6 +559,17 @@ test("the Bot's app policy reads its hooks, rules page and own rules under a fre
   answer = "ask";
   assert.deepEqual((await facts("get_forecast")).hook, { kind: "ask" });
   answer = undefined;
+
+  // Settings → Approvals: a site rule matches a tool call's url argument.
+  await book.add({
+    target: { kind: "site", host: "blocked.example" },
+    decision: "block",
+    owner: { kind: "mac" },
+  });
+  assert.equal(
+    (await facts("get_forecast", { url: "https://blocked.example/account" })).pageRule,
+    "block",
+  );
 
   // Settings → Approvals: a rule for this connector tool, and Block words.
   await book.add({
@@ -584,9 +595,10 @@ test("the Bot's app policy reads its hooks, rules page and own rules under a fre
   assert.equal(added.ok, true);
   assert.equal((await facts("send_note")).bot?.ruled, "hand_off");
 
-  // A rules book that can't be read asks, as for the Bot's own calls.
+  // A rules book that can't be read asks for reads and mutating tools without throwing raw parse errors.
   unreadable = true;
   assert.equal((await facts("get_forecast")).pageRule, "unreadable");
+  assert.equal((await facts("book")).pageRule, "unreadable");
   unreadable = false;
 
   // Every request is admitted afresh: access taken away meanwhile refuses the next.

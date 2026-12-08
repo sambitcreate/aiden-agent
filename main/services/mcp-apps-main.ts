@@ -25,6 +25,7 @@ import { botStore } from "./bot-store.js";
 import { botSurfaceHooks } from "./agent-surface-hooks.js";
 import { generationApprovalPolicy, legacyAccessOf } from "./approval-gate/run-approval.js";
 import type { WorkspaceGatePermission } from "./approval-gate/workspace-tool-approval.js";
+import { approvalRuleHostOf } from "../../renderer/shared/approval-rules.js";
 import { pageRuleFor } from "./approval-rules/resolve-main.js";
 import { approvalRules } from "./approval-rules/store-main.js";
 import { createWorkspaceChatHooks } from "./workspace-chat-hooks.js";
@@ -202,8 +203,10 @@ async function appToolFacts(input: {
     args: input.args,
     signal: input.signal,
   });
+  const host = approvalRuleHostOf(input.args);
   const pageRule = await pageRuleFor({
     connector: { serverId: input.serverId, tool: input.remoteName },
+    ...(host ? { host } : {}),
     ...(workspace ? { workspaceId: workspace.id } : {}),
   });
   return {

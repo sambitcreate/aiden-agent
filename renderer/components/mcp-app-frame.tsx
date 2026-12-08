@@ -145,6 +145,7 @@ function subscribeIndex(chatId: string, listener: () => void): () => void {
   if (!indexCache.has(chatId)) void loadIndex(chatId);
   return () => {
     listeners.delete(listener);
+    if (listeners.size === 0) indexListeners.delete(chatId);
   };
 }
 
@@ -356,7 +357,11 @@ function McpAppFrameImpl({
   }, [ask]);
 
   React.useEffect(() => {
-    if (!opened) return;
+    if (!opened) {
+      setLoaded(null);
+      setExpanded(false);
+      return;
+    }
     let cancelled = false;
     setError(null);
     mcpAppsApi
@@ -425,6 +430,10 @@ function McpAppFrameImpl({
           throw new McpAppRefusal("Aiden could not open that link.");
       },
       sendMessage: (text) => {
+        if (!transcriptRef.current.onPrompt)
+          return Promise.reject(
+            new McpAppRefusal("This conversation cannot accept messages from apps."),
+          );
         const decision = admitGuestPrompt({
           text,
           now: performance.now(),
@@ -473,6 +482,8 @@ function McpAppFrameImpl({
       onRequestTeardown: () => {
         openedApps.delete(entry.id);
         liveApps.delete(entry.id);
+        setLoaded(null);
+        setExpanded(false);
         setOpened(false);
       },
     });
@@ -653,7 +664,9 @@ function McpAppFrameImpl({
     >
       {expanded ? (
         <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-separator px-5 py-3">
-          <h2 className="min-w-0 flex-1 truncate text-heading2 font-semibold">{appTitle}</h2>
+          <h2 id={titleId} className="min-w-0 flex-1 truncate text-heading2 font-semibold">
+            {appTitle}
+          </h2>
           <Button
             iconOnly
             size="small"

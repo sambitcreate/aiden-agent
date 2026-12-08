@@ -147,13 +147,16 @@ test("an unattended app is kept without its document until it is read on first o
     html: "<p>now</p>",
     csp: { connectDomains: ["https://api.example.com"], resourceDomains: [] },
   });
-  assert.deepEqual(resolved.csp.connectDomains, ["https://api.example.com"]);
+  assert.deepEqual(resolved.record.csp.connectDomains, ["https://api.example.com"]);
+  assert.equal(resolved.html, "<p>now</p>");
   assert.equal((await store.get(chat, waiting.id)).html, "<p>now</p>");
-  // It reads back from disk, and a second resolve keeps the first document.
-  await store.resolveDocument(chat, waiting.id, {
+  // It reads back from disk, and a second resolve keeps the first document and its HTML.
+  const second = await store.resolveDocument(chat, waiting.id, {
     html: "<p>other</p>",
     csp: { connectDomains: [], resourceDomains: [] },
   });
+  assert.equal(second.html, "<p>now</p>");
+  assert.deepEqual(second.record.csp.connectDomains, ["https://api.example.com"]);
   assert.equal((await store.get(chat, waiting.id)).html, "<p>now</p>");
 });
 

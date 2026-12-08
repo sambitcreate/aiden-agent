@@ -120,6 +120,7 @@ function heightNotes(height: number): string[] {
 export function createPreviewVisualTool(options: PreviewVisualToolOptions): AgentTool {
   /** Per title, the version last tried: whether it was seen and how many tries failed. */
   const attempts = new Map<string, { version: number; failures: number; looked: boolean }>();
+  const inFlight = new Set<string>();
   return declareOnDemandSummary(
     declarePiRuntimeReplay(
       {
@@ -167,15 +168,29 @@ export function createPreviewVisualTool(options: PreviewVisualToolOptions): Agen
               `Aiden already tried to preview this version of ${name} ${MAX_FAILED_PREVIEWS_PER_VERSION} times without a picture. The person still sees it; continue your reply without a preview.`,
             );
           }
+          const flightKey = `${drawn.title}\0${version}`;
+          if (inFlight.has(flightKey)) {
+            return text(
+              `A preview of ${name} is already running for this version. Wait for its result instead of calling preview_visual twice in parallel.`,
+            );
+          }
           if (!options.capture) {
             return text(
               `Aiden cannot draw previews in this session. The person still sees ${name}; continue without a preview.`,
             );
           }
-          const outcome = await options.capture(snapshotVisualOf(drawn), signal);
+          inFlight.add(flightKey);
+          let outcome: Awaited<ReturnType<NonNullable<typeof options.capture>>>;
+          try {
+            outcome = await options.capture(snapshotVisualOf(drawn), signal);
+          } finally {
+            inFlight.delete(flightKey);
+          }
           if (outcome.status === "cancelled") throw new Error("The preview was cancelled.");
           // A look, or a failed try, counts against this version.
-          const record = sameVersion ?? { version, failures: 0, looked: false };
+          const latest = attempts.get(drawn.title);
+          const record =
+            latest?.version === version ? latest : { version, failures: 0, looked: false };
           attempts.set(drawn.title, record);
           if (outcome.status !== "captured") {
             record.failures += 1;

@@ -287,6 +287,9 @@ function HtmlArtifactFrameImpl({
   const pendingHeightRef = React.useRef<number | undefined>(undefined);
   const persistTimerRef = React.useRef<number | undefined>(undefined);
   const settledWriteDoneRef = React.useRef(false);
+  React.useLayoutEffect(() => {
+    settledWriteDoneRef.current = false;
+  }, [chatId, artifact.mediaId, artifact.id]);
   const persistHeight = React.useCallback(() => {
     persistTimerRef.current = undefined;
     const next = pendingHeightRef.current;

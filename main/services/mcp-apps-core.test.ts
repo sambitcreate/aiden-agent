@@ -356,10 +356,11 @@ test("an app's tool calls reach only its own server, under the policy, by approv
   refused(await call("get_forecast"), /Blocked by a hook/);
   policy = facts();
 
-  // A dismissed card's id runs nothing.
+  // A dismissed card's id runs nothing, and another chat cannot dismiss it.
   const again = await call("book", { party: 3 });
   assert.ok(again.status === "approval");
-  requests.dismissTool(view.id, again.approval.approvalId);
+  requests.dismissTool("other-chat", view.id, again.approval.approvalId);
+  requests.dismissTool("chat-1", view.id, again.approval.approvalId);
   await assert.rejects(
     requests.confirmTool("chat-1", view.id, again.approval.approvalId),
     /no longer waiting/,

@@ -385,3 +385,25 @@ test("two Bot apps taken in the same millisecond get their own generation ids, i
   assert.equal(mcpAppBotTakenAt("bot-turn-42-x"), undefined);
   assert.equal(mcpAppBotTakenAt("gen-1"), undefined);
 });
+
+test("ui/download-file messages over 256 KiB parse up to the download limit while other methods stay capped", () => {
+  const payload = Buffer.alloc(300 * 1024, 0x61).toString("base64");
+  const download = parseMcpAppMessage({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "ui/download-file",
+    params: {
+      contents: [
+        { type: "resource", resource: { uri: "file:///report.txt", blob: payload } },
+      ],
+    },
+  });
+  assert.ok(download && download.kind === "request" && download.method === "ui/download-file");
+  const other = parseMcpAppMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "x", arguments: { blob: payload } },
+  });
+  assert.equal(other, undefined);
+});

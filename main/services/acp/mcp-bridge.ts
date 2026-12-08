@@ -207,7 +207,22 @@ export class AcpMcpBridge {
       response.end(payload, () => request.destroy());
       return;
     }
-    const body: unknown = JSON.parse(read.body.toString("utf8"));
+    let body: unknown;
+    try {
+      body = JSON.parse(read.body.toString("utf8"));
+    } catch {
+      const payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" },
+      });
+      response.writeHead(400, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+      });
+      response.end(payload);
+      return;
+    }
     const protocol = new Server(
       { name: "aiden-tools", version: "1.0.0" },
       { capabilities: { tools: {} } },

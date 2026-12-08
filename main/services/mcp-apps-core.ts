@@ -563,7 +563,10 @@ export function createMcpAppRequests(deps: McpAppRequestDeps) {
         csp: resource.csp,
         ...(resource.prefersBorder === undefined ? {} : { prefersBorder: resource.prefersBorder }),
       });
-      return { src: registerMcpAppDocument(resource.html, stored.csp), view: mcpAppView(stored) };
+      return {
+        src: registerMcpAppDocument(stored.html, stored.record.csp),
+        view: mcpAppView(stored.record),
+      };
     },
 
     /**
@@ -609,8 +612,9 @@ export function createMcpAppRequests(deps: McpAppRequestDeps) {
     },
 
     /** The person declined, or the frame went away: forget the waiting call. */
-    dismissTool(appId: string, approvalId: string): void {
-      if (approvals.get(approvalId)?.appId === appId) approvals.delete(approvalId);
+    dismissTool(chatId: string, appId: string, approvalId: string): void {
+      const pending = approvals.get(approvalId);
+      if (pending?.chatId === chatId && pending.appId === appId) approvals.delete(approvalId);
     },
 
     /** `resources/read` from the app, against its own server. */

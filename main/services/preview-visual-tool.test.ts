@@ -246,3 +246,19 @@ test("preview_visual is read-only: it runs without a card and brings no outside 
   }
   assert.equal(bringsOutsideContent(PREVIEW_VISUAL_TOOL_NAME), false);
 });
+
+test("parallel preview_visual calls for the same version capture once and do not race", async () => {
+  const host = build();
+  await host.draw("Parallel Chart");
+  const gate = deferred<VisualPreviewOutcome>();
+  host.respond(() => gate.promise);
+
+  const first = host.preview("Parallel Chart");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = await host.preview("Parallel Chart");
+  assert.equal(host.captures.length, 1);
+  assert.match(texts(second), /already running/u);
+
+  gate.resolve(captured());
+  assert.equal(images(await first).length, 1);
+});

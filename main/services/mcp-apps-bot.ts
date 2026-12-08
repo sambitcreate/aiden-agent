@@ -17,6 +17,7 @@ import { decideBotRule } from "./bot-rules/decide.js";
 import { pageTextBotRule } from "./bot-runtime/bot-tool-assembly.js";
 import { botRuleLabel, type BotRule } from "../../renderer/shared/bot-rules.js";
 import {
+  approvalRuleHostOf,
   approvalTextRulesFor,
   resolveApprovalRule,
   type ApprovalRule,
@@ -214,8 +215,17 @@ export function createMcpAppBotPolicy(deps: McpAppBotPolicyDeps) {
         signal: AbortSignal;
       },
     ): Promise<McpAppToolFacts> {
-      return deps.withAuthority(botId, (authority) =>
-        mcpAppBotToolFacts({
+      return deps.withAuthority(botId, async (authority) => {
+        const host = approvalRuleHostOf(input.args);
+        // Read once per call so pageRule and pageTextRules stay consistent, and
+        // an unreadable rule book asks instead of throwing raw parse errors.
+        let loadedRules: readonly ApprovalRule[] | "unreadable";
+        try {
+          loadedRules = await deps.approvalRules();
+        } catch {
+          loadedRules = "unreadable";
+        }
+        return mcpAppBotToolFacts({
           authority,
           serverId: input.serverId,
           remoteName: input.remoteName,
@@ -243,20 +253,19 @@ export function createMcpAppBotPolicy(deps: McpAppBotPolicyDeps) {
             return outcome?.decision === "ask" ? { kind: "ask" } : { kind: "none" };
           },
           // As `pageRuleFor`: an unreadable rule book asks.
-          pageRule: async () => {
-            try {
-              return resolveApprovalRule(await deps.approvalRules(), {
-                connector: { serverId: input.serverId, tool: input.remoteName },
-                botId,
-              })?.decision;
-            } catch {
-              return "unreadable";
-            }
-          },
+          pageRule: async () =>
+            loadedRules === "unreadable"
+              ? "unreadable"
+              : resolveApprovalRule(loadedRules, {
+                  connector: { serverId: input.serverId, tool: input.remoteName },
+                  ...(host ? { host } : {}),
+                  botId,
+                })?.decision,
           ownRules: () => deps.botRules(botId),
-          pageTextRules: async () => approvalTextRulesFor(await deps.approvalRules(), botId),
-        }),
-      );
+          pageTextRules: async () =>
+            loadedRules === "unreadable" ? [] : approvalTextRulesFor(loadedRules, botId),
+        });
+      });
     },
   };
 }
