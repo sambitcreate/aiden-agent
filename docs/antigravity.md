@@ -26,7 +26,7 @@ How Aiden routes its work:
 
 - **File access:** file reads and writes go through Aiden and are limited to the chat's folder.
 - **Aiden's tools:** Antigravity can also use Aiden's own tools, such as MCP servers, the browser and the task list. Those calls use Aiden's normal approvals.
-- **Inline visuals:** Antigravity can draw charts, diagrams and small interactive visuals in its reply with Aiden's visual tools, following Settings → Appearance → **Inline visuals** (with **Only when I ask**, only in a message sent with `/visualize`). A visual appears when Antigravity finishes writing it, not while it streams. See [Pi GUI artifacts](pi-gui-artifacts.md#agent-harnesses-acp).
+- **Inline visuals:** Antigravity can draw charts, diagrams and small interactive visuals in its reply with Aiden's visual tools, following Settings → Appearance → **Inline visuals** (with **Only when I ask**, only in a message sent with `/visualize`). The tools are `aiden_render_ui`, `aiden_render_artifact`, `aiden_preview_visual` (a picture and the measured height of a visual it drew, called after the draw returns) and `aiden_visualize_guide`. A visual appears when Antigravity finishes writing it, not while it streams. See [Pi GUI artifacts](pi-gui-artifacts.md#agent-harnesses-acp).
 - **Activity:** what Antigravity does appears as ordinary activity rows (read, edit, command, search) in the response.
 - **Questions:** its questions appear as Aiden's question prompt.
 
