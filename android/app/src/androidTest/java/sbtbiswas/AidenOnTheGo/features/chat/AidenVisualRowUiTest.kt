@@ -184,8 +184,9 @@ class AidenVisualRowUiTest {
     }
 
     /**
-     * A real web view: only the top page reaches the native channel. The
-     * sandboxed guest frame finds no `AidenVisualBridge` it can post on.
+     * A real inline web view: only the top page reaches the native channel
+     * (the sandboxed guest frame finds no `AidenVisualBridge` it can post
+     * on), and the viewer's root can't scroll, so a drag moves the chat.
      */
     @Test
     fun onlyTheTopPageReachesTheNativeChannel() {
@@ -194,10 +195,12 @@ class AidenVisualRowUiTest {
             "try { AidenVisualBridge.postMessage(JSON.stringify({type: 'openUrl', url: 'https://example.com/'})); } catch (e) {}</script>"
         val html = """
             <!doctype html><html><body>
+            <div id="root" style="overflow-y: auto; height: 20px"><div style="height: 400px"></div></div>
             <iframe sandbox="allow-scripts" srcdoc="${guest.replace("\"", "&quot;")}"></iframe>
             <script>
             setTimeout(function () {
-              AidenVisualBridge.postMessage(JSON.stringify({type: 'resize', height: 240}));
+              var locked = getComputedStyle(document.getElementById('root')).overflowY === 'hidden';
+              AidenVisualBridge.postMessage(JSON.stringify({type: 'resize', height: locked ? 240 : 999}));
               AidenVisualBridge.postMessage(JSON.stringify({type: 'ready'}));
             }, 500);
             </script></body></html>

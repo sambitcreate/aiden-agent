@@ -403,6 +403,12 @@ struct AidenInlineVisualGate: Sendable {
         return now - lastTouch <= Self.touchWindow
     }
 
+    /// A new page starts with no touch and no height: a repeated height counts.
+    mutating func newDocument() {
+        lastTouch = nil
+        deliveredHeight = nil
+    }
+
     /// The height to hand on, or nil when it barely differs from the last one.
     mutating func height(_ height: CGFloat) -> CGFloat? {
         if let deliveredHeight, abs(height - deliveredHeight) < Self.minimumHeightChange { return nil }
@@ -411,8 +417,10 @@ struct AidenInlineVisualGate: Sendable {
     }
 }
 
-/// The Macs whose viewer pages report no height (older builds), remembered
-/// for the app's lifetime so their rows skip the live view and its download.
+/// The Mac builds whose viewer pages report no height (older builds),
+/// remembered for the app's lifetime so their rows skip the live view and its
+/// download. Keyed by instance and app version, so an updated Mac is tried
+/// again; only a page fetched fresh from the Mac marks it.
 @MainActor
 @Observable
 final class AidenLiveVisualHostMemory {
@@ -438,9 +446,11 @@ final class AidenLiveVisualHostMemory {
 final class AidenLiveVisualSlots {
     private(set) var budget: AidenLiveVisualBudget
     private(set) var states: [String: AidenInlineVisualState] = [:]
-    @ObservationIgnored let hostID: String
+    /// The Mac's instance and build, read when it matters: the app version
+    /// arrives with the connection, after the screen is made.
+    @ObservationIgnored private let hostKey: @MainActor () -> String
     @ObservationIgnored private let hostMemory: AidenLiveVisualHostMemory
-    @ObservationIgnored private var documents: [DocumentKey: String] = [:]
+    @ObservationIgnored private var documents: [DocumentKey: Document] = [:]
     @ObservationIgnored private var documentOrder: [DocumentKey] = []
     @ObservationIgnored private let maximumDocuments: Int
 
@@ -449,13 +459,19 @@ final class AidenLiveVisualSlots {
         let appearance: AidenVisualViewerAppearance
     }
 
+    /// A page and whether it came from the Mac now, rather than the offline cache.
+    struct Document: Equatable, Sendable {
+        let html: String
+        let isFresh: Bool
+    }
+
     init(
-        hostID: String,
+        hostKey: @escaping @MainActor () -> String,
         hostMemory: AidenLiveVisualHostMemory,
         capacity: Int = AidenLiveVisualBudget.defaultCapacity,
         maximumDocuments: Int = 3
     ) {
-        self.hostID = hostID
+        self.hostKey = hostKey
         self.hostMemory = hostMemory
         budget = AidenLiveVisualBudget(capacity: capacity)
         self.maximumDocuments = max(1, maximumDocuments)
@@ -464,14 +480,20 @@ final class AidenLiveVisualSlots {
     /// The row's live state; every row on a Mac whose pages report no height
     /// is unavailable.
     func state(_ id: String) -> AidenInlineVisualState {
-        if hostMemory.reportsNoHeight(hostID) { return .hostWithoutHeight }
+        if hostMemory.reportsNoHeight(hostKey()) { return .hostWithoutHeight }
         return states[id] ?? AidenInlineVisualState()
     }
 
-    func updateState(_ id: String, _ change: (inout AidenInlineVisualState) -> Void) {
+    /// Steps a row's state. A heightless page marks its Mac build only when
+    /// `fromFreshDocument`: a cached page may predate the Mac's update.
+    func updateState(
+        _ id: String,
+        fromFreshDocument: Bool = false,
+        _ change: (inout AidenInlineVisualState) -> Void
+    ) {
         var next = state(id)
         change(&next)
-        if next.reportsNoHeight { hostMemory.markNoHeight(hostID) }
+        if next.reportsNoHeight, fromFreshDocument { hostMemory.markNoHeight(hostKey()) }
         if states[id] != next { states[id] = next }
     }
 
@@ -487,17 +509,17 @@ final class AidenLiveVisualSlots {
         budget.remove(id)
     }
 
-    func document(visualID: String, appearance: AidenVisualViewerAppearance) -> String? {
+    func document(visualID: String, appearance: AidenVisualViewerAppearance) -> Document? {
         let key = DocumentKey(visualID: visualID, appearance: appearance)
-        guard let html = documents[key] else { return nil }
+        guard let document = documents[key] else { return nil }
         documentOrder.removeAll { $0 == key }
         documentOrder.append(key)
-        return html
+        return document
     }
 
-    func remember(_ html: String, visualID: String, appearance: AidenVisualViewerAppearance) {
+    func remember(_ document: Document, visualID: String, appearance: AidenVisualViewerAppearance) {
         let key = DocumentKey(visualID: visualID, appearance: appearance)
-        documents[key] = html
+        documents[key] = document
         documentOrder.removeAll { $0 == key }
         documentOrder.append(key)
         while documentOrder.count > maximumDocuments {

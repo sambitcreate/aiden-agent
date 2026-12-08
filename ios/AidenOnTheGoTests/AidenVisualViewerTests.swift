@@ -412,7 +412,7 @@ final class AidenVisualViewerTests: XCTestCase {
 
     @MainActor
     func testARebuiltRowKeepsItsLiveHeightAndAFailedRowStaysOnItsSnapshot() {
-        let slots = AidenLiveVisualSlots(hostID: "mac", hostMemory: AidenLiveVisualHostMemory())
+        let slots = AidenLiveVisualSlots(hostKey: { "mac" }, hostMemory: AidenLiveVisualHostMemory())
         slots.updateState("a") {
             $0.beginLoading()
             $0.documentLoaded()
@@ -432,19 +432,30 @@ final class AidenVisualViewerTests: XCTestCase {
     }
 
     @MainActor
-    func testOneHeightlessPageMakesEveryRowOnThatMacSkipTheLiveView() {
+    func testOneHeightlessPageFromTheMacMakesEveryRowOnThatBuildSkipTheLiveView() {
         let memory = AidenLiveVisualHostMemory()
-        let chat = AidenLiveVisualSlots(hostID: "old-mac", hostMemory: memory)
-        chat.updateState("a") {
+        var build = "mac\u{1f}0.72.0"
+        let chat = AidenLiveVisualSlots(hostKey: { build }, hostMemory: memory)
+        // A page from the offline cache may predate the Mac's update: it
+        // gives up its own row only.
+        chat.updateState("cached", fromFreshDocument: false) {
+            $0.beginLoading()
+            $0.documentLoaded()
+            $0.receive(.ready)
+        }
+        XCTAssertFalse(chat.state("cached").isAvailable)
+        XCTAssertTrue(chat.state("b").isAvailable)
+
+        chat.updateState("a", fromFreshDocument: true) {
             $0.beginLoading()
             $0.documentLoaded()
             $0.receive(.ready)
         }
         XCTAssertFalse(chat.state("b").isAvailable, "Another visual on the same Mac doesn't fetch its page.")
-        let otherChat = AidenLiveVisualSlots(hostID: "old-mac", hostMemory: memory)
+        let otherChat = AidenLiveVisualSlots(hostKey: { build }, hostMemory: memory)
         XCTAssertFalse(otherChat.state("z").isAvailable, "Nor does a visual in another chat on that Mac.")
-        let newMac = AidenLiveVisualSlots(hostID: "new-mac", hostMemory: memory)
-        XCTAssertTrue(newMac.state("a").isAvailable)
+        build = "mac\u{1f}0.74.0"
+        XCTAssertTrue(chat.state("b").isAvailable, "The updated Mac is tried again.")
     }
 
     func testInlinePromptsAndLinksCountOnlyRightAfterATouch() {
@@ -461,6 +472,9 @@ final class AidenVisualViewerTests: XCTestCase {
         XCTAssertEqual(gate.height(300), 300)
         XCTAssertNil(gate.height(300.6))
         XCTAssertEqual(gate.height(301.2), 301.2)
+        XCTAssertEqual(gate.height(120), 120)
+        // A new page's first height always counts, even the same one.
+        gate.newDocument()
         XCTAssertEqual(gate.height(120), 120)
     }
 
@@ -505,6 +519,23 @@ final class AidenVisualViewerTests: XCTestCase {
             completionHandler: nil
         )
         try await waitUntil { received.contains(.prompt("After a tap")) }
+
+        // The same page again (a theme change back and forth): its height,
+        // equal to the last one, still arrives before `ready`. Inline, the
+        // viewer's root can't scroll (else the page reports 999).
+        received.removeAll()
+        let again = """
+        <!doctype html><html><body>
+        <div id="root" style="overflow-y: auto; height: 20px"><div style="height: 400px"></div></div>
+        <script>
+        const locked = getComputedStyle(document.getElementById("root")).overflowY === "hidden";
+        window.webkit.messageHandlers.aidenVisual.postMessage({ type: "resize", height: locked ? 400.4 : 999 });
+        window.webkit.messageHandlers.aidenVisual.postMessage({ type: "ready" });
+        </script></body></html>
+        """
+        coordinator.load(again, documentID: 2, in: webView)
+        try await waitUntil { received.contains(.ready) }
+        XCTAssertEqual(received, [.resize(400.4), .ready])
         coordinator.stopDelivering()
     }
 
@@ -523,17 +554,18 @@ final class AidenVisualViewerTests: XCTestCase {
     @MainActor
     func testSlotsRememberTheLastFewPagesPerAppearance() {
         let slots = AidenLiveVisualSlots(
-            hostID: "mac", hostMemory: AidenLiveVisualHostMemory(), capacity: 2, maximumDocuments: 2
+            hostKey: { "mac" }, hostMemory: AidenLiveVisualHostMemory(), capacity: 2, maximumDocuments: 2
         )
         let light = AidenVisualViewerAppearance(scheme: .light, theme: .aiden)
         let dark = AidenVisualViewerAppearance(scheme: .dark, theme: .aiden)
-        slots.remember("<p>a</p>", visualID: "a", appearance: light)
+        func page(_ html: String) -> AidenLiveVisualSlots.Document { .init(html: html, isFresh: true) }
+        slots.remember(page("<p>a</p>"), visualID: "a", appearance: light)
         XCTAssertNil(slots.document(visualID: "a", appearance: dark))
-        slots.remember("<p>b</p>", visualID: "b", appearance: light)
-        XCTAssertEqual(slots.document(visualID: "a", appearance: light), "<p>a</p>")
-        slots.remember("<p>c</p>", visualID: "c", appearance: light)
+        slots.remember(page("<p>b</p>"), visualID: "b", appearance: light)
+        XCTAssertEqual(slots.document(visualID: "a", appearance: light), page("<p>a</p>"))
+        slots.remember(page("<p>c</p>"), visualID: "c", appearance: light)
         XCTAssertNil(slots.document(visualID: "b", appearance: light), "The least recently used page goes first.")
-        XCTAssertEqual(slots.document(visualID: "a", appearance: light), "<p>a</p>")
+        XCTAssertEqual(slots.document(visualID: "a", appearance: light), page("<p>a</p>"))
     }
 
     // MARK: Helpers

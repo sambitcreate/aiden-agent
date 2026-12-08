@@ -280,6 +280,17 @@ struct AidenVisualWebView: UIViewRepresentable {
         return webView
     }
 
+    /// Inline, the viewer's root never scrolls: a visual taller than the row
+    /// is cut off (the expand button shows all of it), and a drag on it
+    /// always moves the transcript.
+    static let inlineLayoutScript = """
+    if (window.top === window) {
+      const style = document.createElement("style");
+      style.textContent = "#root { overflow: hidden !important; overscroll-behavior: auto !important; }";
+      document.documentElement.appendChild(style);
+    }
+    """
+
     /// The locked-down web view, wired to `coordinator`; nothing loaded yet.
     static func makeWebView(coordinator: AidenVisualWebViewCoordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -295,6 +306,13 @@ struct AidenVisualWebView: UIViewRepresentable {
             AidenVisualScriptMessageProxy(target: coordinator),
             name: AidenVisualViewerMessage.handlerName
         )
+        if coordinator.isInline {
+            contentController.addUserScript(WKUserScript(
+                source: AidenVisualWebView.inlineLayoutScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
         configuration.userContentController = contentController
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -348,6 +366,7 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
     private var navigationPolicy = AidenVisualNavigationPolicy()
     private var recovery = AidenWebContentRecovery()
     private var gate = AidenInlineVisualGate()
+    private weak var webView: WKWebView?
     private var pendingHeight: CGFloat?
     private var resizeFlush: Task<Void, Never>?
     private let clock = ContinuousClock()
@@ -381,7 +400,48 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
         loadedDocumentID = documentID
         loadedHTML = html
         navigationPolicy = AidenVisualNavigationPolicy()
+        // A new page reports its height again from scratch, even an equal one.
+        gate.newDocument()
+        resizeFlush?.cancel()
+        resizeFlush = nil
+        pendingHeight = nil
+        self.webView = webView
         webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    /// The person is working this web view without touching it: VoiceOver or
+    /// Switch Control focus, or keyboard focus, is inside it. Assistive
+    /// activation of a link or button produces no touch.
+    private var hasAssistiveFocus: Bool {
+        guard let webView else { return false }
+        for technology in [UIAccessibility.AssistiveTechnologyIdentifier.notificationVoiceOver, .notificationSwitchControl] {
+            if let element = UIAccessibility.focusedElement(using: technology), Self.element(element, isInside: webView) {
+                return true
+            }
+        }
+        if let focused = webView.window?.windowScene?.focusSystem?.focusedItem as? UIView,
+           focused.isDescendant(of: webView) {
+            return true
+        }
+        return Self.firstResponder(in: webView)
+    }
+
+    private static func element(_ element: Any, isInside webView: WKWebView) -> Bool {
+        var current: Any? = element
+        for _ in 0..<64 {
+            if let view = current as? UIView { return view.isDescendant(of: webView) }
+            // Web content's elements aren't `UIAccessibilityElement`s, but
+            // they answer the same container question up to the web view.
+            let container = NSSelectorFromString("accessibilityContainer")
+            guard let object = current as? NSObject, object.responds(to: container) else { return false }
+            current = object.perform(container)?.takeUnretainedValue()
+        }
+        return false
+    }
+
+    private static func firstResponder(in view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        return view.subviews.contains { firstResponder(in: $0) }
     }
 
     func receive(_ message: WKScriptMessage) {
@@ -405,7 +465,7 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
             }
         case .prompt, .openURL:
             // Inline, only a page the person just touched may ask.
-            if isInline, !gate.admitsAction(at: clock.now) { return }
+            if isInline, !gate.admitsAction(at: clock.now), !hasAssistiveFocus { return }
             flushHeight()
             onMessage(message)
         case .ready:
@@ -455,8 +515,9 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
     }
 }
 
-/// Notes each touch on the inline web view without taking part in its
-/// gestures: it fails at once, so the page and the transcript see every touch.
+/// Notes each touch on the inline web view, from finger down to lift, without
+/// taking part in its gestures: it recognizes alongside every other one and
+/// never claims a touch, so the page and the transcript see them all.
 private final class AidenTouchRecorder: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private let onTouch: @MainActor () -> Void
 
@@ -471,11 +532,20 @@ private final class AidenTouchRecorder: UIGestureRecognizer, UIGestureRecognizer
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         onTouch()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+    }
+
+    // It never recognizes, so it never takes a gesture from the page or the
+    // transcript; it fails only once the fingers lift, having seen them all.
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
         state = .failed
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        onTouch()
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         state = .failed
     }
 

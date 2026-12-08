@@ -463,6 +463,12 @@ final class AidenChatViewModel {
     /// which a machine that isn't selected may not have done yet.
     var ownerServer: AidenServer? { ownerConnection?.server }
 
+    /// Names the owner Mac's build for `AidenLiveVisualHostMemory`: its
+    /// instance and app version, so an updated Mac's pages are tried again.
+    var liveVisualHostKey: String {
+        "\(owner.instanceId)\u{1f}\(ownerServer?.appVersion ?? "")"
+    }
+
     private var ownerWorkspaces: [AidenWorkspace] { ownerConnection?.workspaces ?? [] }
 
     /// The owner's saved pairing, while it's the pairing this chat was opened under.
