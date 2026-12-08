@@ -73,15 +73,49 @@ export function createMcpAppHost(options: McpAppHostOptions): McpAppHost {
   let nextHostId = 0;
   const hostRequests = new Map<string, () => void>();
   const now = options.now ?? (() => performance.now());
-  const toolCallTimes: number[] = [];
-  /** A sliding window: an app can't flood its server or the person with calls. */
-  const admitToolCall = (): boolean => {
-    const at = now();
-    while (toolCallTimes.length && at - toolCallTimes[0]! >= MCP_APP_LIMITS.toolCallWindowMs)
-      toolCallTimes.shift();
-    if (toolCallTimes.length >= MCP_APP_LIMITS.toolCalls) return false;
-    toolCallTimes.push(at);
-    return true;
+  /** A sliding window: an app can't flood its server, the store or the person. */
+  const slidingWindow = () => {
+    const times: number[] = [];
+    return (): boolean => {
+      const at = now();
+      while (times.length && at - times[0]! >= MCP_APP_LIMITS.toolCallWindowMs) times.shift();
+      if (times.length >= MCP_APP_LIMITS.toolCalls) return false;
+      times.push(at);
+      return true;
+    };
+  };
+  const admitToolCall = slidingWindow();
+  const admitContextUpdate = slidingWindow();
+
+  // Model context writes go one at a time; updates sent meanwhile collapse
+  // into the latest, which settles them all.
+  let contextWriting: Promise<void> | undefined;
+  let contextNext:
+    | { params: Record<string, unknown>; waiters: Array<[() => void, (error: unknown) => void]> }
+    | undefined;
+  const startContextWrite = (params: Record<string, unknown>): Promise<void> => {
+    const writing = Promise.resolve()
+      .then(() => options.updateModelContext(params))
+      .finally(() => {
+        contextWriting = undefined;
+        const next = contextNext;
+        contextNext = undefined;
+        if (next)
+          startContextWrite(next.params).then(
+            () => next.waiters.forEach(([resolve]) => resolve()),
+            (error: unknown) => next.waiters.forEach(([, reject]) => reject(error)),
+          );
+      });
+    contextWriting = writing;
+    return writing;
+  };
+  const writeModelContext = (params: Record<string, unknown>): Promise<void> => {
+    if (!contextWriting) return startContextWrite(params);
+    return new Promise<void>((resolve, reject) => {
+      contextNext ??= { params, waiters: [] };
+      contextNext.params = params;
+      contextNext.waiters.push([resolve, reject]);
+    });
   };
 
   const post = (message: unknown) => {
@@ -224,7 +258,11 @@ export function createMcpAppHost(options: McpAppHostOptions): McpAppHost {
         return;
       }
       case "ui/update-model-context":
-        answer(id, () => options.updateModelContext(params));
+        if (!admitContextUpdate()) {
+          fail(id, MCP_APP_ERROR.refused, "Too many context updates; wait a moment.");
+          return;
+        }
+        answer(id, () => writeModelContext(params));
         return;
       case "ui/download-file":
         answer(id, () => options.downloadFile(params));

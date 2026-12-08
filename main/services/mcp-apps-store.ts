@@ -230,6 +230,14 @@ export class McpAppStoreUnavailableError extends Error {
 
 export function createMcpAppStore(rootDir: () => string) {
   const queues = new Map<string, Promise<unknown>>();
+  /**
+   * Chats deleted in this process. A write queued behind the delete (an app
+   * whose resource read finished late) must not bring the file back.
+   */
+  const deletedChats = new Set<string>();
+  const assertLive = (chatId: string) => {
+    if (deletedChats.has(chatId)) throw new Error("This chat was deleted.");
+  };
   const fileFor = (chatId: string) =>
     path.join(rootDir(), `${createHash("sha256").update(chatId).digest("hex")}.json`);
 
@@ -278,8 +286,10 @@ export function createMcpAppStore(rootDir: () => string) {
     });
   };
 
-  const deleteChat = (chatId: string): Promise<void> =>
-    serial(chatId, () => fs.rm(fileFor(chatId), { force: true }));
+  const deleteChat = (chatId: string): Promise<void> => {
+    deletedChats.add(chatId);
+    return serial(chatId, () => fs.rm(fileFor(chatId), { force: true }));
+  };
 
   return {
     /** Store a new app, or replace the one already placed at the same tool call. */
@@ -290,6 +300,7 @@ export function createMcpAppStore(rootDir: () => string) {
       if (Buffer.byteLength(input.html, "utf8") > MCP_APP_LIMITS.htmlBytes)
         return Promise.reject(new Error("The app's document is too large."));
       return serial(chatId, async () => {
+        assertLive(chatId);
         const file = (await read(chatId)) ?? {
           version: FILE_VERSION,
           chatId,
@@ -353,6 +364,7 @@ export function createMcpAppStore(rootDir: () => string) {
       if (text !== null && Buffer.byteLength(text, "utf8") > MCP_APP_LIMITS.modelContextBytes)
         return Promise.reject(new Error("The app's model context is too large."));
       return serial(chatId, async () => {
+        assertLive(chatId);
         const file = await read(chatId);
         const index = file?.apps.findIndex((app) => app.id === appId) ?? -1;
         if (!file || index < 0) throw new Error("This app is no longer available.");
@@ -373,7 +385,11 @@ export function createMcpAppStore(rootDir: () => string) {
      * within the turn budget, marked told. An update over the budget waits for
      * a later turn.
      */
-    takeModelContextUpdates(chatId: string): Promise<McpAppContextUpdate[]> {
+    takeModelContextUpdates(
+      chatId: string,
+      /** Apps whose server may still reach this chat; the rest wait, untold. */
+      admitted: (serverId: string) => boolean = () => true,
+    ): Promise<McpAppContextUpdate[]> {
       return serial(chatId, async () => {
         let file: ChatFileV1 | null;
         try {
@@ -385,6 +401,7 @@ export function createMcpAppStore(rootDir: () => string) {
         const pending = file.apps
           .filter(
             (app) =>
+              admitted(app.serverId) &&
               app.modelContext !== undefined &&
               app.modelContext.revision > (app.deliveredRevision ?? 0),
           )
