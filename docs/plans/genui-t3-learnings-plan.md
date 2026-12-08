@@ -1,6 +1,6 @@
 # Generative UI: lessons from T3 Code
 
-Status: In progress (2026-12-08) on `claude/genui-aiden-t3-comparison-637d66`, one PR. Against `main` `v0.73.0`, Remote API revision 74, Pi `1.8.0`.
+Status: Built; in review (2026-12-08) on `claude/genui-aiden-t3-comparison-637d66`, one PR. Against `main` `v0.73.0`, Remote API revision 74, Pi `1.8.0`.
 
 ## Background
 
@@ -13,6 +13,7 @@ On 2026-12-06 we compared Aiden's inline visuals (`render_artifact`, `render_ui`
 - Keep the prompt prefix stable: no tool appears or disappears turn to turn (see `main/services/prompt-prefix-stability.test.ts`).
 - Tests follow AGENTS.md → Tests; new test files are registered in `package.json` and `scripts/ci-test-registry.json` (`npm run test:ci-policy`).
 - A mobile contract change bumps the Remote API revision and updates iOS, Android and fixtures together.
+  - Exception: lane B's additive `resize` viewer message shipped without a Remote revision bump. The features list is at its 32-token cap, and older peers ignore the message.
 - Each lane updates the docs it changes (`docs/pi-gui-artifacts.md` at least).
 
 ## Lanes
@@ -30,7 +31,7 @@ Not in this plan: public share links (Aiden is private), loosening network for i
 
 ## Outcome
 
-To be filled as lanes land.
-
-- **D (MCP Apps host):** built on `genui/lane-d`; desktop chats draw `ui://` apps below their MCP tool call under a per-app CSP, with confirmation for non-read-only tool calls, messages, full screen and downloads. Guide: [MCP Apps](../mcp/mcp-apps.md).
-- **Lane B (live visuals on phones), built.** The viewer page now posts its natural height (`resize`) before `ready`; iOS and Android draw the visual live in its row from the viewer document, snapshot or skeleton first, at most two live web views per chat screen. No Remote revision bump: a page that says `ready` without a height (an older Mac) keeps the snapshot, and that Mac's rows stop fetching. Inline rows pass prompts and links only right after a touch, and Android hears only the main frame (`WebViewCompat` web message listener). See "Live rows on phones" in `docs/pi-gui-artifacts.md`.
+- **A (self-check and stable height):** `preview_visual` returns a PNG, the measured height and the guest frame's errors for a visual drawn this reply. Each version is tried at most twice after failures, previews interleave with phone snapshot jobs, and a preview's total time is capped at 14 s. Heights persist in their own lenient `generative-ui-artifact-heights.json`, so a reloaded chat opens each visual at its size. Loading a drawing tool on demand also loads `preview_visual`. See `docs/pi-gui-artifacts.md`.
+- **B (live visuals on phones):** the viewer page posts its height (`resize`) before `ready`; iOS and Android draw the visual live in its row, snapshot or skeleton first, at most two live web views per chat screen. A page that says `ready` with no height (an older Mac) keeps the snapshot. Inline rows pass prompts and links only right after a touch; Android hears only the main frame. See "Live rows on phones" in `docs/pi-gui-artifacts.md`.
+- **C (visuals for every harness):** every agent harness turn preloads the visual tools and the guide, and the bridge offers them at session start, ahead of its 64-tool cap. A fixed tool-naming note joined the host instructions, which rebuilds each saved Antigravity session once. The bridge accepts bodies up to 3.5 MiB and answers a larger one with a 413. See "Agent harnesses (ACP)" in `docs/pi-gui-artifacts.md`.
+- **D (MCP Apps host):** desktop chats draw `ui://` apps below their MCP tool call under a per-app CSP, with confirmation for non-read-only tool calls, messages, full screen and downloads. Phones show fallback text. Guide: [MCP Apps](../mcp/mcp-apps.md).
