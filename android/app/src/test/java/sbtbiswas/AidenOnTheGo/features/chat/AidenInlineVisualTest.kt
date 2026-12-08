@@ -62,7 +62,9 @@ class AidenInlineVisualTest {
     fun aPageFromAnOlderMacThatReportsNoHeightKeepsTheSnapshot() {
         val state = AidenInlineVisualState().loading().documentLoaded().receive(AidenVisualBridgeMessage.Ready)
         assertEquals(AidenInlineVisualState.Phase.UNAVAILABLE, state.phase)
-        // Unavailable is final for the row: a later slot doesn't try again.
+        assertTrue(state.reportsNoHeight)
+        // Unavailable is final for this state, which the screen's slots keep
+        // while the list disposes and recomposes the row: a later slot doesn't try again.
         assertEquals(AidenInlineVisualState.Phase.UNAVAILABLE, state.released().loading().phase)
     }
 
@@ -139,8 +141,112 @@ class AidenInlineVisualTest {
     }
 
     @Test
+    fun aRowComposedAgainKeepsItsLiveHeightAndAFailedRowStaysOnItsSnapshot() {
+        val slots = AidenLiveVisualSlots(hostIdentity = "mac", hostMemory = AidenLiveVisualHostMemory())
+        slots.updateState("a") {
+            it.loading().documentLoaded()
+                .receive(AidenVisualBridgeMessage.Resize(420f))
+                .receive(AidenVisualBridgeMessage.Ready)
+        }
+        slots.updateState("b") { it.loading().failed() }
+        // The list disposes the rows and composes them again: they read their
+        // state back from the screen's slots.
+        assertTrue(slots.state("a").isLive)
+        assertEquals(420f, slots.state("a").height)
+        assertFalse(slots.state("b").isAvailable)
+        assertEquals(AidenInlineVisualState(), slots.state("c"))
+    }
+
+    @Test
+    fun oneHeightlessPageMakesEveryRowOnThatMacSkipTheLiveView() {
+        val memory = AidenLiveVisualHostMemory()
+        val chat = AidenLiveVisualSlots(hostIdentity = "old-mac", hostMemory = memory)
+        chat.updateState("a") { it.loading().documentLoaded().receive(AidenVisualBridgeMessage.Ready) }
+        assertFalse("Another visual on the same Mac doesn't fetch its page.", chat.state("b").isAvailable)
+        val otherChat = AidenLiveVisualSlots(hostIdentity = "old-mac", hostMemory = memory)
+        assertFalse("Nor does a visual in another chat on that Mac.", otherChat.state("z").isAvailable)
+        assertTrue(AidenLiveVisualSlots(hostIdentity = "new-mac", hostMemory = memory).state("a").isAvailable)
+    }
+
+    @Test
+    fun anInlinePageCanPromptOnlyRightAfterATouch() {
+        var now = 10_000L
+        val frames = ManualFrames()
+        val delivered = mutableListOf<AidenVisualBridgeMessage>()
+        val relay = AidenVisualMessageRelay(inline = true, clock = { now }, frames = frames) { delivered += it }
+        // A row scrolled into view: the page asks as it loads.
+        relay.receive(AidenVisualBridgeMessage.Prompt("Sent by itself"))
+        relay.receive(AidenVisualBridgeMessage.OpenUrl("https://example.com/"))
+        assertTrue(delivered.isEmpty())
+
+        relay.touched()
+        now += 900
+        relay.receive(AidenVisualBridgeMessage.Prompt("After a tap"))
+        assertEquals(listOf<AidenVisualBridgeMessage>(AidenVisualBridgeMessage.Prompt("After a tap")), delivered)
+        now += 300
+        relay.receive(AidenVisualBridgeMessage.OpenUrl("https://example.com/"))
+        assertEquals("A second after the touch, the page can't ask again.", 1, delivered.size)
+
+        // Full screen keeps its own confirmations and the page's cooldown.
+        val fullScreen = mutableListOf<AidenVisualBridgeMessage>()
+        AidenVisualMessageRelay(inline = false, clock = { now }, frames = ManualFrames()) { fullScreen += it }
+            .receive(AidenVisualBridgeMessage.Prompt("Full screen"))
+        assertEquals(1, fullScreen.size)
+    }
+
+    @Test
+    fun heightsArriveAtMostOncePerFrameAndReadyFollowsTheLastOne() {
+        val frames = ManualFrames()
+        val delivered = mutableListOf<AidenVisualBridgeMessage>()
+        val relay = AidenVisualMessageRelay(inline = true, clock = { 0L }, frames = frames) { delivered += it }
+        for (height in 100..400 step 10) relay.receive(AidenVisualBridgeMessage.Resize(height.toFloat()))
+        assertTrue(delivered.isEmpty())
+        frames.run()
+        assertEquals(listOf<AidenVisualBridgeMessage>(AidenVisualBridgeMessage.Resize(400f)), delivered)
+
+        relay.receive(AidenVisualBridgeMessage.Resize(400.6f))
+        frames.run()
+        assertEquals("Less than a point is no change.", 1, delivered.size)
+
+        relay.receive(AidenVisualBridgeMessage.Resize(480f))
+        relay.receive(AidenVisualBridgeMessage.Ready)
+        assertEquals(
+            listOf(AidenVisualBridgeMessage.Resize(480f), AidenVisualBridgeMessage.Ready),
+            delivered.drop(1)
+        )
+        frames.run()
+        relay.close()
+        relay.receive(AidenVisualBridgeMessage.Resize(900f))
+        frames.run()
+        assertEquals("Nothing arrives once the view is gone.", 3, delivered.size)
+    }
+
+    private class ManualFrames : AidenFrameScheduler {
+        private var pending: (() -> Unit)? = null
+
+        override fun post(callback: () -> Unit) {
+            pending = callback
+        }
+
+        override fun cancel() {
+            pending = null
+        }
+
+        fun run() {
+            val callback = pending ?: return
+            pending = null
+            callback()
+        }
+    }
+
+    @Test
     fun slotsRememberTheLastFewPagesPerAppearance() {
-        val slots = AidenLiveVisualSlots(capacity = 2, maximumDocuments = 2)
+        val slots = AidenLiveVisualSlots(
+            hostIdentity = "mac",
+            hostMemory = AidenLiveVisualHostMemory(),
+            capacity = 2,
+            maximumDocuments = 2
+        )
         slots.remember("<p>a</p>", "a", "light", "aiden")
         assertNull(slots.document("a", "dark", "aiden"))
         slots.remember("<p>b</p>", "b", "light", "aiden")

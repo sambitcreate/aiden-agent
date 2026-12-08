@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 
 // MARK: - Viewer
@@ -258,7 +259,8 @@ struct AidenVisualPromptCard: View {
 /// on disk, opens no windows, follows no links, and hears only main-frame
 /// `aidenVisual` messages. Inline in a chat row it does not scroll, so the
 /// transcript keeps the vertical drag; the row sizes it from the page's
-/// reported height.
+/// reported height, and prompts and links count only right after a touch on
+/// it (`AidenInlineVisualGate`).
 struct AidenVisualWebView: UIViewRepresentable {
     let html: String
     /// Changes whenever a new document should replace the loaded one.
@@ -269,10 +271,17 @@ struct AidenVisualWebView: UIViewRepresentable {
     let onProcessFailure: () -> Void
 
     func makeCoordinator() -> AidenVisualWebViewCoordinator {
-        AidenVisualWebViewCoordinator(onMessage: onMessage, onProcessFailure: onProcessFailure)
+        AidenVisualWebViewCoordinator(isInline: isInline, onMessage: onMessage, onProcessFailure: onProcessFailure)
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        let webView = Self.makeWebView(coordinator: context.coordinator)
+        context.coordinator.load(html, documentID: documentID, in: webView)
+        return webView
+    }
+
+    /// The locked-down web view, wired to `coordinator`; nothing loaded yet.
+    static func makeWebView(coordinator: AidenVisualWebViewCoordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -283,25 +292,27 @@ struct AidenVisualWebView: UIViewRepresentable {
         configuration.dataDetectorTypes = []
         let contentController = WKUserContentController()
         contentController.add(
-            AidenVisualScriptMessageProxy(target: context.coordinator),
+            AidenVisualScriptMessageProxy(target: coordinator),
             name: AidenVisualViewerMessage.handlerName
         )
         configuration.userContentController = contentController
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
         webView.allowsLinkPreview = false
         webView.allowsBackForwardNavigationGestures = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
-        if isInline {
+        if coordinator.isInline {
             webView.scrollView.isScrollEnabled = false
             webView.scrollView.bounces = false
             webView.scrollView.contentInsetAdjustmentBehavior = .never
+            webView.addGestureRecognizer(AidenTouchRecorder { [weak coordinator] in
+                coordinator?.recordTouch()
+            })
         }
-        context.coordinator.load(html, documentID: documentID, in: webView)
         return webView
     }
 
@@ -320,24 +331,47 @@ struct AidenVisualWebView: UIViewRepresentable {
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        coordinator.stopDelivering()
     }
 }
 
 @MainActor
 final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    /// About one frame: heights are handed on at most this often.
+    static let resizeInterval: Duration = .milliseconds(16)
+
+    let isInline: Bool
     var onMessage: (AidenVisualViewerMessage) -> Void
     var onProcessFailure: () -> Void
     private(set) var loadedDocumentID: Int?
     private var loadedHTML: String?
     private var navigationPolicy = AidenVisualNavigationPolicy()
     private var recovery = AidenWebContentRecovery()
+    private var gate = AidenInlineVisualGate()
+    private var pendingHeight: CGFloat?
+    private var resizeFlush: Task<Void, Never>?
+    private let clock = ContinuousClock()
 
     init(
+        isInline: Bool = false,
         onMessage: @escaping (AidenVisualViewerMessage) -> Void,
         onProcessFailure: @escaping () -> Void
     ) {
+        self.isInline = isInline
         self.onMessage = onMessage
         self.onProcessFailure = onProcessFailure
+    }
+
+    /// A finger went down on (or lifted from) the inline web view.
+    func recordTouch() {
+        gate.touched(at: clock.now)
+    }
+
+    func stopDelivering() {
+        resizeFlush?.cancel()
+        resizeFlush = nil
+        pendingHeight = nil
+        onMessage = { _ in }
     }
 
     func load(_ html: String, documentID: Int, in webView: WKWebView) {
@@ -354,7 +388,38 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
         guard message.name == AidenVisualViewerMessage.handlerName,
               message.frameInfo.isMainFrame,
               let parsed = AidenVisualViewerMessage.parse(message.body) else { return }
-        onMessage(parsed)
+        deliver(parsed)
+    }
+
+    /// Heights wait for the next frame, so a burst becomes one; anything else
+    /// first hands on the waiting height, so `ready` always follows it.
+    func deliver(_ message: AidenVisualViewerMessage) {
+        switch message {
+        case .resize(let height):
+            pendingHeight = height
+            guard resizeFlush == nil else { return }
+            resizeFlush = Task { [weak self] in
+                try? await Task.sleep(for: Self.resizeInterval)
+                guard !Task.isCancelled else { return }
+                self?.flushHeight()
+            }
+        case .prompt, .openURL:
+            // Inline, only a page the person just touched may ask.
+            if isInline, !gate.admitsAction(at: clock.now) { return }
+            flushHeight()
+            onMessage(message)
+        case .ready:
+            flushHeight()
+            onMessage(message)
+        }
+    }
+
+    private func flushHeight() {
+        resizeFlush?.cancel()
+        resizeFlush = nil
+        guard let height = pendingHeight else { return }
+        pendingHeight = nil
+        if let delivered = gate.height(height) { onMessage(.resize(delivered)) }
     }
 
     func webView(
@@ -387,6 +452,38 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
         case .fail:
             onProcessFailure()
         }
+    }
+}
+
+/// Notes each touch on the inline web view without taking part in its
+/// gestures: it fails at once, so the page and the transcript see every touch.
+private final class AidenTouchRecorder: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let onTouch: @MainActor () -> Void
+
+    init(onTouch: @escaping @MainActor () -> Void) {
+        self.onTouch = onTouch
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+        state = .failed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+        state = .failed
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }
 

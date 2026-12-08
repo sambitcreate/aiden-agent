@@ -233,7 +233,7 @@ enum AidenDemoLiveVisual {
         main{padding:16px}h2{font-size:17px;margin:0 0 4px}p{color:\(muted);margin:0 0 12px}\
         svg{width:100%;height:auto;display:block}text{fill:\(muted);font-size:12px}.v{fill:\(text);font-weight:600}</style></head>\
         <body><main id="m"><h2>Upload retries this week</h2><p>Retries per day after the Tuesday fix.</p>\
-        <svg viewBox="0 0 296 170">\(bars)</svg></main><script>
+        <svg viewBox="0 -16 296 186">\(bars)</svg></main><script>
         const post = (m) => window.webkit && window.webkit.messageHandlers.aidenVisual.postMessage(m);
         function ask(day) { post({ type: "prompt", text: "Why did retries change on " + day + "?" }); }
         const report = () => post({ type: "resize", height: Math.ceil(document.getElementById("m").getBoundingClientRect().height) });

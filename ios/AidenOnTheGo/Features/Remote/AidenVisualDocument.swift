@@ -244,7 +244,18 @@ struct AidenInlineVisualState: Equatable, Sendable {
     /// go, so a row that was live keeps its size on the snapshot.
     private(set) var height: CGFloat?
     private(set) var hasBeenLive = false
+    /// The page said `ready` without a height: an older Mac, whose pages
+    /// can't be sized inline.
+    private(set) var reportsNoHeight = false
     private var reportedThisPage = false
+
+    /// A row on a Mac known to send pages without a height: no fetch, no live view.
+    static var hostWithoutHeight: AidenInlineVisualState {
+        var state = AidenInlineVisualState()
+        state.phase = .unavailable
+        state.reportsNoHeight = true
+        return state
+    }
 
     var isLive: Bool { phase == .live }
     var isAvailable: Bool { phase != .unavailable }
@@ -286,6 +297,7 @@ struct AidenInlineVisualState: Equatable, Sendable {
                 hasBeenLive = true
             } else {
                 phase = .unavailable
+                reportsNoHeight = true
             }
         case .prompt, .openURL:
             return
@@ -371,12 +383,63 @@ struct AidenLiveVisualBudget: Equatable, Sendable {
     }
 }
 
-/// One chat screen's live-visual slots, plus the last few pages it loaded so
-/// a row scrolled back into view redraws without asking the Mac again.
+/// What an inline row lets through from its page. Prompts and links count
+/// only within a second of a real touch on that web view, so a page cannot
+/// raise a confirmation just because its row scrolled into view. Heights
+/// that move less than a point are dropped.
+struct AidenInlineVisualGate: Sendable {
+    static let touchWindow: Duration = .seconds(1)
+    static let minimumHeightChange: CGFloat = 1
+
+    private var lastTouch: ContinuousClock.Instant?
+    private var deliveredHeight: CGFloat?
+
+    mutating func touched(at instant: ContinuousClock.Instant) {
+        lastTouch = instant
+    }
+
+    func admitsAction(at now: ContinuousClock.Instant) -> Bool {
+        guard let lastTouch, now >= lastTouch else { return false }
+        return now - lastTouch <= Self.touchWindow
+    }
+
+    /// The height to hand on, or nil when it barely differs from the last one.
+    mutating func height(_ height: CGFloat) -> CGFloat? {
+        if let deliveredHeight, abs(height - deliveredHeight) < Self.minimumHeightChange { return nil }
+        deliveredHeight = height
+        return height
+    }
+}
+
+/// The Macs whose viewer pages report no height (older builds), remembered
+/// for the app's lifetime so their rows skip the live view and its download.
+@MainActor
+@Observable
+final class AidenLiveVisualHostMemory {
+    static let shared = AidenLiveVisualHostMemory()
+
+    private var hostsWithoutHeight: Set<String> = []
+
+    func reportsNoHeight(_ hostID: String) -> Bool {
+        hostsWithoutHeight.contains(hostID)
+    }
+
+    func markNoHeight(_ hostID: String) {
+        hostsWithoutHeight.insert(hostID)
+    }
+}
+
+/// One chat screen's live-visual slots, each row's live state, and the last
+/// few pages it loaded. Rows are rebuilt as the transcript scrolls, so their
+/// state lives here: a row built again keeps its last live height (no jump)
+/// and a row that gave up stays on its snapshot without asking the Mac again.
 @MainActor
 @Observable
 final class AidenLiveVisualSlots {
     private(set) var budget: AidenLiveVisualBudget
+    private(set) var states: [String: AidenInlineVisualState] = [:]
+    @ObservationIgnored let hostID: String
+    @ObservationIgnored private let hostMemory: AidenLiveVisualHostMemory
     @ObservationIgnored private var documents: [DocumentKey: String] = [:]
     @ObservationIgnored private var documentOrder: [DocumentKey] = []
     @ObservationIgnored private let maximumDocuments: Int
@@ -386,9 +449,30 @@ final class AidenLiveVisualSlots {
         let appearance: AidenVisualViewerAppearance
     }
 
-    init(capacity: Int = AidenLiveVisualBudget.defaultCapacity, maximumDocuments: Int = 3) {
+    init(
+        hostID: String,
+        hostMemory: AidenLiveVisualHostMemory,
+        capacity: Int = AidenLiveVisualBudget.defaultCapacity,
+        maximumDocuments: Int = 3
+    ) {
+        self.hostID = hostID
+        self.hostMemory = hostMemory
         budget = AidenLiveVisualBudget(capacity: capacity)
         self.maximumDocuments = max(1, maximumDocuments)
+    }
+
+    /// The row's live state; every row on a Mac whose pages report no height
+    /// is unavailable.
+    func state(_ id: String) -> AidenInlineVisualState {
+        if hostMemory.reportsNoHeight(hostID) { return .hostWithoutHeight }
+        return states[id] ?? AidenInlineVisualState()
+    }
+
+    func updateState(_ id: String, _ change: (inout AidenInlineVisualState) -> Void) {
+        var next = state(id)
+        change(&next)
+        if next.reportsNoHeight { hostMemory.markNoHeight(hostID) }
+        if states[id] != next { states[id] = next }
     }
 
     func holdsSlot(_ id: String) -> Bool {

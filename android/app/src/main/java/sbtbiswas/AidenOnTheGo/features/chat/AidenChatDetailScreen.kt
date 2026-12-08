@@ -988,7 +988,9 @@ fun AidenChatDetailScreen(
         val onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? =
             if (canOpenInteractiveVisuals) openVisualViewer else null
         // The same viewer page draws visuals live in their rows, a few at a time.
-        val liveVisualSlots = remember(chatId) { AidenLiveVisualSlots() }
+        val liveVisualSlots = remember(chatId, viewModel) {
+            AidenLiveVisualSlots(hostIdentity = viewModel.visualDocumentHostIdentity)
+        }
         val inlineVisualHost = remember(chatId, viewModel, canOpenInteractiveVisuals, viewModel.isReadOnlyPresentation) {
             if (!canOpenInteractiveVisuals) null else AidenInlineVisualHost(
                 chatId = chatId,
@@ -1877,17 +1879,14 @@ internal fun AidenVisualRow(
     // In a chat screen that draws visuals live, the row shows the page itself
     // once it has drawn, until it fails and falls back to the snapshot or text.
     val inlineHost = LocalAidenInlineVisualHost.current
-    var liveState by remember(visual.id) { mutableStateOf(AidenInlineVisualState()) }
-    if (inlineHost != null && onOpenInteractive != null && liveState.isAvailable) {
+    if (inlineHost != null && onOpenInteractive != null && inlineHost.slots.state(visual.id).isAvailable) {
         Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             AidenInlineLiveVisual(
                 visual = visual,
                 snapshot = snapshot,
                 loadAttachmentImage = loadAttachmentImage,
                 host = inlineHost,
-                onOpenInteractive = { onOpenInteractive(AidenVisualViewerRequest(visual = visual, snapshot = snapshot)) },
-                state = liveState,
-                onStateChange = { liveState = it }
+                onOpenInteractive = { onOpenInteractive(AidenVisualViewerRequest(visual = visual, snapshot = snapshot)) }
             )
             visual.fallbackText?.takeIf { it.isNotBlank() }?.let {
                 AidenVisualFallbackText(text = it, visualId = visual.id, palette = palette)

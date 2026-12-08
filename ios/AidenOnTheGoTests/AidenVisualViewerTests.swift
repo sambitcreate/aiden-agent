@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 @testable import AidenOnTheGo
 
@@ -320,7 +321,9 @@ final class AidenVisualViewerTests: XCTestCase {
         state.documentLoaded()
         state.receive(.ready)
         XCTAssertEqual(state.phase, .unavailable)
-        // Unavailable is final for the row: a later slot doesn't try again.
+        XCTAssertTrue(state.reportsNoHeight)
+        // Unavailable is final for this state, which the screen's slots keep
+        // across row rebuilds: a later slot doesn't try again.
         state.release()
         state.beginLoading()
         XCTAssertEqual(state.phase, .unavailable)
@@ -408,8 +411,120 @@ final class AidenVisualViewerTests: XCTestCase {
     }
 
     @MainActor
+    func testARebuiltRowKeepsItsLiveHeightAndAFailedRowStaysOnItsSnapshot() {
+        let slots = AidenLiveVisualSlots(hostID: "mac", hostMemory: AidenLiveVisualHostMemory())
+        slots.updateState("a") {
+            $0.beginLoading()
+            $0.documentLoaded()
+            $0.receive(.resize(420))
+            $0.receive(.ready)
+        }
+        slots.updateState("b") {
+            $0.beginLoading()
+            $0.documentFailed()
+        }
+        // A lazy transcript drops the rows and builds them again: they read
+        // their state back from the screen's slots.
+        XCTAssertTrue(slots.state("a").isLive)
+        XCTAssertEqual(slots.state("a").height, 420)
+        XCTAssertFalse(slots.state("b").isAvailable)
+        XCTAssertEqual(slots.state("c"), AidenInlineVisualState())
+    }
+
+    @MainActor
+    func testOneHeightlessPageMakesEveryRowOnThatMacSkipTheLiveView() {
+        let memory = AidenLiveVisualHostMemory()
+        let chat = AidenLiveVisualSlots(hostID: "old-mac", hostMemory: memory)
+        chat.updateState("a") {
+            $0.beginLoading()
+            $0.documentLoaded()
+            $0.receive(.ready)
+        }
+        XCTAssertFalse(chat.state("b").isAvailable, "Another visual on the same Mac doesn't fetch its page.")
+        let otherChat = AidenLiveVisualSlots(hostID: "old-mac", hostMemory: memory)
+        XCTAssertFalse(otherChat.state("z").isAvailable, "Nor does a visual in another chat on that Mac.")
+        let newMac = AidenLiveVisualSlots(hostID: "new-mac", hostMemory: memory)
+        XCTAssertTrue(newMac.state("a").isAvailable)
+    }
+
+    func testInlinePromptsAndLinksCountOnlyRightAfterATouch() {
+        var gate = AidenInlineVisualGate()
+        let start = ContinuousClock.Instant.now
+        XCTAssertFalse(gate.admitsAction(at: start), "A page nobody touched can't ask.")
+        gate.touched(at: start)
+        XCTAssertTrue(gate.admitsAction(at: start.advanced(by: .milliseconds(900))))
+        XCTAssertFalse(gate.admitsAction(at: start.advanced(by: .milliseconds(1_100))))
+    }
+
+    func testHeightsThatMoveLessThanAPointAreDropped() {
+        var gate = AidenInlineVisualGate()
+        XCTAssertEqual(gate.height(300), 300)
+        XCTAssertNil(gate.height(300.6))
+        XCTAssertEqual(gate.height(301.2), 301.2)
+        XCTAssertEqual(gate.height(120), 120)
+    }
+
+    /// A real inline web view: the page asks for a prompt as it loads and
+    /// reports a burst of heights; only the settled height and `ready` get
+    /// through until the person touches it.
+    @MainActor
+    func testAnInlinePageCannotPromptWithoutATouchAndItsHeightsArriveCoalesced() async throws {
+        var received: [AidenVisualViewerMessage] = []
+        let coordinator = AidenVisualWebViewCoordinator(
+            isInline: true,
+            onMessage: { received.append($0) },
+            onProcessFailure: {}
+        )
+        let webView = AidenVisualWebView.makeWebView(coordinator: coordinator)
+        let html = """
+        <!doctype html><html><body><script>
+        const post = (m) => window.webkit.messageHandlers.aidenVisual.postMessage(m);
+        post({ type: "prompt", text: "Sent by itself" });
+        post({ type: "openUrl", url: "https://example.com/" });
+        for (let h = 100; h <= 400; h += 10) post({ type: "resize", height: h });
+        post({ type: "resize", height: 400.4 });
+        post({ type: "ready" });
+        </script></body></html>
+        """
+        coordinator.load(html, documentID: 1, in: webView)
+        try await waitUntil { received.contains(.ready) }
+        let heights = received.compactMap { message -> CGFloat? in
+            if case .resize(let height) = message { return height }
+            return nil
+        }
+        XCTAssertFalse(received.contains(.prompt("Sent by itself")))
+        XCTAssertFalse(received.contains { if case .openURL = $0 { true } else { false } })
+        XCTAssertEqual(heights.last, 400.4)
+        XCTAssertLessThan(heights.count, 5, "A burst of heights arrives as about one per frame.")
+        XCTAssertEqual(received.last, .ready, "`ready` follows the height it settled on.")
+
+        coordinator.recordTouch()
+        // The script's value is `undefined`, which the async overload can't return.
+        webView.evaluateJavaScript(
+            #"window.webkit.messageHandlers.aidenVisual.postMessage({ type: "prompt", text: "After a tap" })"#,
+            completionHandler: nil
+        )
+        try await waitUntil { received.contains(.prompt("After a tap")) }
+        coordinator.stopDelivering()
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @MainActor
     func testSlotsRememberTheLastFewPagesPerAppearance() {
-        let slots = AidenLiveVisualSlots(capacity: 2, maximumDocuments: 2)
+        let slots = AidenLiveVisualSlots(
+            hostID: "mac", hostMemory: AidenLiveVisualHostMemory(), capacity: 2, maximumDocuments: 2
+        )
         let light = AidenVisualViewerAppearance(scheme: .light, theme: .aiden)
         let dark = AidenVisualViewerAppearance(scheme: .dark, theme: .aiden)
         slots.remember("<p>a</p>", visualID: "a", appearance: light)

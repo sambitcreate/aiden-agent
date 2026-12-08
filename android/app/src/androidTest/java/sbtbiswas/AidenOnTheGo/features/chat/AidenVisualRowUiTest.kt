@@ -2,7 +2,22 @@ package sbtbiswas.AidenOnTheGo.features.chat
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -132,5 +147,75 @@ class AidenVisualRowUiTest {
         )
         compose.onNodeWithText("Show more").assertIsDisplayed().performClick()
         compose.onNodeWithText("Show less").assertIsDisplayed()
+    }
+
+    /**
+     * A live row goes from its snapshot's height to the page's without
+     * dropping below either: no collapse to nothing before it grows.
+     */
+    @Test
+    fun aRowGoingLiveGrowsFromItsSnapshotsHeightWithoutCollapsing() {
+        var heldHeight by mutableStateOf<Float?>(null)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            AidenTheme {
+                AidenInlineVisualFrame(
+                    heldHeight = heldHeight,
+                    reduceMotion = false,
+                    modifier = Modifier.width(320.dp).testTag("frame")
+                ) {
+                    Box(Modifier.fillMaxWidth().height(200.dp))
+                }
+            }
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithTag("frame").assertHeightIsEqualTo(200.dp)
+
+        heldHeight = 420f
+        val heights = mutableListOf<Float>()
+        repeat(90) {
+            compose.mainClock.advanceTimeByFrame()
+            heights += compose.onNodeWithTag("frame").getUnclippedBoundsInRoot().height.value
+        }
+        assertTrue("Heights went below the snapshot's: $heights", heights.all { it >= 199.5f })
+        assertTrue("Heights overshot the page's: $heights", heights.all { it <= 420.5f + 40f })
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNodeWithTag("frame").assertHeightIsEqualTo(420.dp)
+    }
+
+    /**
+     * A real web view: only the top page reaches the native channel. The
+     * sandboxed guest frame finds no `AidenVisualBridge` it can post on.
+     */
+    @Test
+    fun onlyTheTopPageReachesTheNativeChannel() {
+        val received = mutableListOf<AidenVisualBridgeMessage>()
+        val guest = "<script>try { AidenVisualBridge.postMessage(JSON.stringify({type: 'prompt', text: 'from guest'})); } catch (e) {}" +
+            "try { AidenVisualBridge.postMessage(JSON.stringify({type: 'openUrl', url: 'https://example.com/'})); } catch (e) {}</script>"
+        val html = """
+            <!doctype html><html><body>
+            <iframe sandbox="allow-scripts" srcdoc="${guest.replace("\"", "&quot;")}"></iframe>
+            <script>
+            setTimeout(function () {
+              AidenVisualBridge.postMessage(JSON.stringify({type: 'resize', height: 240}));
+              AidenVisualBridge.postMessage(JSON.stringify({type: 'ready'}));
+            }, 500);
+            </script></body></html>
+        """.trimIndent()
+        compose.setContent {
+            AidenVisualWebView(
+                html = html,
+                onMessage = { received += it },
+                onRendererGone = {},
+                inline = true,
+                modifier = Modifier.size(320.dp, 240.dp)
+            )
+        }
+        compose.waitUntil(15_000) { AidenVisualBridgeMessage.Ready in received }
+        compose.waitForIdle()
+        assertEquals(
+            listOf(AidenVisualBridgeMessage.Resize(240f), AidenVisualBridgeMessage.Ready),
+            received
+        )
     }
 }

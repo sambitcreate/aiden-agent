@@ -192,9 +192,11 @@ test("the page reports its natural height before ready and again when the visual
     return heights[heights.length - 1]?.height;
   };
   // The guest's own height plus the page's 16 px padding above and below,
-  // not the 120 px viewport the page sits in.
-  await expect.poll(latestHeight).toBe(Math.ceil(guestHeight) + 32);
+  // not the 120 px viewport the page sits in, and already so when `ready`
+  // goes out: a row goes live at the visual's real height, not the frame's floor.
   expect(guestHeight).toBeGreaterThan(300);
+  expect(heightsBeforeReady[heightsBeforeReady.length - 1]).toBe(Math.ceil(guestHeight) + 32);
+  await expect.poll(latestHeight).toBe(Math.ceil(guestHeight) + 32);
 
   await page.frameLocator("iframe").locator("#grow").click();
   await expect.poll(latestHeight).toBeGreaterThanOrEqual(Math.ceil(guestHeight) + 32 + 220);

@@ -39,6 +39,8 @@ import {
 const MIN_GUEST_HEIGHT = 64;
 const MAX_GUEST_HEIGHT = 20_000;
 const CHART_WAIT_MS = 2500;
+/** How long an HTML viewer waits for the guest's first height before saying ready anyway. */
+const GUEST_HEIGHT_WAIT_MS = 1500;
 /** The page's own padding around the visual, on every side. */
 const PAGE_PADDING = 16;
 
@@ -138,6 +140,9 @@ function HtmlViewer({ payload }: { payload: Extract<VisualViewerPayload, { kind:
   const [height, setHeight] = React.useState(MIN_GUEST_HEIGHT);
   // Hidden until the guest has the phone's theme, so a dark viewer never flashes light.
   const [themed, setThemed] = React.useState(false);
+  // Set by the guest's first height (or the wait running out), so `ready` never
+  // goes out while the frame still sits at its floor.
+  const [sized, setSized] = React.useState(false);
   const lastPrompt = React.useRef<number | undefined>(undefined);
   const announced = React.useRef(false);
 
@@ -164,6 +169,7 @@ function HtmlViewer({ payload }: { payload: Extract<VisualViewerPayload, { kind:
           setHeight(
             Math.min(MAX_GUEST_HEIGHT, Math.max(MIN_GUEST_HEIGHT, Math.ceil(message.height))),
           );
+          setSized(true);
           return;
         }
         case "prompt": {
@@ -187,10 +193,17 @@ function HtmlViewer({ payload }: { payload: Extract<VisualViewerPayload, { kind:
   }, []);
 
   React.useEffect(() => {
-    if (!themed || announced.current) return;
+    if (!themed || sized) return;
+    const timer = setTimeout(() => setSized(true), GUEST_HEIGHT_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [themed, sized]);
+
+  // After the commit that sized the frame, so `ready` follows the guest's real height.
+  React.useEffect(() => {
+    if (!themed || !sized || announced.current) return;
     announced.current = true;
     announceReady();
-  }, [themed]);
+  }, [themed, sized, height]);
 
   return (
     <iframe

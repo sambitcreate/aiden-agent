@@ -1,10 +1,11 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
 import android.os.SystemClock
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,6 +85,8 @@ data class AidenInlineVisualState(
     /** The page's last reported height, clamped; kept after the page is let go. */
     val height: Float? = null,
     val hasBeenLive: Boolean = false,
+    /** The page said `ready` without a height: an older Mac, whose pages can't be sized inline. */
+    val reportsNoHeight: Boolean = false,
     private val reportedThisPage: Boolean = false
 ) {
     enum class Phase {
@@ -122,7 +126,11 @@ data class AidenInlineVisualState(
             } else this
         }
         // `ready` with no height first: an older Mac's page, which can't be sized inline.
-        AidenVisualBridgeMessage.Ready -> if (phase == Phase.RENDERING) settled() else this
+        AidenVisualBridgeMessage.Ready -> when {
+            phase != Phase.RENDERING -> this
+            reportedThisPage -> settled()
+            else -> copy(phase = Phase.UNAVAILABLE, reportsNoHeight = true)
+        }
         is AidenVisualBridgeMessage.Prompt, is AidenVisualBridgeMessage.OpenUrl -> this
     }
 
@@ -131,6 +139,44 @@ data class AidenInlineVisualState(
 
     private fun settled(): AidenInlineVisualState =
         if (reportedThisPage) copy(phase = Phase.LIVE, hasBeenLive = true) else copy(phase = Phase.UNAVAILABLE)
+
+    companion object {
+        /** A row on a Mac known to send pages without a height: no fetch, no live view. */
+        val HOST_WITHOUT_HEIGHT = AidenInlineVisualState(phase = Phase.UNAVAILABLE, reportsNoHeight = true)
+    }
+}
+
+/**
+ * What an inline row lets through from its page. Prompts and links count only
+ * within a second of a real touch on that web view, so a page cannot raise a
+ * dialog just because its row scrolled into view. Heights that move less than
+ * a point are dropped. Times are milliseconds on one monotonic clock.
+ */
+class AidenInlineVisualGate {
+    private var lastTouch: Long? = null
+    private var deliveredHeight: Float? = null
+
+    fun touched(nowMillis: Long) {
+        lastTouch = nowMillis
+    }
+
+    fun admitsAction(nowMillis: Long): Boolean {
+        val touch = lastTouch ?: return false
+        return nowMillis >= touch && nowMillis - touch <= TOUCH_WINDOW_MILLIS
+    }
+
+    /** The height to hand on, or null when it barely differs from the last one. */
+    fun height(height: Float): Float? {
+        val last = deliveredHeight
+        if (last != null && kotlin.math.abs(height - last) < MINIMUM_HEIGHT_CHANGE) return null
+        deliveredHeight = height
+        return height
+    }
+
+    companion object {
+        const val TOUCH_WINDOW_MILLIS = 1_000L
+        const val MINIMUM_HEIGHT_CHANGE = 1f
+    }
 }
 
 /**
@@ -198,16 +244,54 @@ data class AidenLiveVisualBudget(
 }
 
 /**
- * One chat screen's live-visual slots, plus the last few pages it loaded so a
- * row scrolled back into view redraws without asking the Mac again. Main thread only.
+ * The Macs whose viewer pages report no height (older builds), remembered for
+ * the app's lifetime so their rows skip the live view and its download. Main
+ * thread only.
+ */
+@Stable
+class AidenLiveVisualHostMemory {
+    private var hostsWithoutHeight by mutableStateOf(emptySet<String>())
+
+    fun reportsNoHeight(hostIdentity: String): Boolean = hostIdentity in hostsWithoutHeight
+
+    fun markNoHeight(hostIdentity: String) {
+        if (hostIdentity !in hostsWithoutHeight) hostsWithoutHeight = hostsWithoutHeight + hostIdentity
+    }
+
+    companion object {
+        val shared = AidenLiveVisualHostMemory()
+    }
+}
+
+/**
+ * One chat screen's live-visual slots, each row's live state, and the last
+ * few pages it loaded. The list disposes rows as it scrolls, so their state
+ * lives here: a row composed again keeps its last live height (no jump) and a
+ * row that gave up stays on its snapshot without asking the Mac again. Main
+ * thread only.
  */
 @Stable
 class AidenLiveVisualSlots(
+    val hostIdentity: String,
+    private val hostMemory: AidenLiveVisualHostMemory = AidenLiveVisualHostMemory.shared,
     capacity: Int = AidenLiveVisualBudget.DEFAULT_CAPACITY,
     private val maximumDocuments: Int = 3
 ) {
     var budget by mutableStateOf(AidenLiveVisualBudget(capacity))
         private set
+
+    private val states = mutableStateMapOf<String, AidenInlineVisualState>()
+
+    /** The row's live state; every row on a Mac whose pages report no height is unavailable. */
+    fun state(id: String): AidenInlineVisualState =
+        if (hostMemory.reportsNoHeight(hostIdentity)) AidenInlineVisualState.HOST_WITHOUT_HEIGHT
+        else states[id] ?: AidenInlineVisualState()
+
+    fun updateState(id: String, transform: (AidenInlineVisualState) -> AidenInlineVisualState) {
+        val next = transform(state(id))
+        if (next.reportsNoHeight) hostMemory.markNoHeight(hostIdentity)
+        if (states[id] != next) states[id] = next
+    }
 
     private val documents = object : LinkedHashMap<String, String>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -258,7 +342,8 @@ private const val INLINE_RENDER_TIMEOUT_MILLIS = 15_000L
  * snapshot (or a skeleton) holds the row's place until the page has drawn and
  * reported its height, then crossfades to it. A row that was live keeps that
  * height on the snapshot when its page is let go, so the list never jumps.
- * [onUnavailable] runs once when the row should fall back to its snapshot or text.
+ * The row's state lives in [AidenInlineVisualHost.slots]; once it is
+ * unavailable the caller shows the snapshot or text instead.
  */
 @Composable
 internal fun AidenInlineLiveVisual(
@@ -267,8 +352,6 @@ internal fun AidenInlineLiveVisual(
     loadAttachmentImage: suspend (AidenMessageAttachment) -> ByteArray?,
     host: AidenInlineVisualHost,
     onOpenInteractive: () -> Unit,
-    state: AidenInlineVisualState,
-    onStateChange: (AidenInlineVisualState) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
@@ -278,23 +361,21 @@ internal fun AidenInlineLiveVisual(
     val theme = AidenVisualDocumentRequest.themeId(AidenTheme.config.preset)
     val slots = host.slots
     val visualId = visual.id
+    val state = slots.state(visualId)
     val holdsSlot = state.isAvailable && slots.holdsSlot(visualId)
     var document by remember(visualId) { mutableStateOf<String?>(null) }
     var documentGeneration by remember(visualId) { mutableIntStateOf(0) }
     var pendingPrompt by remember(visualId) { mutableStateOf<String?>(null) }
     var pendingUrl by remember(visualId) { mutableStateOf<String?>(null) }
     val throttle = remember(visualId) { AidenVisualBridgeThrottle { SystemClock.elapsedRealtime() } }
-    // The newest state for callbacks and the load effect, which outlive a
-    // composition and may step it several times before the next one. A plain
-    // holder, not snapshot state: composition only refreshes it.
-    val latest = remember(visualId) { AidenInlineVisualStateHolder(state) }
-    latest.value = state
-    val update: (AidenInlineVisualState) -> Unit = { next ->
-        latest.value = next
-        onStateChange(next)
+    // Callbacks and the load effect read and step the slots' state directly,
+    // so they always see the newest one.
+    val current: () -> AidenInlineVisualState = { slots.state(visualId) }
+    val update: ((AidenInlineVisualState) -> AidenInlineVisualState) -> Unit = { step ->
+        slots.updateState(visualId, step)
     }
     val giveUp: () -> Unit = {
-        update(latest.value.failed())
+        update { it.failed() }
         document = null
         slots.remove(visualId)
     }
@@ -305,12 +386,12 @@ internal fun AidenInlineLiveVisual(
 
     LaunchedEffect(visualId, holdsSlot, scheme, theme) {
         if (!holdsSlot) {
-            update(latest.value.released())
+            update { it.released() }
             document = null
             return@LaunchedEffect
         }
-        // A new appearance draws the page again from the placeholder.
-        update(latest.value.released().loading())
+        // A new appearance (or a row composed again) draws the page again from the placeholder.
+        update { it.released().loading() }
         document = null
         val html = slots.document(visualId, scheme.wire, theme) ?: run {
             val key = AidenVisualDocumentKey(host.hostIdentity, host.chatId, visualId, scheme.wire, theme)
@@ -329,19 +410,20 @@ internal fun AidenInlineLiveVisual(
         }
         documentGeneration++
         document = html
-        update(latest.value.documentLoaded())
+        update { it.documentLoaded() }
         delay(INLINE_RENDER_TIMEOUT_MILLIS)
-        update(latest.value.renderTimedOut())
-        if (!latest.value.isAvailable) giveUp()
+        update { it.renderTimedOut() }
+        if (!current().isAvailable) giveUp()
     }
 
     val onBridgeMessage: (AidenVisualBridgeMessage) -> Unit = { message ->
         when (message) {
             AidenVisualBridgeMessage.Ready, is AidenVisualBridgeMessage.Resize -> {
-                update(latest.value.receive(message))
-                if (!latest.value.isAvailable) giveUp()
+                update { it.receive(message) }
+                if (!current().isAvailable) giveUp()
             }
             // Only ever quoted for the person to confirm; a newer one replaces it.
+            // The web view lets it through only right after a touch.
             is AidenVisualBridgeMessage.Prompt -> {
                 if (host.onAddToMessage != null && throttle.tryAcquire()) pendingPrompt = message.text
             }
@@ -351,13 +433,10 @@ internal fun AidenInlineLiveVisual(
         }
     }
 
-    val live = state.isLive
-    val heldHeight = if (live || state.hasBeenLive) state.height else null
-    val animatedHeight by animateDpAsState(
-        targetValue = (heldHeight ?: 0f).dp,
-        animationSpec = AidenMotion.long(reduceMotion),
-        label = "inline_visual_height"
-    )
+    // Live only while this row still holds the page; a row composed again
+    // shows its placeholder (at the held height) until the page redraws.
+    val live = state.isLive && holdsSlot && document != null
+    val heldHeight = if (state.isLive || state.hasBeenLive) state.height else null
     val liveAlpha by animateFloatAsState(
         targetValue = if (live) 1f else 0f,
         animationSpec = AidenMotion.short(reduceMotion),
@@ -369,13 +448,14 @@ internal fun AidenInlineLiveVisual(
     val loadingDescription = stringResource(R.string.chat_visual_viewer_loading)
     val openInteractiveLabel = stringResource(R.string.chat_visual_open_interactive)
 
-    Box(
+    AidenInlineVisualFrame(
+        heldHeight = heldHeight,
+        reduceMotion = reduceMotion,
         modifier = modifier
             .then(if (wide) Modifier.fillMaxWidth() else Modifier.widthIn(max = 560.dp).fillMaxWidth())
-            .then(if (heldHeight != null) Modifier.height(animatedHeight) else Modifier)
             .clip(shape)
             .onVisibilityChanged(minFractionVisible = 0.05f) { visible ->
-                if (latest.value.isAvailable) slots.setVisible(visualId, visible)
+                if (current().isAvailable) slots.setVisible(visualId, visible)
             }
     ) {
         val currentDocument = document
@@ -461,5 +541,22 @@ internal fun AidenInlineLiveVisual(
     }
 }
 
-/** The row's newest live state, read by callbacks between compositions. */
-private class AidenInlineVisualStateHolder(var value: AidenInlineVisualState)
+/**
+ * The live row's box: its content's own height until the page has a height,
+ * then that height. The change animates from the height on screen (the
+ * snapshot's), so the row never collapses on its way to the page's height.
+ */
+@Composable
+internal fun AidenInlineVisualFrame(
+    heldHeight: Float?,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .animateContentSize(AidenMotion.spatial(reduceMotion))
+            .then(if (heldHeight != null) Modifier.height(heldHeight.dp) else Modifier),
+        content = content
+    )
+}

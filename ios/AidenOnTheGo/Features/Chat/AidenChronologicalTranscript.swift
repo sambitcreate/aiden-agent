@@ -655,7 +655,8 @@ private struct AidenTrailingFractionLayout: Layout {
 /// snapshot (or a skeleton) holds the row's place until the page has drawn
 /// and reported its height, then crossfades to it. Rows that lose their slot
 /// to a visible row go back to the snapshot; rows whose page fails stay on
-/// the snapshot or text.
+/// the snapshot or text. The live state lives in the slots, not the row, so
+/// a row the lazy transcript builds again keeps its height and its verdict.
 struct AidenVisualRowView: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -676,7 +677,6 @@ struct AidenVisualRowView: View {
     @State private var isDescriptionExpanded = false
     @State private var limitedDescriptionHeight: CGFloat = 0
     @State private var fullDescriptionHeight: CGFloat = 0
-    @State private var live = AidenInlineVisualState()
     @State private var liveDocument: String?
     @State private var liveDocumentID = 0
     @State private var pendingPrompt: String?
@@ -685,6 +685,19 @@ struct AidenVisualRowView: View {
     private static let collapsedDescriptionLines = 6
     /// How long a page may take to draw before the row gives up on it.
     private static let renderTimeout: Duration = .seconds(15)
+
+    private var live: AidenInlineVisualState {
+        liveSlots?.state(visual.id) ?? AidenInlineVisualState()
+    }
+
+    /// The page is on screen: live, and this row still holds its web view.
+    private var showsLivePage: Bool {
+        live.isLive && holdsLiveSlot && liveDocument != nil
+    }
+
+    private func updateLive(_ change: (inout AidenInlineVisualState) -> Void) {
+        liveSlots?.updateState(visual.id, change)
+    }
 
     private var action: AidenVisualRowAction {
         AidenVisualRowAction.resolve(viewerAvailable: loadDocument != nil, hasSnapshot: snapshot != nil)
@@ -736,21 +749,25 @@ struct AidenVisualRowView: View {
                     .padding(10)
                     .background(palette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            if snapshot == nil, action == .openInteractive, !live.isLive {
+            if snapshot == nil, action == .openInteractive, !showsLivePage {
                 openInteractiveButton
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: live)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: showsLivePage)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pendingPrompt)
-        // Visibility alone moves slots. A full-screen cover over the transcript
-        // can end the row's appearance without it leaving the screen, so
-        // disappearing frees nothing; an off-screen holder gives its slot to
-        // the next visible row that asks.
+        // Visibility moves slots: an off-screen holder gives its slot to the
+        // next visible row that asks. A row the transcript drops counts as off
+        // screen; it is not removed, since a full-screen cover over the
+        // transcript also ends its appearance.
         .onScrollVisibilityChange(threshold: 0.05) { isVisible in
             guard showsLiveCard else { return }
             liveSlots?.setVisible(visual.id, isVisible)
+        }
+        .onDisappear {
+            liveSlots?.setVisible(visual.id, false)
         }
         .task(id: LiveLoadKey(holdsSlot: holdsLiveSlot, appearance: appearance)) {
             await runLiveVisual(holdsSlot: holdsLiveSlot, appearance: appearance)
@@ -797,8 +814,8 @@ struct AidenVisualRowView: View {
         return livePlaceholder
             .frame(height: heldHeight, alignment: .top)
             .clipped()
-            .opacity(live.isLive ? 0 : 1)
-            .allowsHitTesting(!live.isLive)
+            .opacity(showsLivePage ? 0 : 1)
+            .allowsHitTesting(!showsLivePage)
             .overlay(alignment: .top) {
                 if holdsLiveSlot, let liveDocument {
                     AidenVisualWebView(
@@ -808,14 +825,14 @@ struct AidenVisualRowView: View {
                         onMessage: handleLiveMessage,
                         onProcessFailure: { giveUpLiveVisual() }
                     )
-                    .opacity(live.isLive ? 1 : 0)
-                    .allowsHitTesting(live.isLive)
-                    .accessibilityHidden(!live.isLive)
+                    .opacity(showsLivePage ? 1 : 0)
+                    .allowsHitTesting(showsLivePage)
+                    .accessibilityHidden(!showsLivePage)
                     .accessibilityLabel(visual.title)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if live.isLive { expandButton }
+                if showsLivePage { expandButton }
             }
             .frame(maxWidth: visual.layout == .wide ? .infinity : 560, alignment: .leading)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -862,10 +879,11 @@ struct AidenVisualRowView: View {
     private func handleLiveMessage(_ message: AidenVisualViewerMessage) {
         switch message {
         case .ready, .resize:
-            live.receive(message)
+            updateLive { $0.receive(message) }
             if !live.isAvailable { giveUpLiveVisual() }
         case .prompt(let text):
-            // Only ever quoted for the person to confirm; a newer one replaces it.
+            // Only ever quoted for the person to confirm; a newer one replaces
+            // it. The web view lets it through only right after a touch.
             guard onAddToMessage != nil else { return }
             pendingPrompt = text
         case .openURL(let url):
@@ -875,21 +893,23 @@ struct AidenVisualRowView: View {
 
     /// This row stays on its snapshot or text from now on and frees its slot.
     private func giveUpLiveVisual() {
-        live.processFailed()
+        updateLive { $0.processFailed() }
         liveDocument = nil
         liveSlots?.remove(visual.id)
     }
 
     private func runLiveVisual(holdsSlot: Bool, appearance: AidenVisualViewerAppearance) async {
         guard holdsSlot, let loadDocument, let liveSlots, live.isAvailable else {
-            live.release()
+            updateLive { $0.release() }
             liveDocument = nil
             return
         }
-        // A new appearance draws the page again from the placeholder.
-        live.release()
+        // A new appearance (or a rebuilt row) draws the page again from the placeholder.
+        updateLive {
+            $0.release()
+            $0.beginLoading()
+        }
         liveDocument = nil
-        live.beginLoading()
         let html: String
         if let remembered = liveSlots.document(visualID: visual.id, appearance: appearance) {
             html = remembered
@@ -908,10 +928,10 @@ struct AidenVisualRowView: View {
         guard !Task.isCancelled else { return }
         liveDocumentID += 1
         liveDocument = html
-        live.documentLoaded()
+        updateLive { $0.documentLoaded() }
         try? await Task.sleep(for: Self.renderTimeout)
         guard !Task.isCancelled else { return }
-        live.renderTimedOut()
+        updateLive { $0.renderTimedOut() }
         if !live.isAvailable { giveUpLiveVisual() }
     }
 
