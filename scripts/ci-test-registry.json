@@ -606,6 +606,7 @@
         "main/handlers/scheduled-tasks-parse.test.ts",
         "main/services/acp/activity.test.ts",
         "main/services/acp/client-files.test.ts",
+        "main/services/acp/generative-ui-bridge.test.ts",
         "main/services/acp/infrastructure.test.ts",
         "main/services/acp/permissions.test.ts",
         "main/services/acp/prompt.test.ts",

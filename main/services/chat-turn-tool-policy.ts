@@ -27,7 +27,11 @@ import { subagentBackgroundEnabled } from "./subagents/feature-flag.js";
 import { WORKSPACE_ARTIFACT_TOOL_NAME } from "../../renderer/shared/workspace-artifacts.js";
 import { COMPUTER_USE_TOOL_NAME } from "./computer-use/tool.js";
 import { approvalAllowableAwayFromOwner } from "./chat-owed-turn-prompts.js";
-import { generativeUiUnavailableReason } from "./generative-ui-extension.js";
+import {
+  generativeUiUnavailableReason,
+  VISUALIZE_GUIDE_TOOL_NAME,
+} from "./generative-ui-extension.js";
+import { GENERATIVE_UI_TOOL_NAMES } from "../../renderer/shared/generative-ui.js";
 import {
   HOOKS_TOOL_NAME,
   hooksToolUnavailableReason,
@@ -41,6 +45,30 @@ const FORM_FILL_TOOL_NAME = "form_fill";
 const SUBAGENT_TOOL_NAME = "subagent";
 /** advisor-runtime.ts; named here so the policy does not load the advisor runtime. */
 const ADVISOR_TOOL_NAME = "advisor";
+
+/** The inline visual tools and their guide: what a turn may declare from the start. */
+const VISUAL_TOOL_NAMES: readonly string[] = [
+  ...GENERATIVE_UI_TOOL_NAMES,
+  VISUALIZE_GUIDE_TOOL_NAME,
+];
+
+/**
+ * The on-demand visual tools a run declares from the start instead of waiting
+ * for `load_tools`: on a /visualize turn and in design mode, so the first
+ * visual needs no load step, and on every ACP harness turn. An agent harness
+ * reaches Aiden's tools through the MCP bridge, which cannot tell the agent
+ * its tool list changed, so a tool loaded mid-turn may never reach it. Design
+ * mode and harness chats preload on every turn, so their tool list stays one
+ * list. Only tools the chat has are declared: with inline visuals Off, or on
+ * a surface without them, these names match nothing.
+ */
+export function preloadedVisualToolNames(turn: {
+  visualize: boolean;
+  designCanvas: boolean;
+  agentHarness: boolean;
+}): readonly string[] {
+  return turn.visualize || turn.designCanvas || turn.agentHarness ? VISUAL_TOOL_NAMES : [];
+}
 
 /** The chat's own surface: fixed for every turn of the chat. */
 export type ChatToolSurface = Omit<HooksToolSurface, "unattended" | "remoteAudience">;

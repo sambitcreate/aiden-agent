@@ -15,6 +15,7 @@ import { createAgentsInstructionRefresher } from "../agents-instructions.js";
 import { captureRootIdentity } from "./client-files.js";
 import { createAcpGenerationHost } from "./generation-host.js";
 import { AcpHostRegistry } from "./host.js";
+import { BRIDGE_TOOL_NAMING_NOTE } from "./mcp-bridge.js";
 import { AcpProcess } from "./process.js";
 import { AcpHarnessRuntime } from "./runtime.js";
 import { AcpSessionStore } from "./session-store.js";
@@ -81,6 +82,18 @@ function text(message: AssistantMessage): string {
     .filter((block) => block.type === "text")
     .map((block) => (block as { text: string }).text)
     .join("");
+}
+
+/**
+ * Aiden's instructions as a fresh session receives them: the fake agent takes
+ * HTTP MCP servers, so the bridge's naming note comes before the system prompt.
+ */
+function hostInstructions(systemPrompt: string, atStart = false): RegExp {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `${atStart ? "^" : ""}# Instructions from Aiden\\n\\n${escape(BRIDGE_TOOL_NAMING_NOTE)}\\n\\n${escape(systemPrompt)}`,
+    "u",
+  );
 }
 
 /** One chat's secret: every generation of chat-1 derives the same AGENTS marker. */
@@ -370,14 +383,8 @@ test("host instructions reconcile on every turn, including A to B to A, while un
     { systemPrompt: "INSTRUCTION_B" },
   );
   const changedPrompt = JSON.parse(text(changed)) as Array<{ resource?: { text: string } }>;
-  assert.match(
-    changedPrompt[0]?.resource?.text ?? "",
-    /^# Instructions from Aiden\n\nINSTRUCTION_B/u,
-  );
-  assert.doesNotMatch(
-    changedPrompt[0]?.resource?.text ?? "",
-    /# Instructions from Aiden\n\nINSTRUCTION_A/u,
-  );
+  assert.match(changedPrompt[0]?.resource?.text ?? "", hostInstructions("INSTRUCTION_B", true));
+  assert.doesNotMatch(changedPrompt[0]?.resource?.text ?? "", hostInstructions("INSTRUCTION_A"));
   assert.equal(readAgentLog(h.env).filter((entry) => entry.method === "newSession").length, 2);
 
   const reverted = await turn(
@@ -394,10 +401,7 @@ test("host instructions reconcile on every turn, including A to B to A, while un
     { systemPrompt: "INSTRUCTION_A" },
   );
   const revertedPrompt = JSON.parse(text(reverted)) as Array<{ resource?: { text: string } }>;
-  assert.match(
-    revertedPrompt[0]?.resource?.text ?? "",
-    /^# Instructions from Aiden\n\nINSTRUCTION_A/u,
-  );
+  assert.match(revertedPrompt[0]?.resource?.text ?? "", hostInstructions("INSTRUCTION_A", true));
   assert.equal(readAgentLog(h.env).filter((entry) => entry.method === "newSession").length, 3);
   assert.equal(host.notices.length, 2);
 });
@@ -569,7 +573,7 @@ test("a resumed ACP session rebuilds before prompting when saved host instructio
     systemPrompt: "INSTRUCTION_B",
   });
   const prompt = JSON.parse(text(result)) as Array<{ resource?: { text: string } }>;
-  assert.match(prompt[0]?.resource?.text ?? "", /^# Instructions from Aiden\n\nINSTRUCTION_B/u);
+  assert.match(prompt[0]?.resource?.text ?? "", hostInstructions("INSTRUCTION_B", true));
   const log = readAgentLog(env);
   assert.equal(log.filter((entry) => entry.method === "resumeSession").length, 1);
   assert.equal(log.filter((entry) => entry.method === "newSession").length, 2);
@@ -601,7 +605,7 @@ test("a rewound conversation starts a fresh session that receives a reconstructi
   const dump = JSON.parse(text(edited)) as Array<{ type: string; resource?: { text: string } }>;
   assert.equal(dump[0]?.type, "resource");
   assert.match(dump[0]?.resource?.text ?? "", /echo:changed/u);
-  assert.match(dump[0]?.resource?.text ?? "", /# Instructions from Aiden\n\nBe helpful\./u);
+  assert.match(dump[0]?.resource?.text ?? "", hostInstructions("Be helpful."));
   assert.equal(host.notices.length, 1);
   assert.equal(readAgentLog(h.env).filter((entry) => entry.method === "newSession").length, 2);
   await h.runtime.close();
@@ -1047,7 +1051,7 @@ test("a host instruction refresh during a bridged tool rebuilds before its resul
   const prompts = readAgentLog(h.env).filter((entry) => entry.method === "prompt");
   assert.equal(prompts.length, 2);
   assert.notEqual(prompts[0]?.sessionId, prompts[1]?.sessionId);
-  assert.match(String(prompts[1]?.contextText), /^# Instructions from Aiden\n\nINSTRUCTION_B/u);
+  assert.match(String(prompts[1]?.contextText), hostInstructions("INSTRUCTION_B", true));
   assert.equal(readAgentLog(h.env).filter((entry) => entry.method === "newSession").length, 2);
 });
 

@@ -22,6 +22,11 @@ export const INLINE_VISUAL_TOOL_NAMES = [
   RENDER_ARTIFACT_TOOL_NAME,
   PREVIEW_VISUAL_TOOL_NAME,
 ] as const;
+/**
+ * The same set for lookups. Hosts that offer the visual tools elsewhere, such
+ * as the ACP tool bridge, read it, so a visual tool added above flows through.
+ */
+export const GENERATIVE_UI_TOOL_NAMES: ReadonlySet<string> = new Set(INLINE_VISUAL_TOOL_NAMES);
 export const GENERATIVE_UI_ESCAPE_MESSAGE = "aiden:generative-ui:escape" as const;
 
 /** Unique-origin guest: scripts allowed, no parent origin, no forms/popups/downloads. */
