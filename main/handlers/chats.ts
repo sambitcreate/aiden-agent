@@ -19,6 +19,7 @@ import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js
 import {
   artifactRecoveryMessage,
   exportStoredHtmlArtifact,
+  rememberStoredHtmlArtifactHeight,
   unresolvedGuiArtifactMessage,
   wrapStoredHtmlArtifact,
 } from "../services/gui-artifact-recovery.js";
@@ -653,6 +654,20 @@ export function registerChatHistoryHandlers(): void {
     const chatId = asString(record.chatId, "chatId");
     const mediaId = asString(record.mediaId, "mediaId");
     return wrapStoredHtmlArtifact({ chatId, mediaId, theme: record.theme });
+  });
+
+  ipcMain.handle("chats:rememberHtmlArtifactHeight", async (event, input: unknown) => {
+    rendererDocumentOwner(
+      event,
+      () => new Error("Saving a visual's height requires the active application document."),
+    );
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new Error("Invalid HTML artifact height.");
+    }
+    const record = input as Record<string, unknown>;
+    const chatId = asString(record.chatId, "chatId");
+    const mediaId = asString(record.mediaId, "mediaId");
+    return rememberStoredHtmlArtifactHeight({ chatId, mediaId, height: record.height });
   });
 
   ipcMain.handle("chats:updateUiVisualState", async (event, input: unknown) => {

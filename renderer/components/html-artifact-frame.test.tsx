@@ -454,3 +454,99 @@ test("settled inline visual enables offscreen containment with its measured heig
   });
   assert.equal(box().hasAttribute("data-offscreen-contain"), false);
 });
+
+const heightWrites = () =>
+  calls
+    .filter((call) => call.channel === "chats:rememberHtmlArtifactHeight")
+    .map((call) => call.args[0]);
+
+test("a reloaded visual opens at its last settled height until its guest measures it", async () => {
+  calls = installBotTestIpc({
+    "chats:htmlArtifactSrcdoc": () => ({ title: "Revenue", src: PREVIEW, height: 640 }),
+    "chats:rememberHtmlArtifactHeight": () => true,
+  });
+  const view = render(<HtmlArtifactFrame chatId="chat-1" artifact={artifact()} />);
+  const box = () => view.container.querySelector<HTMLElement>("[data-inline-visual-frame]")!;
+  const guest = attachGuest(await waitForFrame(view.container));
+  assert.equal(box().style.height, "640px");
+  // Already sized, so it may be skipped offscreen at that size from the start.
+  assert.equal(box().getAttribute("data-offscreen-contain"), "true");
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 300 });
+  assert.equal(box().style.height, "300px");
+});
+
+test("a draft's height beats a stored one for the frame that replaces it", async () => {
+  calls = installBotTestIpc({
+    "chats:htmlArtifactSrcdoc": () => ({ title: "Revenue", src: PREVIEW, height: 640 }),
+    "chats:rememberHtmlArtifactHeight": () => true,
+  });
+  rememberDraftHeight("call-stored", 480);
+  const view = render(
+    <HtmlArtifactFrame chatId="chat-1" artifact={artifact()} placementCallId="call-stored" />,
+  );
+  await waitForFrame(view.container);
+  const box = view.container.querySelector<HTMLElement>("[data-inline-visual-frame]")!;
+  assert.equal(box.style.height, "480px");
+});
+
+test("a visual's height is kept once it settles, with one write for a burst of resizes", async () => {
+  calls = installBotTestIpc({
+    "chats:htmlArtifactSrcdoc": () => ({ title: "Revenue", src: PREVIEW }),
+    "chats:rememberHtmlArtifactHeight": () => true,
+  });
+  const visual = artifact();
+  const view = render(<HtmlArtifactFrame chatId="chat-1" artifact={visual} />);
+  const guest = attachGuest(await waitForFrame(view.container));
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 200 });
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 350 });
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 512.4 });
+  assert.deepEqual(heightWrites(), [], "nothing is written while it is still resizing");
+  await waitFor(() => assert.equal(heightWrites().length, 1), { timeout: 3_000 });
+  assert.deepEqual(heightWrites(), [{ chatId: "chat-1", mediaId: visual.mediaId, height: 513 }]);
+  // Later resizes (a window resize, an animation) write nothing while it stays mounted...
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 900 });
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 800 });
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  assert.equal(heightWrites().length, 1);
+  // ...and only its latest height is kept when it unmounts.
+  view.unmount();
+  assert.deepEqual(heightWrites()[heightWrites().length - 1], {
+    chatId: "chat-1",
+    mediaId: visual.mediaId,
+    height: 800,
+  });
+  assert.equal(heightWrites().length, 2);
+});
+
+test("an unchanged height after the settled write is not written again at unmount", async () => {
+  calls = installBotTestIpc({
+    "chats:htmlArtifactSrcdoc": () => ({ title: "Revenue", src: PREVIEW }),
+    "chats:rememberHtmlArtifactHeight": () => true,
+  });
+  const view = render(<HtmlArtifactFrame chatId="chat-1" artifact={artifact()} />);
+  const guest = attachGuest(await waitForFrame(view.container));
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 300 });
+  await waitFor(() => assert.equal(heightWrites().length, 1), { timeout: 3_000 });
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 300 });
+  view.unmount();
+  assert.equal(heightWrites().length, 1);
+});
+
+test("leaving a visual before it settles keeps its latest height, and a known height is not rewritten", async () => {
+  calls = installBotTestIpc({
+    "chats:htmlArtifactSrcdoc": () => ({ title: "Revenue", src: PREVIEW, height: 420 }),
+    "chats:rememberHtmlArtifactHeight": () => true,
+  });
+  const unchanged = render(<HtmlArtifactFrame chatId="chat-1" artifact={artifact()} />);
+  const sameGuest = attachGuest(await waitForFrame(unchanged.container));
+  postFrom(sameGuest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 420 });
+  unchanged.unmount();
+  assert.deepEqual(heightWrites(), []);
+
+  const visual = artifact();
+  const changed = render(<HtmlArtifactFrame chatId="chat-1" artifact={visual} />);
+  const guest = attachGuest(await waitForFrame(changed.container));
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 700 });
+  changed.unmount();
+  assert.deepEqual(heightWrites(), [{ chatId: "chat-1", mediaId: visual.mediaId, height: 700 }]);
+});

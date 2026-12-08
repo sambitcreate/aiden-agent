@@ -34,6 +34,7 @@ export const ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "workspace_artifact",
   "render_artifact",
   "render_ui",
+  "preview_visual",
   "visualize_guide",
   "display_image",
   "generate_image",

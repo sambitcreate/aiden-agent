@@ -120,6 +120,7 @@ const CHAT_HISTORY_CHANNELS = [
   "chats:remove",
   "chats:appendMessage",
   "chats:htmlArtifactSrcdoc",
+  "chats:rememberHtmlArtifactHeight",
   "chats:updateUiVisualState",
   "chats:exportHtmlArtifact",
   "chats:abandonTurn",

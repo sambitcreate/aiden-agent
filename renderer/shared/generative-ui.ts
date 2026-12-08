@@ -11,6 +11,17 @@ export const HTML_ARTIFACT_MIME_TYPE = "text/html" as const;
 export const RENDER_ARTIFACT_TOOL_NAME = "render_artifact" as const;
 /** The agent tool that draws a visual from Aiden's native component catalog. */
 export const RENDER_UI_TOOL_NAME = "render_ui" as const;
+/** The agent tool that returns a picture and the measured height of a visual drawn in this reply. */
+export const PREVIEW_VISUAL_TOOL_NAME = "preview_visual" as const;
+/**
+ * Every inline-visual tool a chat declares together (the guide aside): the two
+ * drawing tools and the self-check. They are declared and gated as one set.
+ */
+export const INLINE_VISUAL_TOOL_NAMES = [
+  RENDER_UI_TOOL_NAME,
+  RENDER_ARTIFACT_TOOL_NAME,
+  PREVIEW_VISUAL_TOOL_NAME,
+] as const;
 export const GENERATIVE_UI_ESCAPE_MESSAGE = "aiden:generative-ui:escape" as const;
 
 /** Unique-origin guest: scripts allowed, no parent origin, no forms/popups/downloads. */

@@ -11,9 +11,25 @@ import {
   MAX_HTML_ARTIFACTS_PER_CHAT,
 } from "../../renderer/shared/generative-ui.js";
 import { displayedAssistantHtmlUsage } from "./generative-ui-usage.js";
+import {
+  MAX_INLINE_VISUAL_HEIGHT,
+  MIN_INLINE_VISUAL_HEIGHT,
+} from "../../renderer/shared/generative-ui-bridge.js";
 
 const STORE_VERSION = 1 as const;
 const STORE_FILE = "generative-ui-artifacts.json";
+/**
+ * Each visual's last settled height, in a file of its own: the artifact file
+ * refuses unknown keys and fails closed, so a height there would lock an older
+ * build out of every visual after a downgrade, and that file can be tens of
+ * megabytes to rewrite. Heights are only a hint for the first paint, so this
+ * file is read leniently and dropped when unreadable.
+ */
+const HEIGHTS_FILE = "generative-ui-artifact-heights.json";
+const HEIGHTS_VERSION = 1 as const;
+const MAX_HEIGHTS_BYTES = 512 * 1024;
+/** One visual's height is rewritten at most once in this long. */
+const HEIGHT_WRITE_INTERVAL_MS = 5_000;
 const MAX_STORE_BYTES = 48 * 1024 * 1024;
 const MAX_STORE_RECORDS = 2_000;
 const MAX_UNCOMMITTED_ARTIFACTS = 200;
@@ -47,11 +63,69 @@ interface GenerativeUiArtifactDatabase {
   records: StagedHtmlArtifact[];
 }
 
+interface StoredArtifactHeight {
+  chatId: string;
+  mediaId: string;
+  height: number;
+}
+
+/** Most recently settled last, so the oldest go first at the cap. */
+interface GenerativeUiArtifactHeights {
+  version: typeof HEIGHTS_VERSION;
+  heights: StoredArtifactHeight[];
+}
+
 export interface GenerativeUiArtifactStoreOptions {
   root?: () => string;
   filename?: string;
+  heightsFilename?: string;
   now?: () => number;
   dataStore?: DataStore<GenerativeUiArtifactDatabase>;
+}
+
+/** A height the chat could have measured: a whole number of pixels within the frame's bounds. */
+export function isStoredVisualHeight(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= MIN_INLINE_VISUAL_HEIGHT &&
+    value <= MAX_INLINE_VISUAL_HEIGHT
+  );
+}
+
+/** Keeps every well-formed entry (the last per visual) and drops the rest; never fails. */
+function parseHeights(value: unknown): GenerativeUiArtifactHeights {
+  const heights = new Map<string, StoredArtifactHeight>();
+  const entries = isRecord(value) && Array.isArray(value.heights) ? value.heights : [];
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    const { chatId, mediaId, height } = entry;
+    if (!boundedIdentity(chatId) || !boundedIdentity(mediaId) || !isStoredVisualHeight(height)) {
+      continue;
+    }
+    const key = `${chatId}\0${mediaId}`;
+    heights.delete(key);
+    heights.set(key, { chatId, mediaId, height });
+  }
+  return { version: HEIGHTS_VERSION, heights: [...heights.values()].slice(-MAX_STORE_RECORDS) };
+}
+
+function createHeightsStore(
+  options: GenerativeUiArtifactStoreOptions,
+): DataStore<GenerativeUiArtifactHeights> {
+  return new DataStore(
+    options.heightsFilename ?? HEIGHTS_FILE,
+    { version: HEIGHTS_VERSION, heights: [] },
+    options.root,
+    {
+      maxBytes: MAX_HEIGHTS_BYTES,
+      fileMode: 0o600,
+      compact: true,
+      // A hint that is rebuilt as visuals are seen again: no rescue copy.
+      preserveCorruptFile: false,
+      normalize: parseHeights,
+    },
+  );
 }
 
 export interface GenerativeUiArtifactRecoveryChat {
@@ -172,13 +246,96 @@ function createDataStore(
 
 export class GenerativeUiArtifactStore {
   private data: DataStore<GenerativeUiArtifactDatabase>;
+  private readonly heights: DataStore<GenerativeUiArtifactHeights>;
+  /** Height writes and chat deletions, one at a time. */
+  private heightsLock: Promise<void> = Promise.resolve();
+  /** When each visual's height was last written in this run (most recent last). */
+  private readonly heightWrittenAt = new Map<string, number>();
   private readonly now: () => number;
   private initialized = false;
   private unavailableReason: string | null = null;
 
   constructor(options: GenerativeUiArtifactStoreOptions = {}) {
     this.data = options.dataStore ?? createDataStore(options);
+    this.heights = createHeightsStore(options);
     this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * The visual's last settled height, to open its frame at on reload so the
+   * chat does not jump. Undefined when none was kept or the hint is unreadable.
+   */
+  async heightFor(chatId: string, mediaId: string): Promise<number | undefined> {
+    if (!boundedIdentity(chatId) || !boundedIdentity(mediaId)) return undefined;
+    try {
+      return (await this.heights.load()).heights.find(
+        (entry) => entry.chatId === chatId && entry.mediaId === mediaId,
+      )?.height;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Keeps a visual's settled height. Only a visual this chat still holds may
+   * have one, and an unchanged height writes nothing. Returns whether it was
+   * stored (or already was).
+   */
+  async rememberHeight(chatId: string, mediaId: string, height: number): Promise<boolean> {
+    this.requireAvailable();
+    if (!boundedIdentity(chatId) || !boundedIdentity(mediaId) || !isStoredVisualHeight(height)) {
+      return false;
+    }
+    // Serialized with deleteChat, so a late write never outlives its chat.
+    return this.withHeightsLock(async () => {
+      if (!(await this.artifactFor(chatId, mediaId))) return false;
+      if ((await this.heightFor(chatId, mediaId)) === height) return true;
+      const key = `${chatId}\0${mediaId}`;
+      const now = this.now();
+      const last = this.heightWrittenAt.get(key);
+      // A visual whose height keeps changing rewrites the file at most this often.
+      if (last !== undefined && now - last < HEIGHT_WRITE_INTERVAL_MS) return false;
+      await this.heights.update((database) => {
+        database.heights = database.heights.filter(
+          (entry) => entry.chatId !== chatId || entry.mediaId !== mediaId,
+        );
+        database.heights.push({ chatId, mediaId, height });
+        if (database.heights.length > MAX_STORE_RECORDS) {
+          database.heights.splice(0, database.heights.length - MAX_STORE_RECORDS);
+        }
+      });
+      this.heightWrittenAt.delete(key);
+      this.heightWrittenAt.set(key, now);
+      if (this.heightWrittenAt.size > MAX_STORE_RECORDS) {
+        this.heightWrittenAt.delete(this.heightWrittenAt.keys().next().value!);
+      }
+      return true;
+    });
+  }
+
+  private withHeightsLock<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.heightsLock.then(run);
+    this.heightsLock = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /** Heights follow their visuals; a failure here never fails the delete or copy it follows. */
+  private async updateHeights(
+    change: (heights: StoredArtifactHeight[]) => StoredArtifactHeight[],
+  ): Promise<void> {
+    try {
+      const current = (await this.heights.load()).heights;
+      const next = change(current);
+      if (next === current) return;
+      await this.heights.update((database) => {
+        database.heights = change(database.heights).slice(-MAX_STORE_RECORDS);
+      });
+    } catch {
+      // Only a first-paint hint is lost.
+    }
   }
 
   async initialize(): Promise<void> {
@@ -352,10 +509,17 @@ export class GenerativeUiArtifactStore {
   async deleteChat(chatId: string): Promise<void> {
     this.requireAvailable();
     if (!boundedIdentity(chatId)) return;
-    await this.data.update((database) => {
-      const before = database.records.length;
-      database.records = database.records.filter((record) => record.chatId !== chatId);
-      if (database.records.length !== before) database.revision += 1;
+    await this.withHeightsLock(async () => {
+      await this.data.update((database) => {
+        const before = database.records.length;
+        database.records = database.records.filter((record) => record.chatId !== chatId);
+        if (database.records.length !== before) database.revision += 1;
+      });
+      await this.updateHeights((heights) =>
+        heights.some((entry) => entry.chatId === chatId)
+          ? heights.filter((entry) => entry.chatId !== chatId)
+          : heights,
+      );
     });
   }
 
@@ -392,7 +556,7 @@ export class GenerativeUiArtifactStore {
     }
     const wanted = new Set(mediaIds.filter((id) => boundedIdentity(id)));
     if (wanted.size === 0) return [];
-    return this.data.update((database) => {
+    const copies = await this.data.update((database) => {
       const copies: ChatHtmlArtifactV1[] = [];
       const source = database.records.filter(
         (record) =>
@@ -436,6 +600,26 @@ export class GenerativeUiArtifactStore {
       if (copies.length > 0) database.revision += 1;
       return copies;
     });
+    // A copied visual opens at its source's height too.
+    const targetIds = new Map(
+      [...wanted].map((id) => [id, remappedHtmlArtifactMediaId(targetChatId, id)]),
+    );
+    await this.updateHeights((heights) => {
+      const added = heights
+        .filter((entry) => entry.chatId === sourceChatId && targetIds.has(entry.mediaId))
+        .map((entry) => ({
+          chatId: targetChatId,
+          mediaId: targetIds.get(entry.mediaId)!,
+          height: entry.height,
+        }));
+      if (added.length === 0) return heights;
+      const replaced = new Set(added.map((entry) => entry.mediaId));
+      return [
+        ...heights.filter((entry) => entry.chatId !== targetChatId || !replaced.has(entry.mediaId)),
+        ...added,
+      ];
+    });
+    return copies;
   }
 
   async duplicateChat(sourceChatId: string, targetChatId: string): Promise<ChatHtmlArtifactV1[]> {

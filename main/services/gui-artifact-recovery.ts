@@ -46,7 +46,7 @@ export async function wrapStoredHtmlArtifact(input: {
   chatId: string;
   mediaId: string;
   theme?: unknown;
-}): Promise<{ title: string; src: string } | undefined> {
+}): Promise<{ title: string; src: string; height?: number } | undefined> {
   if (!isHtmlArtifactMediaId(input.mediaId)) return undefined;
   const html = await generativeUiArtifactStore.htmlFor(input.chatId, input.mediaId);
   const artifact = await generativeUiArtifactStore.artifactFor(input.chatId, input.mediaId);
@@ -54,10 +54,25 @@ export async function wrapStoredHtmlArtifact(input: {
   const srcdoc = wrapGenerativeUiHtml(html, artifact.title, parseGenerativeUiTheme(input.theme), {
     inline: true,
   });
+  // The last settled height, so the frame opens at its size instead of growing.
+  const height = await generativeUiArtifactStore.heightFor(input.chatId, input.mediaId);
   return {
     title: artifact.title,
     src: registerGenerativeUiPreviewDocument(srcdoc),
+    ...(height === undefined ? {} : { height }),
   };
+}
+
+/** Keeps a chat visual's settled height for its next first paint; false when refused. */
+export async function rememberStoredHtmlArtifactHeight(input: {
+  chatId: string;
+  mediaId: string;
+  height: unknown;
+}): Promise<boolean> {
+  if (!isHtmlArtifactMediaId(input.mediaId)) return false;
+  if (typeof input.height !== "number") return false;
+  if (!generativeUiArtifactStore.availability().available) return false;
+  return generativeUiArtifactStore.rememberHeight(input.chatId, input.mediaId, input.height);
 }
 
 export async function exportStoredHtmlArtifact(input: {
