@@ -16,8 +16,8 @@ import { Type } from "typebox";
 import type { ChatHtmlArtifactV1 } from "../../../renderer/shared/chat-artifacts.js";
 import type { ChatUiVisualV1 } from "../../../renderer/shared/aiden-ui/types.js";
 import {
-  GENERATIVE_UI_TOOL_NAMES,
   MAX_HTML_ARTIFACT_BYTES,
+  VISUAL_TOOL_NAMES_WITH_GUIDE,
 } from "../../../renderer/shared/generative-ui.js";
 import { preloadedVisualToolNames } from "../chat-turn-tool-policy.js";
 import { createGenerativeUiExtensionRuntime } from "../generative-ui-extension.js";
@@ -181,7 +181,7 @@ test("an agent harness draws an inline visual on an ordinary turn, with Aiden's 
   });
 
   // The visual tools were on the bridge when the agent's session started.
-  for (const name of [...GENERATIVE_UI_TOOL_NAMES, "visualize_guide"]) {
+  for (const name of VISUAL_TOOL_NAMES_WITH_GUIDE) {
     assert.ok(discovered(harness).includes(`aiden_${name}`), `aiden_${name} offered`);
   }
   // Aiden's own loop ran render_artifact with the agent's arguments.
@@ -355,12 +355,12 @@ test("past the bridge's 64-tool cap, the visual tools are still offered and the 
   const { client, omissions } = await startBridge(t, [...filler, ...visuals.extension.tools!]);
   const listed = (await client.listTools()).tools.map((tool) => tool.name);
   assert.equal(listed.length, 64);
-  for (const name of [...GENERATIVE_UI_TOOL_NAMES, "visualize_guide"]) {
+  for (const name of VISUAL_TOOL_NAMES_WITH_GUIDE) {
     assert.ok(listed.includes(`aiden_${name}`), `aiden_${name} offered`);
   }
   assert.equal(omissions.length, 1);
   // The reserved visual tools come first, so the filler keeps the slots left.
-  const kept = 64 - (GENERATIVE_UI_TOOL_NAMES.size + 1);
+  const kept = 64 - VISUAL_TOOL_NAMES_WITH_GUIDE.length;
   assert.match(
     omissions[0]![0]!,
     new RegExp(`Tool limit 64 reached; left out: tool_${kept}, .*tool_69$`, "u"),

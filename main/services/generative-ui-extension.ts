@@ -60,12 +60,14 @@ import {
 export { displayedAssistantHtmlUsage };
 
 export const GENERATIVE_UI_EXTENSION_ID = "aiden.gui.generative-ui";
-export const VISUALIZE_GUIDE_TOOL_NAME = "visualize_guide" as const;
 import {
   PREVIEW_VISUAL_TOOL_NAME,
   RENDER_ARTIFACT_TOOL_NAME,
   RENDER_UI_TOOL_NAME,
+  VISUALIZE_GUIDE_TOOL_NAME,
 } from "../../renderer/shared/generative-ui.js";
+
+export { VISUALIZE_GUIDE_TOOL_NAME };
 
 export const GENERATIVE_UI_TOOL_NAME = RENDER_ARTIFACT_TOOL_NAME;
 export { PREVIEW_VISUAL_TOOL_NAME };

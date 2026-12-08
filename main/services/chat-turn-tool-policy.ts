@@ -27,11 +27,8 @@ import { subagentBackgroundEnabled } from "./subagents/feature-flag.js";
 import { WORKSPACE_ARTIFACT_TOOL_NAME } from "../../renderer/shared/workspace-artifacts.js";
 import { COMPUTER_USE_TOOL_NAME } from "./computer-use/tool.js";
 import { approvalAllowableAwayFromOwner } from "./chat-owed-turn-prompts.js";
-import {
-  generativeUiUnavailableReason,
-  VISUALIZE_GUIDE_TOOL_NAME,
-} from "./generative-ui-extension.js";
-import { GENERATIVE_UI_TOOL_NAMES } from "../../renderer/shared/generative-ui.js";
+import { generativeUiUnavailableReason } from "./generative-ui-extension.js";
+import { VISUAL_TOOL_NAMES_WITH_GUIDE } from "../../renderer/shared/generative-ui.js";
 import {
   HOOKS_TOOL_NAME,
   hooksToolUnavailableReason,
@@ -47,10 +44,7 @@ const SUBAGENT_TOOL_NAME = "subagent";
 const ADVISOR_TOOL_NAME = "advisor";
 
 /** The inline visual tools and their guide: what a turn may declare from the start. */
-const VISUAL_TOOL_NAMES: readonly string[] = [
-  ...GENERATIVE_UI_TOOL_NAMES,
-  VISUALIZE_GUIDE_TOOL_NAME,
-];
+const VISUAL_TOOL_NAMES = VISUAL_TOOL_NAMES_WITH_GUIDE;
 
 /**
  * The on-demand visual tools a run declares from the start instead of waiting

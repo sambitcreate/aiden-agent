@@ -25,7 +25,7 @@ import {
 } from "node:http";
 import { Value } from "typebox/value";
 
-import { GENERATIVE_UI_TOOL_NAMES } from "../../../renderer/shared/generative-ui.js";
+import { VISUAL_TOOL_NAMES_WITH_GUIDE } from "../../../renderer/shared/generative-ui.js";
 import { AcpHarnessError } from "./errors.js";
 import { registerListeningPort } from "../loopback-ports.js";
 
@@ -45,14 +45,11 @@ const DRAIN_MS = 5_000;
 const SCHEMA_LIMIT = 64 * 1024;
 const MAX_TOOLS = 64;
 /**
- * Offered ahead of the tool cap: the inline-visual tools and their guide
- * (`VISUALIZE_GUIDE_TOOL_NAME` in generative-ui-extension.ts). A harness turn
- * declares them last, as preloads, so a cut from the end would drop them first.
+ * Offered ahead of the tool cap: the inline-visual tools and their guide. A
+ * harness turn declares them last, as preloads, so a cut from the end would
+ * drop them first.
  */
-const FIRST_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...GENERATIVE_UI_TOOL_NAMES,
-  "visualize_guide",
-]);
+const FIRST_TOOL_NAMES: ReadonlySet<string> = new Set(VISUAL_TOOL_NAMES_WITH_GUIDE);
 export const BRIDGE_SERVER_NAME = "aiden";
 export const BRIDGE_TOOL_PREFIX = "aiden_";
 

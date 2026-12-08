@@ -22,11 +22,16 @@ export const INLINE_VISUAL_TOOL_NAMES = [
   RENDER_ARTIFACT_TOOL_NAME,
   PREVIEW_VISUAL_TOOL_NAME,
 ] as const;
+/** The agent tool that returns the visual-design guide, read before a first visual. */
+export const VISUALIZE_GUIDE_TOOL_NAME = "visualize_guide" as const;
 /**
- * The same set for lookups. Hosts that offer the visual tools elsewhere, such
- * as the ACP tool bridge, read it, so a visual tool added above flows through.
+ * The inline-visual tools and their guide: what a visual turn preloads and what
+ * the ACP tool bridge offers ahead of its tool cap.
  */
-export const GENERATIVE_UI_TOOL_NAMES: ReadonlySet<string> = new Set(INLINE_VISUAL_TOOL_NAMES);
+export const VISUAL_TOOL_NAMES_WITH_GUIDE: readonly string[] = [
+  ...INLINE_VISUAL_TOOL_NAMES,
+  VISUALIZE_GUIDE_TOOL_NAME,
+];
 export const GENERATIVE_UI_ESCAPE_MESSAGE = "aiden:generative-ui:escape" as const;
 
 /** Unique-origin guest: scripts allowed, no parent origin, no forms/popups/downloads. */
