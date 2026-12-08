@@ -22,6 +22,7 @@ import {
 import { preloadedVisualToolNames } from "../chat-turn-tool-policy.js";
 import { createGenerativeUiExtensionRuntime } from "../generative-ui-extension.js";
 import { createOnDemandTools } from "../on-demand-tools.js";
+import type { PreviewVisualToolOptions } from "../preview-visual-tool.js";
 import { AcpHostRegistry } from "./host.js";
 import { AcpMcpBridge, BRIDGE_TOOL_NAMING_NOTE } from "./mcp-bridge.js";
 import { AcpHarnessRuntime } from "./runtime.js";
@@ -56,7 +57,12 @@ interface Chat {
  */
 function chat(
   t: test.TestContext,
-  options: { agentHarness?: boolean; onRequest?: boolean; visualize?: boolean } = {},
+  options: {
+    agentHarness?: boolean;
+    onRequest?: boolean;
+    visualize?: boolean;
+    capturePreview?: PreviewVisualToolOptions["capture"];
+  } = {},
 ): Chat {
   const dir = tempDir();
   const env = { ...fakeAgentEnv(dir), extra: { FAKE_AGENT_DISCOVER_TOOLS: "1" } };
@@ -81,6 +87,9 @@ function chat(
     },
     ...(options.onRequest ? { onRequest: true } : {}),
     ...(options.visualize ? { preferArtifactThisTurn: true } : {}),
+    ...(options.capturePreview
+      ? { capturePreview: options.capturePreview, supportsImages: true }
+      : {}),
   });
   const everyday: AgentTool = {
     name: "todo",
@@ -209,6 +218,39 @@ test("an agent harness draws with Aiden's native components through render_ui", 
   assert.equal(hostCall?.name, "render_ui");
   assert.equal(harness.uiVisuals.length, 1);
   assert.match(reply, /^ok:/u);
+});
+
+test("an agent harness previews the visual it drew and gets the picture back through the bridge", async (t) => {
+  const png = Buffer.from("fake png bytes");
+  const captured: string[] = [];
+  const harness = chat(t, {
+    capturePreview: async (visual) => {
+      captured.push(visual.title);
+      return { status: "captured", image: { bytes: png, mimeType: "image/png", height: 240 } };
+    },
+  });
+  const drawn = await callThroughBridge(harness, "aiden_render_artifact", {
+    title: "Revenue",
+    html: "<div>Revenue up 12%</div>",
+  });
+  assert.match(drawn.reply, /^ok:Rendered artifact/u);
+
+  const { reply, hostCall } = await callThroughBridge(harness, "aiden_preview_visual", {
+    title: "Revenue",
+  });
+  assert.deepEqual(hostCall, { name: "preview_visual", arguments: { title: "Revenue" } });
+  assert.deepEqual(captured, ["Revenue"]);
+  assert.match(reply, /^ok:.*240px tall/u);
+  // The agent received the picture itself, not just the text around it.
+  const result = readAgentLog(harness.env).find(
+    (entry) => entry.method === "bridgeResult" && entry.name === "aiden_preview_visual",
+  );
+  const images = (result?.content as { type: string; data?: string; mimeType?: string }[]).filter(
+    (block) => block.type === "image",
+  );
+  assert.deepEqual(images, [
+    { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+  ]);
 });
 
 test("without the harness preload a visual tool only loaded later never reaches an agent that lists tools once", async (t) => {

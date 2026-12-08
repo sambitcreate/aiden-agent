@@ -158,6 +158,7 @@ test("a generation's options and parameters decide which calls the turn refuses"
     "workspace_artifact",
     "render_ui",
     "render_artifact",
+    "preview_visual",
     "read_file",
   ];
   const cases: Array<{
@@ -189,7 +190,7 @@ test("a generation's options and parameters decide which calls the turn refuses"
       label: "inline visuals On request without /visualize",
       options: {},
       params: { inlineVisuals: "on_request" },
-      refused: ["render_ui", "render_artifact"],
+      refused: ["render_ui", "render_artifact", "preview_visual"],
     },
     {
       label: "inline visuals On request with /visualize",
@@ -214,6 +215,7 @@ test("a generation's options and parameters decide which calls the turn refuses"
         "workspace_artifact",
         "render_ui",
         "render_artifact",
+        "preview_visual",
       ],
     },
   ];

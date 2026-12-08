@@ -16,6 +16,7 @@
  *   bridge-late:<tool>  call <tool>, then call it again 400 ms later; reply with both results
  *   bridge-abandon:<tool> call <tool> but give up after 300 ms and end the turn
  *   bridge-call:<json>  call {"name","arguments"} on the bridge; reply ok:/error: with its text
+ *                       (the full result content is logged as bridgeResult)
  *                       (with FAKE_AGENT_DISCOVER_TOOLS=1, only a tool listed at session start)
  *   write:<abs path>    write through fs/write_text_file without asking first
  *   read-later:<path>   end the turn, then try to read <path> 300 ms later (logged as lateRead)
@@ -524,6 +525,7 @@ const connection = new AgentSideConnection(
           }
           const result = await client.callTool({ name, arguments: args });
           await client.close();
+          log({ method: "bridgeResult", name, content: result.content });
           const resultText = result.content.map((item) => item.text ?? "").join("");
           await say(`${result.isError ? "error" : "ok"}:${resultText}`);
           break;
