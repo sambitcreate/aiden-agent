@@ -11,6 +11,15 @@ export const HTML_ARTIFACT_MIME_TYPE = "text/html" as const;
 export const RENDER_ARTIFACT_TOOL_NAME = "render_artifact" as const;
 /** The agent tool that draws a visual from Aiden's native component catalog. */
 export const RENDER_UI_TOOL_NAME = "render_ui" as const;
+/**
+ * Every inline-visual tool the generative UI extension declares (not its
+ * guide). Hosts that offer the visual tools elsewhere, such as the ACP tool
+ * bridge, read this set, so a new visual tool added here flows through them.
+ */
+export const GENERATIVE_UI_TOOL_NAMES: ReadonlySet<string> = new Set([
+  RENDER_ARTIFACT_TOOL_NAME,
+  RENDER_UI_TOOL_NAME,
+]);
 export const GENERATIVE_UI_ESCAPE_MESSAGE = "aiden:generative-ui:escape" as const;
 
 /** Unique-origin guest: scripts allowed, no parent origin, no forms/popups/downloads. */

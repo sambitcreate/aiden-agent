@@ -26,6 +26,7 @@ import type {
   Message,
   Model,
   SimpleStreamOptions,
+  Tool,
   ToolResultMessage,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
@@ -46,7 +47,7 @@ import { AcpConnection } from "./connection.js";
 import { AcpHarnessError, abortError, isAbortError } from "./errors.js";
 import type { AcpHarnessDefinition, AcpLaunchPurpose, AcpModelProjection } from "./harness.js";
 import type { AcpHostRegistry, AcpTurnHost } from "./host.js";
-import { AcpMcpBridge, type BridgeInvocation } from "./mcp-bridge.js";
+import { AcpMcpBridge, BRIDGE_TOOL_NAMING_NOTE, type BridgeInvocation } from "./mcp-bridge.js";
 import { answerPermission } from "./permissions.js";
 import { PiEventWriter } from "./pi-events.js";
 import type { AcpProcess } from "./process.js";
@@ -354,11 +355,14 @@ export class AcpHarnessRuntime {
     }
     const signal = options.signal;
     if (signal?.aborted) throw abortError();
-    let binding = await this.bindingFor(host, signal);
+    // A new session starts with this turn's tools already on the bridge:
+    // many agents list an MCP server's tools once, when the session starts.
+    const tools = getCurrentTools(context.messages);
+    let binding = await this.bindingFor(host, signal, { tools });
 
     if (binding.pendingTools.size > 0) {
       if (await this.continueTurn(binding, host, context, writer, signal)) return;
-      binding = await this.bindingFor(host, signal);
+      binding = await this.bindingFor(host, signal, { tools });
     }
 
     const previous = binding.queue;
@@ -388,7 +392,7 @@ export class AcpHarnessRuntime {
         await this.drop(binding);
         return this.run(model, context, options, writer);
       }
-      const instructions = this.instructionsFor(context);
+      const instructions = this.instructionsFor(context, binding.bridge !== undefined);
       const instructionFingerprint = hostInstructionsFingerprint(instructions);
       if (
         binding.messageCount > 0 &&
@@ -402,7 +406,7 @@ export class AcpHarnessRuntime {
         return this.run(model, context, options, writer);
       }
       clearTimeout(binding.idleTimer);
-      binding.bridge?.setTools(host.bridgeableTools(getCurrentTools(context.messages)));
+      binding.bridge?.setTools(host.bridgeableTools(tools));
       await this.syncMode(binding, host, signal);
       await this.syncModel(binding, model, options, signal);
 
@@ -546,7 +550,7 @@ export class AcpHarnessRuntime {
     if (
       turn &&
       binding.hostInstructionsFingerprint !==
-        hostInstructionsFingerprint(this.instructionsFor(context))
+        hostInstructionsFingerprint(this.instructionsFor(context, binding.bridge !== undefined))
     ) {
       // The host refreshed instructions while this ACP prompt was awaiting a
       // bridged tool. Do not feed its result back under the old instructions.
@@ -637,8 +641,17 @@ export class AcpHarnessRuntime {
     this.flushBuffered(binding);
   }
 
-  private instructionsFor(context: TranscriptContext): string {
-    return [this.definition.hostInstructionsPreamble, hostInstructionsFor(context)]
+  /**
+   * The definition's preamble, how bridged tools are named (constant text, so
+   * the delivered instructions stay the same from turn to turn), then Aiden's
+   * system prompt.
+   */
+  private instructionsFor(context: TranscriptContext, bridged: boolean): string {
+    return [
+      this.definition.hostInstructionsPreamble,
+      bridged ? BRIDGE_TOOL_NAMING_NOTE : undefined,
+      hostInstructionsFor(context),
+    ]
       .filter((part): part is string => !!part?.trim())
       .join("\n\n");
   }
@@ -667,7 +680,7 @@ export class AcpHarnessRuntime {
   private async bindingFor(
     host: AcpTurnHost,
     signal: AbortSignal | undefined,
-    options: { fresh?: boolean } = {},
+    options: { fresh?: boolean; tools?: readonly Tool[] } = {},
   ): Promise<Binding> {
     this.assertActive();
     const existing = this.bindings.get(host.chatId);
@@ -685,7 +698,7 @@ export class AcpHarnessRuntime {
       if (this.bindings.get(host.chatId) === existing) this.bindings.delete(host.chatId);
     }
     const releaseSlot = await this.makeRoom();
-    const created = this.create(host, signal, options.fresh === true)
+    const created = this.create(host, signal, options.fresh === true, options.tools ?? [])
       .finally(releaseSlot)
       .catch((error: unknown) => {
         if (this.bindings.get(host.chatId) === created) this.bindings.delete(host.chatId);
@@ -724,6 +737,7 @@ export class AcpHarnessRuntime {
     host: AcpTurnHost,
     signal: AbortSignal | undefined,
     fresh: boolean,
+    tools: readonly Tool[],
   ): Promise<Binding> {
     let binding: Binding | undefined;
     let signInLost = false;
@@ -804,7 +818,7 @@ export class AcpHarnessRuntime {
       const mcpServers: McpServer[] = [];
       if (initialize.agentCapabilities?.mcpCapabilities?.http === true) {
         bridge = new AcpMcpBridge({
-          tools: host.bridgeableTools([]),
+          tools: host.bridgeableTools(tools),
           onCall: (invocation) => this.onBridgeCall(binding, invocation),
         });
         mcpServers.push(await bridge.start());

@@ -210,8 +210,15 @@ export class RecordingHost implements AcpTurnHost {
   }
 }
 
+let lastUserTimestamp = 0;
+
+/**
+ * A message the person sent. Each gets its own time, as real messages do:
+ * only notes Aiden adds to a prompt share its timestamp (see `buildPrompt`).
+ */
 export function userMessage(text: string): Message {
-  return { role: "user", content: text, timestamp: Date.now() };
+  lastUserTimestamp = Math.max(Date.now(), lastUserTimestamp + 1);
+  return { role: "user", content: text, timestamp: lastUserTimestamp };
 }
 
 export function transcript(

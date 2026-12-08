@@ -649,10 +649,7 @@ import {
   CHAT_ARTIFACT_VERSION,
   type ChatHtmlArtifactV1,
 } from "../../renderer/shared/chat-artifacts.js";
-import {
-  MAX_HTML_ARTIFACTS_PER_RESPONSE,
-  RENDER_UI_TOOL_NAME,
-} from "../../renderer/shared/generative-ui.js";
+import { MAX_HTML_ARTIFACTS_PER_RESPONSE } from "../../renderer/shared/generative-ui.js";
 import { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import {
   createGenerativeUiExtensionRuntime,
@@ -662,7 +659,6 @@ import {
   prepareGenerativeUiTurnStore,
   shouldEnableGenerativeUiExtension,
   createVisualizeGuideTool,
-  VISUALIZE_GUIDE_TOOL_NAME,
 } from "./generative-ui-extension.js";
 import { agentNoticeRun } from "./follow-through/notice-delivery.js";
 import {
@@ -676,6 +672,7 @@ import {
   declaresAppTools,
   declaresWindowTools,
   firstTurnToolRefusal,
+  preloadedVisualToolNames,
   refusedForWantOfWindow,
   windowlessChatTurn,
   type ChatToolSurface,
@@ -833,13 +830,6 @@ subagentRuntimeRegistry.setRuntimeFaultReporter((source) => {
 });
 
 type GenerationPermission = WorkspacePermission | "read-only";
-
-/** The inline visual tools, declared from the start on /visualize turns and in design mode. */
-const VISUAL_TOOL_NAMES: readonly string[] = [
-  RENDER_UI_TOOL_NAME,
-  GENERATIVE_UI_TOOL_NAME,
-  VISUALIZE_GUIDE_TOOL_NAME,
-];
 
 /** Canvas tools held back until the person enters design mode during the turn. */
 interface EnteredCanvasTools {
@@ -4782,11 +4772,13 @@ async function prepareGeneration(
     placeWrittenComponent,
     inspectWrittenPage,
     enteredCanvasTools,
-    // On a /visualize turn and in design mode the visual tools are declared
-    // from the start, so the first visual needs no load step. Design mode
-    // preloads them every turn, so its tool list stays one list.
-    preloadedOnDemandTools:
-      params.visualize === true || designCanvasOffered ? VISUAL_TOOL_NAMES : [],
+    // On a /visualize turn, in design mode and in agent harness chats the
+    // visual tools are declared from the start (see preloadedVisualToolNames).
+    preloadedOnDemandTools: preloadedVisualToolNames({
+      visualize: params.visualize === true,
+      designCanvas: designCanvasOffered,
+      agentHarness: isAcpHarnessProvider(runtime.provider.id),
+    }),
     appPanels,
     htmlArtifactPlacements,
     imagePlacements,

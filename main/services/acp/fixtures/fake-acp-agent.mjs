@@ -15,6 +15,8 @@
  *   bridge:<tool>       call <tool> on the first HTTP MCP server and reply with its text
  *   bridge-late:<tool>  call <tool>, then call it again 400 ms later; reply with both results
  *   bridge-abandon:<tool> call <tool> but give up after 300 ms and end the turn
+ *   bridge-call:<json>  call {"name","arguments"} on the bridge; reply ok:/error: with its text
+ *                       (with FAKE_AGENT_DISCOVER_TOOLS=1, only a tool listed at session start)
  *   write:<abs path>    write through fs/write_text_file without asking first
  *   read-later:<path>   end the turn, then try to read <path> 300 ms later (logged as lateRead)
  *   slow                wait until cancelled
@@ -83,6 +85,35 @@ function configOptions(session) {
       options: MODES.map((value) => ({ value, name: value })),
     },
   ];
+}
+
+async function connectBridge(session) {
+  const server = session.mcpServers.find((candidate) => candidate.type === "http");
+  if (!server) return undefined;
+  const headers = Object.fromEntries(server.headers.map((header) => [header.name, header.value]));
+  const client = new Client({ name: "fake-agent", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }),
+  );
+  return client;
+}
+
+/**
+ * With FAKE_AGENT_DISCOVER_TOOLS=1 the agent lists the bridge's tools once,
+ * when the session starts, and later calls only those (as many real agents do).
+ */
+async function discoverTools(session) {
+  if (process.env.FAKE_AGENT_DISCOVER_TOOLS !== "1") return;
+  const client = await connectBridge(session);
+  if (!client) return;
+  const listed = await client.listTools();
+  await client.close();
+  session.discovered = listed.tools;
+  log({
+    method: "discoveredTools",
+    names: listed.tools.map((tool) => tool.name),
+    tools: listed.tools,
+  });
 }
 
 function newSessionState(id, cwd, mcpServers) {
@@ -172,6 +203,7 @@ const connection = new AgentSideConnection(
         cwd: params.cwd,
         mcpServers: params.mcpServers.length,
       });
+      await discoverTools(session);
       return { sessionId: id, configOptions: configOptions(session) };
     },
     async resumeSession(params) {
@@ -181,6 +213,7 @@ const connection = new AgentSideConnection(
       const session = newSessionState(params.sessionId, params.cwd, params.mcpServers);
       session.prompts = saved.prompts;
       sessions.set(params.sessionId, session);
+      await discoverTools(session);
       return { configOptions: configOptions(session) };
     },
     async setSessionConfigOption(params) {
@@ -476,6 +509,23 @@ const connection = new AgentSideConnection(
           await client.close();
           const resultText = result.content.map((item) => item.text ?? "").join("");
           await say(`bridge:${resultText}`);
+          break;
+        }
+        case "bridge-call": {
+          const { name, arguments: args } = JSON.parse(argument);
+          if (session.discovered && !session.discovered.some((tool) => tool.name === name)) {
+            await say(`unknown tool ${name}`);
+            break;
+          }
+          const client = await connectBridge(session);
+          if (!client) {
+            await say("no bridge");
+            break;
+          }
+          const result = await client.callTool({ name, arguments: args });
+          await client.close();
+          const resultText = result.content.map((item) => item.text ?? "").join("");
+          await say(`${result.isError ? "error" : "ok"}:${resultText}`);
           break;
         }
         case "bridge-late":

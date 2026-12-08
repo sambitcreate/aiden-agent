@@ -28,11 +28,24 @@ import { Value } from "typebox/value";
 import { AcpHarnessError } from "./errors.js";
 import { registerListeningPort } from "../loopback-ports.js";
 
-const BODY_LIMIT = 1024 * 1024;
+/**
+ * Room for the largest inline visual (MAX_HTML_ARTIFACT_BYTES) after JSON
+ * escaping, which can double markup heavy in quotes and newlines.
+ */
+const BODY_LIMIT = 2 * 1024 * 1024;
 const SCHEMA_LIMIT = 64 * 1024;
 const MAX_TOOLS = 64;
 export const BRIDGE_SERVER_NAME = "aiden";
 export const BRIDGE_TOOL_PREFIX = "aiden_";
+
+/**
+ * Told to every agent that has the bridge. Aiden's instructions name its
+ * tools without the prefix (render_artifact, visualize_guide), and an agent
+ * would otherwise look for a built-in equivalent that does not exist.
+ */
+export const BRIDGE_TOOL_NAMING_NOTE =
+  `Aiden's own tools come from its \`${BRIDGE_SERVER_NAME}\` MCP server, each named \`${BRIDGE_TOOL_PREFIX}\` followed by the name Aiden's instructions use: render_artifact is \`${BRIDGE_TOOL_PREFIX}render_artifact\`, and visualize_guide is \`${BRIDGE_TOOL_PREFIX}visualize_guide\`. ` +
+  `When the instructions name a tool you have under that prefix, call it; for any other tool they name, use your own equivalent.`;
 
 export interface BridgeInvocation {
   id: string;
@@ -148,7 +161,23 @@ export class AcpMcpBridge {
       response.writeHead(401).end();
       return;
     }
-    const body = await readJson(request);
+    let body: unknown;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      if (!(error instanceof RequestTooLarge)) throw error;
+      // Say why, so the agent can send something smaller instead of retrying.
+      response.writeHead(413, { "content-type": "application/json", connection: "close" });
+      response.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: error.message },
+        }),
+      );
+      request.destroy();
+      return;
+    }
     const protocol = new Server(
       { name: "aiden-tools", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -304,11 +333,16 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     size += bytes.length;
-    if (size > BODY_LIMIT)
-      throw new AcpHarnessError("invalid_input", "The tool request is too large.");
+    if (size > BODY_LIMIT) throw new RequestTooLarge();
     chunks.push(bytes);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+class RequestTooLarge extends Error {
+  constructor() {
+    super(`The tool request is larger than Aiden accepts (${BODY_LIMIT / 1024 / 1024} MiB).`);
+  }
 }
 
 function validBearer(header: string | undefined, token: string): boolean {
