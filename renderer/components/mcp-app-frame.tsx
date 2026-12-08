@@ -77,6 +77,7 @@ const liveApps = new Set<string>();
 /** Apps the person opened, so scrolling them away and back keeps them running. */
 const openedApps = new Set<string>();
 let notificationsBound = false;
+let notificationsAvailable = true;
 
 function loadIndex(chatId: string): Promise<void> {
   const running = indexLoads.get(chatId);
@@ -110,19 +111,28 @@ function loadIndex(chatId: string): Promise<void> {
   return load;
 }
 
-function bindNotifications(): void {
-  if (notificationsBound || !globalThis.window?.aidenAPI?.ipc) return;
-  notificationsBound = true;
-  mcpAppsApi.onChanged((event) => {
-    if (typeof event?.chatId !== "string") return;
-    if (indexListeners.get(event.chatId)?.size) {
-      void loadIndex(event.chatId);
-      return;
-    }
-    // Changed while nobody looked: whatever it shows next time is stored, not live.
-    indexCache.delete(event.chatId);
-    knownApps.delete(event.chatId);
-  });
+function bindNotifications(): boolean {
+  if (!notificationsAvailable) return false;
+  if (notificationsBound) return true;
+  if (!globalThis.window?.aidenAPI?.ipc) return false;
+  try {
+    mcpAppsApi.onChanged((event) => {
+      if (typeof event?.chatId !== "string") return;
+      if (indexListeners.get(event.chatId)?.size) {
+        void loadIndex(event.chatId);
+        return;
+      }
+      // Changed while nobody looked: whatever it shows next time is stored, not live.
+      indexCache.delete(event.chatId);
+      knownApps.delete(event.chatId);
+    });
+    notificationsBound = true;
+    return true;
+  } catch {
+    // Restricted preloads (e.g. Quick Chat) intentionally omit MCP App channels.
+    notificationsAvailable = false;
+    return false;
+  }
 }
 
 /** Forget every chat's apps and listeners; tests start from a cold renderer. */
@@ -135,10 +145,11 @@ export function resetMcpAppsForTests(): void {
   liveApps.clear();
   openedApps.clear();
   notificationsBound = false;
+  notificationsAvailable = true;
 }
 
 function subscribeIndex(chatId: string, listener: () => void): () => void {
-  bindNotifications();
+  if (!bindNotifications()) return () => undefined;
   let listeners = indexListeners.get(chatId);
   if (!listeners) indexListeners.set(chatId, (listeners = new Set()));
   listeners.add(listener);

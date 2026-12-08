@@ -428,3 +428,26 @@ test("ui/message is refused without showing a Send card when onPrompt is absent"
   });
   assert.equal(view.queryByRole("button", { name: "Send" }), null);
 });
+
+test("restricted preloads without MCP App channels render children cleanly without invoking list", async () => {
+  const invoked: string[] = [];
+  (globalThis.window as unknown as { aidenAPI: unknown }).aidenAPI = {
+    ipc: {
+      invoke: (channel: string) => {
+        invoked.push(channel);
+        throw new Error(`IPC channel is not available to quick chat: ${channel}`);
+      },
+      onNotification: (channel: string) => {
+        throw new Error(`Notification is not available to quick chat: ${channel}`);
+      },
+    },
+  };
+  const view = render(
+    <McpAppsTranscriptProvider chatId="chat-quick" followUpBusy={false}>
+      <div data-testid="quick-child">ok</div>
+    </McpAppsTranscriptProvider>,
+  );
+  await tick();
+  assert.equal(view.getByTestId("quick-child").textContent, "ok");
+  assert.deepEqual(invoked, []);
+});
