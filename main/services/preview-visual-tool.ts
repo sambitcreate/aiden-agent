@@ -15,6 +15,9 @@ import type { SnapshotVisual, VisualPreviewOutcome } from "./visual-snapshot-cor
 
 export { PREVIEW_VISUAL_TOOL_NAME };
 
+/** A version whose previews failed this often (timeout, failure, no window) is not tried again. */
+export const MAX_FAILED_PREVIEWS_PER_VERSION = 2;
+
 /** The width a preview is drawn at, as the phone snapshots are. */
 const PREVIEW_WIDTH = { column: 720, wide: 1024 } as const;
 
@@ -57,7 +60,13 @@ export function createDrawnVisuals() {
       drawing.then(done, done);
       return drawing;
     },
+    /**
+     * Resolves once no drawing call is running. It first lets the current
+     * step's other calls start (a parallel batch may list the preview before
+     * the draw it checks), then waits for every draw in flight.
+     */
     async settled(): Promise<void> {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
     },
   };
@@ -109,7 +118,8 @@ function heightNotes(height: number): string[] {
  * is sent anywhere else.
  */
 export function createPreviewVisualTool(options: PreviewVisualToolOptions): AgentTool {
-  const previewed = new Map<string, number>();
+  /** Per title, the version last tried: whether it was seen and how many tries failed. */
+  const attempts = new Map<string, { version: number; failures: number; looked: boolean }>();
   return declareOnDemandSummary(
     declarePiRuntimeReplay(
       {
@@ -145,9 +155,16 @@ export function createPreviewVisualTool(options: PreviewVisualToolOptions): Agen
           }
           const { drawn, version } = found;
           const name = JSON.stringify(drawn.title);
-          if (previewed.get(drawn.title) === version) {
+          const tried = attempts.get(drawn.title);
+          const sameVersion = tried?.version === version ? tried : undefined;
+          if (sameVersion?.looked) {
             return text(
               `You already previewed this version of ${name}. Redraw it with the same title first if you want to check a change; otherwise continue your reply.`,
+            );
+          }
+          if ((sameVersion?.failures ?? 0) >= MAX_FAILED_PREVIEWS_PER_VERSION) {
+            return text(
+              `Aiden already tried to preview this version of ${name} ${MAX_FAILED_PREVIEWS_PER_VERSION} times without a picture. The person still sees it; continue your reply without a preview.`,
             );
           }
           if (!options.capture) {
@@ -156,25 +173,34 @@ export function createPreviewVisualTool(options: PreviewVisualToolOptions): Agen
             );
           }
           const outcome = await options.capture(snapshotVisualOf(drawn), signal);
-          switch (outcome.status) {
-            case "cancelled":
-              throw new Error("The preview was cancelled.");
-            case "unavailable":
-              return text(
-                `Aiden cannot draw previews right now. The person still sees ${name}; continue without a preview.`,
-              );
-            case "timeout":
-              return text(
-                `Aiden could not capture ${name} within ${Math.round(outcome.timeoutMs / 1000)} s: it did not settle (its height kept changing, or a script kept it busy). The person still sees it. If it animates or grows on load, make it settle; otherwise continue without a preview.`,
-              );
-            case "failed":
-              return text(
-                `Aiden could not capture ${name}: ${outcome.message} The person still sees it; continue without a preview.`,
-              );
-            case "captured":
-              break;
+          if (outcome.status === "cancelled") throw new Error("The preview was cancelled.");
+          // A look, or a failed try, counts against this version.
+          const record = sameVersion ?? { version, failures: 0, looked: false };
+          attempts.set(drawn.title, record);
+          if (outcome.status !== "captured") {
+            record.failures += 1;
+            const another =
+              record.failures < MAX_FAILED_PREVIEWS_PER_VERSION
+                ? "continue without a preview"
+                : "continue your reply without a preview; this version will not be previewed again";
+            switch (outcome.status) {
+              case "unavailable":
+                return text(
+                  `Aiden cannot draw previews right now. The person still sees ${name}; ${another}.`,
+                );
+              case "timeout":
+                return text(
+                  outcome.queued
+                    ? `Aiden's capture window stayed busy for ${Math.round(outcome.timeoutMs / 1000)} s, so ${name} was not previewed. The person still sees it; ${another}.`
+                    : `Aiden could not capture ${name} within ${Math.round(outcome.timeoutMs / 1000)} s: it did not settle (its height kept changing, or a script kept it busy). The person still sees it. If it animates or grows on load, make it settle; otherwise ${another}.`,
+                );
+              case "failed":
+                return text(
+                  `Aiden could not capture ${name}: ${outcome.message} The person still sees it; ${another}.`,
+                );
+            }
           }
-          previewed.set(drawn.title, version);
+          record.looked = true;
           const { image } = outcome;
           const width = PREVIEW_WIDTH[drawn.layout];
           const lines = [

@@ -211,6 +211,13 @@ test("finished snapshot waits leave no abort listeners behind", async () => {
 
 const htmlVisual = (visualId: string) => ({ kind: "html" as const, visualId, title: visualId });
 
+async function waitUntil(condition: () => boolean): Promise<void> {
+  for (let tries = 0; !condition(); tries += 1) {
+    assert.ok(tries < 200, "condition never held");
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
 test("a preview goes ahead of waiting snapshots, shares their one-at-a-time window and is never stored", async () => {
   const first = deferred();
   const order: string[] = [];
@@ -227,19 +234,89 @@ test("a preview goes ahead of waiting snapshots, shares their one-at-a-time wind
       stored.push(...snapshots.map((snapshot) => snapshot.visualId));
     },
   });
-  queue.enqueue(job("a", ["a1"]));
+  queue.enqueue(job("a", ["a1", "a2", "a3", "a4"]));
   queue.enqueue(job("b", ["b1"]));
+  await waitUntil(() => order.length === 1);
   const preview = queue.preview({ chatId: "c", visual: htmlVisual("p1") });
   first.resolve();
   const outcome = await preview;
   await queue.idle();
-  // a1 was already drawing; the preview runs before b1, which waited.
-  assert.deepEqual(order, ["a1", "p1", "b1"]);
+  // a1 was already drawing; the preview runs next, before the rest of that job.
+  assert.deepEqual(order, ["a1", "p1", "a2", "a3", "a4", "b1"]);
   assert.deepEqual(contexts[0], { chatId: "a" });
   assert.deepEqual(contexts[1], { chatId: "c", preview: true });
   assert.equal(outcome.status, "captured");
   assert.equal(outcome.status === "captured" ? outcome.image.height : 0, 300);
-  assert.deepEqual(stored, ["a1", "b1"]);
+  assert.deepEqual(stored, ["a1", "a2", "a3", "a4", "b1"]);
+});
+
+test("a preview answers timeout at its deadline even while the window stays busy", async () => {
+  const busy = deferred();
+  let drawing = false;
+  const queue = createVisualSnapshotQueue({
+    previewDeadlineMs: 30,
+    capture: async (visual) => {
+      drawing = true;
+      if (visual.visualId === "slow") await busy.promise;
+      return { bytes: PNG, mimeType: "image/png" };
+    },
+    store: async () => undefined,
+  });
+  queue.enqueue(job("a", ["slow"]));
+  await waitUntil(() => drawing);
+  const started = Date.now();
+  const outcome = await queue.preview({ chatId: "c", visual: htmlVisual("p1") });
+  assert.deepEqual(outcome, { status: "timeout", timeoutMs: 30, queued: true });
+  assert.ok(Date.now() - started < 1_000);
+  busy.resolve();
+  await queue.idle();
+});
+
+test("a preview for a deleted chat does not revive that chat's snapshots", async () => {
+  const gate = deferred();
+  const order: string[] = [];
+  const stored: string[] = [];
+  const queue = createVisualSnapshotQueue({
+    capture: async (visual) => {
+      order.push(visual.visualId);
+      if (visual.visualId === "x1") await gate.promise;
+      return { bytes: PNG, mimeType: "image/png" };
+    },
+    store: async (chatId) => {
+      stored.push(chatId);
+    },
+  });
+  queue.enqueue(job("x", ["x1"]));
+  queue.enqueue(job("gone", ["g1", "g2"]));
+  await waitUntil(() => order.length === 1);
+  queue.cancelChat("gone");
+  assert.deepEqual(await queue.preview({ chatId: "gone", visual: htmlVisual("p") }), {
+    status: "unavailable",
+  });
+  gate.resolve();
+  await queue.idle();
+  assert.deepEqual(order, ["x1"]);
+  assert.deepEqual(stored, ["x"]);
+});
+
+test("a preview drawing when its chat is deleted or the app closes answers unavailable", async () => {
+  for (const end of ["cancelChat", "dispose"] as const) {
+    let started!: () => void;
+    const drawing = new Promise<void>((resolve) => (started = resolve));
+    const queue = createVisualSnapshotQueue({
+      capture: (_visual, signal) =>
+        new Promise((_resolve, reject) => {
+          started();
+          signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      store: async () => undefined,
+    });
+    const preview = queue.preview({ chatId: "c", visual: htmlVisual("p") });
+    await drawing;
+    if (end === "cancelChat") queue.cancelChat("c");
+    else queue.dispose();
+    assert.deepEqual(await preview, { status: "unavailable" }, end);
+  }
 });
 
 test("a preview that never settles times out, and one that draws nothing fails", async () => {

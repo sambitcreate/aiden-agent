@@ -172,23 +172,44 @@ test("a preview waits for a draw still running in the same step", async () => {
   assert.equal(images(result).length, 1);
 });
 
-test("a capture that times out, fails or has no window answers in text and is not counted", async () => {
+test("a preview listed before the draw it checks, in one parallel step, still sees it", async () => {
+  const host = build();
+  // Both calls start in the same tick, the preview first.
+  const previewing = host.preview("First");
+  const drawing = host.draw("First");
+  await drawing;
+  const result = await previewing;
+  assert.equal(host.captures[0]?.title, "First");
+  assert.equal(images(result).length, 1);
+});
+
+test("failed previews answer in text, and a version that fails twice is not tried again", async () => {
   const host = build();
   await host.draw("Spinner");
   host.respond(() => ({ status: "timeout", timeoutMs: 8000 }));
   assert.match(texts(await host.preview("Spinner")), /could not capture "Spinner" within 8 s/u);
   host.respond(() => ({ status: "failed", message: "The visual drew nothing to capture." }));
-  assert.match(texts(await host.preview("Spinner")), /drew nothing to capture/u);
+  assert.match(
+    texts(await host.preview("Spinner")),
+    /drew nothing to capture.*will not be previewed again/su,
+  );
+  host.respond(() => captured());
+  assert.match(texts(await host.preview("Spinner")), /already tried.*2 times/u);
+  assert.equal(host.captures.length, 2, "a third try draws nothing");
+
+  // A redraw is a new version with its own tries.
+  await host.draw("Spinner");
+  host.respond(() => ({ status: "timeout", timeoutMs: 14000, queued: true }));
+  assert.match(texts(await host.preview("Spinner")), /stayed busy for 14 s/u);
   host.respond(() => ({ status: "unavailable" }));
   assert.match(texts(await host.preview("Spinner")), /cannot draw previews right now/u);
-  // None of those was a look, so a working capture still runs.
+
+  await host.draw("Spinner");
+  host.respond(() => ({ status: "cancelled" }));
+  await assert.rejects(host.preview("Spinner"), /cancelled/u);
+  // A cancelled call is not a try.
   host.respond(() => captured());
   assert.equal(images(await host.preview("Spinner")).length, 1);
-  assert.equal(host.captures.length, 4);
-
-  host.respond(() => ({ status: "cancelled" }));
-  await host.draw("Spinner");
-  await assert.rejects(host.preview("Spinner"), /cancelled/u);
 });
 
 test("without a capture window the tool is still declared and says so", async () => {
