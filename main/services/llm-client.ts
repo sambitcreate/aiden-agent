@@ -650,8 +650,8 @@ import {
   type ChatHtmlArtifactV1,
 } from "../../renderer/shared/chat-artifacts.js";
 import {
+  INLINE_VISUAL_TOOL_NAMES,
   MAX_HTML_ARTIFACTS_PER_RESPONSE,
-  RENDER_UI_TOOL_NAME,
 } from "../../renderer/shared/generative-ui.js";
 import { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import {
@@ -687,7 +687,7 @@ import { withoutVisualSnapshots } from "../../renderer/shared/visual-snapshots.j
 import { withoutGrabbedElementThumbnails } from "../../renderer/shared/browser-element-grab.js";
 import { displayedAssistantUiCount } from "./aiden-ui-tool.js";
 import { visualSnapshotImages } from "./visual-snapshot-core.js";
-import { enqueueVisualSnapshots } from "./visual-snapshot-service.js";
+import { enqueueVisualSnapshots, previewVisualSnapshot } from "./visual-snapshot-service.js";
 import type { ChatUiVisualV1 } from "../../renderer/shared/aiden-ui/types.js";
 import { wrapGenerativeUiHtml } from "./generative-ui-html.js";
 import { registerGenerativeUiPreviewDocument } from "./generative-ui-preview-store.js";
@@ -836,8 +836,7 @@ type GenerationPermission = WorkspacePermission | "read-only";
 
 /** The inline visual tools, declared from the start on /visualize turns and in design mode. */
 const VISUAL_TOOL_NAMES: readonly string[] = [
-  RENDER_UI_TOOL_NAME,
-  GENERATIVE_UI_TOOL_NAME,
+  ...INLINE_VISUAL_TOOL_NAMES,
   VISUALIZE_GUIDE_TOOL_NAME,
 ];
 
@@ -3998,6 +3997,20 @@ async function prepareGeneration(
       ...(offerWorkspaceArtifacts ? { workspaceArtifacts: true } : {}),
       ...(modelOperationsPlan.imageTools ? { images: true } : {}),
       existingChatUiCount: displayedAssistantUiCount(chat.messages),
+      // preview_visual: the model's own look at a visual of this reply. The
+      // picture goes back only as that call's result, never into the chat.
+      supportsImages,
+      capturePreview: (visual, previewSignal) =>
+        previewVisualSnapshot(
+          {
+            chatId: params.chatId,
+            visual:
+              visual.kind === "ui"
+                ? { ...visual, attachments: visualSnapshotImages(visual.visual, responseImages()) }
+                : visual,
+          },
+          previewSignal,
+        ),
       onUiVisual: (visual, context) => {
         uiVisualPlacements.record(visual.id, context.toolCallId, visual.layout ?? "column");
         const toolCallId = uiVisualPlacements.publicIdFor(visual.id);

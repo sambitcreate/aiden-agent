@@ -105,10 +105,36 @@ export interface VisualSnapshotJob {
   visuals: SnapshotVisual[];
 }
 
+/** What a capture is for: a stored snapshot, or a preview the model asked for. */
+export interface VisualCaptureContext {
+  chatId: string;
+  /** A preview for the model: drawn at 1x and reporting the guest's script errors. */
+  preview?: boolean;
+}
+
 export interface CapturedImage {
   bytes: Buffer;
   mimeType: "image/png" | "image/jpeg";
+  /** The visual's measured content height in CSS pixels, clamped as the chat clamps it. */
+  height?: number;
+  /** Errors the visual's own page reported while it drew (previews only). */
+  errors?: readonly string[];
 }
+
+/** One visual drawn now for the model to check (`preview_visual`). */
+export interface VisualPreviewJob {
+  chatId: string;
+  visual: SnapshotVisual;
+}
+
+export type VisualPreviewOutcome =
+  | { status: "captured"; image: CapturedImage }
+  /** The visual did not settle (or its window did not paint) within the timeout. */
+  | { status: "timeout"; timeoutMs: number }
+  | { status: "failed"; message: string }
+  /** No capture window here (no desktop session), or the chat or app went away first. */
+  | { status: "unavailable" }
+  | { status: "cancelled" };
 
 export interface CapturedSnapshot extends CapturedImage {
   visualId: string;
@@ -116,6 +142,8 @@ export interface CapturedSnapshot extends CapturedImage {
 }
 
 export const VISUAL_SNAPSHOT_TIMEOUT_MS = 6000;
+/** A preview may take a little longer: the model is waiting on it, not a phone. */
+export const VISUAL_PREVIEW_TIMEOUT_MS = 8000;
 
 export function visualSnapshotAttachmentId(
   chatId: string,
@@ -155,63 +183,115 @@ export interface VisualSnapshotQueueOptions {
   capture: (
     visual: SnapshotVisual,
     signal: AbortSignal,
-    job: VisualSnapshotJob,
+    context: VisualCaptureContext,
   ) => Promise<CapturedImage | null>;
   store: (chatId: string, messageId: string, snapshots: CapturedSnapshot[]) => Promise<unknown>;
   timeoutMs?: number;
+  previewTimeoutMs?: number;
   onError?: (error: unknown) => void;
+}
+
+type PreviewEntry = {
+  kind: "preview";
+  job: VisualPreviewJob;
+  signal?: AbortSignal;
+  settle: (outcome: VisualPreviewOutcome) => void;
+};
+type QueueEntry = { kind: "snapshots"; job: VisualSnapshotJob } | PreviewEntry;
+
+function captureErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.slice(0, 300) || "The capture failed.";
 }
 
 export function createVisualSnapshotQueue(options: VisualSnapshotQueueOptions) {
   const timeoutMs = options.timeoutMs ?? VISUAL_SNAPSHOT_TIMEOUT_MS;
-  const pending: VisualSnapshotJob[] = [];
+  const previewTimeoutMs = options.previewTimeoutMs ?? VISUAL_PREVIEW_TIMEOUT_MS;
+  const pending: QueueEntry[] = [];
   const cancelledChats = new Set<string>();
   let running: Promise<void> | null = null;
   let disposed = false;
-  let current: { job: VisualSnapshotJob; abort: AbortController } | null = null;
+  let current: { chatId: string; abort: AbortController } | null = null;
 
+  /** One capture under its timeout; `outer` (a waiting tool call) can abandon it too. */
   const captureOne = async (
-    job: VisualSnapshotJob,
+    context: VisualCaptureContext,
     visual: SnapshotVisual,
-  ): Promise<CapturedImage | null> => {
+    limitMs: number,
+    outer?: AbortSignal,
+  ): Promise<VisualPreviewOutcome> => {
     const abort = new AbortController();
-    current = { job, abort };
+    current = { chatId: context.chatId, abort };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const onOuterAbort = () => abort.abort();
+    outer?.addEventListener("abort", onOuterAbort, { once: true });
     try {
       return await Promise.race([
-        options.capture(visual, abort.signal, job),
-        new Promise<null>((resolve) => {
+        options
+          .capture(visual, abort.signal, context)
+          .then(
+            (image): VisualPreviewOutcome =>
+              image
+                ? { status: "captured", image }
+                : abort.signal.aborted
+                  ? { status: "cancelled" }
+                  : { status: "failed", message: "The visual drew nothing to capture." },
+          ),
+        new Promise<VisualPreviewOutcome>((resolve) => {
           timer = setTimeout(() => {
             abort.abort();
-            resolve(null);
-          }, timeoutMs);
+            resolve({ status: "timeout", timeoutMs: limitMs });
+          }, limitMs);
         }),
       ]);
     } catch (error) {
-      if (!abort.signal.aborted) options.onError?.(error);
-      return null;
+      if (abort.signal.aborted) return { status: "cancelled" };
+      options.onError?.(error);
+      return { status: "failed", message: captureErrorMessage(error) };
     } finally {
       if (timer) clearTimeout(timer);
+      outer?.removeEventListener("abort", onOuterAbort);
       current = null;
     }
   };
 
+  const runSnapshots = async (job: VisualSnapshotJob) => {
+    if (cancelledChats.has(job.chatId)) return;
+    const captured: CapturedSnapshot[] = [];
+    for (const visual of job.visuals) {
+      if (disposed || cancelledChats.has(job.chatId)) break;
+      const outcome = await captureOne({ chatId: job.chatId }, visual, timeoutMs);
+      if (outcome.status === "captured") {
+        const { bytes, mimeType } = outcome.image;
+        captured.push({ bytes, mimeType, visualId: visual.visualId, title: visual.title });
+      }
+    }
+    if (disposed || cancelledChats.has(job.chatId) || captured.length === 0) return;
+    try {
+      await options.store(job.chatId, job.messageId, captured);
+    } catch (error) {
+      options.onError?.(error);
+    }
+  };
+
+  const runPreview = async (entry: PreviewEntry) => {
+    if (entry.signal?.aborted) return entry.settle({ status: "cancelled" });
+    if (cancelledChats.has(entry.job.chatId)) return entry.settle({ status: "unavailable" });
+    entry.settle(
+      await captureOne(
+        { chatId: entry.job.chatId, preview: true },
+        entry.job.visual,
+        previewTimeoutMs,
+        entry.signal,
+      ),
+    );
+  };
+
   const drain = async () => {
     while (pending.length && !disposed) {
-      const job = pending.shift()!;
-      if (cancelledChats.has(job.chatId)) continue;
-      const captured: CapturedSnapshot[] = [];
-      for (const visual of job.visuals) {
-        if (disposed || cancelledChats.has(job.chatId)) break;
-        const image = await captureOne(job, visual);
-        if (image) captured.push({ ...image, visualId: visual.visualId, title: visual.title });
-      }
-      if (disposed || cancelledChats.has(job.chatId) || captured.length === 0) continue;
-      try {
-        await options.store(job.chatId, job.messageId, captured);
-      } catch (error) {
-        options.onError?.(error);
-      }
+      const entry = pending.shift()!;
+      if (entry.kind === "preview") await runPreview(entry);
+      else await runSnapshots(entry.job);
     }
   };
 
@@ -225,23 +305,72 @@ export function createVisualSnapshotQueue(options: VisualSnapshotQueueOptions) {
     });
   };
 
+  /** Answers waiting previews that will never run. */
+  const dropPreviews = (matches: (job: VisualPreviewJob) => boolean) => {
+    for (let index = pending.length - 1; index >= 0; index -= 1) {
+      const entry = pending[index]!;
+      if (entry.kind === "preview" && matches(entry.job)) {
+        pending.splice(index, 1);
+        entry.settle({ status: "unavailable" });
+      }
+    }
+  };
+
   return {
     enqueue(job: VisualSnapshotJob): void {
       if (disposed || job.visuals.length === 0) return;
       cancelledChats.delete(job.chatId);
-      pending.push(job);
+      pending.push({ kind: "snapshots", job });
       kick();
+    },
+    /**
+     * Draws one visual now for the model. It goes ahead of stored snapshots,
+     * which no one waits on, and shares their window one capture at a time.
+     */
+    preview(job: VisualPreviewJob, signal?: AbortSignal): Promise<VisualPreviewOutcome> {
+      if (disposed) return Promise.resolve({ status: "unavailable" });
+      if (signal?.aborted) return Promise.resolve({ status: "cancelled" });
+      cancelledChats.delete(job.chatId);
+      return new Promise((resolve) => {
+        let settled = false;
+        // Cancelled while it waits its turn: it leaves the queue at once.
+        const onAbort = () => {
+          const index = pending.indexOf(entry);
+          if (index < 0) return;
+          pending.splice(index, 1);
+          entry.settle({ status: "cancelled" });
+        };
+        const entry: PreviewEntry = {
+          kind: "preview",
+          job,
+          ...(signal ? { signal } : {}),
+          settle: (outcome) => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener("abort", onAbort);
+            resolve(outcome);
+          },
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        const firstSnapshots = pending.findIndex((item) => item.kind === "snapshots");
+        if (firstSnapshots < 0) pending.push(entry);
+        else pending.splice(firstSnapshots, 0, entry);
+        kick();
+      });
     },
     /** The chat was deleted: drop its work and abandon its in-flight capture. */
     cancelChat(chatId: string): void {
       cancelledChats.add(chatId);
+      dropPreviews((job) => job.chatId === chatId);
       for (let index = pending.length - 1; index >= 0; index -= 1) {
-        if (pending[index]!.chatId === chatId) pending.splice(index, 1);
+        const entry = pending[index]!;
+        if (entry.kind === "snapshots" && entry.job.chatId === chatId) pending.splice(index, 1);
       }
-      if (current?.job.chatId === chatId) current.abort.abort();
+      if (current?.chatId === chatId) current.abort.abort();
     },
     dispose(): void {
       disposed = true;
+      dropPreviews(() => true);
       pending.length = 0;
       current?.abort.abort();
     },

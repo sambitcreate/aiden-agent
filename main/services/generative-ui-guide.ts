@@ -88,7 +88,7 @@ function catalogGuide(inlineVisuals: boolean): string {
           '- Width: a page is a reading column by default; pass `layout: "wide"` to workspace_artifact for dashboards and wide tables. Everything reflows with the window.',
         ]),
     inlineVisuals
-      ? "- Keep it compact, sentence case, and keep the takeaway in your prose too. Repairs Aiden made come back in the tool result: if one changed what you meant, redraw with the same title, which replaces the visual in place. For a small fix, redraw with edits (exact { old, new } replacements of the markup you last drew) instead of the whole markup."
+      ? "- Keep it compact, sentence case, and keep the takeaway in your prose too. Repairs Aiden made come back in the tool result: if one changed what you meant, redraw with the same title, which replaces the visual in place. For a small fix, redraw with edits (exact { old, new } replacements of the markup you last drew) instead of the whole markup. To check a complex visual, call `preview_visual` with its title once: it returns a picture and the measured height. Fix what it shows with one redraw; do not preview again and again."
       : "- Keep it compact and sentence case. Repairs Aiden made come back in the tool result: if one changed what you meant, save the page again with workspace_artifact operation update and the page's id.",
     "",
     "Components:",
@@ -109,7 +109,8 @@ const MODULES: Record<Exclude<GenerativeUiGuideModule, "catalog">, string> = {
 - Width: by default a visual fills the reading column (about 690px, narrower in small windows). Pass \`layout: "wide"\` (before \`html\`, so the draft streams at the right width) to span the chat pane instead (up to about 1280px) for dashboards, UI mockups, multi-panel layouts, and wide tables. Width follows the window in both, so lay out with flex/grid and percentages, never a fixed page width, and cap text line lengths yourself in wide visuals.
 - Use Aiden's kit classes so the visual matches the app: \`.aiden-card\` (borderless surface), \`.aiden-stack\` / \`.aiden-row\` / \`.aiden-grid\` (layout), \`.aiden-stat\` with \`.aiden-stat-label\` and \`.aiden-stat-value\`, \`.aiden-table\`, \`.aiden-badge\` (neutral) or \`.aiden-badge[data-color=green|red|blue|warning]\`, \`.aiden-callout[data-color=…]\`, \`.aiden-btn\` (neutral) or \`.aiden-btn[data-variant=accent|muted|transparent|destructive]\`, \`.aiden-tabs\` with \`[role=tab][aria-selected]\`, \`.aiden-input\`, \`.aiden-muted\`.
 - Use theme tokens instead of hard-coded colors: \`var(--text-primary)\`, \`var(--text-secondary)\`, \`var(--surface-well)\`, \`var(--accent)\`, \`var(--status-green)\` and their \`-surface\` fills, \`var(--chart-1)\` … \`var(--chart-8)\` for series. They follow light and dark mode live.
-- Keep it compact (usually under ~600px tall), use sentence case, and never put essential information only in color.`,
+- Keep it compact (usually under ~600px tall), use sentence case, and never put essential information only in color.
+- To check a complex visual (custom layout, canvas, many parts), call \`preview_visual\` with its title once after drawing it: it returns a picture, the measured height and any errors its page logged. Fix what it shows with one redraw under the same title; do not preview again and again.`,
   html: `## HTML structure
 - Send an HTML fragment, not a full page: one root element, then an inline \`<style>\`, the markup, and an inline \`<script>\` last.
 - No network: no CDN scripts, fonts, images, or fetch calls. Chart.js (\`Chart\`), Plotly (\`Plotly\`), and KaTeX (\`katex\`) are already loaded.
