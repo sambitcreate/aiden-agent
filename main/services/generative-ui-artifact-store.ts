@@ -632,7 +632,9 @@ export class GenerativeUiArtifactStore {
         if (added.length === 0) return heights;
         const replaced = new Set(added.map((entry) => entry.mediaId));
         return [
-          ...heights.filter((entry) => entry.chatId !== targetChatId || !replaced.has(entry.mediaId)),
+          ...heights.filter(
+            (entry) => entry.chatId !== targetChatId || !replaced.has(entry.mediaId),
+          ),
           ...added,
         ];
       });

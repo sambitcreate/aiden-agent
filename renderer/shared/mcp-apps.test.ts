@@ -393,9 +393,7 @@ test("ui/download-file messages over 256 KiB parse up to the download limit whil
     id: 1,
     method: "ui/download-file",
     params: {
-      contents: [
-        { type: "resource", resource: { uri: "file:///report.txt", blob: payload } },
-      ],
+      contents: [{ type: "resource", resource: { uri: "file:///report.txt", blob: payload } }],
     },
   });
   assert.ok(download && download.kind === "request" && download.method === "ui/download-file");
