@@ -24,6 +24,8 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "tool-output-spills.json": "threads",
   "display-image-artifacts.json": "threads",
   "generative-ui-artifacts.json": "threads",
+  "generative-ui-artifact-heights.json": "threads",
+  "mcp-apps": "threads",
   "chat-pull-requests": "threads",
   "chat-folders": "threads",
   "follow-through": "threads",

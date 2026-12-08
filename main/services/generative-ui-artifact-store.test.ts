@@ -244,3 +244,147 @@ test("unsupported durable HTML storage is never replaced with an empty database"
   assert.equal(await fs.readFile(file, "utf8"), unsupported);
   await assert.rejects(store.htmlFor("chat-1", "media-1"), /unsupported shape/iu);
 });
+
+async function storeWithVisual(
+  root: string,
+  chatId = "chat-1",
+  mediaId = "media-1",
+  now: () => number = Date.now,
+) {
+  const store = new GenerativeUiArtifactStore({ root: () => root, now });
+  await store.initialize();
+  await store.stage({ chatId, generationId: "gen-1", artifact: artifact(mediaId), html: HTML });
+  await store.commit(chatId, [mediaId]);
+  return store;
+}
+
+test("a visual's settled height is kept beside it and survives a restart", async () => {
+  const root = await storageRoot();
+  let clock = 1_000;
+  const store = await storeWithVisual(root, "chat-1", "media-1", () => clock);
+  assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
+  assert.equal(await store.rememberHeight("chat-1", "media-1", 640), true);
+  clock += 60_000;
+  assert.equal(await store.rememberHeight("chat-1", "media-1", 512), true);
+
+  const reopened = new GenerativeUiArtifactStore({ root: () => root });
+  await reopened.initialize();
+  assert.equal(await reopened.heightFor("chat-1", "media-1"), 512);
+  // The artifact file keeps its own shape, so an older build still reads it.
+  const records = JSON.parse(
+    await fs.readFile(path.join(root, "generative-ui-artifacts.json"), "utf8"),
+  ).records as Record<string, unknown>[];
+  assert.deepEqual(Object.keys(records[0]!).sort(), [
+    "artifact",
+    "chatId",
+    "committed",
+    "generationId",
+    "html",
+    "stagedAt",
+    "version",
+  ]);
+});
+
+test("only a height the frame could measure, for a visual the chat holds, is kept", async () => {
+  const root = await storageRoot();
+  const store = await storeWithVisual(root);
+  for (const height of [63, 1601, 12.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(await store.rememberHeight("chat-1", "media-1", height), false, String(height));
+  }
+  assert.equal(await store.rememberHeight("chat-2", "media-1", 300), false);
+  assert.equal(await store.rememberHeight("chat-1", "missing", 300), false);
+  assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
+  assert.equal(await store.heightFor("chat-2", "media-1"), undefined);
+});
+
+test("heights from before this release, an unreadable file or a newer shape never block visuals", async () => {
+  const root = await storageRoot();
+  // A store written before heights existed opens with none.
+  const store = await storeWithVisual(root);
+  assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
+
+  const heights = path.join(root, "generative-ui-artifact-heights.json");
+  await fs.writeFile(heights, "{", "utf8");
+  const torn = new GenerativeUiArtifactStore({ root: () => root });
+  await torn.initialize();
+  assert.deepEqual(torn.availability(), { available: true });
+  assert.equal(await torn.heightFor("chat-1", "media-1"), undefined);
+  assert.equal(await torn.rememberHeight("chat-1", "media-1", 360), true);
+  assert.equal(await torn.heightFor("chat-1", "media-1"), 360);
+
+  // Entries this build does not understand are skipped one by one.
+  await fs.writeFile(
+    heights,
+    JSON.stringify({
+      version: 2,
+      heights: [
+        { chatId: "chat-1", mediaId: "media-1", height: 480, extra: true },
+        { chatId: "chat-1", mediaId: "media-2", height: "tall" },
+        "junk",
+      ],
+    }),
+    "utf8",
+  );
+  const newer = new GenerativeUiArtifactStore({ root: () => root });
+  await newer.initialize();
+  assert.equal(await newer.heightFor("chat-1", "media-1"), 480);
+  assert.equal(await newer.heightFor("chat-1", "media-2"), undefined);
+});
+
+test("a visual whose height keeps changing rewrites the file at most once every 5 s", async () => {
+  const root = await storageRoot();
+  let clock = 0;
+  const store = await storeWithVisual(root, "chat-1", "media-1", () => clock);
+  await store.rememberHeight("chat-1", "media-1", 300);
+  const file = path.join(root, "generative-ui-artifact-heights.json");
+  const written = await fs.stat(file);
+  clock += 1_000;
+  assert.equal(await store.rememberHeight("chat-1", "media-1", 310), false);
+  clock += 1_000;
+  assert.equal(await store.rememberHeight("chat-1", "media-1", 320), false);
+  assert.equal(await store.heightFor("chat-1", "media-1"), 300);
+  assert.equal((await fs.stat(file)).mtimeMs, written.mtimeMs);
+  clock += 5_000;
+  assert.equal(await store.rememberHeight("chat-1", "media-1", 330), true);
+  assert.equal(await store.heightFor("chat-1", "media-1"), 330);
+});
+
+test("a height written as its chat is deleted never outlives the chat", async () => {
+  const root = await storageRoot();
+  const store = await storeWithVisual(root);
+  // The frame's unmount write races the delete; whichever runs first, none is left.
+  const [written] = await Promise.all([
+    store.rememberHeight("chat-1", "media-1", 420),
+    store.deleteChat("chat-1"),
+  ]);
+  assert.equal(written, true);
+  assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
+  await store.stage({
+    chatId: "chat-1",
+    generationId: "gen-2",
+    artifact: artifact("media-1"),
+    html: HTML,
+  });
+  const [, late] = await Promise.all([
+    store.deleteChat("chat-1"),
+    store.rememberHeight("chat-1", "media-1", 420),
+  ]);
+  assert.equal(late, false, "the visual is gone by the time the write runs");
+  assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
+  const reopened = new GenerativeUiArtifactStore({ root: () => root });
+  await reopened.initialize();
+  assert.equal(await reopened.heightFor("chat-1", "media-1"), undefined);
+});
+
+test("heights go with their chat and follow a copied visual", async () => {
+  const root = await storageRoot();
+  const store = await storeWithVisual(root);
+  await store.rememberHeight("chat-1", "media-1", 700);
+  const [copy] = await store.duplicateChat("chat-1", "chat-2");
+  assert.ok(copy);
+  assert.equal(await store.heightFor("chat-2", copy.mediaId), 700);
+
+  await store.deleteChat("chat-1");
+  assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
+  assert.equal(await store.heightFor("chat-2", copy.mediaId), 700);
+});

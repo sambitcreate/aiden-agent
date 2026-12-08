@@ -5,16 +5,23 @@
  */
 import path from "node:path";
 
-import { app } from "../../platform.js";
+import { app, logger } from "../../platform.js";
 import { AntigravityService } from "./service.js";
 export { ANTIGRAVITY_DISABLE_FLAG, antigravityEnabled, antigravityProvider } from "./provider.js";
 
 let service: AntigravityService | undefined;
 
 export function antigravityService(): AntigravityService {
-  service ??= new AntigravityService({
-    baseDir: path.join(app.getPath("userData"), "acp", "antigravity"),
-  });
+  if (!service) {
+    service = new AntigravityService({
+      baseDir: path.join(app.getPath("userData"), "acp", "antigravity"),
+    });
+    service.runtime.onBridgeOmissions = (omissions) =>
+      logger.warn(
+        "acp",
+        `Some of Aiden's tools were left off the agent's tool bridge: ${omissions.join("; ")}`,
+      );
+  }
   return service;
 }
 

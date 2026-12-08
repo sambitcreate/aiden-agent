@@ -51,17 +51,26 @@ import {
 } from "./generative-ui-script-check.js";
 import { displayedAssistantHtmlUsage } from "./generative-ui-usage.js";
 import { visualRoutingRule } from "./visual-routing.js";
+import {
+  createDrawnVisuals,
+  createPreviewVisualTool,
+  type PreviewVisualToolOptions,
+} from "./preview-visual-tool.js";
 
 export { displayedAssistantHtmlUsage };
 
 export const GENERATIVE_UI_EXTENSION_ID = "aiden.gui.generative-ui";
-export const VISUALIZE_GUIDE_TOOL_NAME = "visualize_guide" as const;
 import {
+  PREVIEW_VISUAL_TOOL_NAME,
   RENDER_ARTIFACT_TOOL_NAME,
   RENDER_UI_TOOL_NAME,
+  VISUALIZE_GUIDE_TOOL_NAME,
 } from "../../renderer/shared/generative-ui.js";
 
+export { VISUALIZE_GUIDE_TOOL_NAME };
+
 export const GENERATIVE_UI_TOOL_NAME = RENDER_ARTIFACT_TOOL_NAME;
+export { PREVIEW_VISUAL_TOOL_NAME };
 
 const WINDOWS_ABSOLUTE_PATH = /^[a-z]:[\\/]/iu;
 const HTML_EXTENSIONS = new Set([".html", ".htm"]);
@@ -95,9 +104,11 @@ export function shouldEnableGenerativeUiExtension(scope: GenerativeUiExtensionSc
   );
 }
 
+/** Refused in an On request turn without /visualize; such a turn draws nothing to preview. */
 const ON_REQUEST_DRAWING_TOOLS: ReadonlySet<string> = new Set([
   RENDER_ARTIFACT_TOOL_NAME,
   RENDER_UI_TOOL_NAME,
+  PREVIEW_VISUAL_TOOL_NAME,
 ]);
 
 /**
@@ -206,10 +217,25 @@ export interface GenerativeUiExtensionOptions {
   workspaceArtifacts?: boolean;
   /** The image tools are offered this turn: pictures come from them (see `visualRoutingRule`). */
   images?: boolean;
+  /**
+   * Draws a visual of this reply off screen for preview_visual. Without it the
+   * tool is still declared and says previews are unavailable.
+   */
+  capturePreview?: PreviewVisualToolOptions["capture"];
+  /** The model reads images, so preview_visual returns the picture too. */
+  supportsImages?: boolean;
 }
 
 const ON_REQUEST_VISUALS_NOTE =
-  " Inline visuals are set to On request: draw one only in a turn where the person used /visualize. In other turns render_artifact and render_ui are refused, so answer in text.";
+  " Inline visuals are set to On request: draw one only in a turn where the person used /visualize. In other turns render_artifact, render_ui and preview_visual are refused, so answer in text.";
+
+/** The same tool, with each run tracked so a preview waits for a draw still running. */
+function trackedDrawing(declared: AgentTool, drawn: ReturnType<typeof createDrawnVisuals>) {
+  return {
+    ...declared,
+    execute: (...args: Parameters<AgentTool["execute"]>) => drawn.track(declared.execute(...args)),
+  } satisfies AgentTool;
+}
 
 /** The same tool, refusing to run when `turn` does not allow it. The host refuses first, in its tool-call check. */
 function refusedOffRequest<T extends AgentTool>(
@@ -381,6 +407,8 @@ export function createGenerativeUiExtensionRuntime(options: GenerativeUiExtensio
     string,
     { mediaId: string; size: number; toolCallId: string }
   >();
+  /** What this reply has drawn, for preview_visual. */
+  const drawn = createDrawnVisuals();
   const designCanvas = options.designCanvas === true;
   const designModeOffered = !designCanvas && options.designModeOffered === true;
   const routing = visualRoutingRule({
@@ -552,6 +580,7 @@ export function createGenerativeUiExtensionRuntime(options: GenerativeUiExtensio
               displayedBytes = nextBytes;
               titlesInGeneration.set(title, { ...replacing, size });
             }
+            if (presented) drawn.record({ kind: "html", title, visualId: mediaId, layout });
             return {
               content: [
                 {
@@ -578,6 +607,12 @@ export function createGenerativeUiExtensionRuntime(options: GenerativeUiExtensio
   );
 
   const guideTool = createVisualizeGuideTool();
+  const onUiVisual = options.onUiVisual;
+  const previewTool = createPreviewVisualTool({
+    drawn,
+    ...(options.capturePreview ? { capture: options.capturePreview } : {}),
+    supportsImages: options.supportsImages === true,
+  });
 
   return {
     turnNote: generativeUiTurnNote({
@@ -598,27 +633,56 @@ export function createGenerativeUiExtensionRuntime(options: GenerativeUiExtensio
           : designModeOffered
             ? "a dashboard, multi-panel layout, or wide table"
             : "a dashboard, UI mockup, multi-panel layout, or wide table") +
-        ", and it will span the chat pane and follow the window size. Either way its width changes with the window, so build it fluid. Before your first visual in a conversation, call visualize_guide with the modules you need (catalog for render_ui; design, html, charts, interactive for render_artifact). Keep the reply complete without the visual: state the key takeaway in a sentence. Never load remote scripts or call network APIs from a visual, and do not claim inline visuals are unavailable while these tools are present." +
+        ", and it will span the chat pane and follow the window size. Either way its width changes with the window, so build it fluid. Before your first visual in a conversation, call visualize_guide with the modules you need (catalog for render_ui; design, html, charts, interactive for render_artifact). Keep the reply complete without the visual: state the key takeaway in a sentence. After drawing a complex visual you may check it once with preview_visual (its picture and measured height); fix what it shows with one redraw, and do not loop. Never load remote scripts or call network APIs from a visual, and do not claim inline visuals are unavailable while these tools are present." +
         (routing ? ` ${routing}` : "") +
         (designCanvas
           ? " Keep inline visuals to small charts, diagrams or widgets that support your reply."
           : "") +
         (options.onRequest ? ON_REQUEST_VISUALS_NOTE : ""),
-      tools: (options.onUiVisual
+      tools: (onUiVisual
         ? [
-            declareOnDemandLoadNotes(tool, visualizeGuideLoadNotes(RENDER_ARTIFACT_GUIDE_MODULES)),
-            declareOnDemandLoadNotes(
-              createRenderUiTool({
-                namespace: `${artifactNamespace}:ui`,
-                existingChatUiCount: options.existingChatUiCount ?? 0,
-                onUiVisual: options.onUiVisual,
-              }),
-              visualizeGuideLoadNotes(["catalog"]),
+            trackedDrawing(
+              declareOnDemandLoadNotes(
+                tool,
+                visualizeGuideLoadNotes(RENDER_ARTIFACT_GUIDE_MODULES),
+              ),
+              drawn,
             ),
+            trackedDrawing(
+              declareOnDemandLoadNotes(
+                createRenderUiTool({
+                  namespace: `${artifactNamespace}:ui`,
+                  existingChatUiCount: options.existingChatUiCount ?? 0,
+                  onUiVisual: async (visual, context) => {
+                    const presented = (await onUiVisual(visual, context)) !== false;
+                    if (presented) {
+                      drawn.record({
+                        kind: "ui",
+                        title: visual.title,
+                        visualId: visual.id,
+                        layout: visual.layout === "wide" ? "wide" : "column",
+                        visual,
+                      });
+                    }
+                    return presented;
+                  },
+                }),
+                visualizeGuideLoadNotes(["catalog"]),
+              ),
+              drawn,
+            ),
+            previewTool,
             guideTool,
           ]
         : [
-            declareOnDemandLoadNotes(tool, visualizeGuideLoadNotes(RENDER_ARTIFACT_GUIDE_MODULES)),
+            trackedDrawing(
+              declareOnDemandLoadNotes(
+                tool,
+                visualizeGuideLoadNotes(RENDER_ARTIFACT_GUIDE_MODULES),
+              ),
+              drawn,
+            ),
+            previewTool,
             guideTool,
           ]
       ).map((declared) =>

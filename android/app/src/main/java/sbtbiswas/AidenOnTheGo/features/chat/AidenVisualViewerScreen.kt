@@ -4,12 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
+import android.view.Choreographer
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
 import android.webkit.GeolocationPermissions
-import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -67,6 +70,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
@@ -176,6 +181,8 @@ internal fun AidenVisualViewerScreen(
             is AidenVisualBridgeMessage.OpenUrl -> {
                 if (throttle.tryAcquire()) pendingUrl = message.url
             }
+            // Full screen, the page scrolls inside the viewer.
+            is AidenVisualBridgeMessage.Resize -> Unit
         }
         Unit
     }
@@ -262,74 +269,90 @@ internal fun AidenVisualViewerScreen(
         }
 
         pendingPrompt?.let { prompt ->
-            AlertDialog(
-                onDismissRequest = { pendingPrompt = null },
-                title = { Text(stringResource(R.string.chat_visual_prompt_title)) },
-                text = {
-                    Column(
-                        modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.chat_visual_prompt_body),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.secondary
-                        )
-                        Text(
-                            text = stringResource(R.string.chat_visual_prompt_quote, prompt),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.foreground
-                        )
-                    }
+            AidenVisualPromptDialog(
+                prompt = prompt,
+                onAdd = {
+                    pendingPrompt = null
+                    onAddToMessage?.invoke(prompt)
                 },
-                confirmButton = {
-                    AidenDialogConfirmButton(
-                        text = stringResource(R.string.chat_visual_prompt_add),
-                        onClick = {
-                            pendingPrompt = null
-                            onAddToMessage?.invoke(prompt)
-                        }
-                    )
-                },
-                dismissButton = {
-                    AidenDialogDismissButton(
-                        text = stringResource(R.string.chat_visual_prompt_dismiss),
-                        onClick = { pendingPrompt = null }
-                    )
-                },
-                shape = AidenShape.Dialog,
-                containerColor = palette.raised
+                onDismiss = { pendingPrompt = null }
             )
         }
 
         pendingUrl?.let { url ->
-            AlertDialog(
-                onDismissRequest = { pendingUrl = null },
-                title = { Text(stringResource(R.string.chat_visual_link_title)) },
-                text = {
-                    Text(
-                        text = url,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.secondary,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            AidenVisualLinkDialog(
+                url = url,
+                onOpen = {
+                    pendingUrl = null
+                    openAidenVisualLink(context, url)
                 },
-                confirmButton = {
-                    AidenDialogConfirmButton(
-                        text = stringResource(R.string.chat_visual_link_open),
-                        onClick = {
-                            pendingUrl = null
-                            openAidenVisualLink(context, url)
-                        }
-                    )
-                },
-                dismissButton = { AidenDialogDismissButton(onClick = { pendingUrl = null }) },
-                shape = AidenShape.Dialog,
-                containerColor = palette.raised
+                onDismiss = { pendingUrl = null }
             )
         }
     }
+}
+
+/**
+ * A follow-up a visual suggests, quoted for the person to add to the composer
+ * or dismiss. It is never sent by itself.
+ */
+@Composable
+internal fun AidenVisualPromptDialog(prompt: String, onAdd: () -> Unit, onDismiss: () -> Unit) {
+    val palette = AidenTheme.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_visual_prompt_title)) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_visual_prompt_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary
+                )
+                Text(
+                    text = stringResource(R.string.chat_visual_prompt_quote, prompt),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = palette.foreground
+                )
+            }
+        },
+        confirmButton = {
+            AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_prompt_add), onClick = onAdd)
+        },
+        dismissButton = {
+            AidenDialogDismissButton(text = stringResource(R.string.chat_visual_prompt_dismiss), onClick = onDismiss)
+        },
+        shape = AidenShape.Dialog,
+        containerColor = palette.raised
+    )
+}
+
+/** A link a visual asks to open; it opens in the browser only after the person agrees. */
+@Composable
+internal fun AidenVisualLinkDialog(url: String, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val palette = AidenTheme.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_visual_link_title)) },
+        text = {
+            Text(
+                text = url,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.secondary,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        confirmButton = {
+            AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_link_open), onClick = onOpen)
+        },
+        dismissButton = { AidenDialogDismissButton(onClick = onDismiss) },
+        shape = AidenShape.Dialog,
+        containerColor = palette.raised
+    )
 }
 
 @Composable
@@ -376,42 +399,94 @@ private fun AidenVisualViewerMessage(text: String, onRetry: () -> Unit) {
     }
 }
 
+/**
+ * The viewer page in a locked-down [WebView]. It hears the page only through a
+ * main-frame `AidenVisualBridge` listener, so the sandboxed guest frame can't
+ * post on it. [inline] is a chat row's live visual: the row sizes it from the
+ * page's reported height, so it neither scrolls nor keeps a drag from the
+ * chat, and it takes prompts and links only right after a touch on it
+ * ([AidenVisualMessageRelay]). A WebView too old for the listener counts as gone.
+ */
 @Composable
-private fun AidenVisualWebView(
+internal fun AidenVisualWebView(
     html: String,
     onMessage: (AidenVisualBridgeMessage) -> Unit,
     onRendererGone: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inline: Boolean = false
 ) {
     val currentOnMessage by rememberUpdatedState(onMessage)
     val currentOnRendererGone by rememberUpdatedState(onRendererGone)
-    val bridge = remember { AidenVisualBridgeInterface { message -> currentOnMessage(message) } }
-    DisposableEffect(bridge) {
-        onDispose { bridge.close() }
+    val relay = remember {
+        AidenVisualMessageRelay(
+            inline = inline,
+            clock = SystemClock::uptimeMillis,
+            frames = AidenChoreographerFrames()
+        ) { message -> currentOnMessage(message) }
+    }
+    DisposableEffect(relay) {
+        onDispose { relay.close() }
     }
     AndroidView(
         factory = { context ->
-            createAidenVisualWebView(context, bridge) { currentOnRendererGone() }.also { webView ->
+            createAidenVisualWebView(context, inline, relay) { currentOnRendererGone() }.also { webView ->
+                if (!aidenVisualViewerSupported()) {
+                    webView.post { currentOnRendererGone() }
+                    return@also
+                }
+                if (inline && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(webView, INLINE_LAYOUT_SCRIPT, setOf("*"))
+                }
+                WebViewCompat.addWebMessageListener(
+                    webView,
+                    AIDEN_VISUAL_BRIDGE_NAME,
+                    // The page has an opaque origin; the listener itself drops subframes.
+                    setOf("*")
+                ) { _, message, _, isMainFrame, _ ->
+                    if (!isMainFrame) return@addWebMessageListener
+                    val parsed = message.data?.let(AidenVisualBridgeMessage::parse) ?: return@addWebMessageListener
+                    relay.receive(parsed)
+                }
                 // No base URL: the page gets an opaque origin and nothing to resolve against.
                 webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
             }
         },
         modifier = modifier,
         onRelease = { webView ->
+            relay.close()
             webView.stopLoading()
-            webView.removeJavascriptInterface(AIDEN_VISUAL_BRIDGE_NAME)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(webView, AIDEN_VISUAL_BRIDGE_NAME)
+            }
             webView.webChromeClient = null
             webView.destroy()
         }
     )
 }
 
-@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+/** Whether this device's WebView can carry the viewer's main-frame channel. */
+internal fun aidenVisualViewerSupported(): Boolean =
+    runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }.getOrDefault(false)
+
+/**
+ * Inline, the viewer's root never scrolls: a visual taller than the row is
+ * cut off (the expand button shows all of it), and a drag on it moves the chat.
+ */
+private const val INLINE_LAYOUT_SCRIPT = """
+if (window.top === window) {
+  const style = document.createElement("style");
+  style.textContent = "#root { overflow: hidden !important; overscroll-behavior: auto !important; }";
+  document.documentElement.appendChild(style);
+}
+"""
+
+@SuppressLint("SetJavaScriptEnabled")
 private fun createAidenVisualWebView(
     context: Context,
-    bridge: AidenVisualBridgeInterface,
+    inline: Boolean,
+    relay: AidenVisualMessageRelay,
     onRendererGone: () -> Unit
-): WebView = WebView(context).apply {
+): WebView = (if (inline) AidenInlineWebView(context, relay::touched) else WebView(context)).apply {
     settings.apply {
         javaScriptEnabled = true
         allowFileAccess = false
@@ -427,30 +502,179 @@ private fun createAidenVisualWebView(
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
     webViewClient = AidenVisualWebViewClient(onRendererGone)
     webChromeClient = AidenVisualWebChromeClient()
-    addJavascriptInterface(bridge, AIDEN_VISUAL_BRIDGE_NAME)
+    if (inline) {
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = android.view.View.OVER_SCROLL_NEVER
+    }
 }
 
 /**
- * The one object the page can reach. JavaScript interface calls arrive on a WebView
- * background thread, so parsed messages hop to the main thread, and nothing is
- * delivered once the viewer has gone.
+ * A chat row's web view. It never scrolls itself, notes each act of the
+ * person's for [AidenVisualMessageRelay] (a touch, a TalkBack or Switch Access
+ * click on the page, or Enter or Space from a keyboard), and never keeps the
+ * chat from taking a drag: the page may ask its parents not to intercept
+ * (Chromium does while it handles a gesture), and this withdraws the request
+ * after every event, so a vertical drag that starts on a visual still scrolls
+ * the transcript.
  */
-private class AidenVisualBridgeInterface(
+@SuppressLint("ViewConstructor")
+private class AidenInlineWebView(
+    context: Context,
+    private val onActivation: () -> Unit
+) : WebView(context) {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        onActivation()
+        val handled = super.dispatchTouchEvent(event)
+        parent?.requestDisallowInterceptTouchEvent(false)
+        return handled
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode in ACTIVATION_KEYS) onActivation()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? {
+        val provider = super.getAccessibilityNodeProvider() ?: return null
+        return AidenActivationNodeProvider(provider, onActivation)
+    }
+
+    override fun overScrollBy(
+        deltaX: Int,
+        deltaY: Int,
+        scrollX: Int,
+        scrollY: Int,
+        scrollRangeX: Int,
+        scrollRangeY: Int,
+        maxOverScrollX: Int,
+        maxOverScrollY: Int,
+        isTouchEvent: Boolean
+    ): Boolean = false
+
+    override fun scrollTo(x: Int, y: Int) {
+        super.scrollTo(0, 0)
+    }
+
+    private companion object {
+        val ACTIVATION_KEYS = setOf(
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_DPAD_CENTER
+        )
+    }
+}
+
+/** The page's accessibility nodes, unchanged, noting each click a service performs on one. */
+private class AidenActivationNodeProvider(
+    private val provider: AccessibilityNodeProvider,
+    private val onActivation: () -> Unit
+) : AccessibilityNodeProvider() {
+    override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? =
+        provider.createAccessibilityNodeInfo(virtualViewId)
+
+    override fun findAccessibilityNodeInfosByText(text: String?, virtualViewId: Int): MutableList<AccessibilityNodeInfo>? =
+        provider.findAccessibilityNodeInfosByText(text, virtualViewId)
+
+    override fun findFocus(focus: Int): AccessibilityNodeInfo? = provider.findFocus(focus)
+
+    override fun addExtraDataToAccessibilityNodeInfo(
+        virtualViewId: Int,
+        info: AccessibilityNodeInfo?,
+        extraDataKey: String?,
+        arguments: Bundle?
+    ) {
+        provider.addExtraDataToAccessibilityNodeInfo(virtualViewId, info, extraDataKey, arguments)
+    }
+
+    override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+        if (action == AccessibilityNodeInfo.ACTION_CLICK || action == AccessibilityNodeInfo.ACTION_LONG_CLICK) {
+            onActivation()
+        }
+        return provider.performAction(virtualViewId, action, arguments)
+    }
+}
+
+/** Runs a callback on the next frame; at most one waits at a time. */
+internal interface AidenFrameScheduler {
+    fun post(callback: () -> Unit)
+    fun cancel()
+}
+
+private class AidenChoreographerFrames : AidenFrameScheduler {
+    private var pending: Choreographer.FrameCallback? = null
+
+    override fun post(callback: () -> Unit) {
+        cancel()
+        val frame = Choreographer.FrameCallback {
+            pending = null
+            callback()
+        }
+        pending = frame
+        Choreographer.getInstance().postFrameCallback(frame)
+    }
+
+    override fun cancel() {
+        pending?.let { Choreographer.getInstance().removeFrameCallback(it) }
+        pending = null
+    }
+}
+
+/**
+ * Hands the page's messages on, on the main thread. Heights wait for the next
+ * frame, so a burst becomes one, and heights that move less than a point are
+ * dropped; anything else first hands on the waiting height, so `ready` always
+ * follows it. Inline, prompts and links count only within a second of a touch
+ * on the web view ([AidenInlineVisualGate]), so a page can't raise a dialog
+ * just because its row scrolled into view. Nothing is delivered once closed.
+ */
+internal class AidenVisualMessageRelay(
+    private val inline: Boolean,
+    private val clock: () -> Long,
+    private val frames: AidenFrameScheduler,
     private val onMessage: (AidenVisualBridgeMessage) -> Unit
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    @Volatile private var open = true
+    private val gate = AidenInlineVisualGate()
+    private var pendingHeight: Float? = null
+    private var open = true
+
+    fun touched() {
+        gate.touched(clock())
+    }
+
+    fun receive(message: AidenVisualBridgeMessage) {
+        if (!open) return
+        when (message) {
+            is AidenVisualBridgeMessage.Resize -> {
+                val waiting = pendingHeight != null
+                pendingHeight = message.height
+                if (!waiting) frames.post { flushHeight() }
+            }
+            is AidenVisualBridgeMessage.Prompt, is AidenVisualBridgeMessage.OpenUrl -> {
+                if (inline && !gate.admitsAction(clock())) return
+                flushHeight()
+                onMessage(message)
+            }
+            AidenVisualBridgeMessage.Ready -> {
+                flushHeight()
+                onMessage(message)
+            }
+        }
+    }
 
     fun close() {
         open = false
-        mainHandler.removeCallbacksAndMessages(null)
+        pendingHeight = null
+        frames.cancel()
     }
 
-    @JavascriptInterface
-    fun postMessage(json: String?) {
-        if (!open || json == null) return
-        val message = AidenVisualBridgeMessage.parse(json) ?: return
-        mainHandler.post { if (open) onMessage(message) }
+    private fun flushHeight() {
+        val height = pendingHeight ?: return
+        pendingHeight = null
+        frames.cancel()
+        if (!open) return
+        gate.height(height)?.let { onMessage(AidenVisualBridgeMessage.Resize(it)) }
     }
 }
 
@@ -527,7 +751,7 @@ private class AidenVisualWebChromeClient : WebChromeClient() {
     }
 }
 
-private fun openAidenVisualLink(context: Context, url: String) {
+internal fun openAidenVisualLink(context: Context, url: String) {
     // Checked again here: only a confirmed https link without user info leaves the app.
     if (!AidenVisualBridgeMessage.isOpenableUrl(url)) return
     try {

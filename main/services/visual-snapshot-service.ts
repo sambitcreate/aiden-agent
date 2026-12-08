@@ -1,4 +1,8 @@
-import type { VisualSnapshotJob } from "./visual-snapshot-core.js";
+import type {
+  VisualPreviewJob,
+  VisualPreviewOutcome,
+  VisualSnapshotJob,
+} from "./visual-snapshot-core.js";
 
 /**
  * The process-wide snapshot queue, installed by the main process at startup.
@@ -7,6 +11,7 @@ import type { VisualSnapshotJob } from "./visual-snapshot-core.js";
  */
 interface SnapshotQueue {
   enqueue(job: VisualSnapshotJob): void;
+  preview(job: VisualPreviewJob, signal?: AbortSignal): Promise<VisualPreviewOutcome>;
   cancelChat(chatId: string): void;
   dispose(): void;
   idle(): Promise<void>;
@@ -21,6 +26,19 @@ export function installVisualSnapshotQueue(queue: SnapshotQueue): void {
 /** Best-effort and non-blocking: never delays the reply it follows. */
 export function enqueueVisualSnapshots(job: VisualSnapshotJob): void {
   installed?.enqueue(job);
+}
+
+/**
+ * Draws one visual now for `preview_visual`. "unavailable" until the desktop
+ * installs its capture window, and always in a process without one.
+ */
+export function previewVisualSnapshot(
+  job: VisualPreviewJob,
+  signal?: AbortSignal,
+): Promise<VisualPreviewOutcome> {
+  return installed
+    ? installed.preview(job, signal)
+    : Promise.resolve({ status: "unavailable" as const });
 }
 
 export function cancelVisualSnapshots(chatId: string): void {

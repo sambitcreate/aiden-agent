@@ -27,7 +27,6 @@ class AidenVisualViewerModelTest {
     fun ignoresUnknownTypesAndMalformedMessages() {
         val ignored = listOf(
             """{"type":"sendPrompt","text":"hi"}""",
-            """{"type":"resize","height":300}""",
             """{"type":"READY"}""",
             """{"type":1}""",
             """{"text":"no type"}""",

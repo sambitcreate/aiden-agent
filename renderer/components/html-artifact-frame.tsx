@@ -35,6 +35,8 @@ export { primeInlineVisualPreview, rememberDraftHeight, type GuestPromptHandler 
 
 /** A Tab this recent explains focus arriving in a guest; anything else was a click. */
 const TAB_FOCUS_WINDOW_MS = 500;
+/** A visual whose height has not changed for this long has settled, and its height is kept. */
+const VISUAL_HEIGHT_SETTLE_MS = 1_000;
 
 function postThemeTo(
   guest: Window,
@@ -227,12 +229,14 @@ function HtmlArtifactFrameImpl({
   const [src, setSrc] = React.useState<string | null>(
     () => cachedPreview(chatId, artifact)?.src ?? null,
   );
-  const [height, setHeight] = React.useState<number>(
+  const [seededHeight] = React.useState<number | undefined>(
     () =>
       cachedPreview(chatId, artifact)?.height ??
-      (placementCallId ? takeDraftHeight(placementCallId) : undefined) ??
-      INITIAL_VISUAL_HEIGHT,
+      (placementCallId ? takeDraftHeight(placementCallId) : undefined),
   );
+  /** This session already measured the visual (or its draft), which beats a stored height. */
+  const seededRef = React.useRef(seededHeight !== undefined);
+  const [height, setHeight] = React.useState<number>(seededHeight ?? INITIAL_VISUAL_HEIGHT);
   const [settledArtifactId, setSettledArtifactId] = React.useState<string | null>(() =>
     cachedPreview(chatId, artifact)?.height !== undefined ? artifact.id : null,
   );
@@ -268,14 +272,59 @@ function HtmlArtifactFrameImpl({
     setPendingFollowUp(null);
   }, [artifact.mediaId, onGuestPrompt, pendingFollowUp]);
 
+  // The settled height is kept in main so a reload opens the frame at its size
+  // instead of growing it. A mounted frame writes at most twice: when the
+  // guest first stops resizing, and its latest height when it unmounts. Each
+  // write happens only when the height changed, and never from the expanded
+  // view, whose width differs. Window resizes and animated visuals in between
+  // write nothing.
+  const measuredRef = React.useRef(false);
+  const expandedRef = React.useRef(expanded);
+  React.useLayoutEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
+  const persistedHeightRef = React.useRef<number | undefined>(undefined);
+  const pendingHeightRef = React.useRef<number | undefined>(undefined);
+  const persistTimerRef = React.useRef<number | undefined>(undefined);
+  const settledWriteDoneRef = React.useRef(false);
+  React.useLayoutEffect(() => {
+    settledWriteDoneRef.current = false;
+  }, [chatId, artifact.mediaId, artifact.id]);
+  const persistHeight = React.useCallback(() => {
+    persistTimerRef.current = undefined;
+    const next = pendingHeightRef.current;
+    pendingHeightRef.current = undefined;
+    if (next === undefined) return;
+    settledWriteDoneRef.current = true;
+    if (next === persistedHeightRef.current) return;
+    persistedHeightRef.current = next;
+    void chatsApi.rememberHtmlArtifactHeight(chatId, artifact.mediaId, next).catch(() => {
+      // Only the next first paint's size hint is lost.
+    });
+  }, [artifact.mediaId, chatId]);
+  React.useEffect(
+    () => () => {
+      if (persistTimerRef.current !== undefined) window.clearTimeout(persistTimerRef.current);
+      persistHeight();
+    },
+    [persistHeight],
+  );
+
   const recordHeight = React.useCallback(
     (next: number) => {
+      measuredRef.current = true;
       setHeight(next);
       setSettledArtifactId(artifact.id);
       const cached = previewCache.get(cacheKey(chatId, artifact.mediaId));
       if (cached?.id === artifact.id) cached.height = next;
+      if (expandedRef.current) return;
+      pendingHeightRef.current = next;
+      // After the first settled write, the latest height waits for the unmount.
+      if (settledWriteDoneRef.current) return;
+      if (persistTimerRef.current !== undefined) window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = window.setTimeout(persistHeight, VISUAL_HEIGHT_SETTLE_MS);
     },
-    [artifact.id, artifact.mediaId, chatId],
+    [artifact.id, artifact.mediaId, chatId, persistHeight],
   );
 
   React.useEffect(() => {
@@ -313,11 +362,20 @@ function HtmlArtifactFrameImpl({
           setError({ kind: "preview", message: "This visualization is no longer available." });
           return;
         }
+        // Open at the height it last settled at, unless the guest (or a
+        // streaming draft) has already measured it in this session.
+        const stored =
+          typeof result.height === "number" && !seededRef.current && !measuredRef.current
+            ? clampInlineVisualHeight(result.height)
+            : undefined;
+        if (typeof result.height === "number") persistedHeightRef.current = result.height;
         storePreview(cacheKey(chatId, artifact.mediaId), {
           id: artifact.id,
           src: result.src,
           fetchedAt: Date.now(),
+          ...(stored === undefined ? {} : { height: stored }),
         });
+        if (stored !== undefined) setHeight(stored);
         setError(null);
         setSrc(result.src);
       })

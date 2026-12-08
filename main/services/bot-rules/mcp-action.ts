@@ -44,7 +44,7 @@ function annotationsOf(value: unknown): McpAnnotations | undefined {
 export async function describeMcpAction(
   name: string,
   args: unknown,
-  facts: BotToolFacts,
+  facts: Pick<BotToolFacts, "authority" | "mcpTools" | "mcpToolDescriptor">,
 ): Promise<BotClassifiableAction | undefined> {
   const grant = (await facts.mcpTools()).get(name);
   if (grant === undefined || grant.effect !== "mutating") return undefined;

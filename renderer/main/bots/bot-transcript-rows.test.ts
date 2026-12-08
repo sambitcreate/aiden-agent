@@ -576,3 +576,45 @@ test("Bot message rows start separate turns and preserve display-only saved answ
   );
   assert.ok(rows.some((r) => r.kind === "bot_message_status" && r.text === "Read me"));
 });
+
+test("a turn's finished calls get one apps row above its answer at every activity level, with each call's window", () => {
+  const call = (id: string, at: number, callId: string): BotTranscriptEntry => ({
+    id,
+    type: "assistant",
+    text: "",
+    toolCalls: [{ id: callId, name: "weather__forecast", kind: "app", label: "Used Weather" }],
+    stopReason: "toolUse",
+    at,
+  });
+  const done = (id: string, callId: string, ok = true): BotTranscriptEntry => ({
+    id,
+    type: "tool_result",
+    toolCallId: callId,
+    toolName: "weather__forecast",
+    isError: !ok,
+    status: ok ? "ok" : "failed",
+  });
+  const entries = [
+    userAt("u1", "Weather?", 100),
+    call("a1", 110, "call_0"),
+    done("r1", "call_0"),
+    answerAt("a2", "Sunny.", 130),
+    userAt("u2", "Again?", 200),
+    // The provider reused the id; this call failed, so it has no app.
+    call("a3", 210, "call_0"),
+    done("r3", "call_0", false),
+    answerAt("a4", "Sorry.", 230),
+  ];
+  for (const level of ["quiet", "summary", "detailed"] as const) {
+    const rows = botTranscriptRows(entries, null, { running: false, level });
+    const apps = rows.filter((row) => row.kind === "mcp_apps");
+    assert.equal(apps.length, 1, level);
+    assert.deepEqual(apps[0], {
+      kind: "mcp_apps",
+      id: "u1:apps",
+      calls: [{ id: "call_0", since: 110, until: 210 }],
+    });
+    const at = rows.indexOf(apps[0]!);
+    assert.equal(rows[at + 1]?.id, "a2", level);
+  }
+});

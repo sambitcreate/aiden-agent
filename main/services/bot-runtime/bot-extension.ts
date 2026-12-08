@@ -1,4 +1,5 @@
 import { BOT_CHAT_ENDING_REQUEST_PREFIX } from "../../../renderer/shared/bot-workspace-chats.js";
+import { mcpAppCaptureToken } from "../mcp-apps-ledger.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { homedir } from "node:os";
 import {
@@ -496,6 +497,19 @@ export interface BotExtensionDeps {
   promptTail?(botId: string, offered: BotOfferedTools): Promise<string>;
   /** The Bot gave a final answer. Called without waiting; must not throw. */
   afterReply?(botId: string): void;
+  /**
+   * A tool call whose result names an MCP app (`details.mcpAppCapture`)
+   * finished: the MCP Apps host takes the app. `requestIds` are the inputs
+   * the run serves (empty when unreadable), so an app from a turn nobody
+   * started at this desk never mounts on its own. Called without waiting;
+   * must not throw.
+   */
+  toolFinished?(
+    botId: string,
+    callId: string,
+    details: unknown,
+    requestIds: readonly (string | undefined)[],
+  ): void;
   /** Awaited host peer outcome observation; never creates a new model request. */
   peerReply?(botId: string, message: AssistantMessage, taskId: string): Promise<void>;
   /**
@@ -2234,6 +2248,19 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         // Pi Durable 1.5 also runs afterTool on the error results it writes
         // itself; the tool never ran, so PostToolUse stays out of those.
         if (harnessWrittenToolResult(result)) return undefined;
+        if (!result.isError && deps.toolFinished && mcpAppCaptureToken(result.details)) {
+          let requestIds: readonly (string | undefined)[] = [];
+          try {
+            requestIds = await runRequestIds(api, context);
+          } catch {
+            // Unknown inputs count as nobody here: the app waits for Open app.
+          }
+          try {
+            deps.toolFinished(botId, call.id, result.details, requestIds);
+          } catch {
+            // An app is extra; it never fails the tool call.
+          }
+        }
         const hint =
           executed && !result.isError ? await settledHint(executed, api, context) : undefined;
         const additions = [

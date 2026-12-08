@@ -133,7 +133,21 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   const limit = input.reconstructionChars ?? DEFAULT_RECONSTRUCTION_CHARS;
   const prompt: ContentBlock[] = [];
   const trailingResults = latestIndex < messages.length - 1;
-  const historyEnd = trailingResults ? messages.length : latestIndex;
+  // The new input is the person's message plus what Aiden adds right after
+  // it (a turn note such as /visualize, a state update). Those
+  // reach Pi as user messages too and carry the prompt's own timestamp, which
+  // tells them apart from an earlier message that never got a reply. A warm
+  // session already saw the part of that run before `unseenStart`.
+  let inputStart = latestIndex;
+  while (
+    inputStart > 0 &&
+    messages[inputStart - 1]?.role === "user" &&
+    messages[inputStart - 1]?.timestamp === latest.timestamp
+  ) {
+    inputStart -= 1;
+  }
+  if (!input.fresh) inputStart = Math.max(inputStart, Math.min(input.unseenStart, latestIndex));
+  const historyEnd = trailingResults ? messages.length : inputStart;
   let reconstructed = false;
 
   // Instructions and safety framing are never truncated; only the history
@@ -172,18 +186,23 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       type: "text",
       text: "Continue from the context above, using the latest tool results without repeating completed actions.",
     });
-  } else if (typeof latest.content === "string") {
-    if (latest.content.length > 0) prompt.push({ type: "text", text: latest.content });
   } else {
     const images: ContentBlock[] = [];
     const texts: ContentBlock[] = [];
-    for (const block of latest.content) {
-      if (block.type === "text") texts.push({ type: "text", text: block.text });
-      else if (block.type === "image") {
-        if (!input.capabilities.image) {
-          throw new AcpHarnessError("invalid_input", "This agent does not accept images.");
+    for (const message of messages.slice(inputStart, latestIndex + 1)) {
+      if (message.role !== "user") continue;
+      if (typeof message.content === "string") {
+        if (message.content.length > 0) texts.push({ type: "text", text: message.content });
+        continue;
+      }
+      for (const block of message.content) {
+        if (block.type === "text") texts.push({ type: "text", text: block.text });
+        else if (block.type === "image") {
+          if (!input.capabilities.image) {
+            throw new AcpHarnessError("invalid_input", "This agent does not accept images.");
+          }
+          images.push({ type: "image", data: block.data, mimeType: block.mimeType });
         }
-        images.push({ type: "image", data: block.data, mimeType: block.mimeType });
       }
     }
     prompt.push(...images, ...texts);

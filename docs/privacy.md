@@ -19,7 +19,7 @@ Apart from release update checks and the anonymous usage data described below, n
 - **Hosted models** receive the conversation content sent to them.
 - **Cloud transcription** receives selected audio when used.
 - **Web Search & page fetch** send search queries to the configured search provider, plain page requests to public URLs the agent reads (never to this computer or private networks), and page text plus field names to Cloudflare when opt-in extract mode is on.
-- **Remote MCP servers** receive tool requests you allow.
+- **Remote MCP servers** receive tool requests you allow. An [MCP App](mcp/mcp-apps.md) a server shows may also reach the public `https`/`wss` origins that server declares, and nothing else (IP addresses, `localhost` and local-network names are refused); one stored in a chat you reopen, or taken while a Bot ran without you, does nothing until you open it; a Bot's unattended app isn't even fetched from its server until then.
 - **Model downloads** (such as speech models or explicitly installed runtimes) contact their pinned upstream host.
 - **Pull request follow-through** (`/follow`) reads PR state from GitHub every few minutes until the follow ends.
 

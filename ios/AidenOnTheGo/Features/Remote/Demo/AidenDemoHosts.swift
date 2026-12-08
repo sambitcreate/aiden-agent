@@ -1065,6 +1065,7 @@ private enum AidenDemoContent {
         "bot-presets-v1", "bot-memory-v1", "bot-proactive-v1", "speech-request-gzip-v1",
         "chat-triage-v1", "chat-fork-v1",
     ] + (AidenDemoLongChat.isRequested ? ["chat-messages-window-v1", "chat-messages-window-metadata-v1"] : [])
+        + (AidenDemoLiveVisual.isRequested ? [AidenDemoLiveVisual.feature] : [])
 
     private static let titles = [
         "Fix the flaky upload test", "Plan the Q3 roadmap", "Summarise the design review",

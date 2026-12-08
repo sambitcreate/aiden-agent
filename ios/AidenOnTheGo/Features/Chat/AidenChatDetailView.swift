@@ -93,6 +93,9 @@ final class AidenChatScreenParts: AidenTranscriptPlace {
     let follow: AidenTranscriptFollowController
     let attachmentPicker: AidenAttachmentPickerState
     let botToolsModel: AidenBotChatToolsModel?
+    /// Which visual rows draw live and how each one stands, kept with the
+    /// screen so an iPhone Duo fold doesn't send every row back to its snapshot.
+    let liveVisualSlots: AidenLiveVisualSlots
 
     init(
         model: AidenChatViewModel,
@@ -104,6 +107,10 @@ final class AidenChatScreenParts: AidenTranscriptPlace {
         follow = AidenTranscriptFollowController()
         attachmentPicker = AidenAttachmentPickerState()
         self.botToolsModel = botToolsModel
+        liveVisualSlots = AidenLiveVisualSlots(
+            hostKey: { [weak model] in model?.liveVisualHostKey ?? "" },
+            hostMemory: .shared
+        )
         super.init()
     }
 }
@@ -770,6 +777,7 @@ struct AidenChatDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 messageList(proxy)
+                    .environment(\.aidenLiveVisualSlots, parts.liveVisualSlots)
                     .coordinateSpace(.named(AidenTranscriptRowSpace.name))
                     .background {
                         AidenChatScrollObserver(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **2026-12-08 — Live visuals in chat rows.** When the Mac offers the visual viewer (`chat-visual-viewer-v1`), a visual on screen draws live in its row from the viewer page: the snapshot (or a skeleton) holds the row until the page reports its height, then the row grows to it and crossfades, with an expand button for full screen. At most two rows per chat hold a live web view; the rest keep their snapshots, and each row's state survives scrolling and an iPhone Duo fold. A live row passes on a prompt or link only within a second of a touch on it, or while VoiceOver, Switch Control or keyboard focus is in it, and then asks as full screen does. Low Data Mode keeps snapshots and Open interactive. A Mac build whose pages report no height keeps its snapshots for the rest of the session. No Remote revision change: the viewer page adds a `resize` message older phones ignore.
+
 - **2026-12-05 — Dock tabs answer Voice Control on iOS 26.** Each dock tab's accessibility frame is again the slot it's drawn in. On iOS 26 the frames had spread past the narrower dock, so "Tap Workspaces" in Voice Control, and UI tests, landed beside the tab. VoiceOver names, the chosen state and hints are unchanged. No Remote wire or revision change.
 
 - **2026-12-04 — Seamless desktop ↔ mobile sync (Remote revision 74).**

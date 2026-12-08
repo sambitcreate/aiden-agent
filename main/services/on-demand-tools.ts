@@ -14,6 +14,11 @@
 import type { AgentContext, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
+import {
+  PREVIEW_VISUAL_TOOL_NAME,
+  RENDER_ARTIFACT_TOOL_NAME,
+  RENDER_UI_TOOL_NAME,
+} from "../../renderer/shared/generative-ui.js";
 
 export const LOAD_TOOLS_TOOL_NAME = "load_tools";
 
@@ -34,6 +39,7 @@ export const ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "workspace_artifact",
   "render_artifact",
   "render_ui",
+  "preview_visual",
   "visualize_guide",
   "display_image",
   "generate_image",
@@ -62,6 +68,28 @@ export const ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "canvas_page",
   "canvas_duplicate",
 ]);
+
+/**
+ * On-demand tools that load with another: loading or calling the key also
+ * declares these, when the chat has them. A drawing tool brings
+ * preview_visual, so checking what was drawn needs no second load.
+ */
+export const ON_DEMAND_COMPANIONS: ReadonlyMap<string, readonly string[]> = new Map([
+  [RENDER_ARTIFACT_TOOL_NAME, [PREVIEW_VISUAL_TOOL_NAME]],
+  [RENDER_UI_TOOL_NAME, [PREVIEW_VISUAL_TOOL_NAME]],
+]);
+
+/** `names` with each one's companions (those in `available`) right after it, each name once. */
+function withCompanions(names: Iterable<string>, available: ReadonlySet<string>): string[] {
+  const out = new Set<string>();
+  for (const name of names) {
+    if (!available.has(name)) continue;
+    out.add(name);
+    for (const companion of ON_DEMAND_COMPANIONS.get(name) ?? [])
+      if (available.has(companion)) out.add(companion);
+  }
+  return [...out];
+}
 
 const MAX_SUMMARY_CHARACTERS = 90;
 /** A tool's own routing line may be longer than a cut first sentence, since it says when to use the tool. */
@@ -168,12 +196,15 @@ export function onDemandToolSummary(description: string): string {
     : `${sentence.slice(0, MAX_SUMMARY_CHARACTERS - 1).trimEnd()}…`;
 }
 
-/** On-demand tool names this transcript loaded or called, in first-use order. */
+/**
+ * On-demand tool names this transcript loaded or called, in first-use order,
+ * each followed by its companions (`ON_DEMAND_COMPANIONS`).
+ */
 export function onDemandToolsUsed(
   messages: readonly AgentMessage[],
   available: ReadonlySet<string>,
 ): string[] {
-  const used = new Set<string>();
+  const used: string[] = [];
   for (const message of messages) {
     if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
     for (const block of message.content) {
@@ -181,16 +212,15 @@ export function onDemandToolsUsed(
       if (block.name === LOAD_TOOLS_TOOL_NAME) {
         const names = (block.arguments as { names?: unknown } | undefined)?.names;
         if (!Array.isArray(names)) continue;
-        for (const name of names)
-          if (typeof name === "string" && available.has(name)) used.add(name);
-      } else if (available.has(block.name)) {
+        for (const name of names) if (typeof name === "string") used.push(name);
+      } else {
         // A direct call to an undeclared tool fails as "not found"; declaring
         // it on the next step lets the model's retry work.
-        used.add(block.name);
+        used.push(block.name);
       }
     }
   }
-  return [...used];
+  return withCompanions(used, available);
 }
 
 export interface OnDemandTools {
@@ -277,7 +307,7 @@ export function createOnDemandTools(
             `${unknown.length > 0 ? `Not loadable here: ${unknown.slice(0, 10).join(", ")}. ` : ""}Load one of: ${[...available].join(", ")}.`,
           );
         }
-        const loaded = [...new Set(list)];
+        const loaded = withCompanions(list, available);
         const notes = onDemandLoadAnswerNotes(
           loaded.map((name) => byName.get(name)!),
           toolResultTexts(transcript),

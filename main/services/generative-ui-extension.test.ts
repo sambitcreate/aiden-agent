@@ -9,6 +9,7 @@ import {
   GENERATIVE_UI_EXTENSION_ID,
   GENERATIVE_UI_TOOL_NAME,
   generativeUiUnavailableReason,
+  PREVIEW_VISUAL_TOOL_NAME,
   prepareGenerativeUiTurnStore,
   shouldEnableGenerativeUiExtension,
 } from "./generative-ui-extension.js";
@@ -39,7 +40,12 @@ test("render_ui is offered only when the host can present native visuals", async
     },
   });
   const names = withUi.tools?.map((tool) => tool.name);
-  assert.deepEqual(names, [GENERATIVE_UI_TOOL_NAME, "render_ui", "visualize_guide"]);
+  assert.deepEqual(names, [
+    GENERATIVE_UI_TOOL_NAME,
+    "render_ui",
+    PREVIEW_VISUAL_TOOL_NAME,
+    "visualize_guide",
+  ]);
   const renderUi = withUi.tools?.find((tool) => tool.name === "render_ui");
   await renderUi?.execute("call-1", { title: "Board", markup: "<Visual><Text>Hi</Text></Visual>" });
   assert.deepEqual(presented, ["Board"]);
@@ -49,7 +55,7 @@ test("render_ui is offered only when the host can present native visuals", async
   });
   assert.deepEqual(
     htmlOnly.tools?.map((tool) => tool.name),
-    [GENERATIVE_UI_TOOL_NAME, "visualize_guide"],
+    [GENERATIVE_UI_TOOL_NAME, PREVIEW_VISUAL_TOOL_NAME, "visualize_guide"],
   );
 });
 
@@ -148,6 +154,9 @@ test("On request declares the same drawing tools with or without /visualize and 
     renderUi!.execute("c2", { title: "B", markup: "<Visual><Text>Hi</Text></Visual>" }),
     /not available in this turn/u,
   );
+  // Nothing can be drawn in such a turn, so there is nothing to preview either.
+  const preview = plain.tools?.find((tool) => tool.name === PREVIEW_VISUAL_TOOL_NAME);
+  await assert.rejects(preview!.execute("c2b", { title: "B" }), /not available in this turn/u);
   // The design guide is reading, not drawing, so it still answers.
   const guide = plain.tools?.find((tool) => tool.name === "visualize_guide");
   await guide!.execute("g", { modules: ["catalog"] });

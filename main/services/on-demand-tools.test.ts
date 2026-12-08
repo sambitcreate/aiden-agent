@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { getCurrentTools } from "@earendil-works/pi-ai";
+import { getCurrentTools, type JsonObject } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import {
   createFauxCore,
@@ -490,7 +490,7 @@ test("loading a visual tool answers with its guide in the same step, and a guide
     return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
   };
   const ui = await answer(["render_ui"]);
-  assert.match(ui, /^Loaded render_ui\./u);
+  assert.match(ui, /^Loaded render_ui, preview_visual\./u);
   assert.match(ui, /Aiden UI catalog \(render_ui\)/u, "the component catalog comes with render_ui");
   assert.match(ui, /do not call visualize_guide/u);
   assert.doesNotMatch(ui, /## HTML structure/u, "raw HTML guidance is not render_ui's");
@@ -511,6 +511,52 @@ test("loading a visual tool answers with its guide in the same step, and a guide
   // Loading a tool without a guide answers as before.
   const guide = await answer(["visualize_guide"]);
   assert.equal(guide, "Loaded visualize_guide. Call it from your next step.");
+});
+
+test("loading or calling a drawing tool also declares preview_visual from the next step, and only when the chat has it", async () => {
+  const { extension } = createGenerativeUiExtensionRuntime({
+    onArtifact: () => true,
+    onUiVisual: () => true,
+  });
+  const loading = createOnDemandTools([fixtureTool("read_file", "Read."), ...extension.tools!])!;
+  const declaredAfter = async (call: { name: string; arguments: JsonObject }) => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "chart it", timestamp: 1 },
+      fauxAssistantMessage([fauxToolCall(call.name, call.arguments)], { stopReason: "toolUse" }),
+    ];
+    const prepared = await loading.prepare({ messages, tools: loading.initialTools([]) });
+    return prepared.tools!.map((tool) => tool.name);
+  };
+
+  const answer = await loading.loader.execute("load", { names: ["render_artifact"] });
+  assert.match(
+    answer.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    /^Loaded render_artifact, preview_visual\. Call them from your next step\./u,
+  );
+  const loaded = await declaredAfter({
+    name: LOAD_TOOLS_TOOL_NAME,
+    arguments: { names: ["render_artifact"] },
+  });
+  assert.deepEqual(loaded.slice(-2), ["render_artifact", "preview_visual"]);
+  const called = await declaredAfter({ name: "render_ui", arguments: {} });
+  assert.deepEqual(called.slice(-2), ["render_ui", "preview_visual"]);
+  // Loading the self-check alone brings no drawing tool.
+  const preview = await declaredAfter({
+    name: LOAD_TOOLS_TOOL_NAME,
+    arguments: { names: ["preview_visual"] },
+  });
+  assert.ok(!preview.includes("render_artifact") && !preview.includes("render_ui"));
+
+  // A chat without preview_visual loads the drawing tool alone.
+  const withoutPreview = createOnDemandTools([
+    fixtureTool("read_file", "Read."),
+    ...extension.tools!.filter((tool) => tool.name !== "preview_visual"),
+  ])!;
+  const alone = await withoutPreview.loader.execute("load", { names: ["render_ui"] });
+  assert.match(
+    alone.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    /^Loaded render_ui\. Call it from your next step\./u,
+  );
 });
 
 test("a load answer leaves out the guide parts the chat has already read, and its lead-in goes with what is sent", async () => {
@@ -571,7 +617,7 @@ test("a load answer leaves out the guide parts the chat has already read, and it
   await loading.prepare({ messages: later, tools: loading.initialTools(later) });
   assert.equal(
     await answer(["render_artifact"]),
-    "Loaded render_artifact. Call it from your next step.",
+    "Loaded render_artifact, preview_visual. Call them from your next step.",
   );
   // render_ui's catalog was never read, so it still comes with its lead-in.
   assert.match(
