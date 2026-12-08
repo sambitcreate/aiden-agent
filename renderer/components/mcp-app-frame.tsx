@@ -9,6 +9,7 @@ import { AppWindow, Download, Maximize2, MessageSquare, Wrench, X } from "lucide
 import {
   MCP_APP_DEFAULT_HEIGHT,
   MCP_APP_IFRAME_SANDBOX,
+  MCP_APP_REFUSED_TEXT,
   clampMcpAppHeight,
   mcpAppHostContext,
   mcpBotCallApps,
@@ -89,7 +90,11 @@ function loadIndex(chatId: string): Promise<void> {
     .then((entries) => {
       const list = Array.isArray(entries) ? entries : [];
       const known = knownApps.get(chatId);
-      if (known) for (const entry of list) if (!known.has(entry.id)) liveApps.add(entry.id);
+      // An app from a turn nobody started here (a Bot's routine, Telegram, a
+      // peer) never mounts on its own, even while its conversation is open.
+      if (known)
+        for (const entry of list)
+          if (!known.has(entry.id) && !entry.unattended) liveApps.add(entry.id);
       knownApps.set(chatId, new Set(list.map((entry) => entry.id)));
       indexCache.set(chatId, list);
     })
@@ -394,6 +399,11 @@ function McpAppFrameImpl({
         if (askRef.current) throw new McpAppRefusal(BUSY);
         const outcome = await mcpAppsApi.callTool(chatId, entry.id, name, args);
         if (outcome.status === "result") return outcome.result;
+        if (outcome.status === "refused") {
+          // The rule or hook shows here, in Aiden; the app learns only that it was refused.
+          setError(outcome.notice);
+          throw new McpAppRefusal(MCP_APP_REFUSED_TEXT);
+        }
         // Aiden's approval policy would ask: its card asks the person first.
         return new Promise<Record<string, unknown>>((resolve, reject) => {
           const shown = offerAsk({
@@ -551,13 +561,15 @@ function McpAppFrameImpl({
       const current = takeAsk(id, true);
       if (current?.kind !== "tool") return;
       current.settle(
-        mcpAppsApi
-          .confirmTool(chatId, entry.id, current.approval.approvalId)
-          .then((outcome) =>
-            outcome.status === "result"
-              ? outcome.result
-              : Promise.reject(new McpAppRefusal("The tool still needs approval.")),
-          ),
+        mcpAppsApi.confirmTool(chatId, entry.id, current.approval.approvalId).then((outcome) => {
+          if (outcome.status === "result") return outcome.result;
+          if (outcome.status === "refused") {
+            // The rule or hook shows here, in Aiden; the app learns only that it was refused.
+            setError(outcome.notice);
+            throw new McpAppRefusal(MCP_APP_REFUSED_TEXT);
+          }
+          throw new McpAppRefusal("The tool still needs approval.");
+        }),
       );
     },
     [chatId, entry.id, takeAsk],

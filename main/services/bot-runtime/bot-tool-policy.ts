@@ -155,6 +155,21 @@ export function botTurnAttended(requestIds: readonly (string | undefined)[]): bo
   );
 }
 
+const DESKTOP_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * Whether every input of a run is a message the person sent from this
+ * desktop (the Bot's chat pane or its bubble, which use bare request UUIDs):
+ * never a routine, wake-up, Telegram, peer, another Bot, a self-introduction
+ * or Aiden Remote. An MCP app from such a run may mount on its own.
+ */
+export function botTurnFromDesktop(requestIds: readonly (string | undefined)[]): boolean {
+  return (
+    botTurnAttended(requestIds) &&
+    requestIds.every((requestId) => requestId !== undefined && DESKTOP_REQUEST_ID.test(requestId))
+  );
+}
+
 const UNATTENDED_WITHHELD = new Set<string>([
   ASK_USER_QUESTION_TOOL_NAME,
   ROUTINE_TOOL,

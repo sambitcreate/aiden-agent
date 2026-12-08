@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { MCP_APP_LIMITS } from "../../renderer/shared/mcp-apps.js";
+import { MCP_APP_LIMITS, mcpAppBotChatId } from "../../renderer/shared/mcp-apps.js";
 import {
   createMcpAppStore,
   McpAppStoreUnavailableError,
@@ -82,6 +82,79 @@ test("per-chat caps refuse more apps than the limit", async (t) => {
   for (let index = 0; index < MCP_APP_LIMITS.appsPerChat; index += 1)
     await store.add("chat-1", app({ toolCallId: `call-${index}` }));
   await assert.rejects(store.add("chat-1", app({ toolCallId: "one-more" })), /apps/i);
+});
+
+test("a Bot's conversation keeps its newest apps: the oldest goes, and the eviction is reported", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-apps-store-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const evictions: Array<[string, number]> = [];
+  const store = createMcpAppStore(() => root, {
+    onEvict: (chatId, count) => void evictions.push([chatId, count]),
+  });
+  const chat = mcpAppBotChatId("bot-1");
+  const first = await store.add(chat, app({ toolCallId: "call-0", html: "<p>oldest</p>" }));
+  for (let index = 1; index < MCP_APP_LIMITS.appsPerChat; index += 1)
+    await store.add(chat, app({ toolCallId: `call-${index}` }));
+  assert.deepEqual(evictions, []);
+  const newest = await store.add(chat, app({ toolCallId: "one-more" }));
+  const index = await store.list(chat);
+  assert.equal(index.length, MCP_APP_LIMITS.appsPerChat);
+  assert.equal(index[index.length - 1]?.id, newest.id);
+  await assert.rejects(store.get(chat, first.id), /no longer available/);
+  assert.deepEqual(evictions, [[chat, 1]]);
+  // Its document went with it.
+  const [name] = await fs.readdir(root);
+  const file = JSON.parse(await fs.readFile(path.join(root, name!), "utf8"));
+  assert.equal(Object.values(file.documents).includes("<p>oldest</p>"), false);
+});
+
+test("a Bot's conversation over its size drops its oldest apps to keep the new one", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-apps-store-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const evictions: number[] = [];
+  const store = createMcpAppStore(() => root, {
+    onEvict: (_chatId, count) => void evictions.push(count),
+  });
+  const chat = mcpAppBotChatId("bot-1");
+  const big = (mark: string) => `<p>${mark}</p>${"x".repeat(Math.floor(1.9 * 1024 * 1024))}`;
+  const added = [];
+  for (let index = 0; index < 9; index += 1)
+    added.push(await store.add(chat, app({ toolCallId: `call-${index}`, html: big(`${index}`) })));
+  assert.deepEqual(evictions, [1]);
+  const ids = (await store.list(chat)).map((entry) => entry.id);
+  assert.equal(ids.includes(added[0]!.id), false);
+  assert.equal(ids[ids.length - 1], added[8]!.id);
+  assert.equal(ids.length, 8);
+  // A chat's apps never go: it refuses instead.
+  const plain = await tempStore(t);
+  for (let index = 0; index < 8; index += 1)
+    await plain.store.add("chat-1", app({ toolCallId: `call-${index}`, html: big(`${index}`) }));
+  await assert.rejects(
+    plain.store.add("chat-1", app({ toolCallId: "call-8", html: big("8") })),
+    /space/,
+  );
+});
+
+test("an unattended app is kept without its document until it is read on first open", async (t) => {
+  const { store } = await tempStore(t);
+  const chat = mcpAppBotChatId("bot-1");
+  const { html: _html, ...rest } = app();
+  await assert.rejects(store.add(chat, rest), /document is missing/);
+  const waiting = await store.add(chat, { ...rest, unattended: true });
+  assert.equal((await store.list(chat))[0]?.unattended, true);
+  assert.equal((await store.get(chat, waiting.id)).html, undefined);
+  const resolved = await store.resolveDocument(chat, waiting.id, {
+    html: "<p>now</p>",
+    csp: { connectDomains: ["https://api.example.com"], resourceDomains: [] },
+  });
+  assert.deepEqual(resolved.csp.connectDomains, ["https://api.example.com"]);
+  assert.equal((await store.get(chat, waiting.id)).html, "<p>now</p>");
+  // It reads back from disk, and a second resolve keeps the first document.
+  await store.resolveDocument(chat, waiting.id, {
+    html: "<p>other</p>",
+    csp: { connectDomains: [], resourceDomains: [] },
+  });
+  assert.equal((await store.get(chat, waiting.id)).html, "<p>now</p>");
 });
 
 test("model context is delivered once per change, newest first, and clearing is reported", async (t) => {

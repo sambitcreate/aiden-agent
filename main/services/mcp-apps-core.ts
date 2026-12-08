@@ -44,6 +44,23 @@ export interface McpAppsPresenterDeps {
   log: McpAppsLog;
 }
 
+/** Audit trail (spec): which origins an app may reach, and what Aiden withheld. */
+function logPresent(
+  log: McpAppsLog,
+  serverName: string,
+  toolName: string,
+  resource: ReturnType<typeof parseMcpAppResource>,
+): void {
+  log("present", {
+    server: serverName.slice(0, 64),
+    tool: toolName.slice(0, 64),
+    connectDomains: resource.csp.connectDomains.join(" ") || "none",
+    resourceDomains: resource.csp.resourceDomains.join(" ") || "none",
+    withheldPermissions: resource.deniedPermissions.join(" ") || "none",
+    withheldDomains: resource.ignoredDomains.length,
+  });
+}
+
 /** What the app is handed: the arguments and the spec's result fields, each within the cap. */
 function appToolData(capture: McpAppCallCapture): {
   toolInput: Record<string, unknown>;
@@ -61,7 +78,11 @@ function appToolData(capture: McpAppCallCapture): {
   };
 }
 
-/** Read, check and store one app, then tell the renderer. Never throws. */
+/**
+ * Read, check and store one app, then tell the renderer. Never throws. An
+ * app taken while nobody watched (`unattended`) is stored without its
+ * document: its server is asked for it only when the person opens it.
+ */
 export async function presentMcpApp(
   deps: McpAppsPresenterDeps,
   input: {
@@ -69,25 +90,37 @@ export async function presentMcpApp(
     generationId: string;
     toolCallId: string;
     capture: McpAppCallCapture;
+    unattended?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<McpAppViewV1 | undefined> {
   const { capture } = input;
   try {
+    if (input.unattended) {
+      deps.log("present-deferred", {
+        server: capture.serverName.slice(0, 64),
+        tool: capture.tool.name.slice(0, 64),
+      });
+      const view = await deps.store.add(input.chatId, {
+        generationId: input.generationId,
+        toolCallId: input.toolCallId,
+        serverId: capture.serverId,
+        serverName: capture.serverName,
+        resourceUri: capture.resourceUri,
+        tool: capture.tool,
+        ...appToolData(capture),
+        csp: { connectDomains: [], resourceDomains: [] },
+        unattended: true,
+      });
+      deps.notifyChanged(input.chatId);
+      return view;
+    }
     const signal = AbortSignal.any([
       AbortSignal.timeout(RESOURCE_READ_TIMEOUT_MS),
       ...(input.signal ? [input.signal] : []),
     ]);
     const resource = parseMcpAppResource(await capture.readResource(signal), capture.resourceUri);
-    // Audit trail (spec): which origins this app may reach, and what Aiden withheld.
-    deps.log("present", {
-      server: capture.serverName.slice(0, 64),
-      tool: capture.tool.name.slice(0, 64),
-      connectDomains: resource.csp.connectDomains.join(" ") || "none",
-      resourceDomains: resource.csp.resourceDomains.join(" ") || "none",
-      withheldPermissions: resource.deniedPermissions.join(" ") || "none",
-      withheldDomains: resource.ignoredDomains.length,
-    });
+    logPresent(deps.log, capture.serverName, capture.tool.name, resource);
     const view = await deps.store.add(input.chatId, {
       generationId: input.generationId,
       toolCallId: input.toolCallId,
@@ -161,24 +194,39 @@ export function createMcpAppsGenerationExtension(
   };
 }
 
+/** Captures taken in this process, so two in the same millisecond never share a generation id. */
+let botCaptureSequence = 0;
+
 /**
  * A Bot's tool call finished: present the app its result names, if any, in
- * the Bot's conversation. Its generation id records when it was taken, since
- * a Bot's call ids are the provider's own (`mcpBotCallApps`). Never throws.
+ * the Bot's conversation. Its generation id records when (and in what order)
+ * it was taken, since a Bot's call ids are the provider's own
+ * (`mcpBotCallApps`). Only a turn the person started at this desk
+ * (`attended`) reads the app's document now and may mount it; any other
+ * waits for Open app. Never throws.
  */
 export function presentBotMcpApp(
   deps: McpAppsPresenterDeps,
-  input: { botId: string; callId: string; details: unknown; now?: number; signal?: AbortSignal },
+  input: {
+    botId: string;
+    callId: string;
+    details: unknown;
+    attended: boolean;
+    now?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<McpAppViewV1 | undefined> {
   try {
     const token = mcpAppCaptureToken(input.details);
     const capture = token ? takeMcpAppCall(token) : undefined;
     if (!capture || !input.callId) return Promise.resolve(undefined);
+    botCaptureSequence += 1;
     return presentMcpApp(deps, {
       chatId: mcpAppBotChatId(input.botId),
-      generationId: mcpAppBotGenerationId(input.now ?? Date.now()),
+      generationId: mcpAppBotGenerationId(input.now ?? Date.now(), botCaptureSequence),
       toolCallId: input.callId,
       capture,
+      ...(input.attended ? {} : { unattended: true }),
       ...(input.signal ? { signal: input.signal } : {}),
     });
   } catch {
@@ -233,6 +281,7 @@ export interface McpAppBotFacts {
 export type McpAppToolVerdict =
   | { verdict: "run" }
   | { verdict: "ask" }
+  /** `reason` is for Aiden's own UI: it may quote a rule or hook, so the app never sees it. */
   | { verdict: "block"; reason: string };
 
 /**
@@ -299,7 +348,7 @@ export function mcpAppToolVerdict(input: {
 }
 
 export interface McpAppRequestDeps {
-  store: Pick<McpAppStore, "get" | "setModelContext">;
+  store: Pick<McpAppStore, "get" | "setModelContext" | "resolveDocument">;
   servers(): Promise<readonly McpAppServerRecord[]>;
   /**
    * Refuses (throws) when this chat may not reach the server now: a chat
@@ -339,7 +388,12 @@ export interface McpAppToolApproval {
 
 export type McpAppToolCallOutcome =
   | { status: "result"; result: Record<string, unknown> }
-  | { status: "approval"; approval: McpAppToolApproval };
+  | { status: "approval"; approval: McpAppToolApproval }
+  /**
+   * Aiden's rules refused the call. The app gets only `MCP_APP_REFUSED_TEXT`;
+   * `notice` (which may quote the rule or hook) shows in Aiden's own UI.
+   */
+  | { status: "refused"; notice: string };
 
 const APPROVAL_TTL_MS = 5 * 60_000;
 const APPROVALS_PER_APP = 4;
@@ -433,7 +487,13 @@ export function createMcpAppRequests(deps: McpAppRequestDeps) {
         args: call.arguments,
         facts,
       });
-      if (verdict.verdict === "block") throw new Error(verdict.reason);
+      if (verdict.verdict === "block") {
+        deps.log("app-tool-refused", {
+          server: record.serverName.slice(0, 64),
+          tool: call.name.slice(0, 64),
+        });
+        return { status: "refused", notice: verdict.reason };
+      }
       if (verdict.verdict === "ask" && !confirmed) {
         const shown = mcpAppReviewJson(call.arguments);
         // The card shows every argument or the call does not happen.
@@ -477,11 +537,33 @@ export function createMcpAppRequests(deps: McpAppRequestDeps) {
 
   return {
     /** The app's document for one load, and what the frame needs to host it. */
-    async open(chatId: string, appId: string): Promise<{ src: string; view: McpAppViewV1 }> {
+    async open(
+      chatId: string,
+      appId: string,
+      signal?: AbortSignal,
+    ): Promise<{ src: string; view: McpAppViewV1 }> {
       const { record, html } = await deps.store.get(chatId, appId);
       // An app runs only while its server may still reach this chat.
-      await deps.admitChat(chatId, (await serverFor(record.serverId)).id);
-      return { src: registerMcpAppDocument(html, record.csp), view: mcpAppView(record) };
+      const server = await serverFor(record.serverId);
+      await deps.admitChat(chatId, server.id);
+      if (html !== undefined)
+        return { src: registerMcpAppDocument(html, record.csp), view: mcpAppView(record) };
+      // Taken while nobody watched: the person pressed Open app, so its
+      // server is asked for the document now, once, and it is kept.
+      const bounded = AbortSignal.any([
+        AbortSignal.timeout(RESOURCE_READ_TIMEOUT_MS),
+        ...(signal ? [signal] : []),
+      ]);
+      const resource = await deps.withServer(server, bounded, async (port) =>
+        parseMcpAppResource(await port.read(record.resourceUri), record.resourceUri),
+      );
+      logPresent(deps.log, record.serverName, record.tool.name, resource);
+      const stored = await deps.store.resolveDocument(chatId, appId, {
+        html: resource.html,
+        csp: resource.csp,
+        ...(resource.prefersBorder === undefined ? {} : { prefersBorder: resource.prefersBorder }),
+      });
+      return { src: registerMcpAppDocument(resource.html, stored.csp), view: mcpAppView(stored) };
     },
 
     /**

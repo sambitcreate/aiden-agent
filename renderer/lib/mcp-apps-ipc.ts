@@ -10,7 +10,9 @@ export interface McpAppToolApproval {
 
 export type McpAppToolCallOutcome =
   | { status: "result"; result: Record<string, unknown> }
-  | { status: "approval"; approval: McpAppToolApproval };
+  | { status: "approval"; approval: McpAppToolApproval }
+  /** Aiden's rules refused it: `notice` is for Aiden's UI; the app gets `MCP_APP_REFUSED_TEXT`. */
+  | { status: "refused"; notice: string };
 
 export const mcpAppsApi = {
   list: (chatId: string) => invoke<McpAppIndexEntryV1[]>("mcp:apps:list", { chatId }),

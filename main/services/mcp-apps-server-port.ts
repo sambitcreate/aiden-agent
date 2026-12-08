@@ -14,6 +14,10 @@ export interface McpAppListedTool {
   name: string;
   title?: string;
   description?: string;
+  /** The schemas and execution facts a Bot's grant fingerprints (`botMcpLiveToolMatchesGrant`). */
+  inputSchema?: unknown;
+  outputSchema?: unknown;
+  execution?: unknown;
   annotations?: unknown;
   _meta?: unknown;
 }

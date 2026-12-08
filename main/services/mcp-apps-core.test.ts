@@ -344,13 +344,16 @@ test("an app's tool calls reach only its own server, under the policy, by approv
   // A Block added while the card waited still stops the call.
   assert.ok(note.status === "approval");
   policy = facts({ pageRule: "block" });
-  await assert.rejects(
-    requests.confirmTool("chat-1", view.id, note.approval.approvalId),
-    /Block rule/,
-  );
-  await assert.rejects(call("get_forecast"), /Block rule/);
+  const refused = (outcome: Awaited<ReturnType<typeof call>>, reason: RegExp) => {
+    // Only Aiden's own UI reads the reason: the outcome carries nothing else.
+    assert.deepEqual(Object.keys(outcome).sort(), ["notice", "status"]);
+    assert.ok(outcome.status === "refused");
+    assert.match(outcome.notice, reason);
+  };
+  refused(await requests.confirmTool("chat-1", view.id, note.approval.approvalId), /Block rule/);
+  refused(await call("get_forecast"), /Block rule/);
   policy = facts({ hook: { kind: "block", reason: "Blocked by a hook." } });
-  await assert.rejects(call("get_forecast"), /Blocked by a hook/);
+  refused(await call("get_forecast"), /Blocked by a hook/);
   policy = facts();
 
   // A dismissed card's id runs nothing.

@@ -200,6 +200,7 @@ import {
   type BotLiveProjection,
 } from "./live-projection.js";
 import { botIngressAllowsTool, botIngressRefusal, botTurnAttended } from "./bot-tool-policy.js";
+import { mcpAppBotToolFinished } from "../mcp-apps-bot.js";
 import { botSubagentReplyClocks } from "./bot-subagent-reply-clocks.js";
 
 const MODEL_CACHE_MS = 30_000;
@@ -1260,11 +1261,12 @@ const extension: BotExtensionDeps = {
       .filter((text) => text.length > 0)
       .join("\n\n"),
   // An MCP tool whose result names an app shows it in the Bot's conversation.
-  toolFinished: (botId, callId, details) => {
+  // Only a turn the person started at this desk mounts its app on its own.
+  toolFinished: mcpAppBotToolFinished((botId, callId, details, options) => {
     void import("../mcp-apps-main.js")
-      .then(({ takeBotMcpApp }) => takeBotMcpApp(botId, callId, details))
+      .then(({ takeBotMcpApp }) => takeBotMcpApp(botId, callId, details, options))
       .catch(() => undefined);
-  },
+  }),
   memorySection: async (botId, offer) =>
     renderBotMemorySection(await memory.snapshot(botId), offer),
   currentTools: async (bot, turn) => [

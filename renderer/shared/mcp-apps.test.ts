@@ -20,6 +20,7 @@ import {
   mcpAppBotChatId,
   mcpAppBotIdOf,
   mcpAppBotGenerationId,
+  mcpAppBotTakenAt,
   mcpBotCallApps,
   parseMcpAppDownload,
   parseMcpAppMessage,
@@ -339,10 +340,10 @@ test("host context maps Aiden tokens onto the spec's variables", () => {
 });
 
 test("a Bot call's app is the first taken after the call and before its id was made again", () => {
-  const app = (id: string, toolCallId: string, at: number) => ({
+  const app = (id: string, toolCallId: string, at: number, sequence = 1) => ({
     id,
     toolCallId,
-    generationId: mcpAppBotGenerationId(at),
+    generationId: mcpAppBotGenerationId(at, sequence),
   });
   // The provider reused `call_0`: its first turn showed no app, its second did.
   const index = [app("late", "call_0", 250), app("other", "call_1", 120), app("chat", "call_0", 0)];
@@ -362,4 +363,25 @@ test("a Bot call's app is the first taken after the call and before its id was m
   );
   assert.equal(mcpAppBotIdOf(mcpAppBotChatId("b1")), "b1");
   assert.equal(mcpAppBotIdOf("chat-1"), undefined);
+});
+
+test("two Bot apps taken in the same millisecond get their own generation ids, in order", () => {
+  const first = mcpAppBotGenerationId(300, 7);
+  const second = mcpAppBotGenerationId(300, 8);
+  assert.notEqual(first, second);
+  assert.equal(mcpAppBotTakenAt(first), 300);
+  assert.equal(mcpAppBotTakenAt(second), 300);
+  // The provider reused `call_0` in one millisecond: each use gets the app taken first after it.
+  const index = [
+    { id: "second", toolCallId: "call_0", generationId: second },
+    { id: "first", toolCallId: "call_0", generationId: first },
+  ];
+  assert.deepEqual(
+    mcpBotCallApps(index, [{ id: "call_0", since: 300 }]).map((entry) => entry.id),
+    ["first"],
+  );
+  // An id written before the counter still reads.
+  assert.equal(mcpAppBotTakenAt("bot-turn-42"), 42);
+  assert.equal(mcpAppBotTakenAt("bot-turn-42-x"), undefined);
+  assert.equal(mcpAppBotTakenAt("gen-1"), undefined);
 });

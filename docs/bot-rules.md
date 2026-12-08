@@ -398,7 +398,9 @@ reach cards, the Bot's own computer or browser, routines or subagents.
 
 ## MCP Apps in a Bot's chat
 
-An [MCP App](mcp/mcp-apps.md) a Bot's tool call showed may call its own server's tools. Each call answers to this Bot's policy, as the Bot's own call of the same tool would: only a server and tool the Bot's access grants, its PreToolUse hooks, Settings → Approvals for this Bot, and these rules for a tool that changes something (the locked money and password rules included). A Block refuses the call and a hand-off refuses it too, since the rule says you do it yourself. Only a granted read runs on its own; every other call shows Aiden's approval card to you in the chat. The app's suggested messages go to the Bot as yours, queued while it is busy.
+An [MCP App](mcp/mcp-apps.md) a Bot's tool call showed may call its own server's tools. Each call answers to this Bot's policy, as the Bot's own call of the same tool would: only a server and tool the Bot's access grants, with the same schemas and effect it was granted (a tool that changed since is refused), its PreToolUse hooks, Settings → Approvals for this Bot, and these rules for a tool that changes something (the locked money and password rules included). A Block refuses the call and a hand-off refuses it too, since the rule says you do it yourself; the app is told only "Refused by your rules.", and the rule shows to you above the app. Only a granted read runs on its own; every other call shows Aiden's approval card to you in the chat. The app's suggested messages go to the Bot as yours, queued while it is busy.
+
+An app opens by itself only from a turn you sent in the Bot's chat on this Mac. One from a routine, Telegram, a peer, another Bot or Aiden Remote waits behind **Open app**, and Aiden doesn't fetch it from its server until you open it. The Bot's chat keeps its newest 64 apps (16 MiB); older ones are dropped to make room.
 
 ## Hand-off cards from rules
 

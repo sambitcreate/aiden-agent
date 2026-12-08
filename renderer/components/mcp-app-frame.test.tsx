@@ -187,6 +187,30 @@ test("only messages from the app's own frame window reach the host", async () =>
   assert.ok(app.posted[0]?.result);
 });
 
+test("a call Aiden's rules refuse tells the app only that; the rule shows in Aiden", async () => {
+  const notice = "A Block rule in Settings → Approvals stops this: wire money to Bob.";
+  const { view, frame } = await liveApp("chat-refused", {
+    "mcp:apps:callTool": async () => ({ status: "refused", notice }),
+  });
+  const app = guest(frame);
+  await app.initialize();
+  await app.send({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: { name: "pay", arguments: {} },
+  });
+  const answer = await waitFor(() => {
+    const message = app.posted.find((posted) => posted.id === 4);
+    assert.ok(message?.error);
+    return message;
+  });
+  const sent = JSON.stringify(answer);
+  assert.match(sent, /Refused by your rules\./u);
+  assert.doesNotMatch(sent, /Bob|Block rule|wire money/u);
+  assert.equal((await view.findByRole("alert")).textContent, notice);
+});
+
 test("the approval card shows every argument, waits before Run, and is never swapped", async () => {
   const approval = (approvalId: string, args: Record<string, unknown>) => ({
     status: "approval",
@@ -272,7 +296,7 @@ test("a suggested message is shown in full before Send", async () => {
 // ---------------------------------------------------------------------------
 // A Bot's conversation
 
-const botEntry = { ...entry, generationId: mcpAppBotGenerationId(150), toolCallId: "call_0" };
+const botEntry = { ...entry, generationId: mcpAppBotGenerationId(150, 1), toolCallId: "call_0" };
 
 function botSlot(botId: string, onPrompt: (text: string) => void = () => undefined) {
   return (
@@ -317,6 +341,28 @@ test("a Bot app taken while nobody watched waits behind Open app", async () => {
   );
 });
 
+test("a Bot app from a routine, Telegram or peer turn waits behind Open app even while its conversation is open", async () => {
+  let apps: unknown[] = [];
+  const calls = ipc(() => apps);
+  const view = render(botSlot("bot-routine-open"));
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "mcp:apps:list")));
+  await tick();
+  // It appears while the pane is open, but nobody here started that turn.
+  apps = [{ ...botEntry, unattended: true }];
+  await act(async () =>
+    emitBotTestNotification("mcp:apps:changed", { chatId: mcpAppBotChatId("bot-routine-open") }),
+  );
+  const open = await view.findByRole("button", { name: "Open app" });
+  assert.equal(view.container.querySelector("iframe"), null);
+  assert.equal(
+    calls.some((call) => call.channel === "mcp:apps:open"),
+    false,
+    "its document is not even asked for",
+  );
+  fireEvent.click(open);
+  await waitFor(() => assert.ok(view.container.querySelector("iframe")));
+});
+
 test("with inline visuals off a Bot's live app waits behind Open app too", async () => {
   cacheAppearance({ ...createDefaultAppearanceConfig(), inlineVisuals: "off" });
   let apps: unknown[] = [];
@@ -333,7 +379,7 @@ test("with inline visuals off a Bot's live app waits behind Open app too", async
 });
 
 test("a Bot app from an earlier use of a reused call id stays out of a later call's row", async () => {
-  ipc(() => [{ ...botEntry, generationId: mcpAppBotGenerationId(50) }]);
+  ipc(() => [{ ...botEntry, generationId: mcpAppBotGenerationId(50, 1) }]);
   const view = render(botSlot("bot-reused"));
   await tick();
   await tick();

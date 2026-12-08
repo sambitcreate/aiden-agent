@@ -350,9 +350,10 @@ export interface McpAppToolInfo {
 // A Bot's conversation is one durable conversation per Bot, not a chat in the
 // chat store, so its apps are kept under `bot:<botId>`. Its tool-call ids are
 // the provider's raw ids, which some providers reuse, so a Bot app's
-// generation id records when it was taken (`bot-turn-<ms>`): the Bot view
-// gives each call the first app taken after the call was made and before the
-// same id was made again.
+// generation id records when it was taken and in what order
+// (`bot-turn-<ms>-<n>`, unique per capture): the Bot view gives each call the
+// first app taken after the call was made and before the same id was made
+// again.
 
 const BOT_CHAT_PREFIX = "bot:";
 const BOT_GENERATION_PREFIX = "bot-turn-";
@@ -369,15 +370,23 @@ export function mcpAppBotIdOf(chatId: string): string | undefined {
     : undefined;
 }
 
-export function mcpAppBotGenerationId(takenAt: number): string {
-  return `${BOT_GENERATION_PREFIX}${Math.max(0, Math.floor(takenAt))}`;
+export function mcpAppBotGenerationId(takenAt: number, sequence: number): string {
+  return `${BOT_GENERATION_PREFIX}${Math.max(0, Math.floor(takenAt))}-${Math.max(0, Math.floor(sequence))}`;
 }
 
-/** When a Bot app was taken, from its generation id; undefined for a chat's app. */
+const BOT_GENERATION_PATTERN = /^bot-turn-(\d{1,16})(?:-(\d{1,16}))?$/u;
+
+/** When a Bot app was taken (and its order then), from its generation id; undefined for a chat's app. */
 export function mcpAppBotTakenAt(generationId: string): number | undefined {
-  if (!generationId.startsWith(BOT_GENERATION_PREFIX)) return undefined;
-  const value = Number(generationId.slice(BOT_GENERATION_PREFIX.length));
-  return Number.isSafeInteger(value) ? value : undefined;
+  return botTaken(generationId)?.at;
+}
+
+function botTaken(generationId: string): { at: number; sequence: number } | undefined {
+  const match = BOT_GENERATION_PATTERN.exec(generationId);
+  if (!match) return undefined;
+  const at = Number(match[1]);
+  const sequence = match[2] === undefined ? 0 : Number(match[2]);
+  return Number.isSafeInteger(at) && Number.isSafeInteger(sequence) ? { at, sequence } : undefined;
 }
 
 /** One finished Bot tool call: its id, when it was made, and when the same id was next made. */
@@ -393,14 +402,15 @@ export function mcpBotCallApps<
 >(index: readonly Entry[], calls: readonly McpBotAppCall[]): Entry[] {
   const apps: Entry[] = [];
   for (const call of calls) {
-    let best: { entry: Entry; at: number } | undefined;
+    let best: { entry: Entry; at: number; sequence: number } | undefined;
     for (const entry of index) {
       if (entry.toolCallId !== call.id) continue;
-      const at = mcpAppBotTakenAt(entry.generationId);
-      if (at === undefined) continue;
-      if (call.since !== undefined && at < call.since) continue;
-      if (call.until !== undefined && at >= call.until) continue;
-      if (!best || at < best.at) best = { entry, at };
+      const taken = botTaken(entry.generationId);
+      if (!taken) continue;
+      if (call.since !== undefined && taken.at < call.since) continue;
+      if (call.until !== undefined && taken.at >= call.until) continue;
+      if (!best || taken.at < best.at || (taken.at === best.at && taken.sequence < best.sequence))
+        best = { entry, ...taken };
     }
     if (best && !apps.includes(best.entry)) apps.push(best.entry);
   }
@@ -408,12 +418,20 @@ export function mcpBotCallApps<
 }
 
 /** One rendered app in a chat, placed after the tool row that produced it. */
+/**
+ * All an app learns when Aiden's rules refuse one of its tool calls: never
+ * the rule's or hook's words, which show only in Aiden's own UI.
+ */
+export const MCP_APP_REFUSED_TEXT = "Refused by your rules.";
+
 export interface McpAppIndexEntryV1 {
   id: string;
   generationId: string;
   toolCallId: string;
   serverName: string;
   title: string;
+  /** Taken during a turn nobody here started (a Bot's routine, Telegram, a peer): never mounts on its own. */
+  unattended?: true;
 }
 
 export interface McpAppViewV1 extends McpAppIndexEntryV1 {

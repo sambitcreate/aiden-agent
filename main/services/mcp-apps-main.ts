@@ -18,16 +18,15 @@ import {
   type McpAppToolFacts,
   type McpAppsLog,
 } from "./mcp-apps-core.js";
-import { mcpAppBotAllowsServer, mcpAppBotToolFacts, mcpAppOwnerExists } from "./mcp-apps-bot.js";
+import { createMcpAppBotPolicy, mcpAppOwnerExists } from "./mcp-apps-bot.js";
 import { mcpAppBotChatId, mcpAppBotIdOf } from "../../renderer/shared/mcp-apps.js";
 import type { McpAppListedTool } from "./mcp-apps-server-port.js";
-import type { BotRuntimeAuthorityAdmission } from "./bot-runtime-authority.js";
 import { botStore } from "./bot-store.js";
-import { botSurfaceHooks, hookBlockText, hookToolPayload } from "./agent-surface-hooks.js";
-import { toolCallIdempotencyKey } from "./hooks/hook-config.js";
+import { botSurfaceHooks } from "./agent-surface-hooks.js";
 import { generationApprovalPolicy, legacyAccessOf } from "./approval-gate/run-approval.js";
 import type { WorkspaceGatePermission } from "./approval-gate/workspace-tool-approval.js";
-import { pageRuleFor, pageTextRulesFor } from "./approval-rules/resolve-main.js";
+import { pageRuleFor } from "./approval-rules/resolve-main.js";
+import { approvalRules } from "./approval-rules/store-main.js";
 import { createWorkspaceChatHooks } from "./workspace-chat-hooks.js";
 
 let store: McpAppStore | undefined;
@@ -37,7 +36,11 @@ let swept = false;
 const log: McpAppsLog = (event, detail) => logger.info("mcp-apps", event, detail);
 
 function storeOnly(): McpAppStore {
-  store ??= createMcpAppStore(() => path.join(app.getPath("userData"), "mcp-apps"));
+  store ??= createMcpAppStore(() => path.join(app.getPath("userData"), "mcp-apps"), {
+    // A Bot's conversation keeps its newest apps; say what went.
+    onEvict: (chatId, count) =>
+      log("evicted", { botConversation: mcpAppBotIdOf(chatId) !== undefined, count }),
+  });
   return store;
 }
 
@@ -83,9 +86,17 @@ export function createChatMcpAppsExtension(options: {
   return createMcpAppsGenerationExtension(presenterDeps(), options);
 }
 
-/** A Bot's tool call finished: show the app its result names in the Bot's conversation. */
-export function takeBotMcpApp(botId: string, callId: string, details: unknown): void {
-  void presentBotMcpApp(presenterDeps(), { botId, callId, details });
+/**
+ * A Bot's tool call finished: show the app its result names in the Bot's
+ * conversation. An unattended turn's app waits, unread, for Open app.
+ */
+export function takeBotMcpApp(
+  botId: string,
+  callId: string,
+  details: unknown,
+  options: { attended: boolean },
+): void {
+  void presentBotMcpApp(presenterDeps(), { botId, callId, details, attended: options.attended });
 }
 
 /** App context updates for a Bot's next turn note; empty when there are none. */
@@ -106,14 +117,16 @@ export async function mcpAppsTurnNoteForChat(chatId: string): Promise<string> {
   }
 }
 
-/** Runs `use` under the Bot's current authority, released after. */
-async function withBotAuthority<T>(
-  botId: string,
-  use: (admission: BotRuntimeAuthorityAdmission) => Promise<T>,
-): Promise<T> {
-  const { withBotRuntimeAdmission } = await import("./bot-runtime/bot-session-main.js");
-  return withBotRuntimeAdmission(botId, use);
-}
+/** The Bot's policy for its apps, under its current authority, released after each read. */
+const botPolicy = createMcpAppBotPolicy({
+  withAuthority: async (botId, use) => {
+    const { withBotRuntimeAdmission } = await import("./bot-runtime/bot-session-main.js");
+    return withBotRuntimeAdmission(botId, ({ authority }) => use(authority));
+  },
+  hooks: (botId, folder) => botSurfaceHooks(botId, folder),
+  approvalRules: () => approvalRules.list(),
+  botRules: async (botId) => (await import("./bot-rules/store-main.js")).botRules.rules(botId),
+});
 
 /** Set up, enabled and not hidden: a server any app may still reach. */
 async function liveServerIds(): Promise<Set<string>> {
@@ -131,12 +144,7 @@ async function liveServerIds(): Promise<Set<string>> {
  */
 async function admittedServers(chatId: string): Promise<Set<string>> {
   const botId = mcpAppBotIdOf(chatId);
-  if (botId) {
-    const live = await liveServerIds();
-    return withBotAuthority(botId, async ({ authority }) => {
-      return new Set([...live].filter((id) => mcpAppBotAllowsServer(authority, id)));
-    });
-  }
+  if (botId) return botPolicy.allowedServers(botId, await liveServerIds());
   const meta = await chatStore.getMeta(chatId);
   if (!meta || meta.botId) return new Set();
   const workspace = meta.workspaceId ? await configStore.getWorkspace(meta.workspaceId) : undefined;
@@ -145,63 +153,6 @@ async function admittedServers(chatId: string): Promise<Set<string>> {
     (await configStore.listMcpServers())
       .filter((server) => server.enabled && server.exposure !== "hidden" && !off.has(server.id))
       .map((server) => server.id),
-  );
-}
-
-/** Refuses unless the Bot may still use the server. */
-async function botScope(botId: string, serverId: string): Promise<void> {
-  await withBotAuthority(botId, async ({ authority }) => {
-    if (!mcpAppBotAllowsServer(authority, serverId))
-      throw new Error("This Bot isn't allowed to use this app's server.");
-  });
-}
-
-/**
- * The policy the Bot's own call of the same tool runs under: its grant, its
- * PreToolUse hooks (run in the Bot's folder), Settings → Approvals for this
- * Bot, and the Bot's rules. A hook's allow changes nothing, as for the Bot.
- */
-async function botAppToolFacts(
-  botId: string,
-  input: {
-    serverId: string;
-    remoteName: string;
-    agentToolName: string;
-    tool: McpAppListedTool;
-    args: Record<string, unknown>;
-    signal: AbortSignal;
-  },
-): Promise<McpAppToolFacts> {
-  const { botRules } = await import("./bot-rules/store-main.js");
-  return withBotAuthority(botId, async ({ authority }) =>
-    mcpAppBotToolFacts({
-      authority,
-      serverId: input.serverId,
-      remoteName: input.remoteName,
-      agentToolName: input.agentToolName,
-      tool: input.tool,
-      args: input.args,
-      preToolUse: async () => {
-        // Run in the Bot's folder, with the Bot's scopes, as for its own calls.
-        const hooks = botSurfaceHooks(botId, authority.workingDirectory);
-        if (!hooks.has("PreToolUse", input.agentToolName)) return { kind: "none" };
-        const callId = `mcp-app-${randomUUID()}`;
-        const outcome = await hooks.dispatch(
-          "PreToolUse",
-          hookToolPayload(input.agentToolName, input.args, callId),
-          {
-            idempotencyKey: toolCallIdempotencyKey(`PreToolUse:bot:${botId}`, callId, input.args),
-            signal: input.signal,
-          },
-        );
-        if (outcome?.decision === "deny") return { kind: "block", reason: hookBlockText(outcome) };
-        return outcome?.decision === "ask" ? { kind: "ask" } : { kind: "none" };
-      },
-      pageRule: () =>
-        pageRuleFor({ connector: { serverId: input.serverId, tool: input.remoteName }, botId }),
-      ownRules: () => botRules.rules(botId),
-      pageTextRules: () => pageTextRulesFor(botId),
-    }),
   );
 }
 
@@ -227,7 +178,7 @@ async function appToolFacts(input: {
   signal: AbortSignal;
 }): Promise<McpAppToolFacts> {
   const botId = mcpAppBotIdOf(input.chatId);
-  if (botId) return botAppToolFacts(botId, input);
+  if (botId) return botPolicy.toolFacts(botId, input);
   const { meta, workspace } = await chatScope(input.chatId, input.serverId);
   const ceiling = workspace
     ? await (
@@ -275,7 +226,7 @@ export function mcpAppRequests(): McpAppRequests {
     servers: () => configStore.listMcpServers(),
     admitChat: async (chatId, serverId) => {
       const botId = mcpAppBotIdOf(chatId);
-      if (botId) await botScope(botId, serverId);
+      if (botId) await botPolicy.admit(botId, serverId);
       else await chatScope(chatId, serverId);
     },
     toolFacts: appToolFacts,

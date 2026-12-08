@@ -19,6 +19,7 @@ import {
   type McpAppIndexEntryV1,
   type McpAppToolInfo,
   type McpAppViewV1,
+  mcpAppBotIdOf,
 } from "../../renderer/shared/mcp-apps.js";
 
 const FILE_VERSION = 1;
@@ -34,7 +35,8 @@ export interface McpAppModelContext {
 export interface McpAppRecordV1 extends McpAppViewV1 {
   serverId: string;
   resourceUri: string;
-  documentSha: string;
+  /** Absent while the app's document waits to be read on its first open (`unattended`). */
+  documentSha?: string;
   createdAt: number;
   modelContext?: McpAppModelContext;
   /** The model-context revision the model was last told about. */
@@ -59,7 +61,18 @@ export interface McpAppAddInput {
   toolResult: Record<string, unknown>;
   csp: McpAppCsp;
   prefersBorder?: boolean;
-  html: string;
+  /**
+   * The app's document. Absent for an app taken while nobody watched: its
+   * server is asked for it only when the person opens it (`resolveDocument`).
+   */
+  html?: string;
+  /** Taken during a turn the person did not start here; it never mounts on its own. */
+  unattended?: boolean;
+}
+
+export interface McpAppStoreOptions {
+  /** A Bot's conversation dropped its oldest apps to keep a new one. */
+  onEvict?(chatId: string, count: number): void;
 }
 
 export interface McpAppContextUpdate {
@@ -123,9 +136,12 @@ function parseRecord(value: unknown, documents: Record<string, string>): McpAppR
     !field(value.title, 256) ||
     !field(value.resourceUri, MCP_APP_LIMITS.resourceUriChars) ||
     !value.resourceUri.startsWith("ui://") ||
-    !field(value.documentSha, 64) ||
-    !SHA_PATTERN.test(value.documentSha) ||
-    documents[value.documentSha] === undefined ||
+    (value.documentSha === undefined
+      ? value.unattended !== true
+      : !field(value.documentSha, 64) ||
+        !SHA_PATTERN.test(value.documentSha) ||
+        documents[value.documentSha] === undefined) ||
+    (value.unattended !== undefined && value.unattended !== true) ||
     !tool ||
     !csp ||
     !isPlainObject(value.toolInput) ||
@@ -155,13 +171,14 @@ function parseRecord(value: unknown, documents: Record<string, string>): McpAppR
     serverName: value.serverName,
     title: value.title,
     resourceUri: value.resourceUri,
-    documentSha: value.documentSha,
+    ...(typeof value.documentSha === "string" ? { documentSha: value.documentSha } : {}),
     tool,
     toolInput: value.toolInput,
     toolResult: value.toolResult,
     csp,
     createdAt: value.createdAt,
     ...(value.prefersBorder === undefined ? {} : { prefersBorder: value.prefersBorder }),
+    ...(value.unattended === true ? { unattended: true as const } : {}),
     ...(modelContext ? { modelContext } : {}),
     ...(value.deliveredRevision === undefined
       ? {}
@@ -198,6 +215,35 @@ function fileBytes(file: ChatFileV1): number {
   return Buffer.byteLength(JSON.stringify(file), "utf8");
 }
 
+/**
+ * Drop the oldest apps (never `keepId`) and the documents only they used
+ * until the file fits its app count and size. Returns how many went.
+ */
+function evictOldest(file: ChatFileV1, keepId: string): number {
+  let evicted = 0;
+  const prune = () => {
+    const used = new Set(file.apps.flatMap((app) => (app.documentSha ? [app.documentSha] : [])));
+    for (const sha of Object.keys(file.documents)) if (!used.has(sha)) delete file.documents[sha];
+  };
+  prune();
+  while (
+    file.apps.length > MCP_APP_LIMITS.appsPerChat ||
+    (fileBytes(file) > MCP_APP_LIMITS.chatBytes && file.apps.length > 1)
+  ) {
+    let oldest = -1;
+    for (let index = 0; index < file.apps.length; index += 1) {
+      const app = file.apps[index]!;
+      if (app.id === keepId) continue;
+      if (oldest < 0 || app.createdAt < file.apps[oldest]!.createdAt) oldest = index;
+    }
+    if (oldest < 0) break;
+    file.apps.splice(oldest, 1);
+    evicted += 1;
+    prune();
+  }
+  return evicted;
+}
+
 function indexEntry(record: McpAppRecordV1): McpAppIndexEntryV1 {
   return {
     id: record.id,
@@ -205,6 +251,7 @@ function indexEntry(record: McpAppRecordV1): McpAppIndexEntryV1 {
     toolCallId: record.toolCallId,
     serverName: record.serverName,
     title: record.title,
+    ...(record.unattended ? { unattended: true as const } : {}),
   };
 }
 
@@ -228,7 +275,7 @@ export class McpAppStoreUnavailableError extends Error {
   }
 }
 
-export function createMcpAppStore(rootDir: () => string) {
+export function createMcpAppStore(rootDir: () => string, options: McpAppStoreOptions = {}) {
   const queues = new Map<string, Promise<unknown>>();
   /**
    * Chats deleted in this process. A write queued behind the delete (an app
@@ -278,7 +325,7 @@ export function createMcpAppStore(rootDir: () => string) {
 
   const write = async (file: ChatFileV1): Promise<void> => {
     // Documents no app references any more are dropped with the write.
-    const used = new Set(file.apps.map((app) => app.documentSha));
+    const used = new Set(file.apps.flatMap((app) => (app.documentSha ? [app.documentSha] : [])));
     for (const sha of Object.keys(file.documents)) if (!used.has(sha)) delete file.documents[sha];
     await writeFileAtomic(fileFor(file.chatId), JSON.stringify(file), {
       mode: 0o600,
@@ -297,8 +344,13 @@ export function createMcpAppStore(rootDir: () => string) {
       if (!field(chatId)) return Promise.reject(new Error("Invalid chat id."));
       if (!fitsMcpAppData(input.toolInput) || !fitsMcpAppData(input.toolResult))
         return Promise.reject(new Error("The tool's data is too large for its app."));
-      if (Buffer.byteLength(input.html, "utf8") > MCP_APP_LIMITS.htmlBytes)
+      if (
+        input.html !== undefined &&
+        Buffer.byteLength(input.html, "utf8") > MCP_APP_LIMITS.htmlBytes
+      )
         return Promise.reject(new Error("The app's document is too large."));
+      if (input.html === undefined && input.unattended !== true)
+        return Promise.reject(new Error("The app's document is missing."));
       return serial(chatId, async () => {
         assertLive(chatId);
         const file = (await read(chatId)) ?? {
@@ -307,11 +359,13 @@ export function createMcpAppStore(rootDir: () => string) {
           documents: {},
           apps: [],
         };
-        const documentSha = sha256(input.html);
+        const documentSha = input.html === undefined ? undefined : sha256(input.html);
         const existing = file.apps.findIndex(
           (app) => app.generationId === input.generationId && app.toolCallId === input.toolCallId,
         );
-        if (existing < 0 && file.apps.length >= MCP_APP_LIMITS.appsPerChat)
+        // A Bot's conversation never ends, so it keeps its newest apps; a chat refuses.
+        const evicts = mcpAppBotIdOf(chatId) !== undefined;
+        if (!evicts && existing < 0 && file.apps.length >= MCP_APP_LIMITS.appsPerChat)
           throw new Error("This chat already shows the most MCP apps it can keep.");
         const record: McpAppRecordV1 = {
           id: randomBytes(16).toString("hex"),
@@ -321,7 +375,7 @@ export function createMcpAppStore(rootDir: () => string) {
           serverName: input.serverName.slice(0, 256) || "MCP",
           title: (input.tool.title ?? input.tool.name).slice(0, 256) || "App",
           resourceUri: input.resourceUri,
-          documentSha,
+          ...(documentSha ? { documentSha } : {}),
           tool: input.tool,
           toolInput: input.toolInput,
           toolResult: input.toolResult,
@@ -331,18 +385,26 @@ export function createMcpAppStore(rootDir: () => string) {
           },
           createdAt: Date.now(),
           ...(input.prefersBorder === undefined ? {} : { prefersBorder: input.prefersBorder }),
+          ...(input.unattended ? { unattended: true as const } : {}),
         };
         const apps = [...file.apps];
         if (existing >= 0) apps[existing] = record;
         else apps.push(record);
         const next: ChatFileV1 = {
           ...file,
-          documents: { ...file.documents, [documentSha]: input.html },
+          documents:
+            documentSha && input.html !== undefined
+              ? { ...file.documents, [documentSha]: input.html }
+              : { ...file.documents },
           apps,
         };
+        const evicted = evicts ? evictOldest(next, record.id) : 0;
+        if (next.apps.length > MCP_APP_LIMITS.appsPerChat)
+          throw new Error("This chat already shows the most MCP apps it can keep.");
         if (fileBytes(next) > MCP_APP_LIMITS.chatBytes)
           throw new Error("This chat's MCP apps use all the space they can keep.");
         await write(next);
+        if (evicted > 0) options.onEvict?.(chatId, evicted);
         return mcpAppView(record);
       });
     },
@@ -352,11 +414,61 @@ export function createMcpAppStore(rootDir: () => string) {
       return file ? file.apps.map(indexEntry) : [];
     },
 
-    async get(chatId: string, appId: string): Promise<{ record: McpAppRecordV1; html: string }> {
+    /** The app and its document; `html` is undefined while the document waits for its first open. */
+    async get(
+      chatId: string,
+      appId: string,
+    ): Promise<{ record: McpAppRecordV1; html: string | undefined }> {
       const file = await read(chatId);
       const record = file?.apps.find((app) => app.id === appId);
       if (!file || !record) throw new Error("This app is no longer available.");
-      return { record, html: file.documents[record.documentSha]! };
+      return {
+        record,
+        html: record.documentSha ? file.documents[record.documentSha] : undefined,
+      };
+    },
+
+    /** Keep the document an app taken while nobody watched read on its first open. */
+    resolveDocument(
+      chatId: string,
+      appId: string,
+      resource: { html: string; csp: McpAppCsp; prefersBorder?: boolean },
+    ): Promise<McpAppRecordV1> {
+      if (Buffer.byteLength(resource.html, "utf8") > MCP_APP_LIMITS.htmlBytes)
+        return Promise.reject(new Error("The app's document is too large."));
+      return serial(chatId, async () => {
+        assertLive(chatId);
+        const file = await read(chatId);
+        const index = file?.apps.findIndex((app) => app.id === appId) ?? -1;
+        if (!file || index < 0) throw new Error("This app is no longer available.");
+        const current = file.apps[index]!;
+        if (current.documentSha) return current;
+        const documentSha = sha256(resource.html);
+        const record: McpAppRecordV1 = {
+          ...current,
+          documentSha,
+          csp: {
+            connectDomains: parseMcpAppDomains(resource.csp.connectDomains),
+            resourceDomains: parseMcpAppDomains(resource.csp.resourceDomains),
+          },
+          ...(resource.prefersBorder === undefined
+            ? {}
+            : { prefersBorder: resource.prefersBorder }),
+        };
+        const apps = [...file.apps];
+        apps[index] = record;
+        const next: ChatFileV1 = {
+          ...file,
+          documents: { ...file.documents, [documentSha]: resource.html },
+          apps,
+        };
+        const evicted = mcpAppBotIdOf(chatId) !== undefined ? evictOldest(next, record.id) : 0;
+        if (fileBytes(next) > MCP_APP_LIMITS.chatBytes)
+          throw new Error("This chat's MCP apps use all the space they can keep.");
+        await write(next);
+        if (evicted > 0) options.onEvict?.(chatId, evicted);
+        return record;
+      });
     },
 
     /** Replace what one app tells the model; `null` clears it. Unchanged text is not a new revision. */
