@@ -28,6 +28,8 @@ const STORE_FILE = "generative-ui-artifacts.json";
 const HEIGHTS_FILE = "generative-ui-artifact-heights.json";
 const HEIGHTS_VERSION = 1 as const;
 const MAX_HEIGHTS_BYTES = 512 * 1024;
+/** One visual's height is rewritten at most once in this long. */
+const HEIGHT_WRITE_INTERVAL_MS = 5_000;
 const MAX_STORE_BYTES = 48 * 1024 * 1024;
 const MAX_STORE_RECORDS = 2_000;
 const MAX_UNCOMMITTED_ARTIFACTS = 200;
@@ -245,6 +247,10 @@ function createDataStore(
 export class GenerativeUiArtifactStore {
   private data: DataStore<GenerativeUiArtifactDatabase>;
   private readonly heights: DataStore<GenerativeUiArtifactHeights>;
+  /** Height writes and chat deletions, one at a time. */
+  private heightsLock: Promise<void> = Promise.resolve();
+  /** When each visual's height was last written in this run (most recent last). */
+  private readonly heightWrittenAt = new Map<string, number>();
   private readonly now: () => number;
   private initialized = false;
   private unavailableReason: string | null = null;
@@ -280,18 +286,40 @@ export class GenerativeUiArtifactStore {
     if (!boundedIdentity(chatId) || !boundedIdentity(mediaId) || !isStoredVisualHeight(height)) {
       return false;
     }
-    if (!(await this.artifactFor(chatId, mediaId))) return false;
-    if ((await this.heightFor(chatId, mediaId)) === height) return true;
-    await this.heights.update((database) => {
-      database.heights = database.heights.filter(
-        (entry) => entry.chatId !== chatId || entry.mediaId !== mediaId,
-      );
-      database.heights.push({ chatId, mediaId, height });
-      if (database.heights.length > MAX_STORE_RECORDS) {
-        database.heights.splice(0, database.heights.length - MAX_STORE_RECORDS);
+    // Serialized with deleteChat, so a late write never outlives its chat.
+    return this.withHeightsLock(async () => {
+      if (!(await this.artifactFor(chatId, mediaId))) return false;
+      if ((await this.heightFor(chatId, mediaId)) === height) return true;
+      const key = `${chatId}\0${mediaId}`;
+      const now = this.now();
+      const last = this.heightWrittenAt.get(key);
+      // A visual whose height keeps changing rewrites the file at most this often.
+      if (last !== undefined && now - last < HEIGHT_WRITE_INTERVAL_MS) return false;
+      await this.heights.update((database) => {
+        database.heights = database.heights.filter(
+          (entry) => entry.chatId !== chatId || entry.mediaId !== mediaId,
+        );
+        database.heights.push({ chatId, mediaId, height });
+        if (database.heights.length > MAX_STORE_RECORDS) {
+          database.heights.splice(0, database.heights.length - MAX_STORE_RECORDS);
+        }
+      });
+      this.heightWrittenAt.delete(key);
+      this.heightWrittenAt.set(key, now);
+      if (this.heightWrittenAt.size > MAX_STORE_RECORDS) {
+        this.heightWrittenAt.delete(this.heightWrittenAt.keys().next().value!);
       }
+      return true;
     });
-    return true;
+  }
+
+  private withHeightsLock<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.heightsLock.then(run);
+    this.heightsLock = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   /** Heights follow their visuals; a failure here never fails the delete or copy it follows. */
@@ -481,16 +509,18 @@ export class GenerativeUiArtifactStore {
   async deleteChat(chatId: string): Promise<void> {
     this.requireAvailable();
     if (!boundedIdentity(chatId)) return;
-    await this.data.update((database) => {
-      const before = database.records.length;
-      database.records = database.records.filter((record) => record.chatId !== chatId);
-      if (database.records.length !== before) database.revision += 1;
+    await this.withHeightsLock(async () => {
+      await this.data.update((database) => {
+        const before = database.records.length;
+        database.records = database.records.filter((record) => record.chatId !== chatId);
+        if (database.records.length !== before) database.revision += 1;
+      });
+      await this.updateHeights((heights) =>
+        heights.some((entry) => entry.chatId === chatId)
+          ? heights.filter((entry) => entry.chatId !== chatId)
+          : heights,
+      );
     });
-    await this.updateHeights((heights) =>
-      heights.some((entry) => entry.chatId === chatId)
-        ? heights.filter((entry) => entry.chatId !== chatId)
-        : heights,
-    );
   }
 
   async duplicateSelected(

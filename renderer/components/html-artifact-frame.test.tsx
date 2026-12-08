@@ -503,8 +503,31 @@ test("a visual's height is kept once it settles, with one write for a burst of r
   assert.deepEqual(heightWrites(), [], "nothing is written while it is still resizing");
   await waitFor(() => assert.equal(heightWrites().length, 1), { timeout: 3_000 });
   assert.deepEqual(heightWrites(), [{ chatId: "chat-1", mediaId: visual.mediaId, height: 513 }]);
-  // The same height again writes nothing.
-  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 513 });
+  // Later resizes (a window resize, an animation) write nothing while it stays mounted...
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 900 });
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 800 });
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  assert.equal(heightWrites().length, 1);
+  // ...and only its latest height is kept when it unmounts.
+  view.unmount();
+  assert.deepEqual(heightWrites()[heightWrites().length - 1], {
+    chatId: "chat-1",
+    mediaId: visual.mediaId,
+    height: 800,
+  });
+  assert.equal(heightWrites().length, 2);
+});
+
+test("an unchanged height after the settled write is not written again at unmount", async () => {
+  calls = installBotTestIpc({
+    "chats:htmlArtifactSrcdoc": () => ({ title: "Revenue", src: PREVIEW }),
+    "chats:rememberHtmlArtifactHeight": () => true,
+  });
+  const view = render(<HtmlArtifactFrame chatId="chat-1" artifact={artifact()} />);
+  const guest = attachGuest(await waitForFrame(view.container));
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 300 });
+  await waitFor(() => assert.equal(heightWrites().length, 1), { timeout: 3_000 });
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 300 });
   view.unmount();
   assert.equal(heightWrites().length, 1);
 });

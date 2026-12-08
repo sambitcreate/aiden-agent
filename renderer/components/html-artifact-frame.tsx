@@ -273,8 +273,11 @@ function HtmlArtifactFrameImpl({
   }, [artifact.mediaId, onGuestPrompt, pendingFollowUp]);
 
   // The settled height is kept in main so a reload opens the frame at its size
-  // instead of growing it. It is written once the guest stops resizing, only
-  // when it changed, and never from the expanded view, whose width differs.
+  // instead of growing it. A mounted frame writes at most twice: when the
+  // guest first stops resizing, and its latest height when it unmounts. Each
+  // write happens only when the height changed, and never from the expanded
+  // view, whose width differs. Window resizes and animated visuals in between
+  // write nothing.
   const measuredRef = React.useRef(false);
   const expandedRef = React.useRef(expanded);
   React.useLayoutEffect(() => {
@@ -283,11 +286,14 @@ function HtmlArtifactFrameImpl({
   const persistedHeightRef = React.useRef<number | undefined>(undefined);
   const pendingHeightRef = React.useRef<number | undefined>(undefined);
   const persistTimerRef = React.useRef<number | undefined>(undefined);
+  const settledWriteDoneRef = React.useRef(false);
   const persistHeight = React.useCallback(() => {
     persistTimerRef.current = undefined;
     const next = pendingHeightRef.current;
     pendingHeightRef.current = undefined;
-    if (next === undefined || next === persistedHeightRef.current) return;
+    if (next === undefined) return;
+    settledWriteDoneRef.current = true;
+    if (next === persistedHeightRef.current) return;
     persistedHeightRef.current = next;
     void chatsApi.rememberHtmlArtifactHeight(chatId, artifact.mediaId, next).catch(() => {
       // Only the next first paint's size hint is lost.
@@ -295,8 +301,7 @@ function HtmlArtifactFrameImpl({
   }, [artifact.mediaId, chatId]);
   React.useEffect(
     () => () => {
-      if (persistTimerRef.current === undefined) return;
-      window.clearTimeout(persistTimerRef.current);
+      if (persistTimerRef.current !== undefined) window.clearTimeout(persistTimerRef.current);
       persistHeight();
     },
     [persistHeight],
@@ -311,6 +316,8 @@ function HtmlArtifactFrameImpl({
       if (cached?.id === artifact.id) cached.height = next;
       if (expandedRef.current) return;
       pendingHeightRef.current = next;
+      // After the first settled write, the latest height waits for the unmount.
+      if (settledWriteDoneRef.current) return;
       if (persistTimerRef.current !== undefined) window.clearTimeout(persistTimerRef.current);
       persistTimerRef.current = window.setTimeout(persistHeight, VISUAL_HEIGHT_SETTLE_MS);
     },
