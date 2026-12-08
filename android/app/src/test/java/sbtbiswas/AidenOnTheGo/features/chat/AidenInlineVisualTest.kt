@@ -142,7 +142,7 @@ class AidenInlineVisualTest {
 
     @Test
     fun aRowComposedAgainKeepsItsLiveHeightAndAFailedRowStaysOnItsSnapshot() {
-        val slots = AidenLiveVisualSlots(hostIdentity = "mac", hostMemory = AidenLiveVisualHostMemory())
+        val slots = AidenLiveVisualSlots(hostKey = { "mac" }, hostMemory = AidenLiveVisualHostMemory())
         slots.updateState("a") {
             it.loading().documentLoaded()
                 .receive(AidenVisualBridgeMessage.Resize(420f))
@@ -158,14 +158,25 @@ class AidenInlineVisualTest {
     }
 
     @Test
-    fun oneHeightlessPageMakesEveryRowOnThatMacSkipTheLiveView() {
+    fun oneHeightlessPageFromTheMacMakesEveryRowOnThatBuildSkipTheLiveView() {
         val memory = AidenLiveVisualHostMemory()
-        val chat = AidenLiveVisualSlots(hostIdentity = "old-mac", hostMemory = memory)
-        chat.updateState("a") { it.loading().documentLoaded().receive(AidenVisualBridgeMessage.Ready) }
+        var build = "mac\u001f0.72.0"
+        val chat = AidenLiveVisualSlots(hostKey = { build }, hostMemory = memory)
+        // A page from the offline cache may predate the Mac's update: it gives up its own row only.
+        chat.updateState("cached", fromFreshDocument = false) {
+            it.loading().documentLoaded().receive(AidenVisualBridgeMessage.Ready)
+        }
+        assertFalse(chat.state("cached").isAvailable)
+        assertTrue(chat.state("b").isAvailable)
+
+        chat.updateState("a", fromFreshDocument = true) {
+            it.loading().documentLoaded().receive(AidenVisualBridgeMessage.Ready)
+        }
         assertFalse("Another visual on the same Mac doesn't fetch its page.", chat.state("b").isAvailable)
-        val otherChat = AidenLiveVisualSlots(hostIdentity = "old-mac", hostMemory = memory)
+        val otherChat = AidenLiveVisualSlots(hostKey = { build }, hostMemory = memory)
         assertFalse("Nor does a visual in another chat on that Mac.", otherChat.state("z").isAvailable)
-        assertTrue(AidenLiveVisualSlots(hostIdentity = "new-mac", hostMemory = memory).state("a").isAvailable)
+        build = "mac\u001f0.74.0"
+        assertTrue("The updated Mac is tried again.", chat.state("b").isAvailable)
     }
 
     @Test
@@ -242,17 +253,18 @@ class AidenInlineVisualTest {
     @Test
     fun slotsRememberTheLastFewPagesPerAppearance() {
         val slots = AidenLiveVisualSlots(
-            hostIdentity = "mac",
+            hostKey = { "mac" },
             hostMemory = AidenLiveVisualHostMemory(),
             capacity = 2,
             maximumDocuments = 2
         )
-        slots.remember("<p>a</p>", "a", "light", "aiden")
+        fun page(html: String) = AidenLiveVisualSlots.Document(html, isFresh = true)
+        slots.remember(page("<p>a</p>"), "a", "light", "aiden")
         assertNull(slots.document("a", "dark", "aiden"))
-        slots.remember("<p>b</p>", "b", "light", "aiden")
-        assertEquals("<p>a</p>", slots.document("a", "light", "aiden"))
-        slots.remember("<p>c</p>", "c", "light", "aiden")
+        slots.remember(page("<p>b</p>"), "b", "light", "aiden")
+        assertEquals(page("<p>a</p>"), slots.document("a", "light", "aiden"))
+        slots.remember(page("<p>c</p>"), "c", "light", "aiden")
         assertNull("The least recently used page goes first.", slots.document("b", "light", "aiden"))
-        assertEquals("<p>a</p>", slots.document("a", "light", "aiden"))
+        assertEquals(page("<p>a</p>"), slots.document("a", "light", "aiden"))
     }
 }

@@ -983,16 +983,21 @@ fun AidenChatDetailScreen(
             remember(viewModel) { { text: String -> viewModel.askAbout(text); Unit } }
         val onSelectMessageText = remember { { text: String -> selectTextFor = text } }
         // Revision 35: a tapped snapshot opens the interactive viewer when the Mac serves it.
-        val canOpenInteractiveVisuals = remember(serverInfo, viewModel) { viewModel.canOpenInteractiveVisuals }
+        // A WebView too old for the viewer's main-frame channel keeps snapshots and text.
+        val canOpenInteractiveVisuals = remember(serverInfo, viewModel) {
+            viewModel.canOpenInteractiveVisuals && aidenVisualViewerSupported()
+        }
         val openVisualViewer = remember { { request: AidenVisualViewerRequest -> visualViewerRequest = request } }
         val onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? =
             if (canOpenInteractiveVisuals) openVisualViewer else null
         // The same viewer page draws visuals live in their rows, a few at a time.
         val liveVisualSlots = remember(chatId, viewModel) {
-            AidenLiveVisualSlots(hostIdentity = viewModel.visualDocumentHostIdentity)
+            AidenLiveVisualSlots(hostKey = { viewModel.liveVisualHostKey })
         }
-        val inlineVisualHost = remember(chatId, viewModel, canOpenInteractiveVisuals, viewModel.isReadOnlyPresentation) {
-            if (!canOpenInteractiveVisuals) null else AidenInlineVisualHost(
+        // On metered data or with Data Saver on, rows keep their snapshot and Open interactive.
+        val savesData = rememberAidenSavesData()
+        val inlineVisualHost = remember(chatId, viewModel, canOpenInteractiveVisuals, viewModel.isReadOnlyPresentation, savesData) {
+            if (!canOpenInteractiveVisuals || savesData) null else AidenInlineVisualHost(
                 chatId = chatId,
                 hostIdentity = viewModel.visualDocumentHostIdentity,
                 cache = viewModel.visualDocumentCache,

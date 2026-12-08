@@ -1389,6 +1389,10 @@ class AidenChatViewModel(
     val visualDocumentCache: sbtbiswas.AidenOnTheGo.persistence.AidenVisualDocumentCache
         get() = coordinator.visualDocumentCache
 
+    /** Names the Mac's pairing and build for `AidenLiveVisualHostMemory`. */
+    val liveVisualHostKey: String
+        get() = "$visualDocumentHostIdentity\u001f${coordinator.serverInfo.value?.appVersion.orEmpty()}"
+
     /** Names this pairing in visual document cache keys. */
     val visualDocumentHostIdentity: String
         get() = "$instanceId\u001f$deviceId"

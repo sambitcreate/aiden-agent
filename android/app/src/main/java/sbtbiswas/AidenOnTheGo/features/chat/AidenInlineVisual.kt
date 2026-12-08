@@ -1,5 +1,10 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,11 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -244,9 +249,10 @@ data class AidenLiveVisualBudget(
 }
 
 /**
- * The Macs whose viewer pages report no height (older builds), remembered for
- * the app's lifetime so their rows skip the live view and its download. Main
- * thread only.
+ * The Mac builds whose viewer pages report no height (older builds),
+ * remembered for the app's lifetime so their rows skip the live view and its
+ * download. Keyed by pairing and app version, so an updated Mac is tried
+ * again; only a page fetched fresh from the Mac marks it. Main thread only.
  */
 @Stable
 class AidenLiveVisualHostMemory {
@@ -272,7 +278,11 @@ class AidenLiveVisualHostMemory {
  */
 @Stable
 class AidenLiveVisualSlots(
-    val hostIdentity: String,
+    /**
+     * The Mac's pairing and build, read when it matters: the app version
+     * arrives with the connection, after the screen is made.
+     */
+    private val hostKey: () -> String,
     private val hostMemory: AidenLiveVisualHostMemory = AidenLiveVisualHostMemory.shared,
     capacity: Int = AidenLiveVisualBudget.DEFAULT_CAPACITY,
     private val maximumDocuments: Int = 3
@@ -284,17 +294,28 @@ class AidenLiveVisualSlots(
 
     /** The row's live state; every row on a Mac whose pages report no height is unavailable. */
     fun state(id: String): AidenInlineVisualState =
-        if (hostMemory.reportsNoHeight(hostIdentity)) AidenInlineVisualState.HOST_WITHOUT_HEIGHT
+        if (hostMemory.reportsNoHeight(hostKey())) AidenInlineVisualState.HOST_WITHOUT_HEIGHT
         else states[id] ?: AidenInlineVisualState()
 
-    fun updateState(id: String, transform: (AidenInlineVisualState) -> AidenInlineVisualState) {
+    /**
+     * Steps a row's state. A heightless page marks its Mac build only when
+     * [fromFreshDocument]: a cached page may predate the Mac's update.
+     */
+    fun updateState(
+        id: String,
+        fromFreshDocument: Boolean = false,
+        transform: (AidenInlineVisualState) -> AidenInlineVisualState
+    ) {
         val next = transform(state(id))
-        if (next.reportsNoHeight) hostMemory.markNoHeight(hostIdentity)
+        if (next.reportsNoHeight && fromFreshDocument) hostMemory.markNoHeight(hostKey())
         if (states[id] != next) states[id] = next
     }
 
-    private val documents = object : LinkedHashMap<String, String>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+    /** A page and whether it came from the Mac now, rather than the offline cache. */
+    data class Document(val html: String, val isFresh: Boolean)
+
+    private val documents = object : LinkedHashMap<String, Document>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Document>?): Boolean =
             size > maximumDocuments.coerceAtLeast(1)
     }
 
@@ -308,16 +329,50 @@ class AidenLiveVisualSlots(
         budget = budget.removed(id)
     }
 
-    fun document(visualId: String, scheme: String, theme: String): String? =
+    fun document(visualId: String, scheme: String, theme: String): Document? =
         documents[documentKey(visualId, scheme, theme)]
 
-    fun remember(html: String, visualId: String, scheme: String, theme: String) {
-        documents[documentKey(visualId, scheme, theme)] = html
+    fun remember(document: Document, visualId: String, scheme: String, theme: String) {
+        documents[documentKey(visualId, scheme, theme)] = document
     }
 
     private fun documentKey(visualId: String, scheme: String, theme: String) =
         "$visualId\u001f$scheme\u001f$theme"
 }
+
+/**
+ * Whether live rows should stay on their snapshots to save data: the default
+ * network is metered (most mobile data) or Data Saver is on. Follows the
+ * default network while composed.
+ */
+@Composable
+internal fun rememberAidenSavesData(): Boolean {
+    val context = LocalContext.current.applicationContext
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
+    var savesData by remember(manager) { mutableStateOf(manager?.let(::aidenSavesData) ?: false) }
+    DisposableEffect(manager) {
+        if (manager == null) return@DisposableEffect onDispose {}
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                savesData = aidenSavesData(manager)
+            }
+
+            override fun onLost(network: Network) {
+                savesData = aidenSavesData(manager)
+            }
+        }
+        val registered = runCatching {
+            manager.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+        }.isSuccess
+        onDispose { if (registered) runCatching { manager.unregisterNetworkCallback(callback) } }
+    }
+    return savesData
+}
+
+private fun aidenSavesData(manager: ConnectivityManager): Boolean = runCatching {
+    manager.isActiveNetworkMetered ||
+        manager.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+}.getOrDefault(false)
 
 /** What a chat screen gives its rows so they can draw visuals live. */
 @Stable
@@ -363,7 +418,7 @@ internal fun AidenInlineLiveVisual(
     val visualId = visual.id
     val state = slots.state(visualId)
     val holdsSlot = state.isAvailable && slots.holdsSlot(visualId)
-    var document by remember(visualId) { mutableStateOf<String?>(null) }
+    var document by remember(visualId) { mutableStateOf<AidenLiveVisualSlots.Document?>(null) }
     var documentGeneration by remember(visualId) { mutableIntStateOf(0) }
     var pendingPrompt by remember(visualId) { mutableStateOf<String?>(null) }
     var pendingUrl by remember(visualId) { mutableStateOf<String?>(null) }
@@ -372,7 +427,7 @@ internal fun AidenInlineLiveVisual(
     // so they always see the newest one.
     val current: () -> AidenInlineVisualState = { slots.state(visualId) }
     val update: ((AidenInlineVisualState) -> AidenInlineVisualState) -> Unit = { step ->
-        slots.updateState(visualId, step)
+        slots.updateState(visualId, transform = step)
     }
     val giveUp: () -> Unit = {
         update { it.failed() }
@@ -393,12 +448,12 @@ internal fun AidenInlineLiveVisual(
         // A new appearance (or a row composed again) draws the page again from the placeholder.
         update { it.released().loading() }
         document = null
-        val html = slots.document(visualId, scheme.wire, theme) ?: run {
+        val page = slots.document(visualId, scheme.wire, theme) ?: run {
             val key = AidenVisualDocumentKey(host.hostIdentity, host.chatId, visualId, scheme.wire, theme)
             val loader = AidenVisualDocumentLoader(cache = host.cache, fetch = { host.fetch(visualId, scheme, theme) })
             val loaded = when (val result = withContext(Dispatchers.IO) { loader.load(key) }) {
-                is AidenVisualDocumentLoad.Fresh -> result.html
-                is AidenVisualDocumentLoad.Cached -> result.html
+                is AidenVisualDocumentLoad.Fresh -> AidenLiveVisualSlots.Document(result.html, isFresh = true)
+                is AidenVisualDocumentLoad.Cached -> AidenLiveVisualSlots.Document(result.html, isFresh = false)
                 is AidenVisualDocumentLoad.Failed -> null
             }
             if (loaded == null) {
@@ -409,7 +464,7 @@ internal fun AidenInlineLiveVisual(
             loaded
         }
         documentGeneration++
-        document = html
+        document = page
         update { it.documentLoaded() }
         delay(INLINE_RENDER_TIMEOUT_MILLIS)
         update { it.renderTimedOut() }
@@ -419,7 +474,7 @@ internal fun AidenInlineLiveVisual(
     val onBridgeMessage: (AidenVisualBridgeMessage) -> Unit = { message ->
         when (message) {
             AidenVisualBridgeMessage.Ready, is AidenVisualBridgeMessage.Resize -> {
-                update { it.receive(message) }
+                slots.updateState(visualId, fromFreshDocument = document?.isFresh == true) { it.receive(message) }
                 if (!current().isAvailable) giveUp()
             }
             // Only ever quoted for the person to confirm; a newer one replaces it.
@@ -442,7 +497,7 @@ internal fun AidenInlineLiveVisual(
         animationSpec = AidenMotion.short(reduceMotion),
         label = "inline_visual_crossfade"
     )
-    val shape = RoundedCornerShape(16.dp)
+    val shape = MaterialTheme.shapes.large
     val wide = visual.layout == AidenChatVisual.LAYOUT_WIDE
     val expandDescription = stringResource(R.string.chat_visual_expand_described, visual.title)
     val loadingDescription = stringResource(R.string.chat_visual_viewer_loading)
@@ -462,7 +517,7 @@ internal fun AidenInlineLiveVisual(
         if (holdsSlot && currentDocument != null) {
             key(currentDocument, documentGeneration) {
                 AidenVisualWebView(
-                    html = currentDocument,
+                    html = currentDocument.html,
                     onMessage = onBridgeMessage,
                     onRendererGone = giveUp,
                     inline = true,

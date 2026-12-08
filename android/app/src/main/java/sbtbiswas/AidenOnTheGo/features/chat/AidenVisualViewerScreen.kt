@@ -7,7 +7,11 @@ import android.net.Uri
 import android.os.Message
 import android.os.SystemClock
 import android.view.Choreographer
+import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -426,9 +430,12 @@ internal fun AidenVisualWebView(
     AndroidView(
         factory = { context ->
             createAidenVisualWebView(context, inline, relay) { currentOnRendererGone() }.also { webView ->
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                if (!aidenVisualViewerSupported()) {
                     webView.post { currentOnRendererGone() }
                     return@also
+                }
+                if (inline && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(webView, INLINE_LAYOUT_SCRIPT, setOf("*"))
                 }
                 WebViewCompat.addWebMessageListener(
                     webView,
@@ -456,6 +463,22 @@ internal fun AidenVisualWebView(
         }
     )
 }
+
+/** Whether this device's WebView can carry the viewer's main-frame channel. */
+internal fun aidenVisualViewerSupported(): Boolean =
+    runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }.getOrDefault(false)
+
+/**
+ * Inline, the viewer's root never scrolls: a visual taller than the row is
+ * cut off (the expand button shows all of it), and a drag on it moves the chat.
+ */
+private const val INLINE_LAYOUT_SCRIPT = """
+if (window.top === window) {
+  const style = document.createElement("style");
+  style.textContent = "#root { overflow: hidden !important; overscroll-behavior: auto !important; }";
+  document.documentElement.appendChild(style);
+}
+"""
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun createAidenVisualWebView(
@@ -487,23 +510,34 @@ private fun createAidenVisualWebView(
 }
 
 /**
- * A chat row's web view. It never scrolls itself, notes each touch for
- * [AidenVisualMessageRelay], and never keeps the chat from taking a drag: the
- * page may ask its parents not to intercept (Chromium does while it handles a
- * gesture), and this withdraws the request after every event, so a vertical
- * drag that starts on a visual still scrolls the transcript.
+ * A chat row's web view. It never scrolls itself, notes each act of the
+ * person's for [AidenVisualMessageRelay] (a touch, a TalkBack or Switch Access
+ * click on the page, or Enter or Space from a keyboard), and never keeps the
+ * chat from taking a drag: the page may ask its parents not to intercept
+ * (Chromium does while it handles a gesture), and this withdraws the request
+ * after every event, so a vertical drag that starts on a visual still scrolls
+ * the transcript.
  */
 @SuppressLint("ViewConstructor")
 private class AidenInlineWebView(
     context: Context,
-    private val onTouch: () -> Unit
+    private val onActivation: () -> Unit
 ) : WebView(context) {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) onTouch()
+        onActivation()
         val handled = super.dispatchTouchEvent(event)
         parent?.requestDisallowInterceptTouchEvent(false)
         return handled
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode in ACTIVATION_KEYS) onActivation()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? {
+        val provider = super.getAccessibilityNodeProvider() ?: return null
+        return AidenActivationNodeProvider(provider, onActivation)
     }
 
     override fun overScrollBy(
@@ -520,6 +554,45 @@ private class AidenInlineWebView(
 
     override fun scrollTo(x: Int, y: Int) {
         super.scrollTo(0, 0)
+    }
+
+    private companion object {
+        val ACTIVATION_KEYS = setOf(
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_DPAD_CENTER
+        )
+    }
+}
+
+/** The page's accessibility nodes, unchanged, noting each click a service performs on one. */
+private class AidenActivationNodeProvider(
+    private val provider: AccessibilityNodeProvider,
+    private val onActivation: () -> Unit
+) : AccessibilityNodeProvider() {
+    override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? =
+        provider.createAccessibilityNodeInfo(virtualViewId)
+
+    override fun findAccessibilityNodeInfosByText(text: String?, virtualViewId: Int): MutableList<AccessibilityNodeInfo>? =
+        provider.findAccessibilityNodeInfosByText(text, virtualViewId)
+
+    override fun findFocus(focus: Int): AccessibilityNodeInfo? = provider.findFocus(focus)
+
+    override fun addExtraDataToAccessibilityNodeInfo(
+        virtualViewId: Int,
+        info: AccessibilityNodeInfo?,
+        extraDataKey: String?,
+        arguments: Bundle?
+    ) {
+        provider.addExtraDataToAccessibilityNodeInfo(virtualViewId, info, extraDataKey, arguments)
+    }
+
+    override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+        if (action == AccessibilityNodeInfo.ACTION_CLICK || action == AccessibilityNodeInfo.ACTION_LONG_CLICK) {
+            onActivation()
+        }
+        return provider.performAction(virtualViewId, action, arguments)
     }
 }
 

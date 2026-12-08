@@ -677,7 +677,7 @@ struct AidenVisualRowView: View {
     @State private var isDescriptionExpanded = false
     @State private var limitedDescriptionHeight: CGFloat = 0
     @State private var fullDescriptionHeight: CGFloat = 0
-    @State private var liveDocument: String?
+    @State private var liveDocument: AidenLiveVisualSlots.Document?
     @State private var liveDocumentID = 0
     @State private var pendingPrompt: String?
     @State private var pendingLink: URL?
@@ -704,8 +704,11 @@ struct AidenVisualRowView: View {
     }
 
     /// The row draws its live card (a placeholder until the page is live).
+    /// Low Data Mode keeps the snapshot and Open interactive: a live row
+    /// would download its page without being asked.
     private var showsLiveCard: Bool {
         loadDocument != nil && liveSlots != nil && live.isAvailable
+            && !AidenNetworkPathMonitor.shared.availability.isConstrained
     }
 
     private var holdsLiveSlot: Bool {
@@ -819,12 +822,15 @@ struct AidenVisualRowView: View {
             .overlay(alignment: .top) {
                 if holdsLiveSlot, let liveDocument {
                     AidenVisualWebView(
-                        html: liveDocument,
+                        html: liveDocument.html,
                         documentID: liveDocumentID,
                         isInline: true,
                         onMessage: handleLiveMessage,
                         onProcessFailure: { giveUpLiveVisual() }
                     )
+                    // Each page gets its own web view, so nothing from the
+                    // last one (a height, a touch) carries over.
+                    .id(liveDocumentID)
                     .opacity(showsLivePage ? 1 : 0)
                     .allowsHitTesting(showsLivePage)
                     .accessibilityHidden(!showsLivePage)
@@ -879,7 +885,9 @@ struct AidenVisualRowView: View {
     private func handleLiveMessage(_ message: AidenVisualViewerMessage) {
         switch message {
         case .ready, .resize:
-            updateLive { $0.receive(message) }
+            liveSlots?.updateState(visual.id, fromFreshDocument: liveDocument?.isFresh == true) {
+                $0.receive(message)
+            }
             if !live.isAvailable { giveUpLiveVisual() }
         case .prompt(let text):
             // Only ever quoted for the person to confirm; a newer one replaces
@@ -910,24 +918,26 @@ struct AidenVisualRowView: View {
             $0.beginLoading()
         }
         liveDocument = nil
-        let html: String
+        let document: AidenLiveVisualSlots.Document
         if let remembered = liveSlots.document(visualID: visual.id, appearance: appearance) {
-            html = remembered
+            document = remembered
         } else {
             switch await loadDocument(appearance) {
-            case .live(let document), .cached(let document):
-                html = document
+            case .live(let html):
+                document = AidenLiveVisualSlots.Document(html: html, isFresh: true)
+            case .cached(let html):
+                document = AidenLiveVisualSlots.Document(html: html, isFresh: false)
             case .failed:
                 guard !Task.isCancelled else { return }
                 giveUpLiveVisual()
                 return
             }
             guard !Task.isCancelled else { return }
-            liveSlots.remember(html, visualID: visual.id, appearance: appearance)
+            liveSlots.remember(document, visualID: visual.id, appearance: appearance)
         }
         guard !Task.isCancelled else { return }
         liveDocumentID += 1
-        liveDocument = html
+        liveDocument = document
         updateLive { $0.documentLoaded() }
         try? await Task.sleep(for: Self.renderTimeout)
         guard !Task.isCancelled else { return }
