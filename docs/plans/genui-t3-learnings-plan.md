@@ -31,3 +31,5 @@ Not in this plan: public share links (Aiden is private), loosening network for i
 ## Outcome
 
 To be filled as lanes land.
+
+- **D (MCP Apps host):** built on `genui/lane-d`; desktop chats draw `ui://` apps below their MCP tool call under a per-app CSP, with confirmation for non-read-only tool calls, messages, full screen and downloads. Guide: [MCP Apps](../mcp/mcp-apps.md).

@@ -166,6 +166,8 @@ export interface ChatApplicationDependencies {
   designPagesOnEntry?(chat: Chat, workspaceRoot: string): Promise<unknown>;
   /** Queued visual snapshots; a deleted chat's are dropped, not captured. */
   visualSnapshots?: { cancelChat(chatId: string): void };
+  /** MCP Apps shown in the chat, with the context they gave the model. */
+  mcpApps?: { deleteChat(chatId: string): Promise<void> };
   /** Stops a deleted chat's background jobs and drops its followed pull requests and check. */
   followThrough?: {
     beginMove?(chatId: string): Promise<() => void> | (() => void);
@@ -996,6 +998,12 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           } catch (error) {
             deps.logError("pi", "Could not delete staged HTML artifacts.", error);
             throw new Error("Aiden could not delete this chat's staged HTML artifacts.");
+          }
+          try {
+            await deps.mcpApps?.deleteChat(chatId);
+          } catch (error) {
+            deps.logError("mcp", "Could not delete the chat's MCP apps.", error);
+            throw new Error("Aiden could not delete this chat's MCP apps.");
           }
           try {
             await deps.piRuntimeEffectStore.deleteChat(chatId);

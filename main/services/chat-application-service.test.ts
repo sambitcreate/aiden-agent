@@ -324,6 +324,12 @@ test("shared chat deletion removes staged artifacts after the durable tombstone"
         events.push("html-artifacts");
       },
     },
+    // MCP Apps the chat showed, and the context they gave the model, go with it.
+    mcpApps: {
+      deleteChat: async (chatId) => {
+        events.push(`mcp-apps:${chatId}`);
+      },
+    },
     piRuntimeEffectStore: {
       deleteChat: async () => {
         events.push("effects");
@@ -355,6 +361,7 @@ test("shared chat deletion removes staged artifacts after the durable tombstone"
     "spills",
     "artifacts",
     "html-artifacts",
+    "mcp-apps:chat-1",
     "effects",
     "compaction",
     "chat",

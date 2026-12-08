@@ -58,6 +58,7 @@ import type {
 import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
 import { attachmentsShownWithVisuals } from "../shared/visual-snapshots";
 import type { GuestPromptHandler } from "../lib/html-artifact-preview-cache";
+import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-frame";
 import type { HtmlArtifactFrame } from "./html-artifact-frame";
 import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
 import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";
@@ -904,6 +905,7 @@ function AssistantResponse({
               {rowImages ? mediaNodes(rowImages.slots, rowImages.attachments) : null}
               {uiNodes(uiSlots.byRowKey.get(row.key), false)}
               {uiNodes(uiSlots.draftsByRowKey.get(row.key), true)}
+              <McpAppSlot generationId={timeline?.generationId} steps={row.steps} />
               {subagentActivityKey === row.key ? subagentChips : null}
             </React.Fragment>
           );
@@ -1683,6 +1685,10 @@ export const MessageList = React.memo(function MessageList({
     (text, mediaId) => onVisualPromptRef.current?.(text, mediaId),
     [],
   );
+  const mcpAppPrompt = React.useCallback(
+    (text: string) => onVisualPromptRef.current?.(text, ""),
+    [],
+  );
   const renderVisual = React.useCallback(
     (artifact: ChatHtmlArtifactV1, placementCallId?: string, layout?: HtmlArtifactLayout) => (
       <FollowUpAwareHtmlArtifactFrame
@@ -2078,85 +2084,91 @@ export const MessageList = React.memo(function MessageList({
   return (
     <MessageAttachmentPreviewProvider>
       <VisualFollowUpBusyContext.Provider value={visualFollowUpBusy}>
-        <ForkDisabledReasonContext.Provider value={forkDisabledReason}>
-          <PrependScrollAnchor
-            chatId={chatId}
-            startIndex={effectiveStartIndex}
-            transcriptRef={transcriptRef}
-            skipNextAnchorRef={skipNextAnchorRef}
-          />
-          <div
-            ref={transcriptRef}
-            onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
-            onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
-            className={
-              compact
-                ? "flex flex-col gap-4 px-4 py-4"
-                : "aiden-dock-inset chat-content-column flex flex-col gap-5 py-6"
-            }
-            data-subagent-chip-focus-scope="true"
-            // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
-            data-live-content="chat"
-            data-draft-worktree-send={
-              showDraftWorktreeSend ? draftWorktreeSend!.view.status : undefined
-            }
-          >
-            <SettledTranscript
+        <McpAppsTranscriptProvider
+          chatId={chatId}
+          onPrompt={onVisualPrompt ? mcpAppPrompt : undefined}
+          followUpBusy={visualFollowUpBusy}
+        >
+          <ForkDisabledReasonContext.Provider value={forkDisabledReason}>
+            <PrependScrollAnchor
               chatId={chatId}
-              leadChatLabel={leadChatLabel}
-              messages={messages}
               startIndex={effectiveStartIndex}
-              workDetails={workDetails}
-              collapseTiming={collapseTiming}
-              latestExchangeStart={latestExchangeStart}
-              showDraftWorktreeSend={showDraftWorktreeSend}
-              draftWorktreeSend={draftWorktreeSend}
-              draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
-              onOpenSubagent={onOpenSubagent}
-              subagentsEnabled={subagentsEnabled}
-              backgroundSubagents={backgroundSubagents}
-              storedImageActions={storedImageActions}
-              forkEnabled={forkEnabled}
-              unforkablePromptId={unforkablePromptId}
-              summaryRows={summaryRows}
-              stableOnFork={stableOnFork}
-              stableOnForkWithSummary={stableOnForkWithSummary}
-              forkSummary={forkSummary}
-              readAloudMessageId={readAloudMessageId}
-              readAloud={readAloud}
-              failureActions={failureActions}
-              htmlArtifactsByAnchor={htmlArtifactsByAnchor}
-              renderVisual={renderVisual}
-              uiByMessage={uiByMessage}
-              renderSettledUiVisual={renderSettledUiVisual}
-              interruptedReply={interruptedReply}
-              settlingMessageId={settlingMessageId}
-              settledRowKeys={settledRowKeys}
-              liveRow={liveRow}
-              streamingRowVisible={streamingRowVisible}
-              settlingIndex={settlingIndex}
-              liveSubagentRunIds={liveSubagentRunIds}
+              transcriptRef={transcriptRef}
+              skipNextAnchorRef={skipNextAnchorRef}
             />
+            <div
+              ref={transcriptRef}
+              onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
+              onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
+              className={
+                compact
+                  ? "flex flex-col gap-4 px-4 py-4"
+                  : "aiden-dock-inset chat-content-column flex flex-col gap-5 py-6"
+              }
+              data-subagent-chip-focus-scope="true"
+              // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
+              data-live-content="chat"
+              data-draft-worktree-send={
+                showDraftWorktreeSend ? draftWorktreeSend!.view.status : undefined
+              }
+            >
+              <SettledTranscript
+                chatId={chatId}
+                leadChatLabel={leadChatLabel}
+                messages={messages}
+                startIndex={effectiveStartIndex}
+                workDetails={workDetails}
+                collapseTiming={collapseTiming}
+                latestExchangeStart={latestExchangeStart}
+                showDraftWorktreeSend={showDraftWorktreeSend}
+                draftWorktreeSend={draftWorktreeSend}
+                draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+                onOpenSubagent={onOpenSubagent}
+                subagentsEnabled={subagentsEnabled}
+                backgroundSubagents={backgroundSubagents}
+                storedImageActions={storedImageActions}
+                forkEnabled={forkEnabled}
+                unforkablePromptId={unforkablePromptId}
+                summaryRows={summaryRows}
+                stableOnFork={stableOnFork}
+                stableOnForkWithSummary={stableOnForkWithSummary}
+                forkSummary={forkSummary}
+                readAloudMessageId={readAloudMessageId}
+                readAloud={readAloud}
+                failureActions={failureActions}
+                htmlArtifactsByAnchor={htmlArtifactsByAnchor}
+                renderVisual={renderVisual}
+                uiByMessage={uiByMessage}
+                renderSettledUiVisual={renderSettledUiVisual}
+                interruptedReply={interruptedReply}
+                settlingMessageId={settlingMessageId}
+                settledRowKeys={settledRowKeys}
+                liveRow={liveRow}
+                streamingRowVisible={streamingRowVisible}
+                settlingIndex={settlingIndex}
+                liveSubagentRunIds={liveSubagentRunIds}
+              />
 
-            <LiveTurnSlot
-              liveTurnStore={liveTurnStore}
-              liveTurnContext={liveTurnContext}
-              agentActivity={agentActivity}
-              hasStreamingText={streamingText !== null}
-              error={error}
-              showDraftWorktreeSend={showDraftWorktreeSend}
-              draftWorktreeSend={draftWorktreeSend}
-              onRetryUsageLimit={onRetryUsageLimit}
+              <LiveTurnSlot
+                liveTurnStore={liveTurnStore}
+                liveTurnContext={liveTurnContext}
+                agentActivity={agentActivity}
+                hasStreamingText={streamingText !== null}
+                error={error}
+                showDraftWorktreeSend={showDraftWorktreeSend}
+                draftWorktreeSend={draftWorktreeSend}
+                onRetryUsageLimit={onRetryUsageLimit}
+              />
+            </div>
+            <DelegatedForkContextMenu
+              enabled={forkEnabled}
+              transcriptRef={transcriptRef}
+              handlerRef={forkMenuHandlerRef}
+              onFork={stableOnFork}
+              onForkWithSummary={forkWithSummaryEnabled ? stableOnForkWithSummary : undefined}
             />
-          </div>
-          <DelegatedForkContextMenu
-            enabled={forkEnabled}
-            transcriptRef={transcriptRef}
-            handlerRef={forkMenuHandlerRef}
-            onFork={stableOnFork}
-            onForkWithSummary={forkWithSummaryEnabled ? stableOnForkWithSummary : undefined}
-          />
-        </ForkDisabledReasonContext.Provider>
+          </ForkDisabledReasonContext.Provider>
+        </McpAppsTranscriptProvider>
       </VisualFollowUpBusyContext.Provider>
     </MessageAttachmentPreviewProvider>
   );

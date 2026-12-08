@@ -41,6 +41,9 @@ export const chatApplicationService = createChatApplicationService({
   llmClient: lazyLlmLifecycleClient,
   displayImageArtifactStore,
   generativeUiArtifactStore,
+  mcpApps: {
+    deleteChat: async (chatId) => (await import("./mcp-apps-main.js")).deleteChatMcpApps(chatId),
+  },
   workspaceMutationGate,
   workspaceOperationRegistry,
   subagentRunStore,

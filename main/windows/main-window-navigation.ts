@@ -28,6 +28,7 @@ import {
   type GuardContext,
 } from "../services/design-canvas/app-frames/app-frame-guard.js";
 import { createDesignFrameNavigationGuard } from "../services/design-canvas/frame-navigation.js";
+import { mcpAppFrameLeavesDocument } from "../../renderer/shared/mcp-apps.js";
 
 type Listener = (...args: never[]) => void;
 
@@ -282,6 +283,18 @@ export function installMainWindowNavigation(
           mainId !== null && event.initiator.frameTreeNodeId === mainId ? "main-frame" : "other";
     } catch {
       initiator = "other";
+    }
+    // An MCP App stays on the document Aiden served it, under that document's policy.
+    let currentFrameUrl: string | undefined;
+    try {
+      currentFrameUrl = event.frame?.url;
+    } catch {
+      currentFrameUrl = undefined;
+    }
+    if (!event.isMainFrame && mcpAppFrameLeavesDocument(event.url, currentFrameUrl)) {
+      event.preventDefault();
+      deps.warn("Blocked an MCP app frame from leaving its document");
+      return;
     }
     const verdict = decideFrameNavigation(
       { url: event.url, isMainFrame: event.isMainFrame, frame, initiator },

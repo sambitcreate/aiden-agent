@@ -317,6 +317,17 @@ const TITLE_PROVIDER_CHANNELS = ["titleProviders:status", "titleProviders:refres
 
 const USAGE_CHANNELS = ["usage:summary"] as const;
 
+const MCP_APP_CHANNELS = [
+  "mcp:apps:list",
+  "mcp:apps:open",
+  "mcp:apps:callTool",
+  "mcp:apps:confirmTool",
+  "mcp:apps:dismissTool",
+  "mcp:apps:readResource",
+  "mcp:apps:updateModelContext",
+  "mcp:apps:download",
+] as const;
+
 const PROFILE_CHANNELS = ["profile:get", "profile:setName", "profile:shareImage"] as const;
 
 const COMPUTER_USE_CHANNELS = [
@@ -969,6 +980,10 @@ export function registerHandlers(
     registerLazyIpcGroup("title-providers", TITLE_PROVIDER_CHANNELS, async () => {
       const { registerTitleProviderHandlers } = await import("./title-providers.js");
       return () => registerTitleProviderHandlers();
+    }),
+    registerLazyIpcGroup("mcp-apps", MCP_APP_CHANNELS, async () => {
+      const { registerMcpAppHandlers } = await import("./mcp-apps.js");
+      return () => registerMcpAppHandlers();
     }),
     registerLazyIpcGroup("usage", USAGE_CHANNELS, async () => {
       const { registerUsageHandlers } = await import("./usage.js");

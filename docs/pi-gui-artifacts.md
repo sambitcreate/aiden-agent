@@ -122,6 +122,10 @@ A chat hosted by the headless server (`packages/cli`) has no window to draw in, 
 3. **What Aiden is told.** Each tool result begins with what the person sees: "Shown as an image" (a still picture that does not move or respond to taps), "Shown as text" (phones and paired Macs show the text that follows), or "Not shown" with the reason and a request to give the key facts as text or a table.
 4. **Clients.** The server does not offer the visual viewer (`chat-visual-viewer-v1`), so phones show the picture or text only. iOS (`AidenChronologicalTranscript.swift`) and Android (`aidenVisualDisplay`) already draw a visual's snapshot, else its fallback text, else its title.
 
+## MCP Apps
+
+Interactive results from MCP servers (`_meta.ui.resourceUri` → `ui://` resource) use their own store, document route (`aiden-genui://mcp-app/<token>`, one load each) and per-app CSP that opens only the server's declared origins, so the inline-visual guest policy above stays unchanged. See [MCP Apps](mcp/mcp-apps.md).
+
 ## Extension points
 
 - Add future payloads to the closed `ChatArtifactV1` union in `renderer/shared/chat-artifacts.ts`; do not weaken an existing parser. Interactive HTML widgets use kind `"html"` and a sandboxed frame, not Markdown HTML.
