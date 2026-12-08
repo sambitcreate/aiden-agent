@@ -271,6 +271,8 @@ struct AidenChatDetailView: View {
     @State private var composerSession: AidenComposerSession
     @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: false)
     @State private var chatLoadEpoch = 0
+    /// Which visual rows may draw live at once (`AidenLiveVisualBudget`), and their live state.
+    @State private var liveVisualSlots: AidenLiveVisualSlots
     /// The message to scroll back to once a page of earlier messages is laid out.
     @State private var keptPlaceID: String?
     /// This screen's rows, as against those of the screen a fold replaces.
@@ -333,6 +335,7 @@ struct AidenChatDetailView: View {
         screen: AidenChatScreen? = nil
     ) {
         _coordinator = State(initialValue: coordinator)
+        _liveVisualSlots = State(initialValue: AidenLiveVisualSlots(hostID: owner.instanceId, hostMemory: .shared))
         self.onOpenChat = onOpenChat
         pinnedOwner = owner.instanceId
         self.screen = screen
@@ -368,6 +371,7 @@ struct AidenChatDetailView: View {
 #if DEBUG
     init(readOnlyFixture chat: AidenChat) {
         _coordinator = State(initialValue: nil)
+        _liveVisualSlots = State(initialValue: AidenLiveVisualSlots(hostID: "fixture", hostMemory: AidenLiveVisualHostMemory()))
         let parts = AidenChatScreenParts(model: AidenChatViewModel(readOnlyFixture: chat), botToolsModel: nil)
         _parts = State(initialValue: parts)
         _model = State(initialValue: parts.model)
@@ -770,6 +774,7 @@ struct AidenChatDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 messageList(proxy)
+                    .environment(\.aidenLiveVisualSlots, liveVisualSlots)
                     .coordinateSpace(.named(AidenTranscriptRowSpace.name))
                     .background {
                         AidenChatScrollObserver(

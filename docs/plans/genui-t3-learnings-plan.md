@@ -33,3 +33,4 @@ Not in this plan: public share links (Aiden is private), loosening network for i
 To be filled as lanes land.
 
 - **D (MCP Apps host):** built on `genui/lane-d`; desktop chats draw `ui://` apps below their MCP tool call under a per-app CSP, with confirmation for non-read-only tool calls, messages, full screen and downloads. Guide: [MCP Apps](../mcp/mcp-apps.md).
+- **Lane B (live visuals on phones), built.** The viewer page now posts its natural height (`resize`) before `ready`; iOS and Android draw the visual live in its row from the viewer document, snapshot or skeleton first, at most two live web views per chat screen. No Remote revision bump: a page that says `ready` without a height (an older Mac) keeps the snapshot, and that Mac's rows stop fetching. Inline rows pass prompts and links only right after a touch, and Android hears only the main frame (`WebViewCompat` web message listener). See "Live rows on phones" in `docs/pi-gui-artifacts.md`.

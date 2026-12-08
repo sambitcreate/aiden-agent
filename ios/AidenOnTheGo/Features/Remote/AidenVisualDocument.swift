@@ -30,10 +30,16 @@ enum AidenVisualViewerMessage: Equatable, Sendable {
     case prompt(String)
     /// An https link the person is asked about before it opens.
     case openURL(URL)
+    /// The page's natural height in points (its visual plus padding). Pages
+    /// send it before `ready` and whenever it changes; Macs that predate
+    /// inline visuals never send it.
+    case resize(CGFloat)
 
     static let handlerName = "aidenVisual"
     static let maximumPromptCharacters = 2_000
     static let maximumURLLength = 2_048
+    /// Far above any height a phone draws; anything larger is malformed.
+    static let maximumReportedHeight: Double = 1_000_000
 
     static func parse(_ body: Any) -> AidenVisualViewerMessage? {
         guard let object = body as? [String: Any],
@@ -41,6 +47,13 @@ enum AidenVisualViewerMessage: Equatable, Sendable {
         switch type {
         case "ready":
             return .ready
+        case "resize":
+            // A JavaScript boolean bridges as an NSNumber too; only a number counts.
+            guard let number = object["height"] as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            let height = number.doubleValue
+            guard height.isFinite, height > 0, height <= maximumReportedHeight else { return nil }
+            return .resize(CGFloat(height))
         case "prompt":
             guard let raw = object["text"] as? String,
                   raw.utf16.count <= maximumPromptCharacters * 4 else { return nil }
@@ -190,6 +203,312 @@ enum AidenVisualRowAction: Equatable, Sendable {
         if viewerAvailable { return .openInteractive }
         return hasSnapshot ? .viewImage : .textOnly
     }
+}
+
+// MARK: - Inline live visuals
+
+/// Heights for a visual drawn live in its chat row. They match the desktop's
+/// inline frame (`MIN_INLINE_VISUAL_HEIGHT`…`MAX_INLINE_VISUAL_HEIGHT`).
+enum AidenInlineVisualHeight {
+    static let minimum: CGFloat = 64
+    static let maximum: CGFloat = 1_600
+    /// The skeleton's height for a visual with no snapshot to size it.
+    static let placeholder: CGFloat = 180
+
+    static func clamp(_ height: CGFloat) -> CGFloat? {
+        guard height.isFinite, height > 0 else { return nil }
+        return min(max(height.rounded(.up), minimum), maximum)
+    }
+}
+
+/// One chat row's live visual, from asking for its page to drawing it. The
+/// row shows the snapshot (or a skeleton) until the page has drawn and said
+/// how tall it is, then crossfades to the page.
+struct AidenInlineVisualState: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        /// No page: the row shows its snapshot or skeleton.
+        case idle
+        /// Waiting for the page from the Mac.
+        case loading
+        /// The page is drawing in a hidden web view.
+        case rendering
+        /// The page has drawn and reported its height; the row shows it.
+        case live
+        /// This row stays on its snapshot or text: the page did not load,
+        /// stopped responding, or came from a Mac whose page reports no height.
+        case unavailable
+    }
+
+    private(set) var phase: Phase = .idle
+    /// The page's last reported height, clamped. Kept after the page is let
+    /// go, so a row that was live keeps its size on the snapshot.
+    private(set) var height: CGFloat?
+    private(set) var hasBeenLive = false
+    /// The page said `ready` without a height: an older Mac, whose pages
+    /// can't be sized inline.
+    private(set) var reportsNoHeight = false
+    private var reportedThisPage = false
+
+    /// A row on a Mac known to send pages without a height: no fetch, no live view.
+    static var hostWithoutHeight: AidenInlineVisualState {
+        var state = AidenInlineVisualState()
+        state.phase = .unavailable
+        state.reportsNoHeight = true
+        return state
+    }
+
+    var isLive: Bool { phase == .live }
+    var isAvailable: Bool { phase != .unavailable }
+
+    mutating func beginLoading() {
+        guard phase == .idle else { return }
+        phase = .loading
+    }
+
+    mutating func documentLoaded() {
+        guard phase == .loading else { return }
+        reportedThisPage = false
+        phase = .rendering
+    }
+
+    mutating func documentFailed() {
+        phase = .unavailable
+    }
+
+    /// The page is let go (its slot went to another row, or the row left
+    /// the screen). A later slot loads it again.
+    mutating func release() {
+        guard phase != .unavailable else { return }
+        phase = .idle
+    }
+
+    mutating func receive(_ message: AidenVisualViewerMessage) {
+        switch message {
+        case .resize(let raw):
+            guard phase == .rendering || phase == .live,
+                  let clamped = AidenInlineVisualHeight.clamp(raw) else { return }
+            height = clamped
+            reportedThisPage = true
+        case .ready:
+            guard phase == .rendering else { return }
+            // `ready` with no height first: an older Mac's page, which can't be sized inline.
+            if reportedThisPage {
+                phase = .live
+                hasBeenLive = true
+            } else {
+                phase = .unavailable
+                reportsNoHeight = true
+            }
+        case .prompt, .openURL:
+            return
+        }
+    }
+
+    /// A page that never says ready is shown if it reported a height, and
+    /// given up otherwise.
+    mutating func renderTimedOut() {
+        guard phase == .rendering else { return }
+        if reportedThisPage {
+            phase = .live
+            hasBeenLive = true
+        } else {
+            phase = .unavailable
+        }
+    }
+
+    mutating func processFailed() {
+        phase = .unavailable
+    }
+}
+
+/// Which rows may hold a live web view. Web views are heavy, so at most
+/// `capacity` rows hold one at a time. A row asks when it scrolls into view;
+/// it gets a free slot, else the slot of the least recently seen row that is
+/// off screen, else it waits for a holder to leave the screen. Rows let go of
+/// their slot when they leave the transcript.
+struct AidenLiveVisualBudget: Equatable, Sendable {
+    static let defaultCapacity = 2
+
+    let capacity: Int
+    /// Slot holders, least recently seen first.
+    private(set) var holders: [String] = []
+    private var visible: Set<String> = []
+    /// Visible rows waiting for a slot, in the order they asked.
+    private(set) var waiting: [String] = []
+
+    init(capacity: Int = AidenLiveVisualBudget.defaultCapacity) {
+        self.capacity = max(1, capacity)
+    }
+
+    func holdsSlot(_ id: String) -> Bool {
+        holders.contains(id)
+    }
+
+    mutating func setVisible(_ id: String, _ isVisible: Bool) {
+        if isVisible {
+            visible.insert(id)
+            if let index = holders.firstIndex(of: id) {
+                holders.remove(at: index)
+                holders.append(id)
+            } else if holders.count < capacity {
+                holders.append(id)
+            } else if let victim = holders.firstIndex(where: { !visible.contains($0) }) {
+                holders.remove(at: victim)
+                holders.append(id)
+            } else if !waiting.contains(id) {
+                waiting.append(id)
+            }
+        } else {
+            visible.remove(id)
+            waiting.removeAll { $0 == id }
+            // An off-screen holder keeps its page until a visible row needs the slot.
+            if let index = holders.firstIndex(of: id), let next = waiting.first {
+                holders.remove(at: index)
+                waiting.removeFirst()
+                holders.append(next)
+            }
+        }
+    }
+
+    /// The row left the transcript or gave up on its live view.
+    mutating func remove(_ id: String) {
+        visible.remove(id)
+        waiting.removeAll { $0 == id }
+        guard let index = holders.firstIndex(of: id) else { return }
+        holders.remove(at: index)
+        if let next = waiting.first {
+            waiting.removeFirst()
+            holders.append(next)
+        }
+    }
+}
+
+/// What an inline row lets through from its page. Prompts and links count
+/// only within a second of a real touch on that web view, so a page cannot
+/// raise a confirmation just because its row scrolled into view. Heights
+/// that move less than a point are dropped.
+struct AidenInlineVisualGate: Sendable {
+    static let touchWindow: Duration = .seconds(1)
+    static let minimumHeightChange: CGFloat = 1
+
+    private var lastTouch: ContinuousClock.Instant?
+    private var deliveredHeight: CGFloat?
+
+    mutating func touched(at instant: ContinuousClock.Instant) {
+        lastTouch = instant
+    }
+
+    func admitsAction(at now: ContinuousClock.Instant) -> Bool {
+        guard let lastTouch, now >= lastTouch else { return false }
+        return now - lastTouch <= Self.touchWindow
+    }
+
+    /// The height to hand on, or nil when it barely differs from the last one.
+    mutating func height(_ height: CGFloat) -> CGFloat? {
+        if let deliveredHeight, abs(height - deliveredHeight) < Self.minimumHeightChange { return nil }
+        deliveredHeight = height
+        return height
+    }
+}
+
+/// The Macs whose viewer pages report no height (older builds), remembered
+/// for the app's lifetime so their rows skip the live view and its download.
+@MainActor
+@Observable
+final class AidenLiveVisualHostMemory {
+    static let shared = AidenLiveVisualHostMemory()
+
+    private var hostsWithoutHeight: Set<String> = []
+
+    func reportsNoHeight(_ hostID: String) -> Bool {
+        hostsWithoutHeight.contains(hostID)
+    }
+
+    func markNoHeight(_ hostID: String) {
+        hostsWithoutHeight.insert(hostID)
+    }
+}
+
+/// One chat screen's live-visual slots, each row's live state, and the last
+/// few pages it loaded. Rows are rebuilt as the transcript scrolls, so their
+/// state lives here: a row built again keeps its last live height (no jump)
+/// and a row that gave up stays on its snapshot without asking the Mac again.
+@MainActor
+@Observable
+final class AidenLiveVisualSlots {
+    private(set) var budget: AidenLiveVisualBudget
+    private(set) var states: [String: AidenInlineVisualState] = [:]
+    @ObservationIgnored let hostID: String
+    @ObservationIgnored private let hostMemory: AidenLiveVisualHostMemory
+    @ObservationIgnored private var documents: [DocumentKey: String] = [:]
+    @ObservationIgnored private var documentOrder: [DocumentKey] = []
+    @ObservationIgnored private let maximumDocuments: Int
+
+    private struct DocumentKey: Hashable {
+        let visualID: String
+        let appearance: AidenVisualViewerAppearance
+    }
+
+    init(
+        hostID: String,
+        hostMemory: AidenLiveVisualHostMemory,
+        capacity: Int = AidenLiveVisualBudget.defaultCapacity,
+        maximumDocuments: Int = 3
+    ) {
+        self.hostID = hostID
+        self.hostMemory = hostMemory
+        budget = AidenLiveVisualBudget(capacity: capacity)
+        self.maximumDocuments = max(1, maximumDocuments)
+    }
+
+    /// The row's live state; every row on a Mac whose pages report no height
+    /// is unavailable.
+    func state(_ id: String) -> AidenInlineVisualState {
+        if hostMemory.reportsNoHeight(hostID) { return .hostWithoutHeight }
+        return states[id] ?? AidenInlineVisualState()
+    }
+
+    func updateState(_ id: String, _ change: (inout AidenInlineVisualState) -> Void) {
+        var next = state(id)
+        change(&next)
+        if next.reportsNoHeight { hostMemory.markNoHeight(hostID) }
+        if states[id] != next { states[id] = next }
+    }
+
+    func holdsSlot(_ id: String) -> Bool {
+        budget.holdsSlot(id)
+    }
+
+    func setVisible(_ id: String, _ isVisible: Bool) {
+        budget.setVisible(id, isVisible)
+    }
+
+    func remove(_ id: String) {
+        budget.remove(id)
+    }
+
+    func document(visualID: String, appearance: AidenVisualViewerAppearance) -> String? {
+        let key = DocumentKey(visualID: visualID, appearance: appearance)
+        guard let html = documents[key] else { return nil }
+        documentOrder.removeAll { $0 == key }
+        documentOrder.append(key)
+        return html
+    }
+
+    func remember(_ html: String, visualID: String, appearance: AidenVisualViewerAppearance) {
+        let key = DocumentKey(visualID: visualID, appearance: appearance)
+        documents[key] = html
+        documentOrder.removeAll { $0 == key }
+        documentOrder.append(key)
+        while documentOrder.count > maximumDocuments {
+            documents[documentOrder.removeFirst()] = nil
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Set by a chat screen whose rows may draw visuals live; nil keeps rows on snapshots.
+    @Entry var aidenLiveVisualSlots: AidenLiveVisualSlots?
 }
 
 // MARK: - Offline cache

@@ -987,6 +987,23 @@ fun AidenChatDetailScreen(
         val openVisualViewer = remember { { request: AidenVisualViewerRequest -> visualViewerRequest = request } }
         val onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? =
             if (canOpenInteractiveVisuals) openVisualViewer else null
+        // The same viewer page draws visuals live in their rows, a few at a time.
+        val liveVisualSlots = remember(chatId, viewModel) {
+            AidenLiveVisualSlots(hostIdentity = viewModel.visualDocumentHostIdentity)
+        }
+        val inlineVisualHost = remember(chatId, viewModel, canOpenInteractiveVisuals, viewModel.isReadOnlyPresentation) {
+            if (!canOpenInteractiveVisuals) null else AidenInlineVisualHost(
+                chatId = chatId,
+                hostIdentity = viewModel.visualDocumentHostIdentity,
+                cache = viewModel.visualDocumentCache,
+                fetch = viewModel::visualDocument,
+                slots = liveVisualSlots,
+                onAddToMessage = if (viewModel.isReadOnlyPresentation) null else ({ text: String ->
+                    viewModel.addVisualPrompt(text)
+                    Unit
+                })
+            )
+        }
         val canForkMessages = viewModel.canFork && !isForking
         // Under the latest reply between runs: what that run edited, with Review, and
         // Commit with `git:write`, in a workspace chat with a folder on a Mac sharing Git.
@@ -1054,7 +1071,10 @@ fun AidenChatDetailScreen(
                 // own bottom inset still makes the latest message fully reachable.
                 .padding(top = padding.calculateTopPadding())
         ) {
-            CompositionLocalProvider(LocalAidenBrowserRecordingPlayback provides recordingPlayback) {
+            CompositionLocalProvider(
+                LocalAidenBrowserRecordingPlayback provides recordingPlayback,
+                LocalAidenInlineVisualHost provides inlineVisualHost
+            ) {
                 LazyColumn(
                     reverseLayout = true,
                     state = listState,
@@ -1856,6 +1876,24 @@ internal fun AidenVisualRow(
 ) {
     val display = remember(visual, attachments) { aidenVisualDisplay(visual, attachments) }
     val snapshot = display.snapshot
+    // In a chat screen that draws visuals live, the row shows the page itself
+    // once it has drawn, until it fails and falls back to the snapshot or text.
+    val inlineHost = LocalAidenInlineVisualHost.current
+    if (inlineHost != null && onOpenInteractive != null && inlineHost.slots.state(visual.id).isAvailable) {
+        Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            AidenInlineLiveVisual(
+                visual = visual,
+                snapshot = snapshot,
+                loadAttachmentImage = loadAttachmentImage,
+                host = inlineHost,
+                onOpenInteractive = { onOpenInteractive(AidenVisualViewerRequest(visual = visual, snapshot = snapshot)) }
+            )
+            visual.fallbackText?.takeIf { it.isNotBlank() }?.let {
+                AidenVisualFallbackText(text = it, visualId = visual.id, palette = palette)
+            }
+        }
+        return
+    }
     if (snapshot != null) {
         Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             AidenVisualSnapshotImage(

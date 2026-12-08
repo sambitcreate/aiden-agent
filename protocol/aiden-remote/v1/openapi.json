@@ -2265,7 +2265,7 @@
         "x-aiden-archived-access": "readable",
         "x-aiden-capability": "chat:read",
         "x-aiden-feature": "chat-visual-viewer-v1",
-        "description": "Contract revision 35. One self-contained HTML document that draws a visual a message in this chat projects, for phones to open full screen in a locked-down web view. Announced by `chat-visual-viewer-v1`; visual entries gain no new key. The document has no subresources and talks to its host only through the native message channel (iOS `aidenVisual` handler, Android `AidenVisualBridge`) with `ready`, `prompt` and `openUrl` messages. Served `no-store` with a strong ETag (a matching `If-None-Match` gets 304) and gzip when accepted.",
+        "description": "Contract revision 35. One self-contained HTML document that draws a visual a message in this chat projects, for phones to draw live in a chat row or open full screen in a locked-down web view. Announced by `chat-visual-viewer-v1`; visual entries gain no new key. The document has no subresources and talks to its host only through the native message channel (iOS `aidenVisual` handler, Android `AidenVisualBridge`) with `ready`, `resize` (the page's natural height in CSS pixels, sent before `ready` and on every change), `prompt` and `openUrl` messages. Served `no-store` with a strong ETag (a matching `If-None-Match` gets 304) and gzip when accepted.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ChatId"

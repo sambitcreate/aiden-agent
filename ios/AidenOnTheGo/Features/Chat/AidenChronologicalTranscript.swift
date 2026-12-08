@@ -649,9 +649,20 @@ private struct AidenTrailingFractionLayout: Layout {
 /// When the Mac announces `chat-visual-viewer-v1` (revision 35), tapping the
 /// snapshot opens the visual full screen and interactive; the image viewer
 /// stays one step away from there.
+///
+/// In a chat screen that sets `aidenLiveVisualSlots`, a row on screen that
+/// wins a slot also draws the visual live from the same viewer page: the
+/// snapshot (or a skeleton) holds the row's place until the page has drawn
+/// and reported its height, then crossfades to it. Rows that lose their slot
+/// to a visible row go back to the snapshot; rows whose page fails stay on
+/// the snapshot or text. The live state lives in the slots, not the row, so
+/// a row the lazy transcript builds again keeps its height and its verdict.
 struct AidenVisualRowView: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenLiveVisualSlots) private var liveSlots
+    @Environment(\.aidenThemePreset) private var themePreset
+    @Environment(\.colorScheme) private var colorScheme
     let visual: AidenChatVisual
     let snapshot: AidenMessageAttachment?
     let loadData: (AidenMessageAttachment) async -> Data?
@@ -666,21 +677,71 @@ struct AidenVisualRowView: View {
     @State private var isDescriptionExpanded = false
     @State private var limitedDescriptionHeight: CGFloat = 0
     @State private var fullDescriptionHeight: CGFloat = 0
+    @State private var liveDocument: String?
+    @State private var liveDocumentID = 0
+    @State private var pendingPrompt: String?
+    @State private var pendingLink: URL?
 
     private static let collapsedDescriptionLines = 6
+    /// How long a page may take to draw before the row gives up on it.
+    private static let renderTimeout: Duration = .seconds(15)
+
+    private var live: AidenInlineVisualState {
+        liveSlots?.state(visual.id) ?? AidenInlineVisualState()
+    }
+
+    /// The page is on screen: live, and this row still holds its web view.
+    private var showsLivePage: Bool {
+        live.isLive && holdsLiveSlot && liveDocument != nil
+    }
+
+    private func updateLive(_ change: (inout AidenInlineVisualState) -> Void) {
+        liveSlots?.updateState(visual.id, change)
+    }
 
     private var action: AidenVisualRowAction {
         AidenVisualRowAction.resolve(viewerAvailable: loadDocument != nil, hasSnapshot: snapshot != nil)
     }
 
+    /// The row draws its live card (a placeholder until the page is live).
+    private var showsLiveCard: Bool {
+        loadDocument != nil && liveSlots != nil && live.isAvailable
+    }
+
+    private var holdsLiveSlot: Bool {
+        showsLiveCard && liveSlots?.holdsSlot(visual.id) == true
+    }
+
+    private var appearance: AidenVisualViewerAppearance {
+        AidenVisualViewerAppearance(scheme: AidenVisualViewerScheme(colorScheme), theme: themePreset)
+    }
+
+    private struct LiveLoadKey: Hashable {
+        let holdsSlot: Bool
+        let appearance: AidenVisualViewerAppearance
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let snapshot {
+            if showsLiveCard {
+                liveCard
+            } else if let snapshot {
                 snapshotImage(snapshot)
+            }
+            if let pendingPrompt {
+                AidenVisualPromptCard(
+                    prompt: pendingPrompt,
+                    onDismiss: { self.pendingPrompt = nil },
+                    onAdd: {
+                        self.pendingPrompt = nil
+                        onAddToMessage?(pendingPrompt)
+                    }
+                )
+                .transition(.opacity)
             }
             if let description = visual.fallbackText {
                 descriptionText(description)
-            } else if snapshot == nil {
+            } else if snapshot == nil, !showsLiveCard {
                 Text(visual.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground)
@@ -688,12 +749,30 @@ struct AidenVisualRowView: View {
                     .padding(10)
                     .background(palette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            if snapshot == nil, action == .openInteractive {
+            if snapshot == nil, action == .openInteractive, !showsLivePage {
                 openInteractiveButton
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: live)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: showsLivePage)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pendingPrompt)
+        // Visibility moves slots: an off-screen holder gives its slot to the
+        // next visible row that asks. A row the transcript drops counts as off
+        // screen; it is not removed, since a full-screen cover over the
+        // transcript also ends its appearance.
+        .onScrollVisibilityChange(threshold: 0.05) { isVisible in
+            guard showsLiveCard else { return }
+            liveSlots?.setVisible(visual.id, isVisible)
+        }
+        .onDisappear {
+            liveSlots?.setVisible(visual.id, false)
+        }
+        .task(id: LiveLoadKey(holdsSlot: holdsLiveSlot, appearance: appearance)) {
+            await runLiveVisual(holdsSlot: holdsLiveSlot, appearance: appearance)
+        }
+        .aidenOpenLinkConfirmation($pendingLink)
         .fullScreenCover(isPresented: $isViewerPresented, onDismiss: {
             guard opensGalleryAfterViewer else { return }
             opensGalleryAfterViewer = false
@@ -723,6 +802,137 @@ struct AidenVisualRowView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open \(visual.title) interactively")
+    }
+
+    /// The snapshot (or a skeleton) at its own size until the page is live,
+    /// then the page at its reported height; a row that was live keeps that
+    /// height on the snapshot, so letting the page go never moves the
+    /// transcript.
+    private var liveCard: some View {
+        let cornerRadius = AidenInlineCardDeckLayout.singleImageCornerRadius
+        let heldHeight = live.isLive || live.hasBeenLive ? live.height : nil
+        return livePlaceholder
+            .frame(height: heldHeight, alignment: .top)
+            .clipped()
+            .opacity(showsLivePage ? 0 : 1)
+            .allowsHitTesting(!showsLivePage)
+            .overlay(alignment: .top) {
+                if holdsLiveSlot, let liveDocument {
+                    AidenVisualWebView(
+                        html: liveDocument,
+                        documentID: liveDocumentID,
+                        isInline: true,
+                        onMessage: handleLiveMessage,
+                        onProcessFailure: { giveUpLiveVisual() }
+                    )
+                    .opacity(showsLivePage ? 1 : 0)
+                    .allowsHitTesting(showsLivePage)
+                    .accessibilityHidden(!showsLivePage)
+                    .accessibilityLabel(visual.title)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showsLivePage { expandButton }
+            }
+            .frame(maxWidth: visual.layout == .wide ? .infinity : 560, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var livePlaceholder: some View {
+        if let snapshot {
+            snapshotImage(snapshot)
+        } else {
+            AidenBotSkeletonBlock(
+                width: nil,
+                height: live.height ?? AidenInlineVisualHeight.placeholder,
+                radius: AidenInlineCardDeckLayout.singleImageCornerRadius,
+                reduceMotion: reduceMotion
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { isViewerPresented = true }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Loading \(visual.title)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { isViewerPresented = true }
+        }
+    }
+
+    /// Opens the live visual full screen, where a tall one scrolls.
+    private var expandButton: some View {
+        Button {
+            isViewerPresented = true
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.foreground)
+                .frame(width: 30, height: 30)
+                .background(palette.raised, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open \(visual.title) full screen")
+        .transition(.opacity)
+    }
+
+    private func handleLiveMessage(_ message: AidenVisualViewerMessage) {
+        switch message {
+        case .ready, .resize:
+            updateLive { $0.receive(message) }
+            if !live.isAvailable { giveUpLiveVisual() }
+        case .prompt(let text):
+            // Only ever quoted for the person to confirm; a newer one replaces
+            // it. The web view lets it through only right after a touch.
+            guard onAddToMessage != nil else { return }
+            pendingPrompt = text
+        case .openURL(let url):
+            pendingLink = url
+        }
+    }
+
+    /// This row stays on its snapshot or text from now on and frees its slot.
+    private func giveUpLiveVisual() {
+        updateLive { $0.processFailed() }
+        liveDocument = nil
+        liveSlots?.remove(visual.id)
+    }
+
+    private func runLiveVisual(holdsSlot: Bool, appearance: AidenVisualViewerAppearance) async {
+        guard holdsSlot, let loadDocument, let liveSlots, live.isAvailable else {
+            updateLive { $0.release() }
+            liveDocument = nil
+            return
+        }
+        // A new appearance (or a rebuilt row) draws the page again from the placeholder.
+        updateLive {
+            $0.release()
+            $0.beginLoading()
+        }
+        liveDocument = nil
+        let html: String
+        if let remembered = liveSlots.document(visualID: visual.id, appearance: appearance) {
+            html = remembered
+        } else {
+            switch await loadDocument(appearance) {
+            case .live(let document), .cached(let document):
+                html = document
+            case .failed:
+                guard !Task.isCancelled else { return }
+                giveUpLiveVisual()
+                return
+            }
+            guard !Task.isCancelled else { return }
+            liveSlots.remember(html, visualID: visual.id, appearance: appearance)
+        }
+        guard !Task.isCancelled else { return }
+        liveDocumentID += 1
+        liveDocument = html
+        updateLive { $0.documentLoaded() }
+        try? await Task.sleep(for: Self.renderTimeout)
+        guard !Task.isCancelled else { return }
+        updateLive { $0.renderTimedOut() }
+        if !live.isAvailable { giveUpLiveVisual() }
     }
 
     private func openSnapshot(_ attachment: AidenMessageAttachment) {

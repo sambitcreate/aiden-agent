@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 @testable import AidenOnTheGo
 
@@ -266,6 +267,273 @@ final class AidenVisualViewerTests: XCTestCase {
         XCTAssertEqual(AidenVisualRowAction.resolve(viewerAvailable: true, hasSnapshot: false), .openInteractive)
         XCTAssertEqual(AidenVisualRowAction.resolve(viewerAvailable: false, hasSnapshot: true), .viewImage)
         XCTAssertEqual(AidenVisualRowAction.resolve(viewerAvailable: false, hasSnapshot: false), .textOnly)
+    }
+
+    // MARK: Inline live visuals
+
+    func testViewerReportsItsHeightAsAPositiveNumber() {
+        XCTAssertEqual(AidenVisualViewerMessage.parse(["type": "resize", "height": 412]), .resize(412))
+        XCTAssertEqual(AidenVisualViewerMessage.parse(["type": "resize", "height": 96.5]), .resize(96.5))
+        let ignored: [[String: Any]] = [
+            ["type": "resize"],
+            ["type": "resize", "height": "412"],
+            ["type": "resize", "height": true],
+            ["type": "resize", "height": 0],
+            ["type": "resize", "height": -20],
+            ["type": "resize", "height": Double.infinity],
+            ["type": "resize", "height": 2_000_000],
+        ]
+        for message in ignored {
+            XCTAssertNil(AidenVisualViewerMessage.parse(message), "\(message)")
+        }
+    }
+
+    func testInlineHeightStaysWithinTheDesktopsBounds() {
+        XCTAssertEqual(AidenInlineVisualHeight.clamp(10), 64)
+        XCTAssertEqual(AidenInlineVisualHeight.clamp(300.2), 301)
+        XCTAssertEqual(AidenInlineVisualHeight.clamp(20_000), 1_600)
+        XCTAssertNil(AidenInlineVisualHeight.clamp(.nan))
+    }
+
+    func testRowGoesLiveOnlyOnceThePageHasDrawnAndReportedItsHeight() {
+        var state = AidenInlineVisualState()
+        state.beginLoading()
+        state.documentLoaded()
+        XCTAssertEqual(state.phase, .rendering)
+        state.receive(.resize(2_400))
+        XCTAssertFalse(state.isLive, "A height alone keeps the snapshot until the page has drawn.")
+        state.receive(.ready)
+        XCTAssertTrue(state.isLive)
+        XCTAssertEqual(state.height, 1_600)
+        state.receive(.resize(320))
+        XCTAssertEqual(state.height, 320, "A live page keeps resizing its row.")
+
+        // Letting the page go keeps its height, so the snapshot holds the row's size.
+        state.release()
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertTrue(state.hasBeenLive)
+        XCTAssertEqual(state.height, 320)
+    }
+
+    func testAPageFromAnOlderMacThatReportsNoHeightKeepsTheSnapshot() {
+        var state = AidenInlineVisualState()
+        state.beginLoading()
+        state.documentLoaded()
+        state.receive(.ready)
+        XCTAssertEqual(state.phase, .unavailable)
+        XCTAssertTrue(state.reportsNoHeight)
+        // Unavailable is final for this state, which the screen's slots keep
+        // across row rebuilds: a later slot doesn't try again.
+        state.release()
+        state.beginLoading()
+        XCTAssertEqual(state.phase, .unavailable)
+    }
+
+    func testAQuietPageIsShownIfItReportedAHeightAndGivenUpOtherwise() {
+        var sized = AidenInlineVisualState()
+        sized.beginLoading()
+        sized.documentLoaded()
+        sized.receive(.resize(200))
+        sized.renderTimedOut()
+        XCTAssertTrue(sized.isLive)
+
+        var silent = AidenInlineVisualState()
+        silent.beginLoading()
+        silent.documentLoaded()
+        silent.renderTimedOut()
+        XCTAssertEqual(silent.phase, .unavailable)
+
+        var failed = AidenInlineVisualState()
+        failed.beginLoading()
+        failed.documentFailed()
+        XCTAssertFalse(failed.isAvailable)
+    }
+
+    func testAHeightBeforeThePageLoadsIsIgnored() {
+        var state = AidenInlineVisualState()
+        state.receive(.resize(500))
+        state.beginLoading()
+        state.receive(.resize(500))
+        XCTAssertNil(state.height)
+        state.documentLoaded()
+        state.receive(.ready)
+        XCTAssertEqual(state.phase, .unavailable, "Only a height from this page counts.")
+    }
+
+    func testAtMostTwoRowsHoldALiveVisual() {
+        var budget = AidenLiveVisualBudget()
+        budget.setVisible("a", true)
+        budget.setVisible("b", true)
+        budget.setVisible("c", true)
+        XCTAssertTrue(budget.holdsSlot("a"))
+        XCTAssertTrue(budget.holdsSlot("b"))
+        XCTAssertFalse(budget.holdsSlot("c"), "Two on-screen holders keep their slots; the third waits.")
+        XCTAssertEqual(budget.waiting, ["c"])
+
+        // A holder scrolling away hands its slot to the row waiting on screen.
+        budget.setVisible("a", false)
+        XCTAssertFalse(budget.holdsSlot("a"))
+        XCTAssertTrue(budget.holdsSlot("c"))
+        XCTAssertEqual(budget.holders.count, 2)
+    }
+
+    func testAnOffScreenHolderKeepsItsPageUntilAVisibleRowNeedsTheSlot() {
+        var budget = AidenLiveVisualBudget()
+        budget.setVisible("a", true)
+        budget.setVisible("b", true)
+        budget.setVisible("a", false)
+        XCTAssertTrue(budget.holdsSlot("a"), "Nothing waits, so scrolling back redraws nothing.")
+        budget.setVisible("a", true)
+        XCTAssertTrue(budget.holdsSlot("a"))
+
+        // The least recently seen off-screen holder gives way first.
+        budget.setVisible("b", false)
+        budget.setVisible("a", false)
+        budget.setVisible("c", true)
+        XCTAssertFalse(budget.holdsSlot("b"))
+        XCTAssertTrue(budget.holdsSlot("a"))
+        XCTAssertTrue(budget.holdsSlot("c"))
+    }
+
+    func testARowLeavingTheTranscriptFreesItsSlotForAWaitingRow() {
+        var budget = AidenLiveVisualBudget(capacity: 1)
+        budget.setVisible("a", true)
+        budget.setVisible("b", true)
+        XCTAssertFalse(budget.holdsSlot("b"))
+        budget.remove("a")
+        XCTAssertTrue(budget.holdsSlot("b"))
+        budget.remove("b")
+        XCTAssertTrue(budget.holders.isEmpty)
+        XCTAssertTrue(budget.waiting.isEmpty)
+        // A removed row that comes back on screen asks again.
+        budget.setVisible("a", true)
+        XCTAssertTrue(budget.holdsSlot("a"))
+    }
+
+    @MainActor
+    func testARebuiltRowKeepsItsLiveHeightAndAFailedRowStaysOnItsSnapshot() {
+        let slots = AidenLiveVisualSlots(hostID: "mac", hostMemory: AidenLiveVisualHostMemory())
+        slots.updateState("a") {
+            $0.beginLoading()
+            $0.documentLoaded()
+            $0.receive(.resize(420))
+            $0.receive(.ready)
+        }
+        slots.updateState("b") {
+            $0.beginLoading()
+            $0.documentFailed()
+        }
+        // A lazy transcript drops the rows and builds them again: they read
+        // their state back from the screen's slots.
+        XCTAssertTrue(slots.state("a").isLive)
+        XCTAssertEqual(slots.state("a").height, 420)
+        XCTAssertFalse(slots.state("b").isAvailable)
+        XCTAssertEqual(slots.state("c"), AidenInlineVisualState())
+    }
+
+    @MainActor
+    func testOneHeightlessPageMakesEveryRowOnThatMacSkipTheLiveView() {
+        let memory = AidenLiveVisualHostMemory()
+        let chat = AidenLiveVisualSlots(hostID: "old-mac", hostMemory: memory)
+        chat.updateState("a") {
+            $0.beginLoading()
+            $0.documentLoaded()
+            $0.receive(.ready)
+        }
+        XCTAssertFalse(chat.state("b").isAvailable, "Another visual on the same Mac doesn't fetch its page.")
+        let otherChat = AidenLiveVisualSlots(hostID: "old-mac", hostMemory: memory)
+        XCTAssertFalse(otherChat.state("z").isAvailable, "Nor does a visual in another chat on that Mac.")
+        let newMac = AidenLiveVisualSlots(hostID: "new-mac", hostMemory: memory)
+        XCTAssertTrue(newMac.state("a").isAvailable)
+    }
+
+    func testInlinePromptsAndLinksCountOnlyRightAfterATouch() {
+        var gate = AidenInlineVisualGate()
+        let start = ContinuousClock.Instant.now
+        XCTAssertFalse(gate.admitsAction(at: start), "A page nobody touched can't ask.")
+        gate.touched(at: start)
+        XCTAssertTrue(gate.admitsAction(at: start.advanced(by: .milliseconds(900))))
+        XCTAssertFalse(gate.admitsAction(at: start.advanced(by: .milliseconds(1_100))))
+    }
+
+    func testHeightsThatMoveLessThanAPointAreDropped() {
+        var gate = AidenInlineVisualGate()
+        XCTAssertEqual(gate.height(300), 300)
+        XCTAssertNil(gate.height(300.6))
+        XCTAssertEqual(gate.height(301.2), 301.2)
+        XCTAssertEqual(gate.height(120), 120)
+    }
+
+    /// A real inline web view: the page asks for a prompt as it loads and
+    /// reports a burst of heights; only the settled height and `ready` get
+    /// through until the person touches it.
+    @MainActor
+    func testAnInlinePageCannotPromptWithoutATouchAndItsHeightsArriveCoalesced() async throws {
+        var received: [AidenVisualViewerMessage] = []
+        let coordinator = AidenVisualWebViewCoordinator(
+            isInline: true,
+            onMessage: { received.append($0) },
+            onProcessFailure: {}
+        )
+        let webView = AidenVisualWebView.makeWebView(coordinator: coordinator)
+        let html = """
+        <!doctype html><html><body><script>
+        const post = (m) => window.webkit.messageHandlers.aidenVisual.postMessage(m);
+        post({ type: "prompt", text: "Sent by itself" });
+        post({ type: "openUrl", url: "https://example.com/" });
+        for (let h = 100; h <= 400; h += 10) post({ type: "resize", height: h });
+        post({ type: "resize", height: 400.4 });
+        post({ type: "ready" });
+        </script></body></html>
+        """
+        coordinator.load(html, documentID: 1, in: webView)
+        try await waitUntil { received.contains(.ready) }
+        let heights = received.compactMap { message -> CGFloat? in
+            if case .resize(let height) = message { return height }
+            return nil
+        }
+        XCTAssertFalse(received.contains(.prompt("Sent by itself")))
+        XCTAssertFalse(received.contains { if case .openURL = $0 { true } else { false } })
+        XCTAssertEqual(heights.last, 400.4)
+        XCTAssertLessThan(heights.count, 5, "A burst of heights arrives as about one per frame.")
+        XCTAssertEqual(received.last, .ready, "`ready` follows the height it settled on.")
+
+        coordinator.recordTouch()
+        // The script's value is `undefined`, which the async overload can't return.
+        webView.evaluateJavaScript(
+            #"window.webkit.messageHandlers.aidenVisual.postMessage({ type: "prompt", text: "After a tap" })"#,
+            completionHandler: nil
+        )
+        try await waitUntil { received.contains(.prompt("After a tap")) }
+        coordinator.stopDelivering()
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @MainActor
+    func testSlotsRememberTheLastFewPagesPerAppearance() {
+        let slots = AidenLiveVisualSlots(
+            hostID: "mac", hostMemory: AidenLiveVisualHostMemory(), capacity: 2, maximumDocuments: 2
+        )
+        let light = AidenVisualViewerAppearance(scheme: .light, theme: .aiden)
+        let dark = AidenVisualViewerAppearance(scheme: .dark, theme: .aiden)
+        slots.remember("<p>a</p>", visualID: "a", appearance: light)
+        XCTAssertNil(slots.document(visualID: "a", appearance: dark))
+        slots.remember("<p>b</p>", visualID: "b", appearance: light)
+        XCTAssertEqual(slots.document(visualID: "a", appearance: light), "<p>a</p>")
+        slots.remember("<p>c</p>", visualID: "c", appearance: light)
+        XCTAssertNil(slots.document(visualID: "b", appearance: light), "The least recently used page goes first.")
+        XCTAssertEqual(slots.document(visualID: "a", appearance: light), "<p>a</p>")
     }
 
     // MARK: Helpers
