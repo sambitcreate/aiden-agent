@@ -134,7 +134,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   const prompt: ContentBlock[] = [];
   const trailingResults = latestIndex < messages.length - 1;
   // The new input is the person's message plus what Aiden adds right after
-  // it (a turn note such as /visualize, hook context, a state update). Those
+  // it (a turn note such as /visualize, a state update). Those
   // reach Pi as user messages too and carry the prompt's own timestamp, which
   // tells them apart from an earlier message that never got a reply. A warm
   // session already saw the part of that run before `unseenStart`.

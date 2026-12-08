@@ -4,6 +4,7 @@
  * guidance, limits and On request rule, the same as a Pi turn.
  */
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import path from "node:path";
 import test from "node:test";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -240,16 +241,15 @@ test("with inline visuals On request, an agent harness turn without /visualize i
   assert.equal(requested.artifacts.length, 1);
 });
 
-test("the bridge accepts the largest inline visual and turns away a body over its limit", async (t) => {
-  const visuals = createGenerativeUiExtensionRuntime({ onArtifact: () => undefined });
-  const renderArtifact = visuals.extension.tools!.find((tool) => tool.name === "render_artifact")!;
-  const calls: string[] = [];
+async function startBridge(t: test.TestContext, tools: Tool[], calls: string[] = []) {
+  const omissions: string[][] = [];
   const bridge = new AcpMcpBridge({
-    tools: [renderArtifact],
+    tools,
     onCall: async (invocation) => {
       calls.push(invocation.name);
       return { content: [{ type: "text", text: "drawn" }] };
     },
+    onOmissions: (left) => omissions.push([...left]),
   });
   const descriptor = (await bridge.start()) as {
     url: string;
@@ -264,10 +264,56 @@ test("the bridge accepts the largest inline visual and turns away a body over it
     new StreamableHTTPClientTransport(new URL(descriptor.url), { requestInit: { headers } }),
   );
   t.after(() => client.close());
+  return { url: new URL(descriptor.url), headers, client, omissions };
+}
 
-  // Quotes and newlines double in JSON: a maximum-size page still goes through.
-  const html = `<p>${'"\n'.repeat((MAX_HTML_ARTIFACT_BYTES - 7) / 2)}</p>`;
-  assert.equal(Buffer.byteLength(html), MAX_HTML_ARTIFACT_BYTES - 1);
+/** POST a raw body in pieces, optionally without a declared length (chunked), and read the reply. */
+function post(
+  url: URL,
+  headers: Record<string, string>,
+  body: Buffer,
+  chunked: boolean,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      url,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...(chunked ? {} : { "content-length": body.byteLength }),
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        response.on("error", reject);
+      },
+    );
+    request.on("error", reject);
+    for (let offset = 0; offset < body.byteLength; offset += 256 * 1024) {
+      request.write(body.subarray(offset, offset + 256 * 1024));
+    }
+    request.end();
+  });
+}
+
+test("the bridge accepts the largest inline visual and answers a body over its limit with a 413", async (t) => {
+  const visuals = createGenerativeUiExtensionRuntime({ onArtifact: () => undefined });
+  const renderArtifact = visuals.extension.tools!.find((tool) => tool.name === "render_artifact")!;
+  const calls: string[] = [];
+  const { url, headers, client } = await startBridge(t, [renderArtifact], calls);
+
+  // The worst case for JSON: every byte a control character, escaped as \u00XX (six bytes).
+  const html = "\u0001".repeat(MAX_HTML_ARTIFACT_BYTES);
   const drawn = await client.callTool({
     name: "aiden_render_artifact",
     arguments: { title: "Big", html },
@@ -275,25 +321,43 @@ test("the bridge accepts the largest inline visual and turns away a body over it
   assert.equal(drawn.isError, undefined);
   assert.deepEqual(calls, ["render_artifact"]);
 
-  const oversized = await fetch(descriptor.url, {
-    method: "POST",
-    headers: {
-      ...headers,
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-    },
-    body: JSON.stringify({
+  const oversized = Buffer.from(
+    JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
       params: {
         name: "aiden_render_artifact",
-        arguments: { title: "Too big", html: "x".repeat(3 * 1024 * 1024) },
+        arguments: { title: "Too big", html: "x".repeat(4 * 1024 * 1024) },
       },
     }),
-  });
-  assert.equal(oversized.status, 413);
-  const body = (await oversized.json()) as { error: { message: string } };
-  assert.match(body.error.message, /larger than Aiden accepts/u);
+  );
+  for (const chunked of [false, true]) {
+    const reply = await post(url, headers, oversized, chunked);
+    assert.equal(reply.status, 413, chunked ? "chunked" : "with a declared length");
+    const parsed = JSON.parse(reply.body) as { error: { message: string } };
+    assert.match(parsed.error.message, /larger than Aiden accepts \(3\.5 MiB\)/u);
+  }
   assert.deepEqual(calls, ["render_artifact"]);
+});
+
+test("past the bridge's 64-tool cap, the visual tools are still offered and the rest are reported", async (t) => {
+  const visuals = createGenerativeUiExtensionRuntime({
+    onArtifact: () => undefined,
+    onUiVisual: () => undefined,
+  });
+  const filler: Tool[] = Array.from({ length: 70 }, (_, index) => ({
+    name: `tool_${index}`,
+    description: "Filler",
+    parameters: Type.Object({ value: Type.String() }),
+  }));
+  // A harness turn declares the preloaded visual tools after everything else.
+  const { client, omissions } = await startBridge(t, [...filler, ...visuals.extension.tools!]);
+  const listed = (await client.listTools()).tools.map((tool) => tool.name);
+  assert.equal(listed.length, 64);
+  for (const name of [...GENERATIVE_UI_TOOL_NAMES, "visualize_guide"]) {
+    assert.ok(listed.includes(`aiden_${name}`), `aiden_${name} offered`);
+  }
+  assert.equal(omissions.length, 1);
+  assert.match(omissions[0]![0]!, /Tool limit 64 reached; left out: tool_61, .*tool_69$/u);
 });

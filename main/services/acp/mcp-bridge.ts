@@ -25,16 +25,34 @@ import {
 } from "node:http";
 import { Value } from "typebox/value";
 
+import { GENERATIVE_UI_TOOL_NAMES } from "../../../renderer/shared/generative-ui.js";
 import { AcpHarnessError } from "./errors.js";
 import { registerListeningPort } from "../loopback-ports.js";
 
 /**
- * Room for the largest inline visual (MAX_HTML_ARTIFACT_BYTES) after JSON
- * escaping, which can double markup heavy in quotes and newlines.
+ * Room for the largest inline visual (MAX_HTML_ARTIFACT_BYTES, 512 KiB) after
+ * JSON escaping in the worst case: every byte a control character written as
+ * a six-byte `\u00XX` escape is 3 MiB, plus the request around it.
  */
-const BODY_LIMIT = 2 * 1024 * 1024;
+const BODY_LIMIT = 3.5 * 1024 * 1024;
+/**
+ * A body over the limit is read and discarded up to this many bytes and for
+ * this long, so the 413 that follows reaches a client still sending. Past
+ * either, the reply is sent and the connection closed.
+ */
+const DRAIN_LIMIT = 16 * 1024 * 1024;
+const DRAIN_MS = 5_000;
 const SCHEMA_LIMIT = 64 * 1024;
 const MAX_TOOLS = 64;
+/**
+ * Offered ahead of the tool cap: the inline-visual tools and their guide
+ * (`VISUALIZE_GUIDE_TOOL_NAME` in generative-ui-extension.ts). A harness turn
+ * declares them last, as preloads, so a cut from the end would drop them first.
+ */
+const FIRST_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...GENERATIVE_UI_TOOL_NAMES,
+  "visualize_guide",
+]);
 export const BRIDGE_SERVER_NAME = "aiden";
 export const BRIDGE_TOOL_PREFIX = "aiden_";
 
@@ -64,10 +82,13 @@ interface BridgeTool {
 export interface McpBridgeOptions {
   tools: readonly Tool[];
   onCall(invocation: BridgeInvocation): Promise<CallToolResult>;
+  /** Tools left off the catalog, reported when that list changes. */
+  onOmissions?(omissions: readonly string[]): void;
 }
 
 export class AcpMcpBridge {
   omissions: string[] = [];
+  private reportedOmissions = "";
   private readonly token = `${randomUUID()}${randomUUID()}`.replace(/-/gu, "");
   private tools: BridgeTool[];
   private server: HttpServer | undefined;
@@ -76,6 +97,7 @@ export class AcpMcpBridge {
 
   constructor(private readonly options: McpBridgeOptions) {
     this.tools = projectTools(options.tools, this.omissions);
+    this.reportOmissions();
   }
 
   get fingerprint(): string {
@@ -91,6 +113,14 @@ export class AcpMcpBridge {
     const omissions: string[] = [];
     this.tools = projectTools(tools, omissions);
     this.omissions = omissions;
+    this.reportOmissions();
+  }
+
+  private reportOmissions(): void {
+    const key = this.omissions.join("\n");
+    if (key === this.reportedOmissions) return;
+    this.reportedOmissions = key;
+    if (this.omissions.length > 0) this.options.onOmissions?.(this.omissions);
   }
 
   get empty(): boolean {
@@ -161,23 +191,26 @@ export class AcpMcpBridge {
       response.writeHead(401).end();
       return;
     }
-    let body: unknown;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      if (!(error instanceof RequestTooLarge)) throw error;
+    const read = await readBody(request);
+    if (read.tooLarge) {
       // Say why, so the agent can send something smaller instead of retrying.
-      response.writeHead(413, { "content-type": "application/json", connection: "close" });
-      response.end(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32600, message: error.message },
-        }),
-      );
-      request.destroy();
+      const payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32600,
+          message: `The tool request is larger than Aiden accepts (${BODY_LIMIT / 1024 / 1024} MiB).`,
+        },
+      });
+      response.writeHead(413, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+        connection: "close",
+      });
+      response.end(payload, () => request.destroy());
       return;
     }
+    const body: unknown = JSON.parse(read.body.toString("utf8"));
     const protocol = new Server(
       { name: "aiden-tools", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -220,9 +253,18 @@ export class AcpMcpBridge {
 function projectTools(tools: readonly Tool[], omissions: string[]): BridgeTool[] {
   const output: BridgeTool[] = [];
   const names = new Set<string>();
-  for (const tool of tools) {
+  const ordered = [
+    ...tools.filter((tool) => FIRST_TOOL_NAMES.has(tool.name)),
+    ...tools.filter((tool) => !FIRST_TOOL_NAMES.has(tool.name)),
+  ];
+  for (const [index, tool] of ordered.entries()) {
     if (output.length >= MAX_TOOLS) {
-      omissions.push(`Tool limit ${MAX_TOOLS} reached`);
+      omissions.push(
+        `Tool limit ${MAX_TOOLS} reached; left out: ${ordered
+          .slice(index)
+          .map((left) => left.name)
+          .join(", ")}`,
+      );
       break;
     }
     const mcpName = `${BRIDGE_TOOL_PREFIX}${tool.name}`
@@ -327,22 +369,63 @@ export function sanitizeSchema(value: unknown, depth = 0): Record<string, unknow
   return Object.keys(output).length > 0 ? output : undefined;
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    size += bytes.length;
-    if (size > BODY_LIMIT) throw new RequestTooLarge();
-    chunks.push(bytes);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
+type BodyRead = { tooLarge: false; body: Buffer } | { tooLarge: true };
 
-class RequestTooLarge extends Error {
-  constructor() {
-    super(`The tool request is larger than Aiden accepts (${BODY_LIMIT / 1024 / 1024} MiB).`);
-  }
+/**
+ * Read the request body up to BODY_LIMIT. A larger one (by its declared
+ * length or as it arrives) is no longer kept: it is drained, within
+ * DRAIN_LIMIT and DRAIN_MS, so the client finishes sending and can read the
+ * 413. Event listeners, not `for await`, since leaving an async iterator
+ * early destroys the socket before any reply could be written.
+ */
+function readBody(request: IncomingMessage): Promise<BodyRead> {
+  const declared = Number(request.headers["content-length"]);
+  const known = Number.isSafeInteger(declared) && declared >= 0;
+  if (known && declared > DRAIN_LIMIT) return Promise.resolve({ tooLarge: true });
+  return new Promise<BodyRead>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      clearTimeout(timer);
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+    };
+    const giveUp = () => {
+      cleanup();
+      request.pause();
+      resolve({ tooLarge: true });
+    };
+    const overLimit = () => {
+      tooLarge = true;
+      chunks.length = 0;
+      timer = setTimeout(giveUp, DRAIN_MS);
+      timer.unref?.();
+    };
+    function onData(chunk: Buffer | string) {
+      size += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+      if (!tooLarge && size > BODY_LIMIT) overLimit();
+      if (tooLarge) {
+        if (size > DRAIN_LIMIT) giveUp();
+        return;
+      }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    function onEnd() {
+      cleanup();
+      resolve(tooLarge ? { tooLarge: true } : { tooLarge: false, body: Buffer.concat(chunks) });
+    }
+    function onError(error: Error) {
+      cleanup();
+      reject(error);
+    }
+    if (known && declared > BODY_LIMIT) overLimit();
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("error", onError);
+  });
 }
 
 function validBearer(header: string | undefined, token: string): boolean {

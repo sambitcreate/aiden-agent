@@ -231,6 +231,8 @@ export class AcpHarnessRuntime {
   }
   /** Called when a chat discovers the saved sign-in stopped working. */
   onSignInLost: (() => void) | undefined;
+  /** Called when a chat's bridge has to leave some of Aiden's tools off its catalog. */
+  onBridgeOmissions: ((omissions: readonly string[]) => void) | undefined;
 
   constructor(
     private readonly definition: AcpHarnessDefinition,
@@ -820,6 +822,7 @@ export class AcpHarnessRuntime {
         bridge = new AcpMcpBridge({
           tools: host.bridgeableTools(tools),
           onCall: (invocation) => this.onBridgeCall(binding, invocation),
+          onOmissions: (omissions) => this.onBridgeOmissions?.(omissions),
         });
         mcpServers.push(await bridge.start());
       }
