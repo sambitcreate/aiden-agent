@@ -1081,11 +1081,17 @@ export const chatsApi = {
       vars?: Record<string, string>;
     },
   ) =>
-    invoke<{ title: string; src: string } | undefined>("chats:htmlArtifactSrcdoc", {
-      chatId,
-      mediaId,
-      theme,
-    }),
+    invoke<{ title: string; src: string; height?: number } | undefined>(
+      "chats:htmlArtifactSrcdoc",
+      {
+        chatId,
+        mediaId,
+        theme,
+      },
+    ),
+  /** Keep a chat visual's settled height, so it reopens at that size. */
+  rememberHtmlArtifactHeight: (chatId: string, mediaId: string, height: number) =>
+    invoke<boolean>("chats:rememberHtmlArtifactHeight", { chatId, mediaId, height }),
   /** Remember a native visual's local state (tabs, filters, sliders) on its message. */
   updateUiVisualState: (
     chatId: string,
