@@ -396,6 +396,10 @@ open a card from inside a script: the call is refused and the Bot is told to
 make it directly, so the person gets the hand-off card as usual. Scripts never
 reach cards, the Bot's own computer or browser, routines or subagents.
 
+## MCP Apps in a Bot's chat
+
+An [MCP App](mcp/mcp-apps.md) a Bot's tool call showed may call its own server's tools. Each call answers to this Bot's policy, as the Bot's own call of the same tool would: only a server and tool the Bot's access grants, its PreToolUse hooks, Settings → Approvals for this Bot, and these rules for a tool that changes something (the locked money and password rules included). A Block refuses the call and a hand-off refuses it too, since the rule says you do it yourself. Only a granted read runs on its own; every other call shows Aiden's approval card to you in the chat. The app's suggested messages go to the Bot as yours, queued while it is busy.
+
 ## Hand-off cards from rules
 
 - A card the password-or-code rule opened takes no note: the composer is off

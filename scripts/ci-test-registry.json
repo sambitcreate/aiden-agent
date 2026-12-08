@@ -194,6 +194,7 @@
         "main/services/mcp-remote-transport.test.ts",
         "main/services/mcp-resources.test.ts",
         "main/services/mcp-apps-core.test.ts",
+        "main/services/mcp-apps-bot.test.ts",
         "main/services/mcp-apps-server-port.test.ts",
         "main/services/download-quarantine.test.ts",
         "main/services/mcp-apps-store.test.ts",

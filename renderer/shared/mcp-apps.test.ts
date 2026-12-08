@@ -17,6 +17,10 @@ import {
   normalizeMcpAppModelContext,
   parseMcpAppDomains,
   mcpAppReviewJson,
+  mcpAppBotChatId,
+  mcpAppBotIdOf,
+  mcpAppBotGenerationId,
+  mcpBotCallApps,
   parseMcpAppDownload,
   parseMcpAppMessage,
   parseMcpAppOpenLink,
@@ -332,4 +336,30 @@ test("host context maps Aiden tokens onto the spec's variables", () => {
   assert.deepEqual(context.containerDimensions, { width: 612, maxHeight: MCP_APP_MAX_HEIGHT });
   assert.equal(clampMcpAppHeight(5), MCP_APP_MIN_HEIGHT);
   assert.equal(clampMcpAppHeight(1e9), MCP_APP_MAX_HEIGHT);
+});
+
+test("a Bot call's app is the first taken after the call and before its id was made again", () => {
+  const app = (id: string, toolCallId: string, at: number) => ({
+    id,
+    toolCallId,
+    generationId: mcpAppBotGenerationId(at),
+  });
+  // The provider reused `call_0`: its first turn showed no app, its second did.
+  const index = [app("late", "call_0", 250), app("other", "call_1", 120), app("chat", "call_0", 0)];
+  index[2]!.generationId = "gen-1";
+  assert.deepEqual(mcpBotCallApps(index, [{ id: "call_0", since: 100, until: 200 }]), []);
+  assert.deepEqual(
+    mcpBotCallApps(index, [
+      { id: "call_1", since: 100 },
+      { id: "call_0", since: 200 },
+    ]).map((entry) => entry.id),
+    ["other", "late"],
+  );
+  // A chat's app (its generation id is a stream id) never shows in a Bot's view.
+  assert.deepEqual(
+    mcpBotCallApps(index, [{ id: "call_0" }]).map((entry) => entry.id),
+    ["late"],
+  );
+  assert.equal(mcpAppBotIdOf(mcpAppBotChatId("b1")), "b1");
+  assert.equal(mcpAppBotIdOf("chat-1"), undefined);
 });

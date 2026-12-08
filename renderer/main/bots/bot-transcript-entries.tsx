@@ -18,6 +18,7 @@ import { FoldedSuggestion } from "../../components/bots/suggestion-card";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachments } from "../../components/message-attachments";
+import { McpBotAppSlot } from "../../components/mcp-app-frame";
 import { Button, Text } from "../../components/ui-core";
 import { useAppearancePreference } from "../../lib/use-appearance-preference";
 import { useBotLivePartial } from "../../lib/use-bot-live";
@@ -251,6 +252,17 @@ function areBotTranscriptRowsEqual(a: BotTranscriptRow, b: BotTranscriptRow): bo
         a.durationMs === b.durationMs &&
         a.live === b.live &&
         recapStepsEqual(a.steps, b.steps)
+      );
+    case "mcp_apps":
+      return (
+        b.kind === "mcp_apps" &&
+        a.calls.length === b.calls.length &&
+        a.calls.every(
+          (call, index) =>
+            call.id === b.calls[index]!.id &&
+            call.since === b.calls[index]!.since &&
+            call.until === b.calls[index]!.until,
+        )
       );
     case "queued":
       return b.kind === "queued" && a.submissionId === b.submissionId && a.text === b.text;
@@ -539,6 +551,9 @@ const BotTranscriptRowItem = React.memo(function BotTranscriptRowItem({
           retainDetails={retainDetails}
         />
       );
+      break;
+    case "mcp_apps":
+      content = <McpBotAppSlot calls={row.calls} />;
       break;
     case "queued":
       content = (

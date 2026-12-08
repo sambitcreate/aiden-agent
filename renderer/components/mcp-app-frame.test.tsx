@@ -6,11 +6,17 @@ import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-do
 import {
   MCP_APP_ASK_ARM_MS,
   McpAppSlot,
+  McpBotAppSlot,
   McpAppsTranscriptProvider,
   resetMcpAppsForTests,
 } from "./mcp-app-frame";
 import type { AgentToolStep } from "../shared/generation-timeline";
-import { MCP_APP_IFRAME_SANDBOX, mcpAppDocumentUrl } from "../shared/mcp-apps";
+import {
+  MCP_APP_IFRAME_SANDBOX,
+  mcpAppBotChatId,
+  mcpAppBotGenerationId,
+  mcpAppDocumentUrl,
+} from "../shared/mcp-apps";
 import { cacheAppearance } from "../lib/appearance-runtime";
 import { createDefaultAppearanceConfig } from "../shared/appearance";
 
@@ -261,4 +267,75 @@ test("a suggested message is shown in full before Send", async () => {
   });
   assert.equal(shown.textContent, `“${text}”`);
   assert.equal(shown.className.includes("line-clamp"), false);
+});
+
+// ---------------------------------------------------------------------------
+// A Bot's conversation
+
+const botEntry = { ...entry, generationId: mcpAppBotGenerationId(150), toolCallId: "call_0" };
+
+function botSlot(botId: string, onPrompt: (text: string) => void = () => undefined) {
+  return (
+    <McpAppsTranscriptProvider
+      chatId={mcpAppBotChatId(botId)}
+      followUpBusy={false}
+      onPrompt={onPrompt}
+    >
+      <McpBotAppSlot calls={[{ id: "call_0", since: 100 }]} />
+    </McpAppsTranscriptProvider>
+  );
+}
+
+test("in a Bot's conversation an app that appears while it is open mounts under its call", async () => {
+  let apps: unknown[] = [];
+  const calls = ipc(() => apps);
+  const view = render(botSlot("bot-live"));
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "mcp:apps:list")));
+  await tick();
+  apps = [botEntry];
+  await act(async () =>
+    emitBotTestNotification("mcp:apps:changed", { chatId: mcpAppBotChatId("bot-live") }),
+  );
+  const frame = await waitFor(() => {
+    const element = view.container.querySelector("iframe");
+    assert.ok(element);
+    return element;
+  });
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  const opened = calls.find((call) => call.channel === "mcp:apps:open");
+  assert.equal((opened?.args[0] as { chatId?: string }).chatId, mcpAppBotChatId("bot-live"));
+});
+
+test("a Bot app taken while nobody watched waits behind Open app", async () => {
+  const calls = ipc(() => [botEntry]);
+  const view = render(botSlot("bot-unattended"));
+  await view.findByRole("button", { name: "Open app" });
+  assert.equal(view.container.querySelector("iframe"), null);
+  assert.equal(
+    calls.some((call) => call.channel === "mcp:apps:open"),
+    false,
+  );
+});
+
+test("with inline visuals off a Bot's live app waits behind Open app too", async () => {
+  cacheAppearance({ ...createDefaultAppearanceConfig(), inlineVisuals: "off" });
+  let apps: unknown[] = [];
+  const offCalls = ipc(() => apps);
+  const off = render(botSlot("bot-off"));
+  await waitFor(() => assert.ok(offCalls.some((call) => call.channel === "mcp:apps:list")));
+  await tick();
+  apps = [botEntry];
+  await act(async () =>
+    emitBotTestNotification("mcp:apps:changed", { chatId: mcpAppBotChatId("bot-off") }),
+  );
+  await off.findByRole("button", { name: "Open app" });
+  assert.equal(off.container.querySelector("iframe"), null);
+});
+
+test("a Bot app from an earlier use of a reused call id stays out of a later call's row", async () => {
+  ipc(() => [{ ...botEntry, generationId: mcpAppBotGenerationId(50) }]);
+  const view = render(botSlot("bot-reused"));
+  await tick();
+  await tick();
+  assert.equal(view.queryByRole("button", { name: "Open app" }), null);
 });

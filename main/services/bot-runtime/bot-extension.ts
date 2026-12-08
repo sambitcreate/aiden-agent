@@ -496,6 +496,12 @@ export interface BotExtensionDeps {
   promptTail?(botId: string, offered: BotOfferedTools): Promise<string>;
   /** The Bot gave a final answer. Called without waiting; must not throw. */
   afterReply?(botId: string): void;
+  /**
+   * A tool call finished: the MCP Apps host takes the app an MCP tool's
+   * result names (`details.mcpAppCapture`), if any. Called without waiting;
+   * must not throw.
+   */
+  toolFinished?(botId: string, callId: string, details: unknown): void;
   /** Awaited host peer outcome observation; never creates a new model request. */
   peerReply?(botId: string, message: AssistantMessage, taskId: string): Promise<void>;
   /**
@@ -2234,6 +2240,13 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         // Pi Durable 1.5 also runs afterTool on the error results it writes
         // itself; the tool never ran, so PostToolUse stays out of those.
         if (harnessWrittenToolResult(result)) return undefined;
+        if (!result.isError && deps.toolFinished) {
+          try {
+            deps.toolFinished(botId, call.id, result.details);
+          } catch {
+            // An app is extra; it never fails the tool call.
+          }
+        }
         const hint =
           executed && !result.isError ? await settledHint(executed, api, context) : undefined;
         const additions = [

@@ -11,7 +11,9 @@ import {
   MCP_APP_IFRAME_SANDBOX,
   clampMcpAppHeight,
   mcpAppHostContext,
+  mcpBotCallApps,
   parseMcpAppDownload,
+  type McpBotAppCall,
   type McpAppDisplayMode,
   type McpAppIndexEntryV1,
   type McpAppViewV1,
@@ -171,6 +173,29 @@ export function McpAppSlot({
     .map((step) => step.toolCallId);
   if (!transcript || !generationId || !callIds.length) return null;
   return <McpAppsForCalls transcript={transcript} generationId={generationId} callIds={callIds} />;
+}
+
+/**
+ * The apps of one Bot turn's finished calls, in call order (the Bot view;
+ * its transcript has no generation ids, see `mcpBotCallApps`).
+ */
+export function McpBotAppSlot({ calls }: { calls: readonly McpBotAppCall[] }) {
+  const transcript = React.useContext(McpAppsTranscriptContext);
+  if (!transcript || !calls.length) return null;
+  return <McpBotApps transcript={transcript} calls={calls} />;
+}
+
+function McpBotApps({
+  transcript,
+  calls,
+}: {
+  transcript: McpAppsTranscript;
+  calls: readonly McpBotAppCall[];
+}) {
+  const index = useMcpAppIndex(transcript.chatId);
+  return mcpBotCallApps(index, calls).map((entry) => (
+    <McpAppFrame key={entry.id} chatId={transcript.chatId} entry={entry} transcript={transcript} />
+  ));
 }
 
 function McpAppsForCalls({

@@ -353,7 +353,8 @@ export async function inspectConfiguredMcpToolsForBotCatalog(
     async () => {
       const reused = await mcpManager.inspectToolsForBotCatalog(server, operationSignal, isCurrent);
       if (reused !== undefined) return reused;
-      const client = createMcpClient(AIDEN_MCP_CLIENT_NAME);
+      // Declares MCP Apps like the live connection, so the catalog lists the same tools.
+      const client = createMcpClient(AIDEN_MCP_CLIENT_NAME, undefined, { apps: true });
       try {
         // Bound the whole attempt (credential resolution and transport start
         // included), not only initialize.

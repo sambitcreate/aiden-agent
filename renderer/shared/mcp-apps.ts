@@ -344,6 +344,69 @@ export interface McpAppToolInfo {
   inputSchema?: Record<string, unknown>;
 }
 
+// ---------------------------------------------------------------------------
+// Bot conversations
+//
+// A Bot's conversation is one durable conversation per Bot, not a chat in the
+// chat store, so its apps are kept under `bot:<botId>`. Its tool-call ids are
+// the provider's raw ids, which some providers reuse, so a Bot app's
+// generation id records when it was taken (`bot-turn-<ms>`): the Bot view
+// gives each call the first app taken after the call was made and before the
+// same id was made again.
+
+const BOT_CHAT_PREFIX = "bot:";
+const BOT_GENERATION_PREFIX = "bot-turn-";
+
+/** The app store's key for a Bot's conversation. */
+export function mcpAppBotChatId(botId: string): string {
+  return `${BOT_CHAT_PREFIX}${botId}`;
+}
+
+/** The Bot whose conversation `chatId` keys, if it keys one. */
+export function mcpAppBotIdOf(chatId: string): string | undefined {
+  return chatId.startsWith(BOT_CHAT_PREFIX) && chatId.length > BOT_CHAT_PREFIX.length
+    ? chatId.slice(BOT_CHAT_PREFIX.length)
+    : undefined;
+}
+
+export function mcpAppBotGenerationId(takenAt: number): string {
+  return `${BOT_GENERATION_PREFIX}${Math.max(0, Math.floor(takenAt))}`;
+}
+
+/** When a Bot app was taken, from its generation id; undefined for a chat's app. */
+export function mcpAppBotTakenAt(generationId: string): number | undefined {
+  if (!generationId.startsWith(BOT_GENERATION_PREFIX)) return undefined;
+  const value = Number(generationId.slice(BOT_GENERATION_PREFIX.length));
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+/** One finished Bot tool call: its id, when it was made, and when the same id was next made. */
+export interface McpBotAppCall {
+  id: string;
+  since?: number;
+  until?: number;
+}
+
+/** The apps of a Bot turn's calls, in call order: each call's first app taken in its window. */
+export function mcpBotCallApps<
+  Entry extends Pick<McpAppIndexEntryV1, "generationId" | "toolCallId">,
+>(index: readonly Entry[], calls: readonly McpBotAppCall[]): Entry[] {
+  const apps: Entry[] = [];
+  for (const call of calls) {
+    let best: { entry: Entry; at: number } | undefined;
+    for (const entry of index) {
+      if (entry.toolCallId !== call.id) continue;
+      const at = mcpAppBotTakenAt(entry.generationId);
+      if (at === undefined) continue;
+      if (call.since !== undefined && at < call.since) continue;
+      if (call.until !== undefined && at >= call.until) continue;
+      if (!best || at < best.at) best = { entry, at };
+    }
+    if (best && !apps.includes(best.entry)) apps.push(best.entry);
+  }
+  return apps;
+}
+
 /** One rendered app in a chat, placed after the tool row that produced it. */
 export interface McpAppIndexEntryV1 {
   id: string;

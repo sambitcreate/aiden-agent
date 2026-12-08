@@ -105,6 +105,8 @@ import {
   useBotApprovals,
 } from "./bot-approvals";
 import { BOT_INTERRUPTED_TEXT, BotQueuedBubble, TranscriptEntries } from "./bot-transcript-entries";
+import { McpAppsTranscriptProvider } from "../../components/mcp-app-frame";
+import { mcpAppBotChatId } from "../../shared/mcp-apps";
 import { BotBubbleCard, useBotChatHome } from "./bot-bubble-card";
 import { useBotMenuActions } from "./bot-menu";
 import { useBotPanelActions } from "./bot-panel-context";
@@ -906,6 +908,8 @@ export function BotChatPane({ botId }: { botId: string }) {
       attachments: Attachment[],
       whenBusy?: "steer" | "followUp",
     ): Promise<void>;
+    /** An MCP App's confirmed message: sent as the person's, queued while the Bot is busy. */
+    appSend(text: string): Promise<void>;
     stop(): void;
   } | null>(null);
 
@@ -934,6 +938,12 @@ export function BotChatPane({ botId }: { botId: string }) {
     (text: string) => latestActionsRef.current?.reply(text),
     [],
   );
+  const handleAppMessage = React.useCallback((text: string) => {
+    // The composer shows a failed send's error; an app's message has no composer, so say it here.
+    void latestActionsRef.current?.appSend(text).catch((error: unknown) => {
+      toast.error(userFacingErrorMessage(error, "Aiden couldn’t send the app’s message."));
+    });
+  }, []);
   const handleRetry = React.useCallback(
     (failedId: string, text: string) => void latestActionsRef.current?.retry(failedId, text),
     [],
@@ -1113,6 +1123,7 @@ export function BotChatPane({ botId }: { botId: string }) {
     text: string,
     attachments: Attachment[],
     whenBusy?: "steer" | "followUp",
+    from: "composer" | "app" = "composer",
   ): Promise<void> => {
     const images = attachments
       .filter((attachment) => attachment.kind === "image" && attachment.data)
@@ -1139,7 +1150,8 @@ export function BotChatPane({ botId }: { botId: string }) {
         : crypto.randomUUID();
     unsettledSend.current = null;
     // Read before the composer redraws empty: the words still sit where they were typed.
-    const origin = text.trim() ? botSendMorphOrigin(composerRef.current) : null;
+    const origin =
+      from === "composer" && text.trim() ? botSendMorphOrigin(composerRef.current) : null;
     if (origin) {
       sendMorphs.current.set(requestId, origin);
       setMorphing((current) => new Set(current).add(requestId));
@@ -1582,6 +1594,7 @@ export function BotChatPane({ botId }: { botId: string }) {
       handoff
         ? answerHandoffWithNote(handoff, text, attachments)
         : send(text, attachments, whenBusy),
+    appSend: (text) => send(text, [], undefined, "app"),
     stop,
   };
 
@@ -1894,36 +1907,42 @@ export function BotChatPane({ botId }: { botId: string }) {
         </Callout>
       ) : null}
       <MessageAttachmentPreviewProvider>
-        <TranscriptEntries
-          name={current.name}
-          entries={shownEntries}
-          partial={null}
-          liveBotId={current.id}
-          running={running}
-          level={chatActivity.level}
-          queued={shownQueued}
-          removing={removing}
-          onRemoveQueued={handleRemoveQueued}
-          retrying={retrying}
-          onConnect={handleConnect}
-          onDismissConnection={handleDismissConnection}
-          onAddConnection={handleAddConnection}
-          connecting={addingConnection}
-          onOpenFile={handleOpenFile}
-          onReply={handleReply}
-          onRetry={handleRetry}
-          onOpenMemory={handleOpenMemory}
-          onViewExchange={handleViewExchange}
-          onRunRoutine={handleRunRoutine}
-          wakeUpPending={handleWakeUpPending}
-          onCancelWakeUp={handleCancelWakeUp}
-          onRespondToProposal={handleRespondToProposal}
-          onNewRoutineLink={handleNewRoutineLink}
-          onRespondToSkill={handleRespondToSkill}
-          onRespondToLesson={handleRespondToLesson}
-          onUndoLearning={handleUndoLearning}
-          onUndoSettings={handleUndoSettings}
-        />
+        <McpAppsTranscriptProvider
+          chatId={mcpAppBotChatId(current.id)}
+          onPrompt={handleAppMessage}
+          followUpBusy={false}
+        >
+          <TranscriptEntries
+            name={current.name}
+            entries={shownEntries}
+            partial={null}
+            liveBotId={current.id}
+            running={running}
+            level={chatActivity.level}
+            queued={shownQueued}
+            removing={removing}
+            onRemoveQueued={handleRemoveQueued}
+            retrying={retrying}
+            onConnect={handleConnect}
+            onDismissConnection={handleDismissConnection}
+            onAddConnection={handleAddConnection}
+            connecting={addingConnection}
+            onOpenFile={handleOpenFile}
+            onReply={handleReply}
+            onRetry={handleRetry}
+            onOpenMemory={handleOpenMemory}
+            onViewExchange={handleViewExchange}
+            onRunRoutine={handleRunRoutine}
+            wakeUpPending={handleWakeUpPending}
+            onCancelWakeUp={handleCancelWakeUp}
+            onRespondToProposal={handleRespondToProposal}
+            onNewRoutineLink={handleNewRoutineLink}
+            onRespondToSkill={handleRespondToSkill}
+            onRespondToLesson={handleRespondToLesson}
+            onUndoLearning={handleUndoLearning}
+            onUndoSettings={handleUndoSettings}
+          />
+        </McpAppsTranscriptProvider>
         {shownSends.map((send) => {
           const morphFrom = sendMorphs.current.get(send.requestId);
           return (

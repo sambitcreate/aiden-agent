@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import type { PiAgentRuntimeExtension } from "./pi-agent-runtime-harness.js";
 import { mcpAppCaptureToken, takeMcpAppCall, type McpAppCallCapture } from "./mcp-apps-ledger.js";
-import type { McpAppServerPortLike } from "./mcp-apps-server-port.js";
+import type { McpAppListedTool, McpAppServerPortLike } from "./mcp-apps-server-port.js";
 import {
   workspaceToolApproval,
   type WorkspaceGatePermission,
@@ -17,6 +17,8 @@ import { registerMcpAppDocument } from "./mcp-apps-document.js";
 import {
   MCP_APP_LIMITS,
   fitsMcpAppData,
+  mcpAppBotChatId,
+  mcpAppBotGenerationId,
   mcpAppReviewJson,
   mcpAppToolCallableByApp,
   normalizeMcpAppModelContext,
@@ -159,6 +161,31 @@ export function createMcpAppsGenerationExtension(
   };
 }
 
+/**
+ * A Bot's tool call finished: present the app its result names, if any, in
+ * the Bot's conversation. Its generation id records when it was taken, since
+ * a Bot's call ids are the provider's own (`mcpBotCallApps`). Never throws.
+ */
+export function presentBotMcpApp(
+  deps: McpAppsPresenterDeps,
+  input: { botId: string; callId: string; details: unknown; now?: number; signal?: AbortSignal },
+): Promise<McpAppViewV1 | undefined> {
+  try {
+    const token = mcpAppCaptureToken(input.details);
+    const capture = token ? takeMcpAppCall(token) : undefined;
+    if (!capture || !input.callId) return Promise.resolve(undefined);
+    return presentMcpApp(deps, {
+      chatId: mcpAppBotChatId(input.botId),
+      generationId: mcpAppBotGenerationId(input.now ?? Date.now()),
+      toolCallId: input.callId,
+      capture,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+  } catch {
+    return Promise.resolve(undefined);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The app's own requests
 
@@ -186,6 +213,21 @@ export interface McpAppToolFacts {
   hook: { kind: "none" } | { kind: "allow" } | { kind: "ask" } | { kind: "block"; reason: string };
   /** Settings → Approvals' rule for this connector tool. */
   pageRule?: "allow" | "ask" | "block" | "unreadable";
+  /** Set in a Bot's conversation: the call is Bot-bound and its Bot's rules decide too. */
+  bot?: McpAppBotFacts;
+}
+
+/** What a Bot's own authority and rules say about one app tool call (`mcp-apps-bot.ts`). */
+export interface McpAppBotFacts {
+  /** The Bot's grant classes the tool as a change. */
+  mutating: boolean;
+  /**
+   * The Bot's rules: a read is "allowed"; a change asks, or the Bot's rules
+   * hand it off to the person, or the rules page's words Block it.
+   */
+  ruled: "allowed" | "ask" | "hand_off" | "block";
+  /** The rule that decided, when one did. */
+  label?: string;
 }
 
 export type McpAppToolVerdict =
@@ -208,8 +250,21 @@ export function mcpAppToolVerdict(input: {
   facts: McpAppToolFacts;
 }): McpAppToolVerdict {
   const { facts } = input;
+  const { bot } = facts;
   if (facts.hook.kind === "block") return { verdict: "block", reason: facts.hook.reason };
+  if (bot?.ruled === "block")
+    return {
+      verdict: "block",
+      reason: `A Block rule in Settings → Approvals stops this${bot.label ? `: ${bot.label}` : ""}.`,
+    };
+  if (bot?.ruled === "hand_off")
+    return {
+      verdict: "block",
+      reason: `This Bot's rules leave this to you${bot.label ? ` (${bot.label})` : ""}. Do it yourself instead.`,
+    };
   const hint = declaredReadOnlyHint(input.annotations);
+  // A Bot-bound call, as for the Bot's own call of the tool: its authority
+  // is the Bot's, so no connector class or workspace mode relaxes it.
   const gate = workspaceToolApproval({
     toolName: input.agentToolName,
     args: input.args,
@@ -217,7 +272,9 @@ export function mcpAppToolVerdict(input: {
     ...(facts.hook.kind === "none" ? {} : { hook: facts.hook.kind }),
     ...(facts.workspaceId ? { workspaceId: facts.workspaceId } : {}),
     ...(facts.approval ? { approval: facts.approval } : {}),
-    connector: { remoteName: input.remoteName, ...hint },
+    ...(bot
+      ? { botBound: true, botMutating: bot.mutating }
+      : { connector: { remoteName: input.remoteName, ...hint } }),
     ...(facts.pageRule ? { pageRule: facts.pageRule } : {}),
   });
   const decision = gate.decision;
@@ -233,7 +290,9 @@ export function mcpAppToolVerdict(input: {
     decision.outcome === "allow" &&
     !gate.readsJudge &&
     !gate.readsRemembered &&
-    connectorToolEffect(input.remoteName, hint) === "read"
+    connectorToolEffect(input.remoteName, hint) === "read" &&
+    // A Bot's read runs only when its grant and rules call it one and no page rule asks.
+    (!bot || (!bot.mutating && bot.ruled === "allowed" && facts.pageRule !== "ask"))
   )
     return { verdict: "run" };
   return { verdict: "ask" };
@@ -243,16 +302,19 @@ export interface McpAppRequestDeps {
   store: Pick<McpAppStore, "get" | "setModelContext">;
   servers(): Promise<readonly McpAppServerRecord[]>;
   /**
-   * Refuses (throws) when this chat may not reach the server now: a Bot's
-   * chat, or a workspace that switched the connector off.
+   * Refuses (throws) when this chat may not reach the server now: a chat
+   * store chat bound to a Bot, a workspace that switched the connector off,
+   * or a Bot's conversation whose Bot may not use the server.
    */
   admitChat(chatId: string, serverId: string): Promise<void>;
-  /** The approval facts for one call, or throws when they can't be read. */
+  /** The approval facts for one call, or throws when they can't be read (or the call is not allowed). */
   toolFacts(input: {
     chatId: string;
     serverId: string;
     remoteName: string;
     agentToolName: string;
+    /** The tool as the server lists it now. */
+    tool: McpAppListedTool;
     args: Record<string, unknown>;
     signal: AbortSignal;
   }): Promise<McpAppToolFacts>;
@@ -360,6 +422,7 @@ export function createMcpAppRequests(deps: McpAppRequestDeps) {
         serverId: server.id,
         remoteName: call.name,
         agentToolName,
+        tool,
         args: call.arguments,
         signal: bounded,
       });

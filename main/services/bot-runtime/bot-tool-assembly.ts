@@ -397,7 +397,7 @@ const PAGE_RULE_BLOCK =
   "A Block rule in Settings → Approvals stops this. Don't try it another way; tell the person if it matters.";
 
 /** A natural-language page rule, as the Bot rules classifier reads one. */
-function pageTextBotRule(rule: ApprovalRule): BotRule {
+export function pageTextBotRule(rule: ApprovalRule): BotRule {
   return {
     id: `custom.${rule.id}`,
     text: rule.target.kind === "text" ? rule.target.text : "",

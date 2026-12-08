@@ -333,6 +333,14 @@ async function withAdmission<T>(
   }
 }
 
+/** Runs `action` under the Bot's current desktop authority, released after (MCP Apps). */
+export function withBotRuntimeAdmission<T>(
+  botId: string,
+  action: (admission: BotRuntimeAuthorityAdmission) => Promise<T>,
+): Promise<T> {
+  return withAdmission(botId, action);
+}
+
 async function loadBot(botId: string): Promise<BotDefinition> {
   const bot = await botStore.get(botId);
   if (!bot) throw new Error("This Bot no longer exists.");
@@ -1239,12 +1247,24 @@ const extension: BotExtensionDeps = {
   // follow the person's input rather than rewriting the system sections (the
   // head of the cached prefix).
   promptTail: async (botId, offered) =>
-    withBotMemoryEdits(
-      await botOpenWorkPromptTail(offered.toolNames, async () =>
-        (await import("../bot-open-work/service-main.js")).botOpenWork.toolSnapshot(botId),
+    [
+      withBotMemoryEdits(
+        await botOpenWorkPromptTail(offered.toolNames, async () =>
+          (await import("../bot-open-work/service-main.js")).botOpenWork.toolSnapshot(botId),
+        ),
+        memory.takeEdits(botId),
       ),
-      memory.takeEdits(botId),
-    ),
+      // What the person did in an app in this conversation since the last turn.
+      await (await import("../mcp-apps-main.js")).mcpAppsTurnNoteForBot(botId),
+    ]
+      .filter((text) => text.length > 0)
+      .join("\n\n"),
+  // An MCP tool whose result names an app shows it in the Bot's conversation.
+  toolFinished: (botId, callId, details) => {
+    void import("../mcp-apps-main.js")
+      .then(({ takeBotMcpApp }) => takeBotMcpApp(botId, callId, details))
+      .catch(() => undefined);
+  },
   memorySection: async (botId, offer) =>
     renderBotMemorySection(await memory.snapshot(botId), offer),
   currentTools: async (bot, turn) => [
@@ -1841,6 +1861,8 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       async (botId) =>
         (await import("../chat-orchestration/child-chats-main.js")).stopDeletedBotChats(botId),
       unbindTelegram,
+      // The apps its conversation showed, with their stored context.
+      async (botId) => (await import("../mcp-apps-main.js")).deleteBotMcpApps(botId),
       eraseBotData,
     ],
     // Announced only here, after the session resumed, never by a route ahead of `resume`.
