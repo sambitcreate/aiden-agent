@@ -359,5 +359,10 @@ test("past the bridge's 64-tool cap, the visual tools are still offered and the 
     assert.ok(listed.includes(`aiden_${name}`), `aiden_${name} offered`);
   }
   assert.equal(omissions.length, 1);
-  assert.match(omissions[0]![0]!, /Tool limit 64 reached; left out: tool_61, .*tool_69$/u);
+  // The reserved visual tools come first, so the filler keeps the slots left.
+  const kept = 64 - (GENERATIVE_UI_TOOL_NAMES.size + 1);
+  assert.match(
+    omissions[0]![0]!,
+    new RegExp(`Tool limit 64 reached; left out: tool_${kept}, .*tool_69$`, "u"),
+  );
 });
