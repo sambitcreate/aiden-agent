@@ -137,7 +137,7 @@
   --text-secondary: #535862;
   --text-tertiary: #585d69;
   --text-quaternary: #5c626f;
-  --surface-background: rgb(246 247 249 / 0.94);
+  --surface-background: rgb(246 247 249 / 1);
   --surface-sidebar: rgb(238 240 243 / 0.78);
   --surface-popover: #ffffff;
   --surface-context-bar: rgb(238 240 243 / 0.8);
@@ -244,7 +244,7 @@
   --text-secondary: #b0b7c0;
   --text-tertiary: #a9b2bb;
   --text-quaternary: #a3acb6;
-  --surface-background: rgb(24 27 33 / 0.94);
+  --surface-background: rgb(24 27 33 / 1);
   --surface-sidebar: rgb(32 36 44 / 0.78);
   --surface-popover: #292e37;
   --surface-context-bar: rgb(32 36 44 / 0.8);
@@ -804,7 +804,6 @@ textarea {
 
 .scroll-edge-mask {
   --scroll-fade-size: 14px;
-  transition: mask-image 120ms ease-out;
 }
 
 .scroll-edge-mask[data-scroll-top="false"][data-scroll-bottom="false"] {
@@ -1609,7 +1608,9 @@ textarea {
 .agent-thinking-shimmer[data-offscreen],
 .agent-thinking-shimmer[data-offscreen]::after,
 :root[data-document-hidden] .agent-thinking-shimmer,
-:root[data-document-hidden] .agent-thinking-shimmer::after {
+:root[data-document-hidden] .agent-thinking-shimmer::after,
+:is([inert], .invisible, .environment-panel[data-state="closed"]) .agent-thinking-shimmer,
+:is([inert], .invisible, .environment-panel[data-state="closed"]) .agent-thinking-shimmer::after {
   animation-play-state: paused !important;
 }
 
@@ -2133,13 +2134,15 @@ textarea {
   display: block;
   flex: none;
   overflow: visible;
+  contain: layout style paint;
 }
 .aiden-mark * {
   transform-box: view-box;
 }
 .aiden-mark[data-paused] *,
 .aiden-mark[data-offscreen] *,
-:root[data-document-hidden] .aiden-mark * {
+:root[data-document-hidden] .aiden-mark *,
+:is([inert], .invisible, .environment-panel[data-state="closed"]) .aiden-mark * {
   animation-play-state: paused !important;
 }
 :root[data-reduce-motion="true"] .aiden-mark * {
@@ -2455,7 +2458,8 @@ textarea {
   animation: bs-glitch 0.52s steps(1, end) 1 both;
 }
 .bot-avatar[data-offscreen] *,
-:root[data-document-hidden] .bot-avatar * {
+:root[data-document-hidden] .bot-avatar *,
+:is([inert], .invisible, .environment-panel[data-state="closed"]) .bot-avatar * {
   animation-play-state: paused !important;
 }
 @keyframes bs-blink {
@@ -2869,6 +2873,7 @@ textarea {
    pauses the scan but never the arriving image's own fade. */
 .image-scan-slot[data-offscreen] *,
 :root[data-document-hidden] .image-scan-slot *,
+:is([inert], .invisible, .environment-panel[data-state="closed"]) .image-scan-slot *,
 .image-scan-slot[data-arrival="reveal"] .image-scan-live,
 .image-scan[data-arrival="reveal"] *:not(.image-scan-result) {
   animation-play-state: paused !important;
@@ -2934,6 +2939,14 @@ textarea {
 }
 
 :root[data-document-hidden]
+  :is(
+    .animate-spin,
+    .animate-pulse,
+    .motion-safe\:animate-spin,
+    .motion-safe\:animate-pulse,
+    .animate-\[spin_1\.5s_linear_infinite\]
+  ),
+:is([inert], .invisible, .environment-panel[data-state="closed"])
   :is(
     .animate-spin,
     .animate-pulse,

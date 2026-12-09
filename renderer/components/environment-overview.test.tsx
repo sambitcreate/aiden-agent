@@ -422,6 +422,22 @@ test("the Changes card shows for working changes, unpushed commits, or the chat'
   assert.equal(outside.result.current, false);
 });
 
+test("the Changes placeholder pulses only while the review is loading", async () => {
+  // A review that never answers keeps the row loading.
+  installRepoIpc({}, { [GIT_CHANNELS.review]: () => new Promise(() => {}) });
+  renderChangesRows();
+  const loading = await screen.findByLabelText("Loading changes");
+  assert.match(loading.className, /animate-pulse/u);
+  cleanup();
+
+  // An inactive panel never asks for the review: the same placeholder holds still.
+  installRepoIpc({});
+  renderChangesRows({ active: false });
+  const idle = await screen.findByLabelText("Loading changes");
+  assert.equal(idle.className.includes("animate-pulse"), false);
+  assert.match(idle.className, /rounded-pill bg-control/u);
+});
+
 test("an inactive Changes visibility check asks Git nothing", async () => {
   const calls = installRepoIpc({ review: reviewFixture({ fileCount: 1 }) });
   const hook = renderHook(() => useChangesVisibility(WORKSPACE.id, "chat-1", false), {

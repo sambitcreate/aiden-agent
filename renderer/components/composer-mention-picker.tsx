@@ -58,7 +58,7 @@ export function ComposerMentionPicker({
 
   return (
     <div
-      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover/98 shadow-popover backdrop-blur-xl"
+      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover shadow-popover"
       data-composer-mention-picker
       data-browser-occluder
       // Shares the slash palette's enter motion; it closes at once.

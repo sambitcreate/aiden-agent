@@ -12,6 +12,7 @@ import {
 } from "./context-breakdown";
 import { ContextPips, ContextTiles, contextPercentLabel } from "./context-tiles";
 import { cn } from "../lib/ui-utils";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import {
   contextPressurePercent,
   formatContextTokenCount,
@@ -80,6 +81,7 @@ export function ContextMeter({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          ref={phase === "compacting" ? pauseWhenUnseen : undefined}
           variant="transparent"
           size="small"
           className={cn(

@@ -443,10 +443,15 @@ function useLiveCornerClearance(
       setClearance((current) => (current === next ? current : next));
     };
     const schedule = () => {
+      if (document.visibilityState === "hidden") return;
       if (!frame) frame = window.requestAnimationFrame(measure);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") schedule();
     };
     window.addEventListener("resize", schedule);
     document.addEventListener("transitionend", schedule, true);
+    document.addEventListener("visibilitychange", onVisibility);
     const interval = window.setInterval(schedule, 500);
     measure();
     return () => {
@@ -454,6 +459,7 @@ function useLiveCornerClearance(
       window.clearInterval(interval);
       window.removeEventListener("resize", schedule);
       document.removeEventListener("transitionend", schedule, true);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [dockRef, shown]);
   return clearance;

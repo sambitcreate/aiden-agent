@@ -100,7 +100,7 @@ export function ComposerHistoryPopover({
       ref={presenceRef}
       // Keeps focus (and the caret) in the textarea when dragging the scrollbar or clicking the reply footer.
       onPointerDown={(event) => event.preventDefault()}
-      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover/98 shadow-popover backdrop-blur-xl"
+      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover shadow-popover"
       data-composer-history-popover
       data-browser-occluder
       data-presence={presenceState}

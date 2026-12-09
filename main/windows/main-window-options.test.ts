@@ -5,16 +5,17 @@ import { createDefaultAppearanceConfig } from "../../renderer/shared/appearance.
 import { windowChromeFromArgv, windowMenuFromArgv } from "../../renderer/shared/window-chrome.js";
 import {
   mainWindowOptions,
+  resolveMainWindowOpaqueBackground,
   resolveMainWindowTranslucentSidebar,
   resolveMainWindowVibrancy,
-  syncMainWindowVibrancy,
-  type MainWindowVibrancy,
+  syncMainWindowBackdrop,
 } from "./main-window-options.js";
 
-test("macOS keeps Aiden's inset transparent window treatment", () => {
+test("macOS keeps inset vibrancy on an opaque native NSWindow", () => {
   const options = mainWindowOptions("/tmp/preload.cjs", "darwin");
   assert.equal(options.titleBarStyle, "hiddenInset");
-  assert.equal(options.transparent, true);
+  assert.equal(options.transparent, false);
+  assert.equal(options.backgroundColor, "#00000000");
   assert.equal(options.vibrancy, "sidebar");
   assert.equal(options.visualEffectState, "followWindow");
   assert.deepEqual(options.trafficLightPosition, { x: 14, y: 20 });
@@ -68,13 +69,17 @@ test("Linux with Aiden's title bar hides the desktop frame and tells the rendere
   assert.equal(windowMenuFromArgv(options.webPreferences?.additionalArguments ?? []), true);
 });
 
-test("macOS disables vibrancy when translucentSidebar is false while keeping transparent window", () => {
-  const options = mainWindowOptions("/tmp/preload.cjs", "darwin", false, "mac", false);
-  assert.equal(options.titleBarStyle, "hiddenInset");
-  assert.equal(options.transparent, true);
-  assert.equal(options.backgroundColor, "#00000000");
-  assert.equal(options.vibrancy, undefined);
-  assert.equal(options.visualEffectState, undefined);
+test("macOS disables vibrancy and restores an opaque backing color when translucentSidebar is false", () => {
+  const lightOptions = mainWindowOptions("/tmp/preload.cjs", "darwin", false, "mac", false);
+  assert.equal(lightOptions.titleBarStyle, "hiddenInset");
+  assert.equal(lightOptions.transparent, false);
+  assert.equal(lightOptions.backgroundColor, "#f6f7f9");
+  assert.equal(lightOptions.vibrancy, undefined);
+  assert.equal(lightOptions.visualEffectState, undefined);
+
+  const darkOptions = mainWindowOptions("/tmp/preload.cjs", "darwin", true, "mac", false);
+  assert.equal(darkOptions.transparent, false);
+  assert.equal(darkOptions.backgroundColor, "#181b21");
 });
 
 test("resolves sidebar vibrancy from appearance mode and system theme", () => {
@@ -96,50 +101,58 @@ test("resolves sidebar vibrancy from appearance mode and system theme", () => {
   assert.equal(resolveMainWindowVibrancy({ ...split, mode: "dark" }, false, "darwin"), null);
 });
 
-test("syncMainWindowVibrancy updates live macOS windows and skips destroyed or non-macOS windows", () => {
+test("syncMainWindowBackdrop swaps vibrancy and fill in a flash-free order and skips no-ops", () => {
   const base = createDefaultAppearanceConfig();
   const darkSolid = {
     ...base,
     mode: "dark" as const,
     dark: { ...base.dark, translucentSidebar: false },
   };
-  const calls: MainWindowVibrancy[] = [];
+  const customLightSolid = {
+    ...base,
+    mode: "light" as const,
+    light: { ...base.light, translucentSidebar: false, background: "#f4efe6" },
+  };
+  const calls: string[] = [];
   const liveWindow = {
     isDestroyed: () => false,
-    setVibrancy: (type: MainWindowVibrancy) => {
-      calls.push(type);
+    setVibrancy: (type: "sidebar" | null) => {
+      calls.push(`vibrancy:${String(type)}`);
+    },
+    setBackgroundColor: (color: string) => {
+      calls.push(`bg:${color}`);
     },
   };
 
-  let applied = syncMainWindowVibrancy(liveWindow, base, false, "darwin");
-  assert.equal(applied, "sidebar");
-  // Same vibrancy ("sidebar") does not re-invoke setVibrancy.
-  applied = syncMainWindowVibrancy(liveWindow, base, true, "darwin", applied);
-  assert.equal(applied, "sidebar");
-  // Actual transition ("sidebar" -> null -> "sidebar") updates once per change.
-  applied = syncMainWindowVibrancy(liveWindow, darkSolid, false, "darwin", applied);
-  assert.equal(applied, null);
-  applied = syncMainWindowVibrancy(liveWindow, darkSolid, true, "darwin", applied);
-  assert.equal(applied, null);
-  applied = syncMainWindowVibrancy(liveWindow, base, false, "darwin", applied);
-  assert.equal(applied, "sidebar");
-  assert.deepEqual(calls, ["sidebar", null, "sidebar"]);
+  let applied = syncMainWindowBackdrop(liveWindow, base, false, "darwin");
+  assert.deepEqual(applied, { vibrancy: "sidebar", backgroundColor: "#00000000" });
+  assert.deepEqual(calls.splice(0), ["bg:#00000000", "vibrancy:sidebar"]);
 
-  assert.equal(syncMainWindowVibrancy(liveWindow, base, false, "linux", applied), undefined);
+  // Unchanged backdrop touches nothing.
+  applied = syncMainWindowBackdrop(liveWindow, base, true, "darwin", applied);
+  assert.deepEqual(calls.splice(0), []);
+
+  // Vibrancy drops before opaque fill arrives so the desktop never shows unblurred.
+  const darkExpectedBg = resolveMainWindowOpaqueBackground(darkSolid, false);
+  applied = syncMainWindowBackdrop(liveWindow, darkSolid, false, "darwin", applied);
+  assert.deepEqual(applied, { vibrancy: null, backgroundColor: darkExpectedBg });
+  assert.deepEqual(calls.splice(0), ["vibrancy:null", `bg:${darkExpectedBg}`]);
+
+  // A theme change without vibrancy updates only the custom opaque fill.
+  applied = syncMainWindowBackdrop(liveWindow, customLightSolid, false, "darwin", applied);
+  assert.deepEqual(applied, { vibrancy: null, backgroundColor: "#f4efe6" });
+  assert.deepEqual(calls.splice(0), ["bg:#f4efe6"]);
+
+  // Fill clears before vibrancy returns.
+  applied = syncMainWindowBackdrop(liveWindow, base, false, "darwin", applied);
+  assert.deepEqual(applied, { vibrancy: "sidebar", backgroundColor: "#00000000" });
+  assert.deepEqual(calls.splice(0), ["bg:#00000000", "vibrancy:sidebar"]);
+
+  assert.equal(syncMainWindowBackdrop(liveWindow, base, false, "linux", applied), undefined);
   assert.equal(
-    syncMainWindowVibrancy(
-      {
-        isDestroyed: () => true,
-        setVibrancy: (type) => {
-          calls.push(type);
-        },
-      },
-      base,
-      false,
-      "darwin",
-    ),
+    syncMainWindowBackdrop({ ...liveWindow, isDestroyed: () => true }, base, false, "darwin"),
     undefined,
   );
-  assert.equal(syncMainWindowVibrancy(null, base, false, "darwin", applied), undefined);
-  assert.deepEqual(calls, ["sidebar", null, "sidebar"]);
+  assert.equal(syncMainWindowBackdrop(null, base, false, "darwin", applied), undefined);
+  assert.deepEqual(calls, []);
 });

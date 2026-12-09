@@ -10,10 +10,10 @@ import type { TodoSnapshotViewV1, TodoTaskViewV1 } from "../shared/todo";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui-overlays";
 
-function taskIcon(task: TodoTaskViewV1) {
+function taskIcon(task: TodoTaskViewV1, active: boolean) {
   if (task.status === "completed") return <Check className="size-3.5" aria-hidden="true" />;
   if (task.status === "in_progress") {
-    return <AidenActivityMark mark="quad-shuffle" size={14} className="shrink-0" />;
+    return <AidenActivityMark mark="quad-shuffle" size={14} active={active} className="shrink-0" />;
   }
   return <Circle className="size-3" aria-hidden="true" />;
 }
@@ -150,10 +150,13 @@ export function todoPanelHasVisibleChrome(snapshot: TodoSnapshotViewV1 | null): 
 export function TodoPanel({
   snapshot,
   floating = true,
+  active = true,
 }: {
   snapshot: TodoSnapshotViewV1 | null;
   /** False when a parent already supplies the {@link ComposerFloatingRow}. */
   floating?: boolean;
+  /** False when the chat is idle so stale in-progress tasks freeze on their still pose. */
+  active?: boolean;
 }) {
   const floatingAnchor = (children: React.ReactNode) =>
     floating ? <ComposerFloatingRow>{children}</ComposerFloatingRow> : children;
@@ -233,6 +236,7 @@ export function TodoPanel({
               <AidenActivityMark
                 mark="quad-shuffle"
                 size={16}
+                active={active}
                 className="shrink-0 text-accent-text"
               />
             ) : (
@@ -254,7 +258,7 @@ export function TodoPanel({
           side="top"
           className="w-[min(32rem,calc(100vw-2rem))] p-1.5"
         >
-          <TrackedTaskList tasks={tasks} byId={byId} blocked={blocked} />
+          <TrackedTaskList tasks={tasks} byId={byId} blocked={blocked} active={active} />
         </HoverCardContent>
       </HoverCard>
     </>,
@@ -265,10 +269,12 @@ function TrackedTaskList({
   tasks,
   byId,
   blocked,
+  active,
 }: {
   tasks: TodoTaskViewV1[];
   byId: Map<number, TodoTaskViewV1>;
   blocked: (task: TodoTaskViewV1) => boolean;
+  active: boolean;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
   const didPinOnOpen = useRef(false);
@@ -334,7 +340,7 @@ function TrackedTaskList({
                     : "mt-0.5 grid size-5 shrink-0 place-items-center text-secondary"
               }
             >
-              {taskIcon(task)}
+              {taskIcon(task, active)}
             </span>
             <span className="min-w-0 flex-1">
               <span className="sr-only">{taskStatusText(task, dependencyIds)}</span>

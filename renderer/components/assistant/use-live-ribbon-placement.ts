@@ -193,10 +193,15 @@ export function useLiveRibbonPlacement(sectionRef: React.RefObject<HTMLElement |
       }
     };
     const schedule = () => {
+      if (document.visibilityState === "hidden") return;
       if (!frame) frame = window.requestAnimationFrame(measure);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") schedule();
     };
     window.addEventListener("resize", schedule);
     document.addEventListener("transitionend", schedule, true);
+    document.addEventListener("visibilitychange", onVisibility);
     // Cards appear and disappear above the pill as Live talks and asks.
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
     if (sectionRef.current) observer?.observe(sectionRef.current);
@@ -209,6 +214,7 @@ export function useLiveRibbonPlacement(sectionRef: React.RefObject<HTMLElement |
       observer?.disconnect();
       window.removeEventListener("resize", schedule);
       document.removeEventListener("transitionend", schedule, true);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [sectionRef]);
 

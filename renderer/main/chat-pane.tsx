@@ -103,7 +103,7 @@ import { hookMessagesNotice } from "../shared/hooks-settings";
 import { useMarkChatRead } from "../lib/use-mark-chat-read";
 import { localHostAdapter } from "../lib/hosts/local-host-adapter";
 import { useObservedLocalRun } from "../lib/hosts/use-observed-local-run";
-import { useActiveChatIds } from "../lib/use-chat-activity";
+import { useChatActivityState } from "../lib/use-chat-activity";
 import { useChatSession } from "../lib/hosts/use-chat-session";
 import { LOCAL_HOST_ID } from "../shared/peer-host";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1433,7 +1433,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // A run this pane did not start (a paired phone's turn) streams in live
   // once main reports the chat busy, and stays until its saved reply lands.
   // A draft or this pane's own turn stops it; an idle chat holds nothing.
-  const activeChatIds = useActiveChatIds(chat.data?.id);
+  const chatActivity = useChatActivityState(chat.data?.id);
+  const activeChatIds = chatActivity.activeChatIds;
+  // Main's activity covers turns this pane did not start and background
+  // subagents; the local phases cover this pane's turn before main reports it.
+  const chatRunLive =
+    isGenerating ||
+    isStartingGeneration ||
+    detachedGenerationDraining ||
+    activeChatIds.has(chatId) ||
+    chatActivity.backgroundSubagentChatIds.has(chatId);
   useObservedLocalRun(
     draft || isGenerating || isStartingGeneration ? null : chatId,
     effectiveWorkspaceId,
@@ -5059,7 +5068,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
               onHeightChange={setFloatingRowHeight}
               onCoveredBottomChange={setSubagentGroupBottomInset}
             >
-              <TodoPanel snapshot={todoSnapshot} floating={false} />
+              <TodoPanel snapshot={todoSnapshot} floating={false} active={chatRunLive} />
               {subagentPill.model && subagentPillShown ? (
                 <SubagentComposerPill
                   className="agent-event-in"
