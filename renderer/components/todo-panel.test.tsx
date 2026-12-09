@@ -168,3 +168,16 @@ test("fail-closed state uses a floating warning chip instead of reserving chat h
   assert.match(unavailable, /role="status"/u);
   assert.match(unavailable, /aria-live="polite"/u);
 });
+
+test("freezes in-progress activity mark when the chat is idle", () => {
+  const snapshot = {
+    version: 1 as const,
+    chatId: "chat-1",
+    availability: "ready" as const,
+    tasks: [{ id: 1, subject: "Audit GPU", status: "in_progress" as const }],
+  };
+  const idleHtml = renderToStaticMarkup(<TodoPanel snapshot={snapshot} active={false} />);
+  const activeHtml = renderToStaticMarkup(<TodoPanel snapshot={snapshot} active={true} />);
+  assert.match(idleHtml, /data-aiden-mark="quad-shuffle"[^>]*data-paused=""/u);
+  assert.doesNotMatch(activeHtml, /data-paused/u);
+});

@@ -474,7 +474,12 @@ export function ChangesRows({
             <ChangesMeta summary={review.data.summary} />
           ) : (
             <span
-              className="h-2.5 w-20 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none"
+              // Pulse only while a fetch is in flight: a disabled or settled query
+              // would otherwise loop (and repaint) the placeholder indefinitely.
+              className={cn(
+                "h-2.5 w-20 rounded-pill bg-control",
+                review.isFetching && "motion-safe:animate-pulse motion-reduce:animate-none",
+              )}
               aria-label="Loading changes"
             />
           )}

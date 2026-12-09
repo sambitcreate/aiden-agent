@@ -64,10 +64,11 @@ import { installAppBridge } from "./services/design-canvas/app-frames/app-bridge
 import { url as inspectorUrl } from "node:inspector";
 import {
   mainWindowOptions,
+  resolveMainWindowBackdrop,
+  resolveMainWindowOpaqueBackground,
   resolveMainWindowTranslucentSidebar,
-  resolveMainWindowVibrancy,
-  syncMainWindowVibrancy,
-  type MainWindowVibrancy,
+  syncMainWindowBackdrop,
+  type MainWindowBackdrop,
 } from "./windows/main-window-options.js";
 import {
   registerWindowControlHandlers,
@@ -429,16 +430,16 @@ let appNetwork: AppNetwork | null = null;
 const appFrameOwnPorts = (): ReadonlySet<number> =>
   appNetwork?.ownPorts() ?? aidenLoopbackPorts.snapshot();
 let lastMainWindowAppearance: AppearanceConfig | null = null;
-let lastMainWindowVibrancy: MainWindowVibrancy | undefined;
+let lastMainWindowBackdrop: MainWindowBackdrop | undefined;
 
 function applyMainWindowAppearance(appearance: AppearanceConfig): void {
   lastMainWindowAppearance = appearance;
-  lastMainWindowVibrancy = syncMainWindowVibrancy(
+  lastMainWindowBackdrop = syncMainWindowBackdrop(
     mainWindow,
     appearance,
     nativeTheme.shouldUseDarkColors,
     process.platform,
-    lastMainWindowVibrancy,
+    lastMainWindowBackdrop,
   );
 }
 const mainWindowLoads = createSupersedingTaskGate();
@@ -2064,6 +2065,7 @@ async function createMainWindow(
       windowChrome,
       resolveMainWindowTranslucentSidebar(appearance, nativeTheme.shouldUseDarkColors),
       process.env,
+      resolveMainWindowOpaqueBackground(appearance, nativeTheme.shouldUseDarkColors),
     ),
     ...restoredWindowState.bounds,
     title: app.getName(),
@@ -2071,9 +2073,9 @@ async function createMainWindow(
       ? { icon: nativeImage.createFromPath(applicationIconPath()) }
       : {}),
   });
-  lastMainWindowVibrancy =
+  lastMainWindowBackdrop =
     process.platform === "darwin"
-      ? resolveMainWindowVibrancy(appearance, nativeTheme.shouldUseDarkColors, process.platform)
+      ? resolveMainWindowBackdrop(appearance, nativeTheme.shouldUseDarkColors)
       : undefined;
   resetRendererReadiness();
 
@@ -2287,7 +2289,7 @@ async function createMainWindow(
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (mainWindow === createdWindow) {
       mainWindow = null;
-      lastMainWindowVibrancy = undefined;
+      lastMainWindowBackdrop = undefined;
       mainWindowLoads.clear();
       rendererReadiness.dispose();
     }

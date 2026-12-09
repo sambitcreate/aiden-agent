@@ -1219,7 +1219,9 @@
   opacity: 0.55;
 }
 :root[data-document-hidden] .browser-chrome[data-loading="true"]::after,
-.browser-chrome[data-offscreen][data-loading="true"]::after {
+.browser-chrome[data-offscreen][data-loading="true"]::after,
+:is([inert], .invisible, .environment-panel[data-state="closed"])
+  .browser-chrome[data-loading="true"]::after {
   animation-play-state: paused !important;
 }
 

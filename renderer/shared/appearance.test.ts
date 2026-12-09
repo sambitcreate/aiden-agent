@@ -760,8 +760,14 @@ test("resolved dark tokens use the selected graphite canvas and accent", () => {
   assert.equal(tokens["--accent"], "#7C5CFC");
   assert.ok(colorContrastRatio(tokens["--accent"], tokens["--accent-foreground"]) >= 4.5);
   assert.match(tokens["--surface-background"], /^rgb\(32 36 44/);
+  assert.equal(tokens["--surface-background"], "rgb(32 36 44 / 1.000)");
   assert.equal(tokens["--surface-context-bar"], "rgb(41 45 53 / 0.800)");
   assert.notEqual(tokens["--surface-popover"], "#000000");
+
+  const solidTokens = resolveThemeTokens({ ...variant, translucentSidebar: false }, "dark");
+  assert.equal(solidTokens["--surface-sidebar"], "rgb(41 45 53 / 1.000)");
+  assert.match(solidTokens["--window-gradient-start"], /\/ 1\.000\)$/);
+  assert.match(solidTokens["--window-gradient-end"], /\/ 1\.000\)$/);
 });
 
 test("composer context surfaces keep the darker theme tint at eighty percent opacity", () => {

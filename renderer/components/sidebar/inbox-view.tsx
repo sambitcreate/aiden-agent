@@ -322,8 +322,19 @@ export function InboxView({
   );
 
   React.useEffect(() => {
-    const interval = window.setInterval(tick, CLOCK_TICK_MS);
-    return () => window.clearInterval(interval);
+    const tickIfVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      tick();
+    };
+    const interval = window.setInterval(tickIfVisible, CLOCK_TICK_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   // Opening a row (click, Enter, ⌘1–9 or any other route) places it live.
